@@ -570,6 +570,10 @@ type usage struct {
 	// upstream cut it at the output cap, or returned neither text nor a tool
 	// call. Smart router outcome counters read them; billing ignores them.
 	finishLength, emptyOutput bool
+	// noStore keeps a reply the route could not fully re-encode (a valid
+	// but non-object JSON body relayed unrewritten) out of the response
+	// cache, so it can never be served in place of a live upstream reply.
+	noStore bool
 	// cached is the part of prompt the provider served from its prompt
 	// cache (Anthropic cache reads, OpenAI cached_tokens). The minute token
 	// window excludes it; the day and month windows keep the full prompt.

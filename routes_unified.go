@@ -876,7 +876,11 @@ func (g *Gateway) runMeteredCall(sw *statusTrackingWriter, r *http.Request, scop
 		// store's own maxBodyBytes check would reject it too, but only
 		// after being handed a silently truncated body — skip the call
 		// outright instead of ever constructing a corrupt cache entry.
-		if cacheable && callErr == nil && capture.status == http.StatusOK && !capture.oversize {
+		// result.noStore excludes a reply the route relayed without its
+		// own re-encoding (an unrewritten /v1/messages body): storing it
+		// would let a later request get a copy of a reply that was never
+		// valid for the cache's own key.
+		if cacheable && callErr == nil && capture.status == http.StatusOK && !capture.oversize && !result.noStore {
 			g.cache.store(cacheKeyStr, capture.status, capture.contentType, capture.buf.Bytes(), effectiveTTL(g.cache, grp))
 		}
 

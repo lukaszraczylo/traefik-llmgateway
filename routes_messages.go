@@ -272,7 +272,7 @@ func (g *Gateway) callAnthropicMessagesPassthrough(ctx context.Context, w http.R
 		}
 		g.warnf("messages route: could not rewrite the model field of an anthropic passthrough response (forwarding the response to the client regardless): %v", err)
 		out = raw
-		skipResponseCache(w)
+		billed.noStore = true
 	}
 
 	if ct := resp.Header.Get("Content-Type"); ct != "" {
@@ -284,18 +284,6 @@ func (g *Gateway) callAnthropicMessagesPassthrough(ctx context.Context, w http.R
 	_, _ = w.Write(out)
 
 	return billed, nil
-}
-
-// responseCacheSkipper is implemented by the cache capture writer.
-type responseCacheSkipper interface{ skipStore() }
-
-func (w *cacheCaptureWriter) skipStore() { w.oversize = true }
-
-// skipResponseCache keeps a reply that bypassed the model rewrite out of the response cache.
-func skipResponseCache(w http.ResponseWriter) {
-	if c, ok := w.(responseCacheSkipper); ok {
-		c.skipStore()
-	}
 }
 
 // rewriteModelField replaces raw's top-level "model" field with a JSON
