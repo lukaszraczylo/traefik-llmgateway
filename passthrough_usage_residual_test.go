@@ -176,3 +176,14 @@ func TestPassthroughJSON_HangupAfterEchoedObjectKeepsHeadUsage(t *testing.T) {
 		t.Fatalf("tokens in/out = %d/%d, want 6/10000", in, out)
 	}
 }
+
+func TestPassthroughJSON_OverTeeCapGeminiArrayReplyBilled(t *testing.T) {
+	gw := newResidualGateway(t, providerTypeGemini, "gemini-x", jsonUpstream(func() string {
+		return `[{"candidates":[{"content":{"parts":[{"text":"` + overCapFiller() + `"}]}}],"usageMetadata":{"promptTokenCount":700,"candidatesTokenCount":30000},"modelVersion":"gemini-x"}]`
+	}))
+	residualPost(gw, "/up/v1beta/models/gemini-x:streamGenerateContent", `{"contents":[]}`)
+	in, out := residualCounters(gw)
+	if in != residualPrompt || out != residualCompletion {
+		t.Fatalf("tokens in/out = %d/%d, want %d/%d", in, out, residualPrompt, residualCompletion)
+	}
+}

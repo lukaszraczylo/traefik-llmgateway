@@ -767,55 +767,67 @@ func extractPassthroughUsage(typeName, providerName string, body []byte) (usage,
 	}
 }
 
-// maxKeyDecodeAttempts bounds the decodes lastJSONKeyValue tries: a failed
-// decode of an unclosed value rescans to the end of buf, so unbounded
-// attempts over nested keys are quadratic.
+// maxKeyDecodeAttempts bounds the candidate decodes of closedTailUsage: a
+// failed decode rescans to the end of the tail, so unbounded attempts over
+// nested keys are quadratic. More nested usage keys than this after the
+// real one exhaust it, and the caller falls back to the estimate.
 const maxKeyDecodeAttempts = 16
 
-// lastJSONKeyValue returns the raw value of the last `"key":` in buf whose
-// value decodes completely. A quote
-// inside a JSON string is always escaped, so the bytes `"key"` cannot match
-// inside a string value.
-func lastJSONKeyValue(buf []byte, key string) (json.RawMessage, bool) {
-	needle := []byte(`"` + key + `"`)
-	end := len(buf)
-	attempts := 0
-	for end > 0 {
-		i := bytes.LastIndex(buf[:end], needle)
-		if i < 0 {
-			return nil, false
+// usageFromDoc decodes doc as one top-level object (or, when array is set, an
+// array of objects) and returns the usage of the last element that carries
+// usageKey. Only the top level is read, and an unrelated field of another
+// type does not reject the figures. version is that element's modelVersion.
+func usageFromDoc(typeName, providerName string, doc []byte, array bool, usageKey string) (usage, string, bool) {
+	var elems []map[string]json.RawMessage
+	if array {
+		if json.Unmarshal(doc, &elems) != nil {
+			return usage{}, "", false
 		}
-		end = i
-		if i > 0 && buf[i-1] == '\\' {
-			continue
+	} else {
+		var m map[string]json.RawMessage
+		if json.Unmarshal(doc, &m) != nil {
+			return usage{}, "", false
 		}
-		pos := i + len(needle)
-		for pos < len(buf) && (buf[pos] == ' ' || buf[pos] == '\n' || buf[pos] == '\r' || buf[pos] == '\t') {
-			pos++
-		}
-		if pos >= len(buf) || buf[pos] != ':' {
-			continue
-		}
-		if attempts >= maxKeyDecodeAttempts {
-			return nil, false
-		}
-		attempts++
-		var raw json.RawMessage
-		if json.NewDecoder(bytes.NewReader(buf[pos+1:])).Decode(&raw) != nil {
-			continue
-		}
-		return raw, true
+		elems = append(elems, m)
 	}
-	return nil, false
+	var zero usage
+	zeroVersion := ""
+	zeroFound := false
+	for i := len(elems) - 1; i >= 0; i-- {
+		raw, has := elems[i][usageKey]
+		if !has {
+			continue
+		}
+		u, _, err := extractPassthroughUsage(typeName, providerName, []byte(`{"`+usageKey+`":`+string(raw)+`}`))
+		if err != nil {
+			continue
+		}
+		version := ""
+		if rawVersion, hasVersion := elems[i]["modelVersion"]; hasVersion {
+			_ = json.Unmarshal(rawVersion, &version)
+		}
+		if u.total() > 0 || !array {
+			return u, version, true
+		}
+		if !zeroFound {
+			zero, zeroVersion, zeroFound = u, version, true
+		}
+	}
+	return zero, zeroVersion, zeroFound
 }
 
 // closedTailUsage reads the usage of a reply from its tail alone. Every
 // `"usage":` key position is a candidate; the bytes from there to the end,
-// prefixed with `{`, must decode as one whole object. A usage nested in
-// another object leaves the parent's closing brace over, a reply cut short
-// never closes, and neither is accepted. The last candidate that closes wins.
-func closedTailUsage(typeName, providerName string, tail []byte, usageKey string) (usage, bool) {
+// prefixed with `{` (`[{` for a Gemini array reply), must decode as one whole
+// document. A usage nested in another object leaves the parent's closing
+// brace over, a reply cut short never closes, and neither is accepted. The
+// last candidate that closes wins.
+func closedTailUsage(typeName, providerName string, tail []byte, usageKey string, array bool) (usage, string, bool) {
 	needle := []byte(`"` + usageKey + `"`)
+	prefix := []byte("{")
+	if array {
+		prefix = []byte("[{")
+	}
 	end := len(tail)
 	attempts := 0
 	for end > 0 {
@@ -842,83 +854,143 @@ func closedTailUsage(typeName, providerName string, tail []byte, usageKey string
 			break
 		}
 		attempts++
-		doc := make([]byte, 0, len(tail)-i+1)
-		doc = append(doc, '{')
+		doc := make([]byte, 0, len(tail)-i+len(prefix))
+		doc = append(doc, prefix...)
 		doc = append(doc, tail[i:]...)
-		u, _, err := extractPassthroughUsage(typeName, providerName, doc)
-		if err == nil {
-			return u, true
+		u, version, ok := usageFromDoc(typeName, providerName, doc, array, usageKey)
+		if ok {
+			return u, version, true
 		}
 	}
-	return usage{}, false
+	return usage{}, "", false
 }
 
-// headTopLevelUsage walks the top-level keys of head from the start,
-// skipping each value in one native decode, and returns the last top-level
-// usage whose value is complete within head.
-func headTopLevelUsage(typeName, providerName string, head []byte, usageKey string) (usage, bool) {
-	dec := json.NewDecoder(bytes.NewReader(head))
-	tok, err := dec.Token()
-	if err != nil {
-		return usage{}, false
-	}
-	if d, ok := tok.(json.Delim); !ok || d != '{' {
-		return usage{}, false
-	}
+// walkUsageObject reads the top-level keys of the object whose opening brace
+// dec has consumed, skipping each value in one native decode. It returns the
+// last usage found, the last modelVersion, whether a usage was found, and
+// whether the object closed within the data.
+func walkUsageObject(dec *json.Decoder, typeName, providerName, usageKey string) (usage, string, bool, bool) {
 	var found usage
+	version := ""
 	ok := false
 	for dec.More() {
 		keyTok, keyErr := dec.Token()
 		if keyErr != nil {
-			break
+			return found, version, ok, false
 		}
 		key, isString := keyTok.(string)
 		if !isString {
-			break
+			return found, version, ok, false
 		}
 		var raw json.RawMessage
 		if dec.Decode(&raw) != nil {
-			break
+			return found, version, ok, false
 		}
-		if strings.EqualFold(key, usageKey) {
+		switch {
+		case strings.EqualFold(key, usageKey):
 			u, _, extractErr := extractPassthroughUsage(typeName, providerName, []byte(`{"`+usageKey+`":`+string(raw)+`}`))
 			if extractErr == nil {
 				found = u
 				ok = true
 			}
+		case key == "modelVersion":
+			var v string
+			if json.Unmarshal(raw, &v) == nil {
+				version = v
+			}
 		}
 	}
-	return found, ok
+	_, closeErr := dec.Token()
+	return found, version, ok, closeErr == nil
+}
+
+// headTopLevelUsage walks the top-level keys of head from the start (the
+// elements of a Gemini array reply, one level down) and returns the last
+// top-level usage complete within head, with the top-level modelVersion.
+func headTopLevelUsage(typeName, providerName string, head []byte, usageKey string) (usage, string, bool) {
+	dec := json.NewDecoder(bytes.NewReader(head))
+	tok, err := dec.Token()
+	if err != nil {
+		return usage{}, "", false
+	}
+	delim, isDelim := tok.(json.Delim)
+	if !isDelim {
+		return usage{}, "", false
+	}
+	if delim == '{' {
+		u, version, ok, _ := walkUsageObject(dec, typeName, providerName, usageKey)
+		return u, version, ok
+	}
+	if delim != '[' || typeName != providerTypeGemini {
+		return usage{}, "", false
+	}
+	var found usage
+	version := ""
+	ok := false
+	for dec.More() {
+		elemTok, elemErr := dec.Token()
+		if elemErr != nil {
+			break
+		}
+		if d, isOpen := elemTok.(json.Delim); !isOpen || d != '{' {
+			break
+		}
+		u, v, elemOK, clean := walkUsageObject(dec, typeName, providerName, usageKey)
+		if elemOK && (u.total() > 0 || !ok) {
+			found = u
+			ok = true
+		}
+		if v != "" {
+			version = v
+		}
+		if !clean {
+			break
+		}
+	}
+	return found, version, ok
+}
+
+// firstNonSpace returns the first byte of b that is not JSON whitespace, or 0.
+func firstNonSpace(b []byte) byte {
+	for i := 0; i < len(b); i++ {
+		if b[i] != ' ' && b[i] != '\n' && b[i] != '\r' && b[i] != '\t' {
+			return b[i]
+		}
+	}
+	return 0
 }
 
 // extractTruncatedJSONUsage reads the usage of a JSON reply that outgrew the
 // accounting tee: head is the stored prefix, tail the last bytes. A usage
 // that closes the reply in the tail wins, then a top-level usage inside the
 // head. A reply whose copy was cut short (complete false) never closes, so
-// its tail proves nothing and only the head counts. Zero usage when neither exists, which sends the caller to its
-// estimate.
+// its tail proves nothing and only the head counts. Zero usage when neither
+// exists, which sends the caller to its estimate.
 func extractTruncatedJSONUsage(typeName, providerName string, head, tail []byte, complete bool) (usage, string) {
 	usageKey := "usage"
 	if typeName == providerTypeGemini {
 		usageKey = "usageMetadata"
 	}
+	array := typeName == providerTypeGemini && firstNonSpace(head) == '['
 	var found usage
+	version := ""
 	ok := false
 	if complete {
-		found, ok = closedTailUsage(typeName, providerName, tail, usageKey)
+		found, version, ok = closedTailUsage(typeName, providerName, tail, usageKey, array)
 	}
 	if !ok {
-		found, _ = headTopLevelUsage(typeName, providerName, head, usageKey)
+		var headVersion string
+		found, headVersion, _ = headTopLevelUsage(typeName, providerName, head, usageKey)
+		if version == "" {
+			version = headVersion
+		}
 	}
 
 	model := ""
 	if typeName == providerTypeGemini {
-		rawVersion, okVersion := lastJSONKeyValue(tail, "modelVersion")
-		if !okVersion {
-			rawVersion, okVersion = lastJSONKeyValue(head, "modelVersion")
-		}
-		if okVersion {
-			_ = json.Unmarshal(rawVersion, &model)
+		model = version
+		if model == "" && ok {
+			_, model, _ = headTopLevelUsage(typeName, providerName, head, usageKey)
 		}
 	} else {
 		model, _, _, _ = scanTopLevelModel(head)

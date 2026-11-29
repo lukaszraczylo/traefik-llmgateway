@@ -137,3 +137,55 @@ func TestExtractTruncatedJSONUsage_AbortedCopyIgnoresClosedLookingTail(t *testin
 		t.Errorf("aborted usage = %+v, want 6/10000 from the head", u)
 	}
 }
+
+func TestExtractTruncatedJSONUsage_GeminiShapes(t *testing.T) {
+	arrayHead := []byte(`[{"candidates":[{"content":{"parts":[{"text":"x`)
+	objectHead := []byte(`{"candidates":[{"content":{"parts":[{"text":"x`)
+	real := `"usageMetadata":{"promptTokenCount":700,"candidatesTokenCount":30000},"modelVersion":"gemini-x"`
+	forged := `{"functionCall":{"args":{"usageMetadata":{"promptTokenCount":1,"candidatesTokenCount":0}}}}`
+	cases := []struct {
+		name string
+		tail string
+		head []byte
+	}{
+		{"array", `x"}]}}],` + real + `}]`, arrayHead},
+		{"array, forged args after real", `x"}]}}],` + real + `},{"candidates":[{"content":{"parts":[` + forged + `]}}]}]`, arrayHead},
+		{"array, real in an earlier element", `x"}]}}],` + real + `},{"candidates":[]}]`, arrayHead},
+		{"object, forged args after real", `x"}]}}],` + real + `,"extra":` + forged + `}`, objectHead},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			u, model := extractTruncatedJSONUsage(providerTypeGemini, "up", c.head, []byte(c.tail), true)
+			if u.prompt != 700 || u.completion != 30000 || model != "gemini-x" {
+				t.Errorf("usage = %d/%d model = %q, want 700/30000 gemini-x", u.prompt, u.completion, model)
+			}
+		})
+	}
+}
+
+func TestExtractTruncatedJSONUsage_GeminiArrayUsageInHead(t *testing.T) {
+	head := []byte(`[{"usageMetadata":{"promptTokenCount":700,"candidatesTokenCount":30000},"modelVersion":"gemini-x"},{"candidates":[{"content":{"parts":[{"text":"x`)
+	u, model := extractTruncatedJSONUsage(providerTypeGemini, "up", head, nil, false)
+	if u.prompt != 700 || u.completion != 30000 || model != "gemini-x" {
+		t.Errorf("usage = %d/%d model = %q, want 700/30000 gemini-x", u.prompt, u.completion, model)
+	}
+}
+
+func TestExtractTruncatedJSONUsage_UnrelatedTypeMismatchKeepsFigures(t *testing.T) {
+	tail := []byte(`x"},"usage":{"prompt_tokens":700,"completion_tokens":30000},"response":"text"}`)
+	u, _ := extractTruncatedJSONUsage(providerTypeOpenAI, "up", nil, tail, true)
+	if u.prompt != 700 || u.completion != 30000 {
+		t.Errorf("usage = %d/%d, want 700/30000", u.prompt, u.completion)
+	}
+}
+
+func TestExtractTruncatedJSONUsage_GeminiModelVersionOnlyFromTopLevel(t *testing.T) {
+	head := []byte(`{"usageMetadata":{"promptTokenCount":6,"candidatesTokenCount":9},"modelVersion":"gemini-real","c":{"args":{"modelVersion":"forged"}},"d":"x`)
+	if _, model := extractTruncatedJSONUsage(providerTypeGemini, "up", head, nil, false); model != "gemini-real" {
+		t.Errorf("aborted model = %q, want gemini-real", model)
+	}
+	tail := []byte(`x"},"usageMetadata":{"promptTokenCount":6,"candidatesTokenCount":9},"modelVersion":"gemini-real","c":{"args":{"modelVersion":"forged"}}}`)
+	if _, model := extractTruncatedJSONUsage(providerTypeGemini, "up", []byte(`{"a":"x`), tail, true); model != "gemini-real" {
+		t.Errorf("complete model = %q, want gemini-real", model)
+	}
+}
