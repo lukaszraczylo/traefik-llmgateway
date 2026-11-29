@@ -2159,6 +2159,7 @@ func (g *Gateway) proxyUpstream(w http.ResponseWriter, r *http.Request, upstream
 		writeOAIError(w, http.StatusRequestEntityTooLarge, "invalid_request_error", "request body exceeds the maximum allowed size")
 		return proxyResult{}, false
 	}
+	configuredURL := configuredURLOf(r, upstreamURL)
 	body := &cappedBodyReader{r: r.Body, limit: maxPassthroughBytes}
 	// gosec G704 (SSRF via taint analysis) flags upstreamURL as
 	// request-derived: it is, by design — this is a reverse proxy, and its
@@ -2186,7 +2187,7 @@ func (g *Gateway) proxyUpstream(w http.ResponseWriter, r *http.Request, upstream
 	upstreamReq, err := http.NewRequestWithContext(reqCtx, r.Method, upstreamURL, body) //nolint:gosec // operator-fixed host, rest is traversal-checked and forwarded escaped; see comment above
 	if err != nil {
 		cancel()
-		g.errorf("%s: build upstream request: %v", logPrefix, sanitizeProviderErr(err.Error(), upstreamURL))
+		g.errorf("%s: build upstream request: %v", logPrefix, sanitizeProviderErr(err.Error(), configuredURL))
 		writeOAIError(w, http.StatusBadGateway, "server_error", "upstream connection error")
 		return proxyResult{}, false
 	}
@@ -2241,7 +2242,7 @@ func (g *Gateway) proxyUpstream(w http.ResponseWriter, r *http.Request, upstream
 	if err != nil {
 		cancel()
 		if errors.Is(err, context.Canceled) {
-			g.logf("%s: client canceled request: %v", logPrefix, sanitizeProviderErr(err.Error(), upstreamURL))
+			g.logf("%s: client canceled request: %v", logPrefix, sanitizeProviderErr(err.Error(), configuredURL))
 			return proxyResult{clientCanceled: true}, false
 		}
 		if errors.Is(err, errPassthroughBodyTooLarge) {
@@ -2263,7 +2264,7 @@ func (g *Gateway) proxyUpstream(w http.ResponseWriter, r *http.Request, upstream
 		// the same way every other target/upstream-URL-bearing log line
 		// in this codebase is (sanitizeBaseURL/sanitizeProviderErr,
 		// admin.go).
-		g.errorf("%s: upstream connection error: %v", logPrefix, sanitizeProviderErr(err.Error(), upstreamURL))
+		g.errorf("%s: upstream connection error: %v", logPrefix, sanitizeProviderErr(err.Error(), configuredURL))
 		writeOAIError(w, http.StatusBadGateway, "server_error", "upstream connection error")
 		return proxyResult{}, false
 	}
@@ -2359,10 +2360,10 @@ func (g *Gateway) proxyUpstream(w http.ResponseWriter, r *http.Request, upstream
 		// disconnect from this gateway's own idle-progress watchdog firing
 		// — the latter falls through to the errorf below, unchanged.
 		if errors.Is(err, context.Canceled) {
-			g.logf("%s: client canceled request: %v", logPrefix, sanitizeProviderErr(err.Error(), upstreamURL))
+			g.logf("%s: client canceled request: %v", logPrefix, sanitizeProviderErr(err.Error(), configuredURL))
 			return proxyResult{isJSON: isJSON, isSSE: isSSE, tee: tee, sseTee: sseTee, status: resp.StatusCode, clientCanceled: true, requestBytes: requestBytes}, false
 		}
-		g.errorf("%s: stream response body: %v", logPrefix, sanitizeProviderErr(err.Error(), upstreamURL))
+		g.errorf("%s: stream response body: %v", logPrefix, sanitizeProviderErr(err.Error(), configuredURL))
 		return proxyResult{isJSON: isJSON, isSSE: isSSE, tee: tee, sseTee: sseTee, status: resp.StatusCode, requestBytes: requestBytes}, false
 	}
 	return proxyResult{isJSON: isJSON, isSSE: isSSE, tee: tee, sseTee: sseTee, status: resp.StatusCode, requestBytes: requestBytes}, true

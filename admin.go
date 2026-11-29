@@ -308,6 +308,12 @@ func sanitizeProviderErr(lastErr, rawBaseURL string) string {
 	out := replaceURLForm(lastErr, rawBaseURL)
 	u, parseErr := url.Parse(rawBaseURL)
 	if parseErr != nil {
+		// The parse error quotes part of the URL (invalid port ":TOKEN").
+		if ue, ok := parseErr.(*url.Error); ok {
+			for _, r := range textRenderings(ue.Err.Error()) {
+				out = strings.ReplaceAll(out, r, errInvalidURLText)
+			}
+		}
 		return out
 	}
 	// net/http reports url.URL.String(), which lower-cases the scheme and
@@ -323,12 +329,17 @@ func sanitizeProviderErr(lastErr, rawBaseURL string) string {
 	return scrubSecretComponents(out, u)
 }
 
-// secretMinBytes keeps the component backstop from blanking short,
-// common substrings.
-const secretMinBytes = 6
+// errInvalidURLText replaces a configured URL's parse error, which quotes
+// part of the URL.
+const errInvalidURLText = "invalid url"
 
-// secretRedaction replaces a credential component that survives outside
-// a recognisable copy of the configured URL.
+// secretMinBytes and commonURLWords keep the component scrub from blanking
+// short or ordinary text that a credential happens to equal.
+const secretMinBytes = 4
+
+var commonURLWords = map[string]bool{"http": true, "https": true, "true": true, "false": true, "null": true}
+
+// secretRedaction replaces a credential component of the configured URL.
 const secretRedaction = "***"
 
 // replaceURLForm replaces every rendering of form in msg with
@@ -346,36 +357,29 @@ func replaceURLForm(msg, form string) string {
 	return msg
 }
 
-// secretDelims are the bytes that can precede a credential inside a URL.
-// Requiring one keeps a short or client-chosen value (say "context
-// canceled") from blanking unrelated message text.
-const secretDelims = "=?&;:@/"
-
-// scrubSecretComponents covers a dialed URL that is not a prefix-
-// preserving copy of the configured one (inserted path, re-ordered query).
+// scrubSecretComponents redacts every rendering of u's userinfo and query
+// parts. u must be the configured URL: a requested URL carries client
+// text, which is neither secret nor cheap to scan.
 func scrubSecretComponents(msg string, u *url.URL) string {
 	var secrets []string
 	if u.User != nil {
-		if pw, ok := u.User.Password(); ok && pw != "" {
-			secrets = append(secrets, pw)
-		} else {
-			secrets = append(secrets, u.User.Username())
+		secrets = append(secrets, u.User.Username(), url.User(u.User.Username()).String())
+		if pw, ok := u.User.Password(); ok {
+			secrets = append(secrets, pw, url.UserPassword("", pw).String()[1:])
 		}
 	}
 	// Query() drops ";"-separated pairs and valueless keys, so split by hand.
 	for _, part := range strings.FieldsFunc(u.RawQuery, func(r rune) bool { return r == '&' || r == ';' }) {
-		val := part
-		if eq := strings.IndexByte(part, '='); eq >= 0 {
-			val = part[eq+1:]
-		}
-		secrets = append(secrets, val)
-		if dec, err := url.QueryUnescape(val); err == nil {
-			secrets = append(secrets, dec)
+		for _, piece := range strings.SplitN(part, "=", 2) {
+			secrets = append(secrets, piece)
+			if dec, err := url.QueryUnescape(piece); err == nil {
+				secrets = append(secrets, dec)
+			}
 		}
 	}
 	var forms []string
 	for _, secret := range secrets {
-		if len(secret) < secretMinBytes {
+		if len(secret) < secretMinBytes || commonURLWords[strings.ToLower(secret)] {
 			continue
 		}
 		forms = append(forms, textRenderings(secret)...)
@@ -387,33 +391,9 @@ func scrubSecretComponents(msg string, u *url.URL) string {
 		return forms[a] < forms[b]
 	})
 	for _, f := range forms {
-		msg = redactAfterDelim(msg, f)
+		msg = strings.ReplaceAll(msg, f, secretRedaction)
 	}
 	return msg
-}
-
-// redactAfterDelim replaces occurrences of secret that follow a URL
-// delimiter.
-func redactAfterDelim(msg, secret string) string {
-	var b strings.Builder
-	i := 0
-	for {
-		j := strings.Index(msg[i:], secret)
-		if j < 0 {
-			break
-		}
-		j += i
-		if j > 0 && strings.IndexByte(secretDelims, msg[j-1]) >= 0 {
-			b.WriteString(msg[i:j])
-			b.WriteString(secretRedaction)
-			i = j + len(secret)
-			continue
-		}
-		b.WriteString(msg[i : j+1])
-		i = j + 1
-	}
-	b.WriteString(msg[i:])
-	return b.String()
 }
 
 // lowerPercentHex rewrites %XX escapes with lower-case hex digits.

@@ -42,17 +42,3 @@ func TestSanitizeProviderErr_OverlappingSecretsDeterministic(t *testing.T) {
 		}
 	}
 }
-
-func TestSanitizeProviderErr_ClientValueCannotBlankMessage(t *testing.T) {
-	const configured = "http://h.invalid:1/v1?x=context%20canceled"
-	got := sanitizeProviderErr(`Post "http://h.invalid:1/v1?x=context%20canceled": context canceled`, configured)
-	if !strings.HasSuffix(got, ": context canceled") {
-		t.Errorf("unrelated message text was redacted: %q", got)
-	}
-	if strings.Contains(got, "x=context") {
-		t.Errorf("query value survived in the URL: %q", got)
-	}
-	if got := sanitizeProviderErr("context canceled", configured); got != "context canceled" {
-		t.Errorf("a message equal to the value was blanked: %q", got)
-	}
-}

@@ -1,6 +1,7 @@
 package traefikllmgateway
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -244,7 +245,7 @@ func (g *Gateway) handleTargetProxy(w http.ResponseWriter, r *http.Request, u *u
 	// recordTargetProxyHealth's own doc comment for the exact
 	// success/failure rule.
 	start := time.Now()
-	result, ok := g.proxyUpstream(w, r, upstreamURL, g.targetClient, nil, nil, false, kind+" target (name "+name+")", g.targetTimeout, kind == targetKindMCP)
+	result, ok := g.proxyUpstream(w, withConfiguredURL(r, targetURL), upstreamURL, g.targetClient, nil, nil, false, kind+" target (name "+name+")", g.targetTimeout, kind == targetKindMCP)
 	g.recordTargetProxyHealth(kind, name, targetURL, result, ok, time.Since(start))
 	g.recordProxyEvent(scopes, name, kind, result) // F3 hook 3 (v0.3 dashboard task)
 }
@@ -269,7 +270,7 @@ func (g *Gateway) handleTargetProxy(w http.ResponseWriter, r *http.Request, u *u
 func buildUpstreamTargetURL(targetURL, rest, requestRawQuery string) (string, error) {
 	base, err := url.Parse(targetURL)
 	if err != nil {
-		return "", err
+		return "", errTargetURLUnparseable
 	}
 	joined := base
 	if rest != "" {
@@ -374,7 +375,7 @@ func validateTargetURL(raw string) error {
 }
 
 var (
-	errTargetURLUnparseable = errors.New("url does not parse")
+	errTargetURLUnparseable = errors.New(errInvalidURLText)
 	errTargetURLScheme      = errors.New("url must use the http or https scheme")
 )
 
@@ -395,4 +396,24 @@ func queryAddedByGateway(upstreamURL, clientRawQuery string) bool {
 		}
 	}
 	return false
+}
+
+type configuredURLKey struct{}
+
+// withConfiguredURL records the operator-configured URL behind a proxied
+// request, so error scrubbing never derives secrets from client text.
+func withConfiguredURL(r *http.Request, raw string) *http.Request {
+	return r.WithContext(context.WithValue(r.Context(), configuredURLKey{}, raw))
+}
+
+// configuredURLOf returns the configured part of upstreamURL: the recorded
+// URL, or upstreamURL without the client query appended by the caller.
+func configuredURLOf(r *http.Request, upstreamURL string) string {
+	if v, ok := r.Context().Value(configuredURLKey{}).(string); ok {
+		return v
+	}
+	if q := r.URL.RawQuery; q != "" && strings.HasSuffix(upstreamURL, "?"+q) {
+		return upstreamURL[:len(upstreamURL)-len(q)-1]
+	}
+	return upstreamURL
 }
