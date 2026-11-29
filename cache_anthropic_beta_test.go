@@ -94,7 +94,7 @@ func TestMessagesCache_DifferentBetaValuesDoNotShare(t *testing.T) {
 func TestMessagesCache_SameBetaSetSharesRegardlessOfOrder(t *testing.T) {
 	f := newBetaCacheFixture(t, false)
 	f.send(t, "a,b")
-	if got := f.send(t, "b, A"); got != "hit" {
+	if got := f.send(t, "b, a"); got != "hit" {
 		t.Fatalf("X-Llmgw-Cache = %q, want hit for the same beta set in another order", got)
 	}
 }
@@ -118,5 +118,13 @@ func TestMessagesCache_StripClientBetaIgnoresHeader(t *testing.T) {
 	f.send(t, "context-1m")
 	if got := f.send(t); got != "hit" {
 		t.Fatalf("X-Llmgw-Cache = %q, want hit: with stripClientAnthropicBeta the header is not forwarded", got)
+	}
+}
+
+func TestMessagesCache_BetaCaseVariantsDoNotShare(t *testing.T) {
+	f := newBetaCacheFixture(t, false)
+	f.send(t, "context-1m")
+	if got := f.send(t, "Context-1M"); got == "hit" {
+		t.Fatal("beta names differing only in case shared a cache entry")
 	}
 }

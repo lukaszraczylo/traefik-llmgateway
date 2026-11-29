@@ -459,12 +459,12 @@ func cacheKey(provider, upstreamModel, requestedModel, endpoint string, req map[
 }
 
 // normalizeBetaSet canonicalises anthropic-beta header values into one
-// sorted, de-duplicated, lower-case comma list; "" when no value is set.
+// sorted, de-duplicated comma list; names keep their case, as Anthropic documents the exact name as the value; "" when no value is set.
 func normalizeBetaSet(values []string) string {
 	var parts []string
 	for _, v := range values {
 		for _, f := range strings.Split(v, ",") {
-			f = strings.ToLower(strings.TrimSpace(f))
+			f = strings.TrimSpace(f)
 			if f != "" {
 				parts = append(parts, f)
 			}
