@@ -93,6 +93,9 @@ func TestChunkOutputBytes_SkipsMetadataKeysAndAudioData(t *testing.T) {
 		{"array content", `{"content":[{"type":"text","text":"abc"},{"type":"text","text":"de"}]}`, 5},
 		{"refusal", `{"refusal":"nope"}`, 4},
 		{"reasoning", `{"reasoning_content":"ab","reasoning":"cde"}`, 5},
+		{"reasoning mirrored in details", `{"reasoning":"abcd","reasoning_details":[{"type":"reasoning.text","text":"abcd"}]}`, 4},
+		{"reasoning_content mirrored in reasoning", `{"reasoning_content":"abcd","reasoning":"abcd"}`, 4},
+		{"details alone", `{"reasoning_details":[{"type":"reasoning.text","text":"abcd"}]}`, 4},
 		{"non-string leaves", `{"content":[1,true,null]}`, 0},
 	}
 	for _, c := range cases {

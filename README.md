@@ -1656,7 +1656,8 @@ model id) and per alias (`aliases[].modelMeta`) — see
   cancelled after output reached the client, and reports no completion
   usage, records an estimated `tokout` of `ceil(forwarded-output-bytes / 4)`
   (every string value in the delta except `role`, `id`, `type`, `name` and
-  audio `data`; when none is counted, one token per forwarded output chunk)
+  audio `data`, counting escaped text at its decoded length and mirrored
+  reasoning text once; when none is counted, one token per forwarded output chunk)
   and is marked `estimated`.
 - **Tokens are tracked in two directions**: every prompt token increments
   a `tokin` counter, every completion token a separate `tokout` counter —

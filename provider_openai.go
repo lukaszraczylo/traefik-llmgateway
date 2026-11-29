@@ -194,6 +194,21 @@ func deltaTextBytes(v any, depth int) int64 {
 	return n
 }
 
+// dropMirroredReasoning removes the copies of reasoning text that some
+// upstreams repeat under reasoning_details or a second reasoning key, so
+// each distinct text counts once.
+func dropMirroredReasoning(delta map[string]any) {
+	rc, _ := delta["reasoning_content"].(string)
+	r, _ := delta["reasoning"].(string)
+	if rc != "" && rc == r {
+		delete(delta, "reasoning")
+		r = ""
+	}
+	if rc != "" || r != "" {
+		delete(delta, "reasoning_details")
+	}
+}
+
 // chunkOutputBytes sums the forwarded output text of every choice and
 // reports whether any delta carried a non-null key other than role; a choice
 // that does not decode contributes nothing.
@@ -212,6 +227,7 @@ func chunkOutputBytes(choices []json.RawMessage) (int64, bool) {
 				has = true
 			}
 		}
+		dropMirroredReasoning(ch.Delta)
 		n += deltaTextBytes(ch.Delta, 0)
 	}
 	return n, has
