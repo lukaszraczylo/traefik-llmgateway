@@ -1645,9 +1645,12 @@ model id) and per alias (`aliases[].modelMeta`) — see
   `ceil(request-body-bytes / 4)` counted as prompt tokens, no completion
   estimate — and marks it `estimated`. Estimated usage therefore lands
   entirely in the `tokin` counter below; `tokout` never moves for an
-  estimated request. A **streaming** unified-route response with no usage
-  is logged and the request itself is still counted, but no token
-  estimate is applied.
+  estimated request. A **streaming** unified-route response that ends
+  cleanly with no usage is logged and the request itself is still counted,
+  but no token estimate is applied. A streaming response that fails or is
+  cancelled after output reached the client, and reports no completion
+  usage, records an estimated `tokout` of `ceil(forwarded-output-bytes / 4)`
+  (text, reasoning and tool-call argument bytes) and is marked `estimated`.
 - **Tokens are tracked in two directions**: every prompt token increments
   a `tokin` counter, every completion token a separate `tokout` counter —
   the same split the admin usage API and usage-history API both expose

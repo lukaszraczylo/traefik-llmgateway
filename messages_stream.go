@@ -400,9 +400,9 @@ func relayAnthropicMessagesStream(w http.ResponseWriter, body io.Reader, model s
 		return st.usage(), nil
 	}
 	if relayed {
-		return st.usage(), fmt.Errorf("%w: %w", errStreamErrorRelayed, err)
+		return st.usageOnAbort(), fmt.Errorf("%w: %w", errStreamErrorRelayed, err)
 	}
-	return st.usage(), fmt.Errorf("%w: stream: %w", errUpstream, err)
+	return st.usageOnAbort(), fmt.Errorf("%w: stream: %w", errUpstream, err)
 }
 
 // writeEvent writes one frame with an "event:" line ahead of the data, the

@@ -133,8 +133,53 @@ type promptTokenDetails struct {
 // chatCompletion's streaming path needs: whether it carries content
 // (Choices non-empty) and, on the final chunk, its usage totals.
 type chatStreamChunk struct {
-	Usage   *chatStreamUsage  `json:"usage"`
-	Choices []json.RawMessage `json:"choices"`
+	Usage   *chatStreamUsage   `json:"usage"`
+	Choices []chatStreamChoice `json:"choices"`
+}
+
+// chatStreamChoice carries only the delta fields forwardStream sizes for an
+// abort-time completion estimate.
+type chatStreamChoice struct {
+	Delta chatStreamDelta `json:"delta"`
+}
+
+// chatStreamDelta holds raw JSON so a non-string value cannot fail the
+// decode and drop the chunk's usage.
+type chatStreamDelta struct {
+	Content          json.RawMessage       `json:"content"`
+	ReasoningContent json.RawMessage       `json:"reasoning_content"`
+	Reasoning        json.RawMessage       `json:"reasoning"`
+	ToolCalls        []chatStreamToolDelta `json:"tool_calls"`
+}
+
+type chatStreamToolDelta struct {
+	Function chatStreamToolFunction `json:"function"`
+}
+
+type chatStreamToolFunction struct {
+	Arguments json.RawMessage `json:"arguments"`
+}
+
+// rawTextLen is the byte length of a raw JSON string value without its quotes; 0 for null or absent.
+func rawTextLen(raw json.RawMessage) int64 {
+	n := int64(len(raw))
+	if n < 3 || raw[0] != '"' {
+		return 0
+	}
+	return n - 2
+}
+
+// chunkOutputBytes sums the forwarded output text of every choice in c.
+func chunkOutputBytes(c *chatStreamChunk) int64 {
+	var n int64
+	for i := range c.Choices {
+		d := &c.Choices[i].Delta
+		n += rawTextLen(d.Content) + rawTextLen(d.ReasoningContent) + rawTextLen(d.Reasoning)
+		for j := range d.ToolCalls {
+			n += rawTextLen(d.ToolCalls[j].Function.Arguments)
+		}
+	}
+	return n
 }
 
 // chatCompletion implements providerAdapter.
@@ -287,6 +332,7 @@ func (a *openaiAdapter) forwardStream(w http.ResponseWriter, body io.Reader, cli
 	var u usage
 	finish := ""
 	hasOutput := false
+	var outBytes int64
 
 	sawDone := false
 
@@ -305,6 +351,7 @@ func (a *openaiAdapter) forwardStream(w http.ResponseWriter, body io.Reader, cli
 
 		var chunk chatStreamChunk
 		hasUsage := json.Unmarshal(ev.data, &chunk) == nil && chunk.Usage != nil
+		outBytes += chunkOutputBytes(&chunk)
 		if hasUsage {
 			u.prompt = chunk.Usage.PromptTokens
 			u.completion = chunk.Usage.CompletionTokens
@@ -324,6 +371,10 @@ func (a *openaiAdapter) forwardStream(w http.ResponseWriter, body io.Reader, cli
 		// u carries whatever usage was already captured before the stream
 		// broke — a usage chunk that arrived, then a dropped connection,
 		// must not report as zero and get treated as an unbilled request.
+		if u.completion == 0 && outBytes > 0 {
+			u.completion = estimateCompletionTokens(outBytes)
+			u.estimated = true
+		}
 		return u, fmt.Errorf("%w: stream: %w", errUpstream, err)
 	}
 	return withAnswerFlags(u, finish, hasOutput), nil
