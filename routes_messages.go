@@ -192,7 +192,12 @@ func (g *Gateway) callAnthropicMessagesPassthrough(ctx context.Context, w http.R
 		if g.cfg.StripClientAnthropicBeta && strings.EqualFold(name, "anthropic-beta") {
 			continue
 		}
-		for _, v := range clientHeaders.Values(name) {
+		values := clientHeaders.Values(name)
+		// The cache key treats a header of empty tokens as absent, so it must not reach the upstream.
+		if strings.EqualFold(name, "anthropic-beta") && normalizeBetaSet(values) == "" {
+			continue
+		}
+		for _, v := range values {
 			hdr.Add(name, v)
 		}
 	}
@@ -261,7 +266,8 @@ func (g *Gateway) callAnthropicMessagesPassthrough(ctx context.Context, w http.R
 
 	out, err := rewriteModelField(raw, requestedModel)
 	if err != nil {
-		return billed, &responseTranslationError{err: err}
+		g.warnf("messages route: could not rewrite the model field of an anthropic passthrough response (forwarding the response to the client regardless): %v", err)
+		out = raw
 	}
 
 	if ct := resp.Header.Get("Content-Type"); ct != "" {
