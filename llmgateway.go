@@ -943,7 +943,8 @@ var telemetryStartupOnce sync.Once
 // never phone home. Operators of a RELEASE build opt out with any of
 // DO_NOT_TRACK=1, OSS_TELEMETRY_DISABLED=1, or
 // TRAEFIK_LLMGATEWAY_DISABLE_TELEMETRY=1 (oss-telemetry reads all three;
-// the last is this project's name uppercased with dashes replaced). This
+// the last is this project's name uppercased with dashes replaced). Only
+// 1, true, yes and on count (case-insensitive); other values are ignored. This
 // is documented in README.md — a plugin that phones home without saying
 // so in its own README would be indefensible.
 func sendStartupTelemetry() {
@@ -1487,6 +1488,13 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if g.cfg.MaxConcurrency > 0 {
 		sw.Header().Set(rateLimitPolicyHeader, concurrencyPolicyValue(g.cfg.MaxConcurrency))
 	}
+	var outerHardening http.Header
+	if g.cfg.PassthroughUnknown {
+		outerHardening = saveRelayHardeningHeaders(sw.Header())
+	}
+	if !isAdminPath(r.URL.Path) {
+		setRelayHardeningHeaders(sw.Header())
+	}
 	// pruneRejectionsAfterReload only runs when maybeReload just performed
 	// a REAL reload (users_file.go's own doc comment explains why it must
 	// never run on every request) — a deleted file-sourced user must not
@@ -1659,6 +1667,8 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if g.cfg.PassthroughUnknown {
+		// The downstream app owns its own response headers.
+		restoreRelayHardeningHeaders(sw.Header(), outerHardening)
 		g.next.ServeHTTP(sw, r)
 		return
 	}

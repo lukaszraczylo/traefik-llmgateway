@@ -178,9 +178,12 @@ can be lifted into a `ConfigMap` unchanged. `.json` is accepted directly.
 The binary reads the config file every `-reload-interval` and on `SIGHUP`.
 When the content changes, it builds a new gateway from the file. If that
 succeeds, new requests go to the new gateway at once. Requests already
-running finish on the old gateway, which then closes. A replaced gateway
-that still has requests after `-reload-drain-timeout` closes anyway.
-`-reload-drain-timeout` must be positive.
+running finish on the old gateway, which then closes. The old gateway
+stays open, with its Redis client, until its last request ends, however
+long that takes. No request is cancelled. A replaced gateway that still has
+requests after `-reload-drain-timeout` logs a warning with the running
+count, and repeats it every `-reload-drain-timeout`. `-reload-drain-timeout`
+must be positive.
 
 - **A bad file changes nothing.** A file that does not parse, has an
   unknown key or fails validation is logged at error level. The old
@@ -300,8 +303,9 @@ Unchanged, and no new flag: `oss-telemetry` reads `DO_NOT_TRACK`,
 `OSS_TELEMETRY_DISABLED` and `TRAEFIK_LLMGATEWAY_DISABLE_TELEMETRY` from
 the process environment, so setting one on the Deployment works exactly as
 it does on the Traefik pod (see [Anonymous usage
-reporting](#anonymous-usage-reporting)). The binary logs which opt-out is
-set at startup. A locally built binary carries the `0.0.0-dev` sentinel
+reporting](#anonymous-usage-reporting)). The binary logs an opt-out at
+startup only for a value the client honours (`1`, `true`, `yes`, `on`) and
+warns about any other non-empty value. A locally built binary carries the `0.0.0-dev` sentinel
 and never pings regardless.
 
 ```yaml
@@ -411,7 +415,7 @@ config accepts them as YAML, which decodes to the same JSON shape.
 | `providers` | `map[string]ProviderConfig` | — | Required, at least one entry, or the plugin refuses to construct. |
 | `groups` | `map[string]GroupConfig` | `{}` | Optional. A user references one or more of these groups by name (`UserConfig.group`/`groups`); an unknown reference is a construction error. |
 | `pricing` | `map[string]ModelPricing` | `{}` | Per-model USD/1M-token overrides, keyed by model id (bare or `provider/model`). Merged over, not replacing, the built-in table (`pricing.go`). Every entry is validated at construction — see [Limits and accounting](#limits-and-accounting). |
-| `allowUnpricedWithCostBudget` | `bool` | `false` | `false`: a request for a model with no known price — no `pricing` override, no built-in table entry, and no `modelMeta` entry marking it `free: true` — is refused with **402** whenever the caller's user or group has `costPerDayUSD`/`costPerMonthUSD` configured, since that budget could not otherwise be enforced. Applies to the unified routes and to native passthrough when the model is identifiable from the request body. Passthrough also refuses with **402** a JSON body whose top-level `model` is missing or repeated after the gateway has read the body up to the smaller of `maxRequestBytes` and the 32MiB passthrough cap (a body whose JSON object does not close within that bound gets **413**) because the first 64KiB did not settle it. A priced `model` placed after 64KiB is served. Two shapes are still not gated: a JSON body sent with a binary `Content-Type`, and Gemini passthrough, whose model is in the URL; both can reach an unpriced model at recorded cost `0`. `true` serves the request anyway, billing it as unpriced (cost `0`) — prefer adding the missing `pricing` entry instead. A caller with no cost budget configured is unaffected either way. |
+| `allowUnpricedWithCostBudget` | `bool` | `false` | `false`: a request for a model with no known price — no `pricing` override, no built-in table entry, and no `modelMeta` entry marking it `free: true` — is refused with **402** whenever the caller's user or group has `costPerDayUSD`/`costPerMonthUSD` configured, since that budget could not otherwise be enforced. Applies to the unified routes and to native passthrough when the model is identifiable from the request body. Passthrough also refuses with **402** a JSON object body whose top-level `model` is repeated, or is missing at any size (Gemini is exempt, since its model is in the URL). For a body over 64KiB the gateway first reads the body up to the smaller of `maxRequestBytes` and the 32MiB passthrough cap (a body whose JSON object does not close within that bound gets **413**) because the first 64KiB did not settle it. A priced `model` placed after 64KiB is served. A top-level key that equals `model` only without regard to case (`Model`, `MODEL`) is refused, alone or beside `model`, like a repeated `model`. A leading UTF-8 BOM is skipped. Three shapes are still not gated: a JSON body sent with a binary `Content-Type`, Gemini passthrough, whose model is in the URL, and a body under 64KiB that is not a UTF-8 JSON object (an array, a scalar, UTF-16 or UTF-32 JSON); all can reach an unpriced model at recorded cost `0`. A native endpoint whose JSON object has no `model`, such as batches, threads or vector stores, gets **402** for a caller with a cost budget. `true` serves the request anyway, billing it as unpriced (cost `0`) — prefer adding the missing `pricing` entry instead. A caller with no cost budget configured is unaffected either way. |
 | `mcpServers` | `map[string]TargetConfig` | `{}` | MCP server registry; see [MCP/A2A](#mcp-and-a2a). |
 | `agents` | `map[string]AgentConfig` | `{}` | A2A agent registry; see [MCP/A2A](#mcp-and-a2a). |
 | `users` | `UsersConfig` | — | Inline and/or file-backed API-key holders. With none configured, every request is unauthenticated and gets 401. |
@@ -1649,14 +1653,18 @@ model id) and per alias (`aliases[].modelMeta`) — see
   `usageMetadata`. When a **non-streaming** unified-route response reports
   no usage at all, the gateway falls back to a rough estimate —
   `ceil(request-body-bytes / 4)` counted as prompt tokens, no completion
-  estimate — and marks it `estimated`. Estimated usage therefore lands
-  entirely in the `tokin` counter below; `tokout` never moves for an
-  estimated request. A **streaming** unified-route response that ends
+  estimate — and marks it `estimated`. For this non-streaming
+  fallback the estimate lands entirely in the `tokin` counter below. A **streaming** unified-route response that ends
   cleanly with no usage is logged and the request itself is still counted,
   but no token estimate is applied. A streaming response that fails or is
   cancelled after output reached the client, and reports no completion
   usage, records an estimated `tokout` of `ceil(forwarded-output-bytes / 4)`
-  (text, reasoning and tool-call argument bytes) and is marked `estimated`.
+  on openai-type and anthropic-type providers (a gemini-type stream has no estimate)
+  (openai-type: every string value in the delta except `role`, `id`, `type`, `name` and
+  audio `data`, counting escaped text at its decoded length and mirrored
+  reasoning text once; when none is counted, one token per forwarded output chunk;
+  anthropic-type: text, thinking and partial tool JSON only)
+  and is marked `estimated`.
 - **Tokens are tracked in two directions**: every prompt token increments
   a `tokin` counter, every completion token a separate `tokout` counter —
   the same split the admin usage API and usage-history API both expose
@@ -1786,6 +1794,24 @@ model id) and per alias (`aliases[].modelMeta`) — see
   completion usage — no `include_usage`, or a client that hung up before
   the final usage event — is also billed an estimated completion of one
   token per `data:` event (capped at 1048576), marked `estimated`.
+  This applies to every configuration, not only cost-budgeted ones: the
+  estimate counts toward `tokout` and any token budget, so a passthrough
+  stream without usage can no longer record zero output tokens.
+- **Native passthrough meters three usage shapes only.** A non-streaming
+  JSON reply over 4MiB is billed the usage it reports when the usage
+  object lies in the first 4MiB or the last 64KiB of the body (the last
+  top-level `usage` object wins; `usageMetadata` for Gemini, where an array
+  reply uses its last element with usage). Otherwise it is billed a
+  request-size prompt estimate and no completion, because a size-based
+  completion estimate would charge a large image reply about a million
+  phantom tokens. A JSON reply that the client cuts short before its
+  usage arrives is billed the same prompt estimate. Gemini thinking tokens (`thoughtsTokenCount`) count as
+  completion. The gateway reads OpenAI, Anthropic and Gemini usage in
+  JSON or SSE only. Other shapes are not metered: other usage field
+  names, Ollama-native replies, NDJSON streams, other content types, and
+  asynchronous APIs such as batches. A binary `Content-Type` request
+  body and a Gemini request whose model is in the URL are not gated by
+  the model checks either. Keep such endpoints out of `passthroughPaths`.
 - **Native passthrough request bodies are capped at 32MiB**
   (`maxPassthroughBytes`, `routes_passthrough.go`) — generous enough for
   a multimodal payload the unified routes' own narrower caps do not need
@@ -1817,6 +1843,11 @@ cache, and the upstream call itself (which can run for seconds to
 minutes on a real completion) all happen with the slot already
 released, so this never becomes a ceiling on total concurrent requests.
 
+- A client that stalls its request body holds its slot until the
+  connection ends. The standalone binary sets no inbound body timeout, so
+  put a proxy with a request read timeout in front of it (Traefik or Cilium
+  Envoy) and do not expose port 8080 directly. The gateway has no cap on
+  slots held by one client.
 - On exhaustion (every slot in use at that instant), the request gets an
   immediate **503** with a `Retry-After` header — never queued, never
   blocked.
@@ -2144,8 +2175,8 @@ cached bodies for the same request.
   `model` string (`requestedModel`), the endpoint (`chat`,
   `messages` or `embeddings`), and the canonical JSON of the request body with
   `stream_options` and `user` removed. For `/v1/messages`, the forwarded
-  `anthropic-beta` set (split on commas, lower-cased, sorted, de-duplicated)
-  is also hashed in when present; with `stripClientAnthropicBeta: true` the
+  `anthropic-beta` set (split on commas, case preserved, sorted, de-duplicated)
+  is also hashed in when present (a header made only of commas and spaces counts as absent and is not forwarded); with `stripClientAnthropicBeta: true` the
   header is ignored. Entries are shared across users and groups. `requestedModel` and the endpoint
   are both part of the key so that two different alias forms of the same
   upstream model (`claude-x` versus `anthropic/claude-x`) never collide
@@ -2379,7 +2410,9 @@ only once it has something to authorize:
   multipart, `audio/*`, `image/*`, `video/*`, `application/octet-stream`
   — is never read at all, since it cannot carry one). The field, when
   found, is checked against `models` in both its bare and
-  `provider/model` forms. **A `model` field not found within that 64KiB
+  `provider/model` forms. A key that equals `model` only without regard
+  to case is refused (403, model could not be determined), alone or beside
+  `model`, and a leading UTF-8 BOM is skipped. **A `model` field not found within that 64KiB
   window is DENIED (403)** — fail closed, not fail open. This includes a
   **Gemini** passthrough request: Gemini's model id lives in the URL
   path, never the JSON body, so a group with a restricted `models` list
@@ -2481,7 +2514,7 @@ Behavior depends entirely on the resolved provider's configured `type`:
 
 A few translation specifics worth knowing:
 
-- **`anthropic-beta` is forwarded** to an `anthropic`-type upstream (an
+- **`anthropic-beta` is forwarded** to an `anthropic`-type upstream (a header of only commas and spaces is dropped; an
   explicit allowlist — `Authorization`, `x-api-key`, `Cookie`, and every
   hop-by-hop header are never forwarded, and the gateway's own credential
   injection always overrides whatever the allowlist copied), so Claude
@@ -3570,12 +3603,15 @@ plugin's config.
   the way out: an MCP server or A2A agent is treated as an in-cluster
   target that trusts the gateway's network position, not a per-provider
   key the gateway holds on the caller's behalf. A target `url` carrying
-  its own query string (the only way `TargetConfig`/`AgentConfig` can pass
-  a credential today, since neither has a header field) keeps it — the
-  incoming request's own query string is merged in alongside it, neither
-  one overwriting the other. A target that carries a query string and
+  its own query string keeps it — the incoming request's own query string
+  is merged in alongside it, neither one overwriting the other. The query
+  string is not the only channel: userinfo in the `url` is accepted and
+  sent as Basic auth. Neither `TargetConfig` nor `AgentConfig` has a
+  header field. A target that carries a query string and
   answers with a 3xx `Location` gets a 502 instead, so the configured query
-  cannot reach the client through a redirect.
+  cannot reach the client through a redirect. The gateway removes the
+  configured credential from its logs and error text on a best-effort
+  basis, so treat the gateway log as sensitive.
 - Request-rate limits (`requestsPerMinute`/`requestsPerDay`) apply to
   target-proxy calls the same as everywhere else; token/cost metrics do
   not, since there is no usage to parse from an arbitrary MCP/A2A
@@ -3769,7 +3805,12 @@ plugin's config.
   along with `Set-Cookie`, `Strict-Transport-Security`,
   `Content-Security-Policy` and every `Access-Control-*` header
   (`routes_passthrough.go`'s `dangerousResponseHeaders`), so a tenant
-  never learns which upstream account serves it.
+  never learns which upstream account serves it. Every response outside
+  `/admin` carries `X-Content-Type-Options: nosniff` and
+  `Content-Security-Policy: sandbox`, so a browser does not run a
+  relayed body as a page under the gateway origin. An upstream
+  `X-Content-Type-Options` value replaces the default; an upstream
+  `Content-Security-Policy` is always stripped.
 - Neither kind of key is ever written to a log line — the logging helpers
   (`logger.go`) carry an explicit "never log key material" contract.
   `providerHTTPError`'s `Error()` string (`providers.go`) separately omits
@@ -3804,7 +3845,8 @@ versions are in use.
 { "project": "traefik-llmgateway", "version": "1.0.3", "ts": 1747782200 }
 ```
 
-**What is never sent:** no identifiers, no hostname or IP, no machine
+**What is never sent:** no identifiers, no hostname or IP in the payload
+(the receiving server sees the connection's source address), no machine
 information, no configuration, no provider names or base URLs, no API
 keys, no user or group names, no model names, and nothing derived from a
 request. The gateway sends the three fields above and nothing else.
@@ -3819,7 +3861,8 @@ request. The gateway sends the three fields above and nothing else.
 - Only once per process, however many routes use the plugin.
 
 **How to turn it off** in a release build — set any one of these in
-Traefik's environment:
+Traefik's environment to `1`, `true`, `yes` or `on` (case-insensitive;
+any other value is ignored and reporting stays enabled):
 
 ```bash
 DO_NOT_TRACK=1                          # honours the do-not-track.dev convention

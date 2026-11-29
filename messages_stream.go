@@ -17,6 +17,13 @@ const sseEventPrefix = "event: "
 const anthropicStreamErrorType = "api_error"
 
 const (
+	// maxStreamToolBlocks bounds the tool index map; real parallel tool use stays far below it.
+	maxStreamToolBlocks = 1024
+	// queuedBlockOverhead is charged per queued block so zero-length blocks still consume queue budget.
+	queuedBlockOverhead = 64
+)
+
+const (
 	streamModeUnset = iota
 	streamModeSSE
 	streamModeJSON
@@ -75,6 +82,7 @@ type anthropicStreamWriter struct {
 	raw      bytes.Buffer
 	queueCap int
 	queued   int
+	blocks   int
 	mode     int
 	next     int
 	openIdx  int
@@ -249,6 +257,9 @@ func (s *anthropicStreamWriter) handleText(text string) error {
 	if s.toolOpen {
 		tail := len(s.queue) - 1
 		if tail < 0 || s.queue[tail].typ != "text" {
+			if err := s.reserveQueue(queuedBlockOverhead); err != nil {
+				return err
+			}
 			s.queue = append(s.queue, &queuedBlock{typ: "text"})
 			tail++
 		}
@@ -266,10 +277,14 @@ func (s *anthropicStreamWriter) handleText(text string) error {
 func (s *anthropicStreamWriter) handleToolCall(index int, id, name, args string) error {
 	tb, known := s.tools[index]
 	if !known || (id != "" && tb.id != "" && id != tb.id) {
+		if s.blocks >= maxStreamToolBlocks {
+			return fmt.Errorf("%w: more than %d tool blocks in one stream", errUpstream, maxStreamToolBlocks)
+		}
+		s.blocks++
 		tb = &streamToolBlock{id: id}
 		if s.toolOpen {
 			q := &queuedBlock{typ: "tool_use", id: id, name: name}
-			if err := s.reserveQueue(len(id) + len(name)); err != nil {
+			if err := s.reserveQueue(queuedBlockOverhead + len(id) + len(name)); err != nil {
 				return err
 			}
 			s.queue = append(s.queue, q)

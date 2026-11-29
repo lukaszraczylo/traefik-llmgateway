@@ -133,53 +133,104 @@ type promptTokenDetails struct {
 // chatCompletion's streaming path needs: whether it carries content
 // (Choices non-empty) and, on the final chunk, its usage totals.
 type chatStreamChunk struct {
-	Usage   *chatStreamUsage   `json:"usage"`
-	Choices []chatStreamChoice `json:"choices"`
+	Usage   *chatStreamUsage `json:"usage"`
+	Choices json.RawMessage  `json:"choices"`
 }
 
-// chatStreamChoice carries only the delta fields forwardStream sizes for an
-// abort-time completion estimate.
-type chatStreamChoice struct {
-	Delta chatStreamDelta `json:"delta"`
+// decodeChatStreamChunk decodes usage independently of choices, so a
+// malformed choices value cannot lose the chunk's usage. choices holds each
+// choice's raw JSON; hasChoices is false only for an absent, null or empty
+// array, and true when choices is present but not an array.
+func decodeChatStreamChunk(data []byte) (*chatStreamUsage, []json.RawMessage, bool) {
+	var c chatStreamChunk
+	if json.Unmarshal(data, &c) != nil && c.Usage == nil {
+		var u struct {
+			Usage *chatStreamUsage `json:"usage"`
+		}
+		if json.Unmarshal(data, &u) == nil {
+			c.Usage = u.Usage
+		}
+	}
+	if len(c.Choices) == 0 || string(c.Choices) == "null" {
+		return c.Usage, nil, false
+	}
+	var choices []json.RawMessage
+	if json.Unmarshal(c.Choices, &choices) != nil {
+		return c.Usage, nil, true
+	}
+	return c.Usage, choices, len(choices) > 0
 }
 
-// chatStreamDelta holds raw JSON so a non-string value cannot fail the
-// decode and drop the chunk's usage.
-type chatStreamDelta struct {
-	Content          json.RawMessage       `json:"content"`
-	ReasoningContent json.RawMessage       `json:"reasoning_content"`
-	Reasoning        json.RawMessage       `json:"reasoning"`
-	ToolCalls        []chatStreamToolDelta `json:"tool_calls"`
-}
+// deltaMetaKeys are delta keys whose string values are identifiers or binary
+// payloads, not output text.
+var deltaMetaKeys = map[string]bool{"role": true, "id": true, "type": true, "name": true, "data": true}
 
-type chatStreamToolDelta struct {
-	Function chatStreamToolFunction `json:"function"`
-}
+// maxDeltaDepth bounds the walk so a hostile upstream cannot drive deep
+// interpreted recursion.
+const maxDeltaDepth = 8
 
-type chatStreamToolFunction struct {
-	Arguments json.RawMessage `json:"arguments"`
-}
-
-// rawTextLen is the byte length of a raw JSON string value without its quotes; 0 for null or absent.
-func rawTextLen(raw json.RawMessage) int64 {
-	n := int64(len(raw))
-	if n < 3 || raw[0] != '"' {
+// deltaTextBytes sums the byte length of every string leaf under v except
+// those under deltaMetaKeys.
+func deltaTextBytes(v any, depth int) int64 {
+	if depth > maxDeltaDepth {
 		return 0
 	}
-	return n - 2
-}
-
-// chunkOutputBytes sums the forwarded output text of every choice in c.
-func chunkOutputBytes(c *chatStreamChunk) int64 {
 	var n int64
-	for i := range c.Choices {
-		d := &c.Choices[i].Delta
-		n += rawTextLen(d.Content) + rawTextLen(d.ReasoningContent) + rawTextLen(d.Reasoning)
-		for j := range d.ToolCalls {
-			n += rawTextLen(d.ToolCalls[j].Function.Arguments)
+	switch t := v.(type) {
+	case string:
+		n = int64(len(t))
+	case []any:
+		for i := range t {
+			n += deltaTextBytes(t[i], depth+1)
+		}
+	case map[string]any:
+		for k, e := range t {
+			if deltaMetaKeys[k] {
+				continue
+			}
+			n += deltaTextBytes(e, depth+1)
 		}
 	}
 	return n
+}
+
+// dropMirroredReasoning removes the copies of reasoning text that some
+// upstreams repeat under reasoning_details or a second reasoning key, so
+// each distinct text counts once.
+func dropMirroredReasoning(delta map[string]any) {
+	rc, _ := delta["reasoning_content"].(string)
+	r, _ := delta["reasoning"].(string)
+	if rc != "" && rc == r {
+		delete(delta, "reasoning")
+		r = ""
+	}
+	if rc != "" || r != "" {
+		delete(delta, "reasoning_details")
+	}
+}
+
+// chunkOutputBytes sums the forwarded output text of every choice and
+// reports whether any delta carried a non-null key other than role; a choice
+// that does not decode contributes nothing.
+func chunkOutputBytes(choices []json.RawMessage) (int64, bool) {
+	var n int64
+	has := false
+	for i := range choices {
+		var ch struct {
+			Delta map[string]any `json:"delta"`
+		}
+		if json.Unmarshal(choices[i], &ch) != nil {
+			continue
+		}
+		for k, v := range ch.Delta {
+			if k != "role" && v != nil {
+				has = true
+			}
+		}
+		dropMirroredReasoning(ch.Delta)
+		n += deltaTextBytes(ch.Delta, 0)
+	}
+	return n, has
 }
 
 // chatCompletion implements providerAdapter.
@@ -283,7 +334,8 @@ type chatChoice struct {
 }
 
 // forwardJSON reads resp's full body (capped at maxResponseBytes),
-// extracts its usage for accounting, and writes resp's Content-Type,
+// extracts its usage for accounting, and writes resp's Content-Type (chosen
+// by the upstream, stored and replayed by the response cache),
 // status code, and body verbatim to w — the non-streaming passthrough both
 // chatCompletion and embeddings use. A body that fails to decode as JSON
 // still passes through unchanged; forwardJSON only fails on a read error,
@@ -332,7 +384,7 @@ func (a *openaiAdapter) forwardStream(w http.ResponseWriter, body io.Reader, cli
 	var u usage
 	finish := ""
 	hasOutput := false
-	var outBytes int64
+	var outBytes, outChunks int64
 
 	sawDone := false
 
@@ -349,16 +401,20 @@ func (a *openaiAdapter) forwardStream(w http.ResponseWriter, body io.Reader, cli
 			hasOutput = chunkHasOutput(ev.data)
 		}
 
-		var chunk chatStreamChunk
-		hasUsage := json.Unmarshal(ev.data, &chunk) == nil && chunk.Usage != nil
-		outBytes += chunkOutputBytes(&chunk)
+		chunkUsage, choices, hasChoices := decodeChatStreamChunk(ev.data)
+		hasUsage := chunkUsage != nil
+		chunkBytes, chunkOut := chunkOutputBytes(choices)
+		outBytes += chunkBytes
+		if chunkOut {
+			outChunks++
+		}
 		if hasUsage {
-			u.prompt = chunk.Usage.PromptTokens
-			u.completion = chunk.Usage.CompletionTokens
-			u.cached = cachedPromptTokens(chunk.Usage.PromptDetails.CachedTokens, chunk.Usage.PromptCacheHitTokens)
+			u.prompt = chunkUsage.PromptTokens
+			u.completion = chunkUsage.CompletionTokens
+			u.cached = cachedPromptTokens(chunkUsage.PromptDetails.CachedTokens, chunkUsage.PromptCacheHitTokens)
 		}
 
-		isUsageOnlyChunk := hasUsage && len(chunk.Choices) == 0
+		isUsageOnlyChunk := hasUsage && !hasChoices
 		if isUsageOnlyChunk && !clientAskedUsage {
 			return nil
 		}
@@ -373,6 +429,13 @@ func (a *openaiAdapter) forwardStream(w http.ResponseWriter, body io.Reader, cli
 		// must not report as zero and get treated as an unbilled request.
 		if u.completion == 0 && outBytes > 0 {
 			u.completion = estimateCompletionTokens(outBytes)
+			u.estimated = true
+		} else if u.completion == 0 && outChunks > 0 {
+			// Non-text deltas still cost output: floor at one token per chunk.
+			u.completion = outChunks
+			if u.completion > maxEstimatedPromptTokens {
+				u.completion = maxEstimatedPromptTokens
+			}
 			u.estimated = true
 		}
 		return u, fmt.Errorf("%w: stream: %w", errUpstream, err)

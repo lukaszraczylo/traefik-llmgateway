@@ -142,7 +142,7 @@ func parseOptions(args []string, stderr *os.File) (*options, error) {
 	fs.DurationVar(&o.reloadEvery, "reload-interval", envDurationOr("LLMGW_RELOAD_INTERVAL", defaultReloadEvery),
 		"how often to check the config file for changes; 0 turns polling off (SIGHUP still reloads) [LLMGW_RELOAD_INTERVAL]")
 	fs.DurationVar(&o.reloadDrain, "reload-drain-timeout", envDurationOr("LLMGW_RELOAD_DRAIN_TIMEOUT", defaultReloadDrain),
-		"how long a replaced gateway keeps running for its in-flight requests before it is closed [LLMGW_RELOAD_DRAIN_TIMEOUT]")
+		"how long to wait before warning that a replaced gateway still has in-flight requests; it closes only when the last one ends [LLMGW_RELOAD_DRAIN_TIMEOUT]")
 	fs.BoolVar(&o.showVersion, "version", false, "print this binary's version and exit")
 	if err := fs.Parse(args); err != nil {
 		return nil, err
@@ -260,7 +260,7 @@ func run() error {
 	}
 
 	sw := &swapHandler{}
-	sw.cur.Store(newGeneration(handler, func() { closeGateway(handler, log) }))
+	sw.cur.Store(loggedGeneration(handler, log, opts.reloadDrain))
 
 	var ready atomic.Bool
 	srv := &http.Server{
@@ -367,7 +367,8 @@ func run() error {
 	// The reloader exits on ctx; waiting for it means no swap lands after the close below.
 	<-reloadDone
 
-	// STRICTLY after Shutdown returns. Close releases the pooled Redis
+	// STRICTLY after Shutdown returns; when it timed out, requests still
+	// running are abandoned and lose their last Redis writes. Close releases the pooled Redis
 	// connections shared by the limiter's store and the response cache;
 	// closing them while requests are still draining would pull Redis out
 	// from under in-flight handlers, and under the common redis.failOpen
@@ -579,21 +580,34 @@ func yamlToJSON(raw []byte) ([]byte, error) {
 	return j, nil
 }
 
-// logTelemetryOptOut reports which anonymous-telemetry opt-out variable is
-// set, if any, so a deployment that believes it opted out can confirm it
-// from the startup log. It deliberately does not claim whether a ping
-// will actually be sent: that also depends on the build being
-// version-stamped, and the root package's decision function is
-// unexported.
+// logTelemetryOptOut confirms an opt-out only when the client will act on it,
+// so a deployment that believes it opted out can trust the startup log. A
+// non-empty value the client ignores gets a warning instead. It does not
+// claim a ping will be sent: that also depends on the build being
+// version-stamped, and the root package's decision function is unexported.
 func logTelemetryOptOut(log *logger) {
 	for _, k := range telemetryOptOutVars {
-		if v := os.Getenv(k); v != "" {
+		if v := os.Getenv(k); telemetryTruthy(v) {
 			log.info("anonymous usage reporting opted out via %s=%s", k, v)
 			return
 		}
 	}
+	for _, k := range telemetryOptOutVars {
+		if v := os.Getenv(k); v != "" {
+			log.warn("%s=%s is not a recognised opt-out value (1, true, yes, on); reporting stays enabled", k, v)
+		}
+	}
 	log.info("anonymous usage reporting not opted out (set DO_NOT_TRACK=1 to disable); " +
 		"only version-stamped release builds ever send a ping")
+}
+
+// telemetryTruthy mirrors the opt-out values oss-telemetry accepts (its telemetry.go, truthy).
+func telemetryTruthy(s string) bool {
+	switch strings.ToLower(strings.TrimSpace(s)) {
+	case "1", "true", "yes", "on":
+		return true
+	}
+	return false
 }
 
 // logger is this binary's own leveled logger. It governs ONLY the

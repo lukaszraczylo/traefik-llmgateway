@@ -723,10 +723,14 @@ func (g *Gateway) runMeteredCall(sw *statusTrackingWriter, r *http.Request, scop
 		// only when it is genuinely zero (a non-streaming failure), never
 		// skipped, so a later successful candidate's real usage is never
 		// silently doubled with a phantom first entry either.
+		completionEstimated := result.estimated && result.completion > 0
+		promptEstimated := false
+		inputEstimated := result.estimated && result.completion == 0 && result.prompt > 0
 		if streaming && callErr != nil && sw.wroteHeader && result.prompt == 0 && result.total() != 0 {
 			// An estimated completion must not suppress the prompt estimate.
 			result.prompt = estimatePromptTokens(int64(len(body)))
 			result.estimated = true
+			promptEstimated = true
 		}
 		if result.total() == 0 {
 			switch {
@@ -756,12 +760,14 @@ func (g *Gateway) runMeteredCall(sw *statusTrackingWriter, r *http.Request, scop
 				// the next candidate's real usage.
 				result.prompt = estimatePromptTokens(int64(len(body)))
 				result.estimated = true
+				promptEstimated = true
 				g.logf("%s: streaming response from model %q failed or was canceled after starting to write to the client with zero usage reported; accounting an estimate derived from request body size", logPrefix, cand.canonical)
 			case streaming:
 				g.logf("%s: zero usage reported for a streaming response from model %q; accounting the request only", logPrefix, cand.canonical)
 			case callErr == nil:
 				result.prompt = estimatePromptTokens(int64(len(body)))
 				result.estimated = true
+				promptEstimated = true
 			}
 		}
 		// Q1 fix (DECISIONS; pre-existing defect, WP-A step 7): kindModel's
@@ -825,7 +831,8 @@ func (g *Gateway) runMeteredCall(sw *statusTrackingWriter, r *http.Request, scop
 		g.recordPromptCache(providerName, cand.upstreamModel, result)
 		g.limiter.accountWith(acctScopes, result, unifiedCostMicros(cand.canonical, cand.upstreamModel, result, g.cfg.Pricing, g.cfg.ModelMeta, g.pricingWarn), extras)
 		if result.estimated {
-			g.logf("%s: usage for model %q logged as estimated (%d prompt tokens derived from request body size, not the provider's reported usage)", logPrefix, cand.canonical, result.prompt)
+			detail := estimatedUsageDetail(promptEstimated, completionEstimated, inputEstimated)
+			g.logf("%s: usage for model %q logged as estimated (%s, not the provider's reported usage)", logPrefix, cand.canonical, detail)
 		}
 
 		if calibrate {
@@ -869,7 +876,11 @@ func (g *Gateway) runMeteredCall(sw *statusTrackingWriter, r *http.Request, scop
 		// store's own maxBodyBytes check would reject it too, but only
 		// after being handed a silently truncated body — skip the call
 		// outright instead of ever constructing a corrupt cache entry.
-		if cacheable && callErr == nil && capture.status == http.StatusOK && !capture.oversize {
+		// result.noStore excludes a reply the route relayed without its
+		// own re-encoding (an unrewritten /v1/messages body): storing it
+		// would let a later request get a copy of a reply that was never
+		// valid for the cache's own key.
+		if cacheable && callErr == nil && capture.status == http.StatusOK && !capture.oversize && !result.noStore {
 			g.cache.store(cacheKeyStr, capture.status, capture.contentType, capture.buf.Bytes(), effectiveTTL(g.cache, grp))
 		}
 
@@ -1056,7 +1067,9 @@ func (g *Gateway) admitRequestForRoute(ctx context.Context, sw *statusTrackingWr
 // will a slot free" answer the way a rate-limit window does (unlike
 // writeLimitViolation's retryAfter, which names a real window boundary),
 // and the in-flight cap is expected to drain within single-digit seconds
-// under normal request latency.
+// under normal request latency. That holds only when clients finish their
+// bodies: a stalled body keeps its slot, and the ReadTimeout comment in
+// cmd/gateway/main.go says why the binary sets no read timeout.
 const bodyAdmissionRetryAfterSeconds = 2
 
 // acquireBodyAdmission non-blockingly claims one of g.bodyAdmission's
@@ -1367,8 +1380,11 @@ func (g *Gateway) handleAdapterErrorEnvelope(sw *statusTrackingWriter, err error
 	// request that turned out not to succeed.
 	sw.Header().Del("X-Llmgw-Cache")
 
+	baseURL := g.providerBaseURL(providerName)
+	errText := sanitizeProviderErr(fmt.Sprint(err), baseURL)
+
 	if sw.wroteHeader {
-		g.errorf("%s: adapter error after response started (provider %q): %v", logPrefix, providerName, err)
+		g.errorf("%s: adapter error after response started (provider %q): %v", logPrefix, providerName, errText)
 		if errors.Is(err, errStreamErrorRelayed) {
 			return
 		}
@@ -1422,23 +1438,23 @@ func (g *Gateway) handleAdapterErrorEnvelope(sw *statusTrackingWriter, err error
 	// never exists twice — see handleAdapterErrorEnvelope's own doc
 	// comment (item 7).
 	if terr, ok := err.(*responseTranslationError); ok {
-		g.errorf("%s: response translation failed after a billed upstream call (provider %q): %v", logPrefix, providerName, terr.err)
+		g.errorf("%s: response translation failed after a billed upstream call (provider %q): %v", logPrefix, providerName, sanitizeProviderErr(fmt.Sprint(terr.err), baseURL))
 		envelope(sw, http.StatusBadGateway, "server_error", "failed to translate provider response")
 		return
 	}
 
 	if _, ok := err.(*firstByteTimeoutError); ok {
-		g.errorf("%s: %v", logPrefix, err)
+		g.errorf("%s: %v", logPrefix, errText)
 		envelope(sw, http.StatusGatewayTimeout, "timeout_error", routerSlowMessage)
 		return
 	}
 
 	if errors.Is(err, context.Canceled) {
-		g.logf("%s: client canceled request to provider %q: %v", logPrefix, providerName, err)
+		g.logf("%s: client canceled request to provider %q: %v", logPrefix, providerName, errText)
 		return
 	}
 
-	g.errorf("%s: upstream connection error (provider %q): %v", logPrefix, providerName, err)
+	g.errorf("%s: upstream connection error (provider %q): %v", logPrefix, providerName, errText)
 	envelope(sw, http.StatusBadGateway, "server_error", "upstream connection error")
 }
 
@@ -1603,4 +1619,19 @@ func estimatePromptTokens(bodyBytes int64) int64 {
 		return maxEstimatedPromptTokens
 	}
 	return est
+}
+
+// estimatedUsageDetail says which usage counts were estimated and from what.
+func estimatedUsageDetail(prompt, completion, input bool) string {
+	switch {
+	case input && !prompt && !completion:
+		return "prompt tokens estimated by the adapter from the input text size"
+	case prompt && completion:
+		return "prompt tokens derived from request body size, completion tokens from streamed output size"
+	case completion:
+		return "completion tokens derived from streamed output size"
+	case prompt:
+		return "prompt tokens derived from request body size"
+	}
+	return "token counts derived from sizes"
 }

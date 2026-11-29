@@ -314,3 +314,47 @@ func BenchmarkScanTopLevelModelLargeBody(b *testing.B) {
 		}
 	}
 }
+
+func TestPassthroughCostGate_SmallBodyWithoutModelRefusedLikeLarge(t *testing.T) {
+	e := newGateEnv(t, nil)
+	rec := e.post(`{"messages":[{"role":"user","content":"hi"}]}`, "sk-alice")
+	if rec.Code != http.StatusPaymentRequired {
+		t.Fatalf("status = %d, want 402, body=%.200s", rec.Code, rec.Body.String())
+	}
+	if e.upstreamCalls() != 0 {
+		t.Errorf("upstream calls = %d, want 0", e.upstreamCalls())
+	}
+}
+
+func TestPassthroughCostGate_SmallBodyWithoutModelServedWithOptIn(t *testing.T) {
+	e := newGateEnv(t, func(c *Config) { c.AllowUnpricedWithCostBudget = true })
+	if rec := e.post(`{"messages":[]}`, "sk-alice"); rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, want 200, body=%.200s", rec.Code, rec.Body.String())
+	}
+}
+
+func TestPassthroughCostGate_SmallGeminiBodyWithoutModelServed(t *testing.T) {
+	var calls int32
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		atomic.AddInt32(&calls, 1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{}`)
+	}))
+	defer srv.Close()
+	cfg := CreateConfig()
+	cfg.Providers = map[string]*ProviderConfig{"gem": {Type: providerTypeGemini, BaseURL: srv.URL, APIKey: "k", Models: []string{"gemini-x"}}}
+	cfg.Groups = map[string]*GroupConfig{"default": {}}
+	cfg.Users = &UsersConfig{Inline: []*UserConfig{{Name: "alice", Group: "default", APIKey: "sk-alice", Limits: &LimitsConfig{CostPerDayUSD: 5}}}}
+	h, err := New(context.Background(), http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}), cfg, "llmgw")
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	req := httptest.NewRequest(http.MethodPost, "/gem/v1beta/models/gemini-x:generateContent", strings.NewReader(`{"contents":[]}`))
+	req.Header.Set("Authorization", "Bearer sk-alice")
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	if rec.Code == http.StatusPaymentRequired || atomic.LoadInt32(&calls) != 1 {
+		t.Fatalf("status = %d, upstream calls = %d, want the Gemini request served", rec.Code, calls)
+	}
+}

@@ -1,7 +1,9 @@
 package traefikllmgateway
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -161,7 +163,8 @@ func (g *Gateway) resolveTarget(kind, name string, grp *group) (targetURL string
 // credential is injected (proxyUpstream's injectAuth argument is nil):
 // MCP servers and A2A agents are in-cluster targets that trust the
 // gateway's network position, not a per-provider API key the gateway
-// holds on the caller's behalf. Accounting is likewise passthrough-only —
+// holds on the caller's behalf. The configured target url can still carry
+// a credential in its query or userinfo. Accounting is likewise passthrough-only —
 // a target request is counted by checkAndCount below (the caller's own
 // user/group/total scopes) and, additionally, attributed to name's own
 // per-target scope (limiter.countTargetRequest, Feature B v0.21) — but its
@@ -243,7 +246,7 @@ func (g *Gateway) handleTargetProxy(w http.ResponseWriter, r *http.Request, u *u
 	// recordTargetProxyHealth's own doc comment for the exact
 	// success/failure rule.
 	start := time.Now()
-	result, ok := g.proxyUpstream(w, r, upstreamURL, g.targetClient, nil, nil, false, kind+" target (name "+name+")", g.targetTimeout, kind == targetKindMCP)
+	result, ok := g.proxyUpstream(w, withConfiguredURL(r, targetURL), upstreamURL, g.targetClient, nil, nil, false, kind+" target (name "+name+")", g.targetTimeout, kind == targetKindMCP)
 	g.recordTargetProxyHealth(kind, name, targetURL, result, ok, time.Since(start))
 	g.recordProxyEvent(scopes, name, kind, result) // F3 hook 3 (v0.3 dashboard task)
 }
@@ -256,8 +259,9 @@ func (g *Gateway) handleTargetProxy(w http.ResponseWriter, r *http.Request, u *u
 // round 3, 2026-09): the prior "+ \"/\" + rest" produced a doubled slash
 // whenever targetURL's own path already ended in "/" (e.g. configured as
 // "http://x/mcp/"), and, worse, a targetURL carrying its own query string
-// — the only way TargetConfig/AgentConfig can pass a credential to an
-// upstream today, since neither carries a header field — got that query
+// — one of two ways TargetConfig/AgentConfig can pass a credential to an
+// upstream today (the other is userinfo, sent as Basic auth), since neither
+// carries a header field — got that query
 // glued onto the wrong side of "?" + the request's own RawQuery,
 // producing something like "...?token=abc/foo" or two "?" characters and
 // corrupting the token federation was relying on. The target's own query
@@ -267,7 +271,7 @@ func (g *Gateway) handleTargetProxy(w http.ResponseWriter, r *http.Request, u *u
 func buildUpstreamTargetURL(targetURL, rest, requestRawQuery string) (string, error) {
 	base, err := url.Parse(targetURL)
 	if err != nil {
-		return "", err
+		return "", errTargetURLUnparseable
 	}
 	joined := base
 	if rest != "" {
@@ -358,17 +362,23 @@ func validateTargetURLs(cfg *Config) error {
 }
 
 // validateTargetURL reports an error unless raw parses as a URL with an
-// http or https scheme.
+// http or https scheme. The errors are fixed text: raw, its scheme and the
+// parse error all echo a configured credential.
 func validateTargetURL(raw string) error {
 	u, err := url.Parse(raw)
 	if err != nil {
-		return fmt.Errorf("invalid url %q: %w", raw, err)
+		return errTargetURLUnparseable
 	}
 	if u.Scheme != "http" && u.Scheme != "https" {
-		return fmt.Errorf("url %q must use http or https scheme, got %q", raw, u.Scheme)
+		return errTargetURLScheme
 	}
 	return nil
 }
+
+var (
+	errTargetURLUnparseable = errors.New(errInvalidURLText)
+	errTargetURLScheme      = errors.New("url must use the http or https scheme")
+)
 
 // queryAddedByGateway reports whether upstreamURL's query holds a pair that
 // the client's own query lacks, which means the gateway added it from config.
@@ -387,4 +397,21 @@ func queryAddedByGateway(upstreamURL, clientRawQuery string) bool {
 		}
 	}
 	return false
+}
+
+// configuredURLKey must differ in size from every other context key: Yaegi
+// matches zero-size struct keys across types (see latencyRecorderCtxKey).
+type configuredURLKey struct{ _ [3]byte }
+
+// withConfiguredURL records the operator-configured URL behind a proxied
+// request, so error scrubbing never derives secrets from client text.
+func withConfiguredURL(r *http.Request, raw string) *http.Request {
+	return r.WithContext(context.WithValue(r.Context(), configuredURLKey{}, raw))
+}
+
+// configuredURLOf returns the URL withConfiguredURL recorded, or "" (no
+// components to scrub) when a caller recorded none.
+func configuredURLOf(r *http.Request) string {
+	v, _ := r.Context().Value(configuredURLKey{}).(string)
+	return v
 }

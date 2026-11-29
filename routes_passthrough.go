@@ -52,6 +52,8 @@ const (
 
 var sseDataMarker = []byte("data:")
 
+var utf8BOM = []byte{0xEF, 0xBB, 0xBF}
+
 // maxModelPeekBytes caps how much of a passthrough request body
 // peekPassthroughModel reads to find a top-level "model" field: 64KiB
 // (security review fix, 2026-08-22, round 2). This is deliberately far
@@ -276,6 +278,19 @@ var dangerousResponseHeaders = map[string]bool{
 	"Anthropic-Organization-Id": true,
 }
 
+// Hardening values on every non-admin response. Set before dispatch, so an
+// upstream X-Content-Type-Options copied over them wins. An upstream
+// Content-Security-Policy is stripped above, so the gateway value stays.
+const (
+	relayContentTypeOptions    = "nosniff"
+	relayContentSecurityPolicy = "sandbox"
+)
+
+func setRelayHardeningHeaders(h http.Header) {
+	h.Set("X-Content-Type-Options", relayContentTypeOptions)
+	h.Set("Content-Security-Policy", relayContentSecurityPolicy)
+}
+
 // dangerousResponseHeaderPrefixes strips every Access-Control-* header
 // (Access-Control-Allow-Origin, Access-Control-Allow-Credentials, ...)
 // an upstream response sets (security review finding 5, round 3,
@@ -441,10 +456,16 @@ func hasTraversalSegment(rest string) bool {
 // retains the first maxAccountingTeeBytes of it for a best-effort usage
 // parse afterward. truncated records whether the cap was hit, so the
 // caller knows a parse would only fail on cut-off JSON and skips it.
+// Bytes the buffer does not store also feed a rolling tail of
+// sseAccountingTailBytes, so a trailing usage object stays readable. The
+// tail sits outside teeBudget: under 2*sseAccountingTailBytes retained per
+// truncated reply, with the allocation peaking above that during a trim.
 type cappedAccountingBuffer struct {
 	budget    *teeBudget
+	tail      []byte
 	buf       bytes.Buffer
 	reserved  int64
+	overflow  int64
 	truncated bool
 }
 
@@ -494,26 +515,83 @@ func (c *cappedAccountingBuffer) release() {
 func (c *cappedAccountingBuffer) Write(p []byte) (int, error) {
 	n := len(p)
 	if c.truncated {
+		c.addTail(p)
 		return n, nil
 	}
 	remaining := maxAccountingTeeBytes - c.buf.Len()
 	if remaining <= 0 {
 		c.truncated = true
+		c.addTail(p)
 		return n, nil
 	}
+	stored := p
+	var overflow []byte
 	if len(p) > remaining {
-		p = p[:remaining]
+		stored = p[:remaining]
+		overflow = p[remaining:]
 		c.truncated = true
 	}
 	if c.budget != nil {
-		if !c.budget.reserve(int64(len(p))) {
+		if !c.budget.reserve(int64(len(stored))) {
 			c.truncated = true
+			c.addTail(p)
 			return n, nil
 		}
-		c.reserved += int64(len(p))
+		c.reserved += int64(len(stored))
 	}
-	c.buf.Write(p) //nolint:errcheck // bytes.Buffer.Write never errors
+	c.buf.Write(stored) //nolint:errcheck // bytes.Buffer.Write never errors
+	if len(overflow) > 0 {
+		c.addTail(overflow)
+	}
 	return n, nil
+}
+
+func (c *cappedAccountingBuffer) addTail(p []byte) {
+	c.tail = appendRollingTail(c.tail, p)
+	c.overflow += int64(len(p))
+}
+
+// scanTail returns the bytes that end the reply: the tail, preceded by the
+// end of the stored head when the tail still follows the head without a gap,
+// so a usage object that straddles the cap stays readable.
+func (c *cappedAccountingBuffer) scanTail() []byte {
+	if c.overflow != int64(len(c.tail)) {
+		return lastTailBytes(c.tail)
+	}
+	head := c.buf.Bytes()
+	if len(head) > sseAccountingTailBytes {
+		head = head[len(head)-sseAccountingTailBytes:]
+	}
+	joined := make([]byte, 0, len(head)+len(c.tail))
+	joined = append(joined, head...)
+	return append(joined, c.tail...)
+}
+
+// tailBytes returns the last (at most) sseAccountingTailBytes of the bytes
+// Write did not store in buf.
+func (c *cappedAccountingBuffer) tailBytes() []byte { return lastTailBytes(c.tail) }
+
+// appendRollingTail appends p to tail, keeping at least the last
+// sseAccountingTailBytes (up to twice that before a trim; read it via
+// lastTailBytes). It copies p. When p alone reaches the cap, the result
+// is p's own last sseAccountingTailBytes, which bounds memory for a single
+// oversized write.
+func appendRollingTail(tail, p []byte) []byte {
+	if len(p) >= sseAccountingTailBytes {
+		return append(tail[:0], p[len(p)-sseAccountingTailBytes:]...)
+	}
+	tail = append(tail, p...)
+	if len(tail) >= 2*sseAccountingTailBytes {
+		tail = append(tail[:0], tail[len(tail)-sseAccountingTailBytes:]...)
+	}
+	return tail
+}
+
+func lastTailBytes(tail []byte) []byte {
+	if len(tail) > sseAccountingTailBytes {
+		return tail[len(tail)-sseAccountingTailBytes:]
+	}
+	return tail
 }
 
 // sseAccountingBuffer is an io.Writer that keeps a bounded HEAD (the
@@ -559,29 +637,10 @@ func (b *sseAccountingBuffer) Write(p []byte) (int, error) {
 	return n, nil
 }
 
-// appendTail keeps b.tail holding at least the last sseAccountingTailBytes
-// written so far (up to twice that before a trim; read it via tailBytes). When p alone is already at or past the cap, the tail becomes
-// simply p's own last sseAccountingTailBytes — the fast path for the
-// (rare) single oversized write, and what keeps memory bounded even if a
-// caller ever writes one huge chunk instead of many small ones.
-func (b *sseAccountingBuffer) appendTail(p []byte) {
-	if len(p) >= sseAccountingTailBytes {
-		b.tail = append(b.tail[:0], p[len(p)-sseAccountingTailBytes:]...)
-		return
-	}
-	b.tail = append(b.tail, p...)
-	if len(b.tail) >= 2*sseAccountingTailBytes {
-		b.tail = append(b.tail[:0], b.tail[len(b.tail)-sseAccountingTailBytes:]...)
-	}
-}
+func (b *sseAccountingBuffer) appendTail(p []byte) { b.tail = appendRollingTail(b.tail, p) }
 
 // tailBytes returns the last (at most) sseAccountingTailBytes written.
-func (b *sseAccountingBuffer) tailBytes() []byte {
-	if len(b.tail) > sseAccountingTailBytes {
-		return b.tail[len(b.tail)-sseAccountingTailBytes:]
-	}
-	return b.tail
-}
+func (b *sseAccountingBuffer) tailBytes() []byte { return lastTailBytes(b.tail) }
 
 // passthroughUsagePayload captures every shape the three provider types'
 // native non-streaming JSON responses report token usage in, plus the
@@ -621,6 +680,7 @@ type passthroughUsagePayload struct {
 	UsageMetadata struct {
 		PromptTokenCount        int64 `json:"promptTokenCount"`
 		CandidatesTokenCount    int64 `json:"candidatesTokenCount"`
+		ThoughtsTokenCount      int64 `json:"thoughtsTokenCount"`
 		CachedContentTokenCount int64 `json:"cachedContentTokenCount"`
 	} `json:"usageMetadata"`
 }
@@ -642,7 +702,7 @@ func openAIUsageOf(p *passthroughUsagePayload) usage {
 }
 
 func geminiUsageOf(p *passthroughUsagePayload) usage {
-	return usage{prompt: p.UsageMetadata.PromptTokenCount, completion: p.UsageMetadata.CandidatesTokenCount, cached: p.UsageMetadata.CachedContentTokenCount}
+	return usage{prompt: p.UsageMetadata.PromptTokenCount, completion: p.UsageMetadata.CandidatesTokenCount + p.UsageMetadata.ThoughtsTokenCount, cached: p.UsageMetadata.CachedContentTokenCount}
 }
 
 // decodeGeminiArrayUsage handles streamGenerateContent without alt=sse,
@@ -704,6 +764,265 @@ func extractPassthroughUsage(typeName, providerName string, body []byte) (usage,
 		return geminiUsageOf(&payload), model, err
 	default:
 		return usage{}, model, err
+	}
+}
+
+// maxKeyDecodeAttempts bounds the candidate decodes of closedTailUsage: a
+// failed decode rescans to the end of the tail, so unbounded attempts over
+// nested keys are quadratic. More nested usage keys than this after the
+// real one exhaust it, and the caller falls back to the estimate.
+const maxKeyDecodeAttempts = 16
+
+// usageFromDoc decodes doc as one top-level object (or, when array is set, an
+// array of objects) and returns the usage of the last element that carries
+// usageKey. Only the top level is read, and an unrelated field of another
+// type does not reject the figures. version is that element's modelVersion.
+func usageFromDoc(typeName, providerName string, doc []byte, array bool, usageKey string) (usage, string, bool) {
+	var elems []map[string]json.RawMessage
+	if array {
+		if json.Unmarshal(doc, &elems) != nil {
+			return usage{}, "", false
+		}
+	} else {
+		var m map[string]json.RawMessage
+		if json.Unmarshal(doc, &m) != nil {
+			return usage{}, "", false
+		}
+		elems = append(elems, m)
+	}
+	var zero usage
+	zeroVersion := ""
+	zeroFound := false
+	for i := len(elems) - 1; i >= 0; i-- {
+		raw, has := elems[i][usageKey]
+		if !has {
+			continue
+		}
+		u, _, err := extractPassthroughUsage(typeName, providerName, []byte(`{"`+usageKey+`":`+string(raw)+`}`))
+		if err != nil {
+			continue
+		}
+		version := ""
+		if rawVersion, hasVersion := elems[i]["modelVersion"]; hasVersion {
+			_ = json.Unmarshal(rawVersion, &version)
+		}
+		if u.total() > 0 || !array {
+			return u, version, true
+		}
+		if !zeroFound {
+			zero, zeroVersion, zeroFound = u, version, true
+		}
+	}
+	return zero, zeroVersion, zeroFound
+}
+
+// closedTailUsage reads the usage of a reply from its tail alone. Every
+// `"usage":` key position is a candidate; the bytes from there to the end,
+// prefixed with `{` (`[{` for a Gemini array reply), must decode as one whole
+// document. A usage nested in another object leaves the parent's closing
+// brace over, a reply cut short never closes, and neither is accepted. The
+// last candidate that closes wins.
+func closedTailUsage(typeName, providerName string, tail []byte, usageKey string, array bool) (usage, string, bool) {
+	needle := []byte(`"` + usageKey + `"`)
+	prefix := []byte("{")
+	if array {
+		prefix = []byte("[{")
+	}
+	end := len(tail)
+	attempts := 0
+	for end > 0 {
+		i := bytes.LastIndex(tail[:end], needle)
+		if i < 0 {
+			break
+		}
+		end = i
+		j := i - 1
+		for j >= 0 && (tail[j] == ' ' || tail[j] == '\n' || tail[j] == '\r' || tail[j] == '\t') {
+			j--
+		}
+		if j >= 0 && tail[j] != '{' && tail[j] != ',' {
+			continue
+		}
+		pos := i + len(needle)
+		for pos < len(tail) && (tail[pos] == ' ' || tail[pos] == '\n' || tail[pos] == '\r' || tail[pos] == '\t') {
+			pos++
+		}
+		if pos >= len(tail) || tail[pos] != ':' {
+			continue
+		}
+		if attempts >= maxKeyDecodeAttempts {
+			break
+		}
+		attempts++
+		doc := make([]byte, 0, len(tail)-i+len(prefix))
+		doc = append(doc, prefix...)
+		doc = append(doc, tail[i:]...)
+		u, version, ok := usageFromDoc(typeName, providerName, doc, array, usageKey)
+		if ok {
+			return u, version, true
+		}
+	}
+	return usage{}, "", false
+}
+
+// walkUsageObject reads the top-level keys of the object whose opening brace
+// dec has consumed, skipping each value in one native decode. It returns the
+// last usage found, the last modelVersion, whether a usage was found, and
+// whether the object closed within the data.
+func walkUsageObject(dec *json.Decoder, typeName, providerName, usageKey string) (usage, string, bool, bool) {
+	var found usage
+	version := ""
+	ok := false
+	for dec.More() {
+		keyTok, keyErr := dec.Token()
+		if keyErr != nil {
+			return found, version, ok, false
+		}
+		key, isString := keyTok.(string)
+		if !isString {
+			return found, version, ok, false
+		}
+		var raw json.RawMessage
+		if dec.Decode(&raw) != nil {
+			return found, version, ok, false
+		}
+		switch {
+		case strings.EqualFold(key, usageKey):
+			u, _, extractErr := extractPassthroughUsage(typeName, providerName, []byte(`{"`+usageKey+`":`+string(raw)+`}`))
+			if extractErr == nil {
+				found = u
+				ok = true
+			}
+		case key == "modelVersion":
+			var v string
+			if json.Unmarshal(raw, &v) == nil {
+				version = v
+			}
+		}
+	}
+	_, closeErr := dec.Token()
+	return found, version, ok, closeErr == nil
+}
+
+// headTopLevelUsage walks the top-level keys of head from the start (the
+// elements of a Gemini array reply, one level down) and returns the last
+// top-level usage complete within head, with the top-level modelVersion.
+func headTopLevelUsage(typeName, providerName string, head []byte, usageKey string) (usage, string, bool) {
+	dec := json.NewDecoder(bytes.NewReader(head))
+	tok, err := dec.Token()
+	if err != nil {
+		return usage{}, "", false
+	}
+	delim, isDelim := tok.(json.Delim)
+	if !isDelim {
+		return usage{}, "", false
+	}
+	if delim == '{' {
+		u, version, ok, _ := walkUsageObject(dec, typeName, providerName, usageKey)
+		return u, version, ok
+	}
+	if delim != '[' || typeName != providerTypeGemini {
+		return usage{}, "", false
+	}
+	var found usage
+	version := ""
+	ok := false
+	for dec.More() {
+		elemTok, elemErr := dec.Token()
+		if elemErr != nil {
+			break
+		}
+		if d, isOpen := elemTok.(json.Delim); !isOpen || d != '{' {
+			break
+		}
+		u, v, elemOK, clean := walkUsageObject(dec, typeName, providerName, usageKey)
+		if elemOK && (u.total() > 0 || !ok) {
+			found = u
+			ok = true
+		}
+		if v != "" {
+			version = v
+		}
+		if !clean {
+			break
+		}
+	}
+	return found, version, ok
+}
+
+// firstNonSpace returns the first byte of b that is not JSON whitespace, or 0.
+func firstNonSpace(b []byte) byte {
+	for i := 0; i < len(b); i++ {
+		if b[i] != ' ' && b[i] != '\n' && b[i] != '\r' && b[i] != '\t' {
+			return b[i]
+		}
+	}
+	return 0
+}
+
+// extractTruncatedJSONUsage reads the usage of a JSON reply that outgrew the
+// accounting tee: head is the stored prefix, tail the last bytes. A usage
+// that closes the reply in the tail wins, then a top-level usage inside the
+// head. A reply whose copy was cut short (complete false) never closes, so
+// its tail proves nothing and only the head counts. Zero usage when neither
+// exists, which sends the caller to its estimate.
+func extractTruncatedJSONUsage(typeName, providerName string, head, tail []byte, complete bool) (usage, string) {
+	usageKey := "usage"
+	if typeName == providerTypeGemini {
+		usageKey = "usageMetadata"
+	}
+	array := typeName == providerTypeGemini && firstNonSpace(head) == '['
+	var found usage
+	version := ""
+	ok := false
+	if complete {
+		found, version, ok = closedTailUsage(typeName, providerName, tail, usageKey, array)
+	}
+	if !ok {
+		var headVersion string
+		found, headVersion, _ = headTopLevelUsage(typeName, providerName, head, usageKey)
+		if version == "" {
+			version = headVersion
+		}
+	}
+
+	model := ""
+	if typeName == providerTypeGemini {
+		model = version
+		if model == "" && ok {
+			_, model, _ = headTopLevelUsage(typeName, providerName, head, usageKey)
+		}
+	} else {
+		model, _, _, _ = scanTopLevelModel(head)
+	}
+	if model == "" {
+		model = "unknown/" + providerName
+	}
+	return found, model
+}
+
+// relayHardeningHeaderNames are the headers setRelayHardeningHeaders owns.
+var relayHardeningHeaderNames = []string{"X-Content-Type-Options", "Content-Security-Policy"}
+
+// saveRelayHardeningHeaders copies the hardening headers already in h.
+func saveRelayHardeningHeaders(h http.Header) http.Header {
+	saved := http.Header{}
+	for _, name := range relayHardeningHeaderNames {
+		if v, ok := h[name]; ok {
+			saved[name] = append([]string(nil), v...)
+		}
+	}
+	return saved
+}
+
+// restoreRelayHardeningHeaders drops the gateway's hardening headers and
+// puts back the saved values, so a header an outer middleware set survives.
+func restoreRelayHardeningHeaders(h, saved http.Header) {
+	for _, name := range relayHardeningHeaderNames {
+		h.Del(name)
+		if v, ok := saved[name]; ok {
+			h[name] = v
+		}
 	}
 }
 
@@ -924,7 +1243,7 @@ func parseSSEUsageChunk(typeName string, raw []byte) (usage, string) {
 // the peek window — the caller maps err to the same 400 runUnified's own
 // body-read failure uses (routes_unified.go).
 func peekPassthroughModel(r *http.Request) (string, bool, bool, error) {
-	model, hasModel, truncated, _, _, err := peekPassthroughModelUpTo(r, maxModelPeekBytes)
+	model, hasModel, truncated, _, _, _, err := peekPassthroughModelUpTo(r, maxModelPeekBytes)
 	return model, hasModel, truncated, err
 }
 
@@ -933,15 +1252,15 @@ func peekPassthroughModel(r *http.Request) (string, bool, bool, error) {
 // unparseable: the body opens a JSON object that the scan could not follow
 // to its closing brace (malformed, or cut off by the limit). A later
 // duplicate key could hide behind such a point, so the cost gate treats it
-// as undeterminable.
-func peekPassthroughModelUpTo(r *http.Request, limit int64) (string, bool, bool, bool, bool, error) {
+// as undeterminable. isObject reports that the body opens a JSON object.
+func peekPassthroughModelUpTo(r *http.Request, limit int64) (string, bool, bool, bool, bool, bool, error) {
 	if r.Body == nil || isPassthroughBinaryContentType(r.Header.Get("Content-Type")) {
-		return "", false, false, false, false, nil
+		return "", false, false, false, false, false, nil
 	}
 
 	head, readErr := io.ReadAll(io.LimitReader(r.Body, limit))
 	if readErr != nil {
-		return "", false, false, false, false, readErr
+		return "", false, false, false, false, false, readErr
 	}
 	// A full read means the body has at least that much; a LATER "model"
 	// key beyond the window cannot be ruled out unless the scan confirms
@@ -949,9 +1268,13 @@ func peekPassthroughModelUpTo(r *http.Request, limit int64) (string, bool, bool,
 	capped := int64(len(head)) >= limit
 	r.Body = io.NopCloser(io.MultiReader(bytes.NewReader(head), r.Body))
 
-	model, hasModel, closed, duplicate := scanTopLevelModel(head)
-	unparseable := !closed && bytes.HasPrefix(bytes.TrimLeft(head, " \t\r\n"), []byte("{"))
-	return model, hasModel, capped && !closed, duplicate, unparseable, nil
+	// A leading BOM makes the scan fail at the first token; the forwarded
+	// body keeps its bytes.
+	scanned := bytes.TrimPrefix(head, utf8BOM)
+	model, hasModel, closed, duplicate := scanTopLevelModel(scanned)
+	isObject := bytes.HasPrefix(bytes.TrimLeft(scanned, " \t\r\n"), []byte("{"))
+	unparseable := !closed && isObject
+	return model, hasModel, capped && !closed, duplicate, unparseable, isObject, nil
 }
 
 // scanTopLevelModel walks head — a bounded, possibly-truncated PREFIX of
@@ -1007,6 +1330,12 @@ func scanTopLevelModel(head []byte) (string, bool, bool, bool) {
 		if !ok {
 			return model, found, false, false // malformed: expected an object key
 		}
+		if strings.EqualFold(key, "model") && key != "model" {
+			// A case-sensitive upstream ignores this key and runs its default
+			// model, a folding one runs this value; neither matches the
+			// model that would be gated.
+			return "", false, false, true
+		}
 		if key != "model" {
 			// Decode into RawMessage skips a whole value in one native call;
 			// stepping its tokens through the interpreter costs ~15x more CPU
@@ -1032,7 +1361,9 @@ func scanTopLevelModel(head []byte) (string, bool, bool, bool) {
 		// {"model":"allowed","model":"expensive"} authorized against the
 		// first and executed as the second. Ambiguity is not
 		// resolvable here without rewriting the client's bytes, so the
-		// only safe answer is to refuse to answer.
+		// only safe answer is to refuse to answer. The key is matched
+		// case-insensitively because Go's encoding/json folds case, so
+		// {"model":"a","Model":"b"} runs "b" there.
 		if seenModel {
 			return "", false, false, true
 		}
@@ -1366,11 +1697,12 @@ func (g *Gateway) handlePassthrough(w http.ResponseWriter, r *http.Request, u *u
 	// there; otherwise the body is read up to min(maxRequestBytes, the
 	// passthrough cap) and the request is refused (402 missing or repeated
 	// model, 413 object not closed) rather than served unpriced. Still
-	// ungated: Gemini passthrough (model in the URL) and a binary content
-	// type, whose body is never read.
+	// ungated: Gemini passthrough (model in the URL), a binary content
+	// type, whose body is never read, and a body under 64KiB that is
+	// not a JSON object.
 	var gatedModel string
 	if !g.cfg.AllowUnpricedWithCostBudget && scopesHaveCostBudget(scopes) {
-		model, hasModel, truncated, duplicate, unparseable, peekErr := peekPassthroughModelUpTo(r, maxModelPeekBytes)
+		model, hasModel, truncated, duplicate, unparseable, isObject, peekErr := peekPassthroughModelUpTo(r, maxModelPeekBytes)
 		widened := peekErr == nil && truncated
 		if widened {
 			// The first window cannot settle the model (a later key may add or
@@ -1392,7 +1724,7 @@ func (g *Gateway) handlePassthrough(w http.ResponseWriter, r *http.Request, u *u
 				return
 			}
 			// One byte past the bound tells an over-cap body from one that ends at it.
-			model, hasModel, truncated, duplicate, unparseable, peekErr = peekPassthroughModelUpTo(r, bound+1)
+			model, hasModel, truncated, duplicate, unparseable, isObject, peekErr = peekPassthroughModelUpTo(r, bound+1)
 			release()
 			if peekErr != nil {
 				writeOAIError(w, http.StatusBadRequest, "invalid_request_error", "cannot read request body")
@@ -1406,7 +1738,10 @@ func (g *Gateway) handlePassthrough(w http.ResponseWriter, r *http.Request, u *u
 				return
 			}
 		}
-		if peekErr == nil && (duplicate || unparseable || (!hasModel && widened)) {
+		// A JSON object that names no model is refused at any size; the
+		// model of a Gemini request is in the URL, so its body never has one.
+		noModelObject := isObject && !hasModel && adapter.typeName() != providerTypeGemini
+		if peekErr == nil && (duplicate || unparseable || (!hasModel && widened) || noModelObject) {
 			g.logf("passthrough: refusing a request whose top-level model cannot be determined: a cost budget applies to this caller that cannot be enforced without it")
 			g.recordUnpricedRefusal(scopes, "", undeterminedModelLabel, providerName, routePassthrough)
 			writeOAIError(w, http.StatusPaymentRequired, "invalid_request_error",
@@ -1480,7 +1815,7 @@ func (g *Gateway) handlePassthrough(w http.ResponseWriter, r *http.Request, u *u
 		}))
 	}
 
-	result, complete := g.proxyUpstream(w, r, upstreamURL, adapter.httpClient(), adapter.injectAuth, providerCredentialRetargetHeaders, true, "passthrough (provider "+providerName+")", adapter.requestTimeout(), false)
+	result, complete := g.proxyUpstream(w, withConfiguredURL(r, upstreamBase), upstreamURL, adapter.httpClient(), adapter.injectAuth, providerCredentialRetargetHeaders, true, "passthrough (provider "+providerName+")", adapter.requestTimeout(), false)
 	defer result.tee.release()
 	g.recordProxyEvent(scopes, providerName, routePassthrough, result) // F3 hook 3 (v0.3 dashboard task)
 
@@ -1519,7 +1854,10 @@ func (g *Gateway) handlePassthrough(w http.ResponseWriter, r *http.Request, u *u
 			g.logf("passthrough: response body did not decode as JSON for usage accounting (provider %q): %v", providerName, unmarshalErr)
 		}
 	case result.isJSON:
-		g.logf("passthrough: response body exceeded %d bytes; falling back to an estimate (provider %q)", maxAccountingTeeBytes, providerName)
+		respUsage, respModel = extractTruncatedJSONUsage(adapter.typeName(), providerName, result.tee.buf.Bytes(), result.tee.scanTail(), complete)
+		if respUsage.total() == 0 {
+			g.logf("passthrough: response body exceeded %d bytes; falling back to an estimate (provider %q)", maxAccountingTeeBytes, providerName)
+		}
 	default: // result.isSSE
 		respUsage, respModel = extractPassthroughSSEUsage(adapter.typeName(), providerName, result.sseTee.head.Bytes(), result.sseTee.tailBytes())
 	}
@@ -1550,7 +1888,8 @@ func (g *Gateway) handlePassthrough(w http.ResponseWriter, r *http.Request, u *u
 		if !canEstimate || (respUsage.prompt == 0 && result.requestBytes <= 0) {
 			return
 		}
-		if respUsage.prompt == 0 {
+		promptEstimated := respUsage.prompt == 0
+		if promptEstimated {
 			respUsage.prompt = estimatePromptTokens(int64(result.requestBytes))
 		}
 		if sseNoCompletion {
@@ -1563,7 +1902,17 @@ func (g *Gateway) handlePassthrough(w http.ResponseWriter, r *http.Request, u *u
 		if respModel == "" {
 			respModel = "unknown/" + providerName
 		}
-		g.logf("passthrough: usage for provider %q logged as estimated (%d prompt, %d completion tokens derived from request size and stream events, not the provider's reported usage)", providerName, respUsage.prompt, respUsage.completion)
+		var estimatedParts string
+		if promptEstimated {
+			estimatedParts = "prompt tokens estimated from the request size"
+		}
+		if sseNoCompletion {
+			if estimatedParts != "" {
+				estimatedParts += ", "
+			}
+			estimatedParts += "completion tokens estimated from the stream event count"
+		}
+		g.logf("passthrough: usage for provider %q logged as estimated (%s)", providerName, estimatedParts)
 	}
 
 	canonical := providerName + "/" + respModel
@@ -1811,6 +2160,7 @@ func (g *Gateway) proxyUpstream(w http.ResponseWriter, r *http.Request, upstream
 		writeOAIError(w, http.StatusRequestEntityTooLarge, "invalid_request_error", "request body exceeds the maximum allowed size")
 		return proxyResult{}, false
 	}
+	configuredURL := configuredURLOf(r)
 	body := &cappedBodyReader{r: r.Body, limit: maxPassthroughBytes}
 	// gosec G704 (SSRF via taint analysis) flags upstreamURL as
 	// request-derived: it is, by design — this is a reverse proxy, and its
@@ -1838,7 +2188,7 @@ func (g *Gateway) proxyUpstream(w http.ResponseWriter, r *http.Request, upstream
 	upstreamReq, err := http.NewRequestWithContext(reqCtx, r.Method, upstreamURL, body) //nolint:gosec // operator-fixed host, rest is traversal-checked and forwarded escaped; see comment above
 	if err != nil {
 		cancel()
-		g.errorf("%s: build upstream request: %v", logPrefix, err)
+		g.errorf("%s: build upstream request: %v", logPrefix, sanitizeProviderErr(err.Error(), configuredURL))
 		writeOAIError(w, http.StatusBadGateway, "server_error", "upstream connection error")
 		return proxyResult{}, false
 	}
@@ -1893,7 +2243,7 @@ func (g *Gateway) proxyUpstream(w http.ResponseWriter, r *http.Request, upstream
 	if err != nil {
 		cancel()
 		if errors.Is(err, context.Canceled) {
-			g.logf("%s: client canceled request: %v", logPrefix, err)
+			g.logf("%s: client canceled request: %v", logPrefix, sanitizeProviderErr(err.Error(), configuredURL))
 			return proxyResult{clientCanceled: true}, false
 		}
 		if errors.Is(err, errPassthroughBodyTooLarge) {
@@ -1915,7 +2265,7 @@ func (g *Gateway) proxyUpstream(w http.ResponseWriter, r *http.Request, upstream
 		// the same way every other target/upstream-URL-bearing log line
 		// in this codebase is (sanitizeBaseURL/sanitizeProviderErr,
 		// admin.go).
-		g.errorf("%s: upstream connection error: %v", logPrefix, sanitizeProviderErr(err.Error(), upstreamURL))
+		g.errorf("%s: upstream connection error: %v", logPrefix, sanitizeProviderErr(err.Error(), configuredURL))
 		writeOAIError(w, http.StatusBadGateway, "server_error", "upstream connection error")
 		return proxyResult{}, false
 	}
@@ -2011,10 +2361,10 @@ func (g *Gateway) proxyUpstream(w http.ResponseWriter, r *http.Request, upstream
 		// disconnect from this gateway's own idle-progress watchdog firing
 		// — the latter falls through to the errorf below, unchanged.
 		if errors.Is(err, context.Canceled) {
-			g.logf("%s: client canceled request: %v", logPrefix, err)
+			g.logf("%s: client canceled request: %v", logPrefix, sanitizeProviderErr(err.Error(), configuredURL))
 			return proxyResult{isJSON: isJSON, isSSE: isSSE, tee: tee, sseTee: sseTee, status: resp.StatusCode, clientCanceled: true, requestBytes: requestBytes}, false
 		}
-		g.errorf("%s: stream response body: %v", logPrefix, err)
+		g.errorf("%s: stream response body: %v", logPrefix, sanitizeProviderErr(err.Error(), configuredURL))
 		return proxyResult{isJSON: isJSON, isSSE: isSSE, tee: tee, sseTee: sseTee, status: resp.StatusCode, requestBytes: requestBytes}, false
 	}
 	return proxyResult{isJSON: isJSON, isSSE: isSSE, tee: tee, sseTee: sseTee, status: resp.StatusCode, requestBytes: requestBytes}, true

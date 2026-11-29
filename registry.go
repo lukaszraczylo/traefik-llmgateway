@@ -938,6 +938,7 @@ func newModelRegistry(adapters map[string]providerAdapter, cfg *Config, log func
 		}
 
 		m.states[name] = &providerState{
+			name:             name,
 			explicit:         explicit,
 			discovered:       make(map[string]bool),
 			discoveryEnabled: pc.Discovery,
@@ -1110,7 +1111,7 @@ func (m *modelRegistry) discoveryHealthy(name string) bool {
 func (m *modelRegistry) finishRefresh(st *providerState, now time.Time, ids []string, err error) {
 	if err == nil {
 		var dropped int
-		ids, dropped = boundDiscoveredIDs(ids)
+		ids, dropped = boundDiscoveredIDs(ids, st.explicit)
 		if dropped > 0 {
 			m.logDiscoveryDrop(st.name, now, dropped)
 		}
@@ -1123,29 +1124,50 @@ func (m *modelRegistry) finishRefresh(st *providerState, now time.Time, ids []st
 }
 
 // boundDiscoveredIDs drops ids that are invalid or longer than
-// maxDiscoveredModelIDBytes, then keeps the first maxDiscoveredModels. It
-// returns the kept ids and how many it dropped.
-func boundDiscoveredIDs(ids []string) ([]string, int) {
-	kept := ids
-	copied := false
-	n := 0
+// maxDiscoveredModelIDBytes, then caps the rest at maxDiscoveredModels.
+// Ids in explicit are always kept; only the other ids are dropped past the
+// cap, in lexicographic order of the survivors so the result does not depend
+// on the upstream's listing order. A repeated id counts once: otherwise
+// copies of an explicit id would pass the cap. It returns the kept ids and
+// how many distinct or invalid ids it dropped.
+func boundDiscoveredIDs(ids []string, explicit map[string]bool) ([]string, int) {
+	var valid []string
+	seen := map[string]bool{}
+	repeats := 0
 	for i := 0; i < len(ids); i++ {
 		id := ids[i]
-		ok := len(id) <= maxDiscoveredModelIDBytes && n < maxDiscoveredModels && isValidModelID(id)
-		if ok {
-			if copied {
-				kept = append(kept, id)
-			}
-			n++
+		if len(id) > maxDiscoveredModelIDBytes || !isValidModelID(id) {
 			continue
 		}
-		if !copied {
-			kept = make([]string, 0, len(ids))
-			kept = append(kept, ids[:i]...)
-			copied = true
+		if seen[id] {
+			repeats++
+			continue
+		}
+		seen[id] = true
+		valid = append(valid, id)
+	}
+	if len(valid) <= maxDiscoveredModels {
+		return valid, len(ids) - repeats - len(valid)
+	}
+	kept := make([]string, 0, maxDiscoveredModels)
+	surplus := make([]string, 0, len(valid))
+	for _, id := range valid {
+		if explicit[id] {
+			kept = append(kept, id)
+		} else {
+			surplus = append(surplus, id)
 		}
 	}
-	return kept, len(ids) - len(kept)
+	sort.Strings(surplus)
+	room := maxDiscoveredModels - len(kept)
+	if room < 0 {
+		room = 0
+	}
+	if len(surplus) > room {
+		surplus = surplus[:room]
+	}
+	kept = append(kept, surplus...)
+	return kept, len(ids) - repeats - len(kept)
 }
 
 // logDiscoveryDrop logs, at most once per upstreamErrLogEvery per provider, how many discovered ids were dropped. Never logs id text.
