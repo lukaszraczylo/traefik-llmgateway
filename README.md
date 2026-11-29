@@ -411,7 +411,7 @@ config accepts them as YAML, which decodes to the same JSON shape.
 | `providers` | `map[string]ProviderConfig` | — | Required, at least one entry, or the plugin refuses to construct. |
 | `groups` | `map[string]GroupConfig` | `{}` | Optional. A user references one or more of these groups by name (`UserConfig.group`/`groups`); an unknown reference is a construction error. |
 | `pricing` | `map[string]ModelPricing` | `{}` | Per-model USD/1M-token overrides, keyed by model id (bare or `provider/model`). Merged over, not replacing, the built-in table (`pricing.go`). Every entry is validated at construction — see [Limits and accounting](#limits-and-accounting). |
-| `allowUnpricedWithCostBudget` | `bool` | `false` | `false`: a request for a model with no known price — no `pricing` override, no built-in table entry, and no `modelMeta` entry marking it `free: true` — is refused with **402** whenever the caller's user or group has `costPerDayUSD`/`costPerMonthUSD` configured, since that budget could not otherwise be enforced. Applies to the unified routes and to native passthrough when the model is identifiable from the request body. Passthrough also refuses with **402** a JSON object body whose top-level `model` is repeated, or is missing at any size (Gemini is exempt, since its model is in the URL). For a body over 64KiB the gateway first reads the body up to the smaller of `maxRequestBytes` and the 32MiB passthrough cap (a body whose JSON object does not close within that bound gets **413**) because the first 64KiB did not settle it. A priced `model` placed after 64KiB is served. Two shapes are still not gated: a JSON body sent with a binary `Content-Type`, and Gemini passthrough, whose model is in the URL; both can reach an unpriced model at recorded cost `0`. `true` serves the request anyway, billing it as unpriced (cost `0`) — prefer adding the missing `pricing` entry instead. A caller with no cost budget configured is unaffected either way. |
+| `allowUnpricedWithCostBudget` | `bool` | `false` | `false`: a request for a model with no known price — no `pricing` override, no built-in table entry, and no `modelMeta` entry marking it `free: true` — is refused with **402** whenever the caller's user or group has `costPerDayUSD`/`costPerMonthUSD` configured, since that budget could not otherwise be enforced. Applies to the unified routes and to native passthrough when the model is identifiable from the request body. Passthrough also refuses with **402** a JSON object body whose top-level `model` is repeated, or is missing at any size (Gemini is exempt, since its model is in the URL). For a body over 64KiB the gateway first reads the body up to the smaller of `maxRequestBytes` and the 32MiB passthrough cap (a body whose JSON object does not close within that bound gets **413**) because the first 64KiB did not settle it. A priced `model` placed after 64KiB is served. The top-level `model` key is matched without regard to case (`Model`, `MODEL`), so two keys that differ only in case count as a repeat, and a leading UTF-8 BOM is skipped. Two shapes are still not gated: a JSON body sent with a binary `Content-Type`, and Gemini passthrough, whose model is in the URL; both can reach an unpriced model at recorded cost `0`. `true` serves the request anyway, billing it as unpriced (cost `0`) — prefer adding the missing `pricing` entry instead. A caller with no cost budget configured is unaffected either way. |
 | `mcpServers` | `map[string]TargetConfig` | `{}` | MCP server registry; see [MCP/A2A](#mcp-and-a2a). |
 | `agents` | `map[string]AgentConfig` | `{}` | A2A agent registry; see [MCP/A2A](#mcp-and-a2a). |
 | `users` | `UsersConfig` | — | Inline and/or file-backed API-key holders. With none configured, every request is unauthenticated and gets 401. |
@@ -1791,6 +1791,19 @@ model id) and per alias (`aliases[].modelMeta`) — see
   This applies to every configuration, not only cost-budgeted ones: the
   estimate counts toward `tokout` and any token budget, so a passthrough
   stream without usage can no longer record zero output tokens.
+- **Native passthrough meters three usage shapes only.** A non-streaming
+  JSON reply over 4MiB is billed the usage it reports when the usage
+  object lies in the first 4MiB or the last 64KiB of the body (the last
+  `usage` key wins; `usageMetadata` for Gemini). Otherwise it is billed a
+  request-size prompt estimate and no completion, because a size-based
+  completion estimate would charge a large image reply about a million
+  phantom tokens. Gemini thinking tokens (`thoughtsTokenCount`) count as
+  completion. The gateway reads OpenAI, Anthropic and Gemini usage in
+  JSON or SSE only. Other shapes are not metered: other usage field
+  names, Ollama-native replies, NDJSON streams, other content types, and
+  asynchronous APIs such as batches. A binary `Content-Type` request
+  body and a Gemini request whose model is in the URL are not gated by
+  the model checks either. Keep such endpoints out of `passthroughPaths`.
 - **Native passthrough request bodies are capped at 32MiB**
   (`maxPassthroughBytes`, `routes_passthrough.go`) — generous enough for
   a multimodal payload the unified routes' own narrower caps do not need
@@ -2384,7 +2397,9 @@ only once it has something to authorize:
   multipart, `audio/*`, `image/*`, `video/*`, `application/octet-stream`
   — is never read at all, since it cannot carry one). The field, when
   found, is checked against `models` in both its bare and
-  `provider/model` forms. **A `model` field not found within that 64KiB
+  `provider/model` forms. The key is matched without regard to case, two
+  keys that differ only in case are refused (403, model could not be
+  determined), and a leading UTF-8 BOM is skipped. **A `model` field not found within that 64KiB
   window is DENIED (403)** — fail closed, not fail open. This includes a
   **Gemini** passthrough request: Gemini's model id lives in the URL
   path, never the JSON body, so a group with a restricted `models` list
@@ -3774,7 +3789,12 @@ plugin's config.
   along with `Set-Cookie`, `Strict-Transport-Security`,
   `Content-Security-Policy` and every `Access-Control-*` header
   (`routes_passthrough.go`'s `dangerousResponseHeaders`), so a tenant
-  never learns which upstream account serves it.
+  never learns which upstream account serves it. Every response outside
+  `/admin` carries `X-Content-Type-Options: nosniff` and
+  `Content-Security-Policy: sandbox`, so a browser does not run a
+  relayed body as a page under the gateway origin. An upstream
+  `X-Content-Type-Options` value replaces the default; an upstream
+  `Content-Security-Policy` is always stripped.
 - Neither kind of key is ever written to a log line — the logging helpers
   (`logger.go`) carry an explicit "never log key material" contract.
   `providerHTTPError`'s `Error()` string (`providers.go`) separately omits
