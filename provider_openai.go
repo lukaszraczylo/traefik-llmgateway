@@ -133,8 +133,31 @@ type promptTokenDetails struct {
 // chatCompletion's streaming path needs: whether it carries content
 // (Choices non-empty) and, on the final chunk, its usage totals.
 type chatStreamChunk struct {
-	Usage   *chatStreamUsage   `json:"usage"`
-	Choices []chatStreamChoice `json:"choices"`
+	Usage   *chatStreamUsage `json:"usage"`
+	Choices json.RawMessage  `json:"choices"`
+}
+
+// decodeChatStreamChunk decodes usage independently of choices, so a
+// malformed choices value cannot lose the chunk's usage. choices holds each
+// choice's raw JSON; hasChoices is false only for an absent, null or empty
+// array, and true when choices is present but not an array.
+func decodeChatStreamChunk(data []byte) (usage *chatStreamUsage, choices []json.RawMessage, hasChoices bool) {
+	var c chatStreamChunk
+	if json.Unmarshal(data, &c) != nil && c.Usage == nil {
+		var u struct {
+			Usage *chatStreamUsage `json:"usage"`
+		}
+		if json.Unmarshal(data, &u) == nil {
+			c.Usage = u.Usage
+		}
+	}
+	if len(c.Choices) == 0 || string(c.Choices) == "null" {
+		return c.Usage, nil, false
+	}
+	if json.Unmarshal(c.Choices, &choices) != nil {
+		return c.Usage, nil, true
+	}
+	return c.Usage, choices, len(choices) > 0
 }
 
 // chatStreamChoice carries only the delta fields forwardStream sizes for an
@@ -169,11 +192,16 @@ func rawTextLen(raw json.RawMessage) int64 {
 	return n - 2
 }
 
-// chunkOutputBytes sums the forwarded output text of every choice in c.
-func chunkOutputBytes(c *chatStreamChunk) int64 {
+// chunkOutputBytes sums the forwarded output text of every choice; a choice
+// that does not decode contributes nothing.
+func chunkOutputBytes(choices []json.RawMessage) int64 {
 	var n int64
-	for i := range c.Choices {
-		d := &c.Choices[i].Delta
+	for i := range choices {
+		var ch chatStreamChoice
+		if json.Unmarshal(choices[i], &ch) != nil {
+			continue
+		}
+		d := &ch.Delta
 		n += rawTextLen(d.Content) + rawTextLen(d.ReasoningContent) + rawTextLen(d.Reasoning)
 		for j := range d.ToolCalls {
 			n += rawTextLen(d.ToolCalls[j].Function.Arguments)
@@ -349,16 +377,16 @@ func (a *openaiAdapter) forwardStream(w http.ResponseWriter, body io.Reader, cli
 			hasOutput = chunkHasOutput(ev.data)
 		}
 
-		var chunk chatStreamChunk
-		hasUsage := json.Unmarshal(ev.data, &chunk) == nil && chunk.Usage != nil
-		outBytes += chunkOutputBytes(&chunk)
+		chunkUsage, choices, hasChoices := decodeChatStreamChunk(ev.data)
+		hasUsage := chunkUsage != nil
+		outBytes += chunkOutputBytes(choices)
 		if hasUsage {
-			u.prompt = chunk.Usage.PromptTokens
-			u.completion = chunk.Usage.CompletionTokens
-			u.cached = cachedPromptTokens(chunk.Usage.PromptDetails.CachedTokens, chunk.Usage.PromptCacheHitTokens)
+			u.prompt = chunkUsage.PromptTokens
+			u.completion = chunkUsage.CompletionTokens
+			u.cached = cachedPromptTokens(chunkUsage.PromptDetails.CachedTokens, chunkUsage.PromptCacheHitTokens)
 		}
 
-		isUsageOnlyChunk := hasUsage && len(chunk.Choices) == 0
+		isUsageOnlyChunk := hasUsage && !hasChoices
 		if isUsageOnlyChunk && !clientAskedUsage {
 			return nil
 		}
