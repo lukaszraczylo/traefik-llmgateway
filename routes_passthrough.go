@@ -2186,7 +2186,7 @@ func (g *Gateway) proxyUpstream(w http.ResponseWriter, r *http.Request, upstream
 	upstreamReq, err := http.NewRequestWithContext(reqCtx, r.Method, upstreamURL, body) //nolint:gosec // operator-fixed host, rest is traversal-checked and forwarded escaped; see comment above
 	if err != nil {
 		cancel()
-		g.errorf("%s: build upstream request: %v", logPrefix, err)
+		g.errorf("%s: build upstream request: %v", logPrefix, sanitizeProviderErr(err.Error(), upstreamURL))
 		writeOAIError(w, http.StatusBadGateway, "server_error", "upstream connection error")
 		return proxyResult{}, false
 	}
@@ -2241,7 +2241,7 @@ func (g *Gateway) proxyUpstream(w http.ResponseWriter, r *http.Request, upstream
 	if err != nil {
 		cancel()
 		if errors.Is(err, context.Canceled) {
-			g.logf("%s: client canceled request: %v", logPrefix, err)
+			g.logf("%s: client canceled request: %v", logPrefix, sanitizeProviderErr(err.Error(), upstreamURL))
 			return proxyResult{clientCanceled: true}, false
 		}
 		if errors.Is(err, errPassthroughBodyTooLarge) {
@@ -2359,10 +2359,10 @@ func (g *Gateway) proxyUpstream(w http.ResponseWriter, r *http.Request, upstream
 		// disconnect from this gateway's own idle-progress watchdog firing
 		// — the latter falls through to the errorf below, unchanged.
 		if errors.Is(err, context.Canceled) {
-			g.logf("%s: client canceled request: %v", logPrefix, err)
+			g.logf("%s: client canceled request: %v", logPrefix, sanitizeProviderErr(err.Error(), upstreamURL))
 			return proxyResult{isJSON: isJSON, isSSE: isSSE, tee: tee, sseTee: sseTee, status: resp.StatusCode, clientCanceled: true, requestBytes: requestBytes}, false
 		}
-		g.errorf("%s: stream response body: %v", logPrefix, err)
+		g.errorf("%s: stream response body: %v", logPrefix, sanitizeProviderErr(err.Error(), upstreamURL))
 		return proxyResult{isJSON: isJSON, isSSE: isSSE, tee: tee, sseTee: sseTee, status: resp.StatusCode, requestBytes: requestBytes}, false
 	}
 	return proxyResult{isJSON: isJSON, isSSE: isSSE, tee: tee, sseTee: sseTee, status: resp.StatusCode, requestBytes: requestBytes}, true

@@ -1374,8 +1374,11 @@ func (g *Gateway) handleAdapterErrorEnvelope(sw *statusTrackingWriter, err error
 	// request that turned out not to succeed.
 	sw.Header().Del("X-Llmgw-Cache")
 
+	baseURL := g.providerBaseURL(providerName)
+	errText := sanitizeProviderErr(fmt.Sprint(err), baseURL)
+
 	if sw.wroteHeader {
-		g.errorf("%s: adapter error after response started (provider %q): %v", logPrefix, providerName, err)
+		g.errorf("%s: adapter error after response started (provider %q): %v", logPrefix, providerName, errText)
 		if errors.Is(err, errStreamErrorRelayed) {
 			return
 		}
@@ -1429,23 +1432,23 @@ func (g *Gateway) handleAdapterErrorEnvelope(sw *statusTrackingWriter, err error
 	// never exists twice — see handleAdapterErrorEnvelope's own doc
 	// comment (item 7).
 	if terr, ok := err.(*responseTranslationError); ok {
-		g.errorf("%s: response translation failed after a billed upstream call (provider %q): %v", logPrefix, providerName, terr.err)
+		g.errorf("%s: response translation failed after a billed upstream call (provider %q): %v", logPrefix, providerName, sanitizeProviderErr(fmt.Sprint(terr.err), baseURL))
 		envelope(sw, http.StatusBadGateway, "server_error", "failed to translate provider response")
 		return
 	}
 
 	if _, ok := err.(*firstByteTimeoutError); ok {
-		g.errorf("%s: %v", logPrefix, err)
+		g.errorf("%s: %v", logPrefix, errText)
 		envelope(sw, http.StatusGatewayTimeout, "timeout_error", routerSlowMessage)
 		return
 	}
 
 	if errors.Is(err, context.Canceled) {
-		g.logf("%s: client canceled request to provider %q: %v", logPrefix, providerName, err)
+		g.logf("%s: client canceled request to provider %q: %v", logPrefix, providerName, errText)
 		return
 	}
 
-	g.errorf("%s: upstream connection error (provider %q): %v", logPrefix, providerName, err)
+	g.errorf("%s: upstream connection error (provider %q): %v", logPrefix, providerName, errText)
 	envelope(sw, http.StatusBadGateway, "server_error", "upstream connection error")
 }
 
