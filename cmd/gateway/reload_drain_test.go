@@ -131,9 +131,8 @@ func TestLoggedGenerationWarnsWhenOverdue(t *testing.T) {
 	g := loggedGeneration(okHandler(), newLogger("info"), 10*time.Millisecond)
 	g.enter()
 	out := captureTelemetryStderr(t, func() {
-		g.retire(10 * time.Millisecond)
-		time.Sleep(60 * time.Millisecond)
-		g.leave()
+		// Called directly: a timer callback could still log while captureTelemetryStderr restores os.Stderr.
+		g.overdue(1)
 	})
 	if !strings.Contains(out, "still has 1 running requests") {
 		t.Errorf("no overdue warning from the initial generation: %q", out)
