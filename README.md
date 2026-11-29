@@ -178,9 +178,12 @@ can be lifted into a `ConfigMap` unchanged. `.json` is accepted directly.
 The binary reads the config file every `-reload-interval` and on `SIGHUP`.
 When the content changes, it builds a new gateway from the file. If that
 succeeds, new requests go to the new gateway at once. Requests already
-running finish on the old gateway, which then closes. A replaced gateway
-that still has requests after `-reload-drain-timeout` closes anyway.
-`-reload-drain-timeout` must be positive.
+running finish on the old gateway, which then closes. The old gateway
+stays open, with its Redis client, until its last request ends, however
+long that takes. No request is cancelled. A replaced gateway that still has
+requests after `-reload-drain-timeout` logs a warning with the running
+count, and repeats it every `-reload-drain-timeout`. `-reload-drain-timeout`
+must be positive.
 
 - **A bad file changes nothing.** A file that does not parse, has an
   unknown key or fails validation is logged at error level. The old
@@ -300,8 +303,9 @@ Unchanged, and no new flag: `oss-telemetry` reads `DO_NOT_TRACK`,
 `OSS_TELEMETRY_DISABLED` and `TRAEFIK_LLMGATEWAY_DISABLE_TELEMETRY` from
 the process environment, so setting one on the Deployment works exactly as
 it does on the Traefik pod (see [Anonymous usage
-reporting](#anonymous-usage-reporting)). The binary logs which opt-out is
-set at startup. A locally built binary carries the `0.0.0-dev` sentinel
+reporting](#anonymous-usage-reporting)). The binary logs an opt-out at
+startup only for a value the client honours (`1`, `true`, `yes`, `on`) and
+warns about any other non-empty value. A locally built binary carries the `0.0.0-dev` sentinel
 and never pings regardless.
 
 ```yaml
@@ -1835,6 +1839,11 @@ cache, and the upstream call itself (which can run for seconds to
 minutes on a real completion) all happen with the slot already
 released, so this never becomes a ceiling on total concurrent requests.
 
+- A client that stalls its request body holds its slot until the
+  connection ends. The standalone binary sets no inbound body timeout, so
+  put a proxy with a request read timeout in front of it (Traefik or Cilium
+  Envoy) and do not expose port 8080 directly. The gateway has no cap on
+  slots held by one client.
 - On exhaustion (every slot in use at that instant), the request gets an
   immediate **503** with a `Retry-After` header — never queued, never
   blocked.
@@ -3832,7 +3841,8 @@ versions are in use.
 { "project": "traefik-llmgateway", "version": "1.0.3", "ts": 1747782200 }
 ```
 
-**What is never sent:** no identifiers, no hostname or IP, no machine
+**What is never sent:** no identifiers, no hostname or IP in the payload
+(the receiving server sees the connection's source address), no machine
 information, no configuration, no provider names or base URLs, no API
 keys, no user or group names, no model names, and nothing derived from a
 request. The gateway sends the three fields above and nothing else.
@@ -3847,7 +3857,8 @@ request. The gateway sends the three fields above and nothing else.
 - Only once per process, however many routes use the plugin.
 
 **How to turn it off** in a release build — set any one of these in
-Traefik's environment:
+Traefik's environment to `1`, `true`, `yes` or `on` (case-insensitive;
+any other value is ignored and reporting stays enabled):
 
 ```bash
 DO_NOT_TRACK=1                          # honours the do-not-track.dev convention

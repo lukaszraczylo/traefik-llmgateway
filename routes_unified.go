@@ -1063,7 +1063,9 @@ func (g *Gateway) admitRequestForRoute(ctx context.Context, sw *statusTrackingWr
 // will a slot free" answer the way a rate-limit window does (unlike
 // writeLimitViolation's retryAfter, which names a real window boundary),
 // and the in-flight cap is expected to drain within single-digit seconds
-// under normal request latency.
+// under normal request latency. That holds only when clients finish their
+// bodies: a stalled body keeps its slot, and the ReadTimeout comment in
+// cmd/gateway/main.go says why the binary sets no read timeout.
 const bodyAdmissionRetryAfterSeconds = 2
 
 // acquireBodyAdmission non-blockingly claims one of g.bodyAdmission's
