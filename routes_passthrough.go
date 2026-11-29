@@ -643,6 +643,7 @@ type passthroughUsagePayload struct {
 	UsageMetadata struct {
 		PromptTokenCount        int64 `json:"promptTokenCount"`
 		CandidatesTokenCount    int64 `json:"candidatesTokenCount"`
+		ThoughtsTokenCount      int64 `json:"thoughtsTokenCount"`
 		CachedContentTokenCount int64 `json:"cachedContentTokenCount"`
 	} `json:"usageMetadata"`
 }
@@ -664,7 +665,7 @@ func openAIUsageOf(p *passthroughUsagePayload) usage {
 }
 
 func geminiUsageOf(p *passthroughUsagePayload) usage {
-	return usage{prompt: p.UsageMetadata.PromptTokenCount, completion: p.UsageMetadata.CandidatesTokenCount, cached: p.UsageMetadata.CachedContentTokenCount}
+	return usage{prompt: p.UsageMetadata.PromptTokenCount, completion: p.UsageMetadata.CandidatesTokenCount + p.UsageMetadata.ThoughtsTokenCount, cached: p.UsageMetadata.CachedContentTokenCount}
 }
 
 // decodeGeminiArrayUsage handles streamGenerateContent without alt=sse,
