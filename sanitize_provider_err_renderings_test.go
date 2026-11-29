@@ -102,7 +102,13 @@ func renderingsGateway(t *testing.T, base string) (http.Handler, string) {
 	cfg.Groups = map[string]*GroupConfig{"g": {}}
 	cfg.Users = &UsersConfig{Inline: []*UserConfig{{Name: "admin1", Group: "g", APIKey: "sk-admin1", Admin: true}}}
 	var h http.Handler
-	log := captureStderr(t, func() { h, _ = newAdminGatewayHandle(t, cfg) })
+	var gw *Gateway
+	log := captureStderr(t, func() { h, gw = newAdminGatewayHandle(t, cfg) })
+	// An armed warm-fill retry would log from its own goroutine during a later test.
+	st := gw.registry.states["p"]
+	st.mu.Lock()
+	st.inFlight = true
+	st.mu.Unlock()
 	return h, log
 }
 
