@@ -3590,12 +3590,15 @@ plugin's config.
   the way out: an MCP server or A2A agent is treated as an in-cluster
   target that trusts the gateway's network position, not a per-provider
   key the gateway holds on the caller's behalf. A target `url` carrying
-  its own query string (the only way `TargetConfig`/`AgentConfig` can pass
-  a credential today, since neither has a header field) keeps it — the
-  incoming request's own query string is merged in alongside it, neither
-  one overwriting the other. A target that carries a query string and
+  its own query string keeps it — the incoming request's own query string
+  is merged in alongside it, neither one overwriting the other. The query
+  string is not the only channel: userinfo in the `url` is accepted and
+  sent as Basic auth. Neither `TargetConfig` nor `AgentConfig` has a
+  header field. A target that carries a query string and
   answers with a 3xx `Location` gets a 502 instead, so the configured query
-  cannot reach the client through a redirect.
+  cannot reach the client through a redirect. The gateway removes the
+  configured credential from its logs and error text on a best-effort
+  basis, so treat the gateway log as sensitive.
 - Request-rate limits (`requestsPerMinute`/`requestsPerDay`) apply to
   target-proxy calls the same as everywhere else; token/cost metrics do
   not, since there is no usage to parse from an arbitrary MCP/A2A

@@ -257,8 +257,9 @@ func (g *Gateway) handleTargetProxy(w http.ResponseWriter, r *http.Request, u *u
 // round 3, 2026-09): the prior "+ \"/\" + rest" produced a doubled slash
 // whenever targetURL's own path already ended in "/" (e.g. configured as
 // "http://x/mcp/"), and, worse, a targetURL carrying its own query string
-// — the only way TargetConfig/AgentConfig can pass a credential to an
-// upstream today, since neither carries a header field — got that query
+// — one of two ways TargetConfig/AgentConfig can pass a credential to an
+// upstream today (the other is userinfo, sent as Basic auth), since neither
+// carries a header field — got that query
 // glued onto the wrong side of "?" + the request's own RawQuery,
 // producing something like "...?token=abc/foo" or two "?" characters and
 // corrupting the token federation was relying on. The target's own query
