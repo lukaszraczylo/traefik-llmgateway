@@ -725,6 +725,7 @@ func (g *Gateway) runMeteredCall(sw *statusTrackingWriter, r *http.Request, scop
 		// silently doubled with a phantom first entry either.
 		completionEstimated := result.estimated && result.completion > 0
 		promptEstimated := false
+		inputEstimated := result.estimated && result.completion == 0 && result.prompt > 0
 		if streaming && callErr != nil && sw.wroteHeader && result.prompt == 0 && result.total() != 0 {
 			// An estimated completion must not suppress the prompt estimate.
 			result.prompt = estimatePromptTokens(int64(len(body)))
@@ -830,7 +831,7 @@ func (g *Gateway) runMeteredCall(sw *statusTrackingWriter, r *http.Request, scop
 		g.recordPromptCache(providerName, cand.upstreamModel, result)
 		g.limiter.accountWith(acctScopes, result, unifiedCostMicros(cand.canonical, cand.upstreamModel, result, g.cfg.Pricing, g.cfg.ModelMeta, g.pricingWarn), extras)
 		if result.estimated {
-			detail := estimatedUsageDetail(promptEstimated, completionEstimated)
+			detail := estimatedUsageDetail(promptEstimated, completionEstimated, inputEstimated)
 			g.logf("%s: usage for model %q logged as estimated (%s, not the provider's reported usage)", logPrefix, cand.canonical, detail)
 		}
 
@@ -1612,8 +1613,10 @@ func estimatePromptTokens(bodyBytes int64) int64 {
 }
 
 // estimatedUsageDetail says which usage counts were estimated and from what.
-func estimatedUsageDetail(prompt, completion bool) string {
+func estimatedUsageDetail(prompt, completion, input bool) string {
 	switch {
+	case input && !prompt && !completion:
+		return "prompt tokens estimated by the adapter from the input text size"
 	case prompt && completion:
 		return "prompt tokens derived from request body size, completion tokens from streamed output size"
 	case completion:

@@ -141,7 +141,7 @@ type chatStreamChunk struct {
 // malformed choices value cannot lose the chunk's usage. choices holds each
 // choice's raw JSON; hasChoices is false only for an absent, null or empty
 // array, and true when choices is present but not an array.
-func decodeChatStreamChunk(data []byte) (usage *chatStreamUsage, choices []json.RawMessage, hasChoices bool) {
+func decodeChatStreamChunk(data []byte) (*chatStreamUsage, []json.RawMessage, bool) {
 	var c chatStreamChunk
 	if json.Unmarshal(data, &c) != nil && c.Usage == nil {
 		var u struct {
@@ -154,6 +154,7 @@ func decodeChatStreamChunk(data []byte) (usage *chatStreamUsage, choices []json.
 	if len(c.Choices) == 0 || string(c.Choices) == "null" {
 		return c.Usage, nil, false
 	}
+	var choices []json.RawMessage
 	if json.Unmarshal(c.Choices, &choices) != nil {
 		return c.Usage, nil, true
 	}

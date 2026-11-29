@@ -2,6 +2,7 @@ package traefikllmgateway
 
 import (
 	"net/http"
+	"net/http/httptest"
 	"strings"
 	"testing"
 )
@@ -33,4 +34,23 @@ func TestEstimatedUsageLog_NamesWhatWasEstimated(t *testing.T) {
 			t.Errorf("log = %q, want prompt and completion estimate", out)
 		}
 	})
+}
+
+func TestEstimatedUsageLog_GeminiEmbeddingsNamesInputEstimate(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(`{"embedding":{"values":[0.1,0.2]}}`))
+	}))
+	defer srv.Close()
+	gw := newStreamBillingGateway(t, providerTypeGemini, srv.URL, "text-embedding-004")
+	body := map[string]any{"model": "text-embedding-004", "input": "hello world"}
+	out := captureStderr(t, func() {
+		gw.ServeHTTP(httptest.NewRecorder(), newUnifiedRequest(t, http.MethodPost, "/v1/embeddings", "sk-alice", body))
+	})
+	if !strings.Contains(out, "logged as estimated (prompt tokens estimated by the adapter from the input text size") {
+		t.Errorf("log = %q, want the adapter input estimate message", out)
+	}
+	if strings.Contains(out, "derived from sizes") {
+		t.Errorf("log fell through to the vague default: %q", out)
+	}
 }
