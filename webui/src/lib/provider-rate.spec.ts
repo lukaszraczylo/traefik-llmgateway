@@ -221,6 +221,30 @@ describe('breakerRows', () => {
   it('returns nothing without an overview', () => {
     expect(breakerRows(null)).toEqual([])
   })
+
+  it('breakerRows marks a closed provider with upstreamErrors as degraded', () => {
+    const rows = breakerRows({ providers: [{ ...p('a', 'closed'), upstreamErrors: [{ upstream: 'http://x', error: 'boom' }] }] })
+    expect(rows[0]!.degraded).toBe(true)
+  })
+
+  it('breakerRows shows the first upstream error when lastErr is empty', () => {
+    const errs = [
+      { upstream: 'http://x', error: 'boom' },
+      { upstream: 'http://y', error: 'bang' },
+    ]
+    const [one] = breakerRows({ providers: [{ ...p('a', 'closed'), upstreamErrors: errs.slice(0, 1) }] })
+    expect(one!.lastErr).toBe('http://x: boom')
+    const [two] = breakerRows({ providers: [{ ...p('a', 'closed'), upstreamErrors: errs }] })
+    expect(two!.lastErr).toBe('http://x: boom (+1 more)')
+    const [own] = breakerRows({ providers: [{ ...p('a', 'closed', { lastErr: 'real' }), upstreamErrors: errs }] })
+    expect(own!.lastErr).toBe('real')
+  })
+
+  it('breakerRows keeps a closed provider with neither healthy', () => {
+    const [row] = breakerRows({ providers: [{ ...p('a', 'closed'), upstreamErrors: [] }] })
+    expect(row!.degraded).toBe(false)
+    expect(row!.lastErr).toBe('')
+  })
 })
 
 describe('ratePercentSeries', () => {

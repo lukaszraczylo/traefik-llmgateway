@@ -78,7 +78,10 @@ function showAll(): void {
 
         <PanelSection title="Last error">
           <p v-if="provider.lastErr" class="text-destructive m-0 text-sm break-words whitespace-pre-wrap" data-testid="provider-last-err">{{ provider.lastErr }}</p>
-          <p v-else class="text-muted-foreground m-0 text-sm">No error recorded.</p>
+          <ul v-if="provider.upstreamErrors?.length" class="m-0 flex list-none flex-col gap-1 p-0" :class="{ 'mt-2': provider.lastErr }" aria-label="Upstream errors" data-testid="provider-upstream-errors">
+            <li v-for="(e, i) in provider.upstreamErrors" :key="i" class="text-destructive text-sm break-words whitespace-pre-wrap">{{ e.upstream }}: {{ e.error }}</li>
+          </ul>
+          <p v-if="!provider.lastErr && !provider.upstreamErrors?.length" class="text-muted-foreground m-0 text-sm">No error recorded.</p>
         </PanelSection>
 
         <PanelSection title="Latency (time to first byte)">

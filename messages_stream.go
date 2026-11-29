@@ -45,8 +45,18 @@ type openAIStreamChunk struct {
 }
 
 type streamToolBlock struct {
-	id    string
-	block int
+	queued *queuedBlock
+	id     string
+	block  int
+}
+
+// queuedBlock is a block that arrived while a tool_use block was open. It is
+// emitted at stream end so every delta targets the one open block.
+type queuedBlock struct {
+	typ  string
+	id   string
+	name string
+	buf  strings.Builder
 }
 
 // anthropicStreamWriter is the http.ResponseWriter handed to a provider
@@ -61,7 +71,10 @@ type anthropicStreamWriter struct {
 	sse      *sseWriter
 	model    string
 	finishR  string
+	queue    []*queuedBlock
 	raw      bytes.Buffer
+	queueCap int
+	queued   int
 	mode     int
 	next     int
 	openIdx  int
@@ -69,10 +82,11 @@ type anthropicStreamWriter struct {
 	done     bool
 	hasOpen  bool
 	textOpen bool
+	toolOpen bool
 }
 
 func newAnthropicStreamWriter(rw http.ResponseWriter, model string) *anthropicStreamWriter {
-	return &anthropicStreamWriter{rw: rw, model: model, tools: map[int]*streamToolBlock{}}
+	return &anthropicStreamWriter{rw: rw, model: model, tools: map[int]*streamToolBlock{}, queueCap: maxResponseBytes}
 }
 
 // Header implements http.ResponseWriter.
@@ -185,6 +199,7 @@ func (s *anthropicStreamWriter) closeBlock() error {
 	}
 	s.hasOpen = false
 	s.textOpen = false
+	s.toolOpen = false
 	return s.emit("content_block_stop", map[string]any{"type": "content_block_stop", "index": s.openIdx})
 }
 
@@ -213,36 +228,109 @@ func (s *anthropicStreamWriter) handleChunk(data []byte) error {
 	ch := c.Choices[0]
 
 	if ch.Delta.Content != "" {
-		if !s.textOpen {
-			if err := s.openBlock(map[string]any{"type": "text", "text": ""}); err != nil {
-				return err
-			}
-			s.textOpen = true
-		}
-		if err := s.delta(s.openIdx, map[string]any{"type": "text_delta", "text": ch.Delta.Content}); err != nil {
+		if err := s.handleText(ch.Delta.Content); err != nil {
 			return err
 		}
 	}
 
 	for _, tc := range ch.Delta.ToolCalls {
-		tb, known := s.tools[tc.Index]
-		if !known || (tc.ID != "" && tb.id != "" && tc.ID != tb.id) {
-			err := s.openBlock(map[string]any{"type": "tool_use", "id": tc.ID, "name": tc.Function.Name, "input": map[string]any{}})
-			if err != nil {
-				return err
-			}
-			tb = &streamToolBlock{block: s.openIdx, id: tc.ID}
-			s.tools[tc.Index] = tb
-		}
-		if tc.Function.Arguments != "" {
-			if err := s.delta(tb.block, map[string]any{"type": "input_json_delta", "partial_json": tc.Function.Arguments}); err != nil {
-				return err
-			}
+		if err := s.handleToolCall(tc.Index, tc.ID, tc.Function.Name, tc.Function.Arguments); err != nil {
+			return err
 		}
 	}
 
 	if ch.FinishReason != "" {
 		s.finishR = ch.FinishReason
+	}
+	return nil
+}
+
+func (s *anthropicStreamWriter) handleText(text string) error {
+	if s.toolOpen {
+		tail := len(s.queue) - 1
+		if tail < 0 || s.queue[tail].typ != "text" {
+			s.queue = append(s.queue, &queuedBlock{typ: "text"})
+			tail++
+		}
+		return s.appendQueued(s.queue[tail], text)
+	}
+	if !s.textOpen {
+		if err := s.openBlock(map[string]any{"type": "text", "text": ""}); err != nil {
+			return err
+		}
+		s.textOpen = true
+	}
+	return s.delta(s.openIdx, map[string]any{"type": "text_delta", "text": text})
+}
+
+func (s *anthropicStreamWriter) handleToolCall(index int, id, name, args string) error {
+	tb, known := s.tools[index]
+	if !known || (id != "" && tb.id != "" && id != tb.id) {
+		tb = &streamToolBlock{id: id}
+		if s.toolOpen {
+			q := &queuedBlock{typ: "tool_use", id: id, name: name}
+			if err := s.reserveQueue(len(id) + len(name)); err != nil {
+				return err
+			}
+			s.queue = append(s.queue, q)
+			tb.queued = q
+		} else {
+			err := s.openBlock(map[string]any{"type": "tool_use", "id": id, "name": name, "input": map[string]any{}})
+			if err != nil {
+				return err
+			}
+			s.toolOpen = true
+			tb.block = s.openIdx
+		}
+		s.tools[index] = tb
+	}
+	if args == "" {
+		return nil
+	}
+	if tb.queued != nil {
+		return s.appendQueued(tb.queued, args)
+	}
+	return s.delta(tb.block, map[string]any{"type": "input_json_delta", "partial_json": args})
+}
+
+func (s *anthropicStreamWriter) reserveQueue(n int) error {
+	s.queued += n
+	if s.queued > s.queueCap {
+		return fmt.Errorf("%w: queued content blocks exceed %d bytes", errUpstream, s.queueCap)
+	}
+	return nil
+}
+
+func (s *anthropicStreamWriter) appendQueued(q *queuedBlock, text string) error {
+	if err := s.reserveQueue(len(text)); err != nil {
+		return err
+	}
+	q.buf.WriteString(text)
+	return nil
+}
+
+// flushQueue emits the blocks held back behind a tool_use block, in arrival order.
+func (s *anthropicStreamWriter) flushQueue() error {
+	queue := s.queue
+	s.queue = nil
+	for _, q := range queue {
+		block := map[string]any{"type": "text", "text": ""}
+		deltaType, field := "text_delta", "text"
+		if q.typ == "tool_use" {
+			block = map[string]any{"type": "tool_use", "id": q.id, "name": q.name, "input": map[string]any{}}
+			deltaType, field = "input_json_delta", "partial_json"
+		}
+		if err := s.openBlock(block); err != nil {
+			return err
+		}
+		if q.buf.Len() > 0 {
+			if err := s.delta(s.openIdx, map[string]any{"type": deltaType, field: q.buf.String()}); err != nil {
+				return err
+			}
+		}
+		if err := s.closeBlock(); err != nil {
+			return err
+		}
 	}
 	return nil
 }
@@ -267,6 +355,9 @@ func (s *anthropicStreamWriter) finish(u usage) error {
 
 func (s *anthropicStreamWriter) stop(stopReason string, input, output int64) error {
 	if err := s.closeBlock(); err != nil {
+		return err
+	}
+	if err := s.flushQueue(); err != nil {
 		return err
 	}
 	err := s.emit("message_delta", map[string]any{
@@ -400,9 +491,9 @@ func relayAnthropicMessagesStream(w http.ResponseWriter, body io.Reader, model s
 		return st.usage(), nil
 	}
 	if relayed {
-		return st.usage(), fmt.Errorf("%w: %w", errStreamErrorRelayed, err)
+		return st.usageOnAbort(), fmt.Errorf("%w: %w", errStreamErrorRelayed, err)
 	}
-	return st.usage(), fmt.Errorf("%w: stream: %w", errUpstream, err)
+	return st.usageOnAbort(), fmt.Errorf("%w: stream: %w", errUpstream, err)
 }
 
 // writeEvent writes one frame with an "event:" line ahead of the data, the

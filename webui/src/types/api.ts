@@ -103,6 +103,8 @@ export interface AdminProviderView {
   baseUrl: string
   lastRefresh: string
   lastErr?: string
+  /** modelBaseUrls upstreams whose discovery failed while the provider stayed healthy (admin.go: adminProviderView.UpstreamErrors). */
+  upstreamErrors?: Array<{ upstream: string; error: string }>
   /** Sorted explicit∪discovered model ids (admin.go: adminProviderView.Models) — always an array, never omitted, even when empty. */
   models: string[]
   /** Display labels from the provider's `kinds` config, keyed by model id or endpoint path (admin.go: adminProviderView.Kinds). */
@@ -902,7 +904,8 @@ export interface AdminCatalogResponse {
 /**
  * One configured user's consumer-directory row (admin.go:
  * adminConsumerUser — phase 2 redesign). `source` is 'inline' (defined
- * directly in the plugin config) or 'file' (loaded from users.file);
+ * directly in the plugin config), 'file' (loaded from users.file) or
+ * 'anonymous' (the keyless principal);
  * `providers`/`models` are this user's OWN personal grant, distinct from
  * anything their group(s) already allow.
  */
@@ -910,7 +913,7 @@ export interface AdminConsumerUser {
   limits?: LimitsConfig
   limitSources?: LimitSources
   name: string
-  source: 'inline' | 'file'
+  source: 'inline' | 'file' | 'anonymous'
   groups: string[]
   providers?: string[]
   models?: string[]

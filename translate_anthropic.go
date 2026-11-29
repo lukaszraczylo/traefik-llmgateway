@@ -745,6 +745,8 @@ type anthropicStreamState struct {
 	created         int64
 	nextToolOrdinal int
 	hasOutput       bool
+	// outBytes counts forwarded delta text, for the estimate when the stream aborts before message_delta.
+	outBytes int64
 }
 
 // newAnthropicStreamState returns an anthropicStreamState for one
@@ -761,6 +763,17 @@ func newAnthropicStreamState(model string, created int64) *anthropicStreamState 
 // the message_start and message_delta events already translated.
 func (st *anthropicStreamState) usage() usage {
 	return withAnswerFlags(st.u, st.finish, st.hasOutput)
+}
+
+// usageOnAbort is usage() for a stream that ended in an error: with no
+// reported completion it estimates one from the output already forwarded.
+func (st *anthropicStreamState) usageOnAbort() usage {
+	u := st.usage()
+	if u.completion == 0 && st.outBytes > 0 {
+		u.completion = estimateCompletionTokens(st.outBytes)
+		u.estimated = true
+	}
+	return u
 }
 
 // chunk builds one OpenAI-shaped "chat.completion.chunk" payload carrying
@@ -940,6 +953,7 @@ type anthropicContentBlockDeltaPayload struct {
 		Type        string `json:"type"`
 		Text        string `json:"text"`
 		PartialJSON string `json:"partial_json"`
+		Thinking    string `json:"thinking"`
 	} `json:"delta"`
 	Index int `json:"index"`
 }
@@ -1033,11 +1047,16 @@ func (st *anthropicStreamState) translate(ev sseEvent) ([][]byte, error) {
 		}
 		switch p.Delta.Type {
 		case "text_delta":
+			st.outBytes += int64(len(p.Delta.Text))
 			if p.Delta.Text != "" {
 				st.hasOutput = true
 			}
 			return [][]byte{st.content.build(p.Delta.Text)}, nil
+		case "thinking_delta":
+			st.outBytes += int64(len(p.Delta.Thinking))
+			return nil, nil
 		case "input_json_delta":
+			st.outBytes += int64(len(p.Delta.PartialJSON))
 			ordinal, ok := st.toolOrdinals[p.Index]
 			if !ok {
 				// Defensive: an input_json_delta for a content-block index

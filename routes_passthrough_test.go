@@ -198,7 +198,7 @@ func TestScanTopLevelModel(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			gotModel, gotFound, _ := scanTopLevelModel([]byte(tt.head))
+			gotModel, gotFound, _, _ := scanTopLevelModel([]byte(tt.head))
 			if gotFound != tt.wantFound {
 				t.Errorf("found = %v, want %v", gotFound, tt.wantFound)
 			}
@@ -3077,7 +3077,7 @@ func TestScanTopLevelModel_DuplicateModelKeyFailsClosed(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			gotModel, gotFound, gotClosed := scanTopLevelModel([]byte(tc.body))
+			gotModel, gotFound, gotClosed, _ := scanTopLevelModel([]byte(tc.body))
 			if gotModel != tc.wantModel || gotFound != tc.wantFound || gotClosed != tc.wantClosed {
 				t.Fatalf("scanTopLevelModel(%s) = (%q, %v, %v), want (%q, %v, %v)",
 					tc.body, gotModel, gotFound, gotClosed, tc.wantModel, tc.wantFound, tc.wantClosed)
@@ -3105,7 +3105,7 @@ func TestScanTopLevelModel_ClosedTracksWindowTruncation(t *testing.T) {
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
-			_, _, gotClosed := scanTopLevelModel([]byte(tc.body))
+			_, _, gotClosed, _ := scanTopLevelModel([]byte(tc.body))
 			if gotClosed != tc.wantClosed {
 				t.Errorf("scanTopLevelModel(%s) closed = %v, want %v", tc.body, gotClosed, tc.wantClosed)
 			}

@@ -294,11 +294,9 @@ func mergeQueryStrings(targetQuery, requestQuery string) string {
 	}
 	merged, err := url.ParseQuery(targetQuery)
 	if err != nil {
-		// targetQuery came from an already-parsed url.URL's own RawQuery,
-		// so this is unreachable in practice — falls back to the
-		// request's own query alone rather than panicking or silently
-		// dropping both.
-		return requestQuery
+		// url.Parse accepts a query that ParseQuery rejects (a bare
+		// semicolon); the configured credential still has to go upstream.
+		return targetQuery + "&" + requestQuery
 	}
 	reqValues, err := url.ParseQuery(requestQuery)
 	if err != nil {
@@ -370,4 +368,23 @@ func validateTargetURL(raw string) error {
 		return fmt.Errorf("url %q must use http or https scheme, got %q", raw, u.Scheme)
 	}
 	return nil
+}
+
+// queryAddedByGateway reports whether upstreamURL's query holds a pair that
+// the client's own query lacks, which means the gateway added it from config.
+func queryAddedByGateway(upstreamURL, clientRawQuery string) bool {
+	i := strings.Index(upstreamURL, "?")
+	if i < 0 || i == len(upstreamURL)-1 {
+		return false
+	}
+	have := make(map[string]bool)
+	for _, p := range strings.Split(clientRawQuery, "&") {
+		have[p] = true
+	}
+	for _, p := range strings.Split(upstreamURL[i+1:], "&") {
+		if p != "" && !have[p] {
+			return true
+		}
+	}
+	return false
 }

@@ -330,6 +330,11 @@ func (g *Gateway) runMeteredCall(sw *statusTrackingWriter, r *http.Request, scop
 	cacheable := !streaming && g.cache != nil && groupCacheEnabled(grp) &&
 		(endpoint != cacheEndpointEmbeddings || g.cache.embeddings)
 
+	vary := ""
+	if cacheable && endpoint == cacheEndpointMessages && !g.cfg.StripClientAnthropicBeta {
+		vary = normalizeBetaSet(r.Header.Values("anthropic-beta"))
+	}
+
 	// pristineReq is the client's own decoded request, snapshotted ONCE,
 	// BEFORE any candidate's adapter ever touches it ("model" is rewritten
 	// per attempt below). Every attempt below
@@ -474,6 +479,9 @@ func (g *Gateway) runMeteredCall(sw *statusTrackingWriter, r *http.Request, scop
 		var cacheKeyStr string
 		if cacheable {
 			cacheKeyStr = cacheKey(cand.providerName, cand.upstreamModel, requestedModel, endpoint, attemptReq)
+			if vary != "" {
+				cacheKeyStr = cacheKeyWithVary(cacheKeyStr, vary)
+			}
 		}
 		g.applyPromptCacheKey(attemptReq, endpoint, cand.providerName, pck)
 		if endpoint == cacheEndpointChat {
@@ -715,6 +723,11 @@ func (g *Gateway) runMeteredCall(sw *statusTrackingWriter, r *http.Request, scop
 		// only when it is genuinely zero (a non-streaming failure), never
 		// skipped, so a later successful candidate's real usage is never
 		// silently doubled with a phantom first entry either.
+		if streaming && callErr != nil && sw.wroteHeader && result.prompt == 0 && result.total() != 0 {
+			// An estimated completion must not suppress the prompt estimate.
+			result.prompt = estimatePromptTokens(int64(len(body)))
+			result.estimated = true
+		}
 		if result.total() == 0 {
 			switch {
 			case streaming && callErr != nil && sw.wroteHeader:
@@ -1575,6 +1588,12 @@ func reserveTokensFor(bodyBytes int64) int64 {
 // cannot bill, or overshoot a budget by, more than a very large context
 // window would legitimately hold.
 const maxEstimatedPromptTokens = 1 << 20
+
+// estimateCompletionTokens estimates completion tokens from forwarded output
+// bytes, with the same rule and cap as estimatePromptTokens.
+func estimateCompletionTokens(outBytes int64) int64 {
+	return estimatePromptTokens(outBytes)
+}
 
 // estimatePromptTokens estimates prompt tokens as one per four body bytes,
 // rounded up and capped at maxEstimatedPromptTokens.

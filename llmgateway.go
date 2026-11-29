@@ -1273,8 +1273,13 @@ func newGateway(ctx context.Context, next http.Handler, config *Config, name str
 		// would otherwise reopen the same leak through g.configWarnings /
 		// GET /admin/api/overview's own Warnings field instead of through
 		// baseUrl directly.
-		if _, parseErr := url.Parse(pc.BaseURL); parseErr != nil {
+		bu, parseErr := url.Parse(pc.BaseURL)
+		if parseErr != nil {
 			g.warnf("config: provider %q baseUrl does not parse as a URL; the admin dashboard will show it redacted as %q", name, unparseableBaseURLPlaceholder)
+			continue
+		}
+		if bu.User != nil || bu.RawQuery != "" || bu.Fragment != "" {
+			g.warnf("config: provider %q baseUrl carries userinfo, a query or a fragment; error text scrubbing is best-effort, so keep credentials in apiKey instead", name)
 		}
 	}
 

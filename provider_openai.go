@@ -39,6 +39,9 @@ type openaiAdapter struct {
 	metadataPath string
 	// upstreamErrs is the modelBaseUrls failures of the latest listModels call; guarded by upstreamMu.
 	upstreamErrs []upstreamFailure
+	// metaLast is the last good metadata per upstream base; metaErrs the metadata failures of the latest fetchModelMetadata. Guarded by upstreamMu.
+	metaLast map[string]map[string]int
+	metaErrs []upstreamFailure
 	// timeout is this adapter's resolved per-request timeout
 	// (resolveProviderTimeout, timeout.go) — UNLIKE retry above, it is NOT
 	// left at its zero value by a bare newOpenAIAdapter call: a
@@ -130,8 +133,53 @@ type promptTokenDetails struct {
 // chatCompletion's streaming path needs: whether it carries content
 // (Choices non-empty) and, on the final chunk, its usage totals.
 type chatStreamChunk struct {
-	Usage   *chatStreamUsage  `json:"usage"`
-	Choices []json.RawMessage `json:"choices"`
+	Usage   *chatStreamUsage   `json:"usage"`
+	Choices []chatStreamChoice `json:"choices"`
+}
+
+// chatStreamChoice carries only the delta fields forwardStream sizes for an
+// abort-time completion estimate.
+type chatStreamChoice struct {
+	Delta chatStreamDelta `json:"delta"`
+}
+
+// chatStreamDelta holds raw JSON so a non-string value cannot fail the
+// decode and drop the chunk's usage.
+type chatStreamDelta struct {
+	Content          json.RawMessage       `json:"content"`
+	ReasoningContent json.RawMessage       `json:"reasoning_content"`
+	Reasoning        json.RawMessage       `json:"reasoning"`
+	ToolCalls        []chatStreamToolDelta `json:"tool_calls"`
+}
+
+type chatStreamToolDelta struct {
+	Function chatStreamToolFunction `json:"function"`
+}
+
+type chatStreamToolFunction struct {
+	Arguments json.RawMessage `json:"arguments"`
+}
+
+// rawTextLen is the byte length of a raw JSON string value without its quotes; 0 for null or absent.
+func rawTextLen(raw json.RawMessage) int64 {
+	n := int64(len(raw))
+	if n < 3 || raw[0] != '"' {
+		return 0
+	}
+	return n - 2
+}
+
+// chunkOutputBytes sums the forwarded output text of every choice in c.
+func chunkOutputBytes(c *chatStreamChunk) int64 {
+	var n int64
+	for i := range c.Choices {
+		d := &c.Choices[i].Delta
+		n += rawTextLen(d.Content) + rawTextLen(d.ReasoningContent) + rawTextLen(d.Reasoning)
+		for j := range d.ToolCalls {
+			n += rawTextLen(d.ToolCalls[j].Function.Arguments)
+		}
+	}
+	return n
 }
 
 // chatCompletion implements providerAdapter.
@@ -284,6 +332,7 @@ func (a *openaiAdapter) forwardStream(w http.ResponseWriter, body io.Reader, cli
 	var u usage
 	finish := ""
 	hasOutput := false
+	var outBytes int64
 
 	sawDone := false
 
@@ -302,6 +351,7 @@ func (a *openaiAdapter) forwardStream(w http.ResponseWriter, body io.Reader, cli
 
 		var chunk chatStreamChunk
 		hasUsage := json.Unmarshal(ev.data, &chunk) == nil && chunk.Usage != nil
+		outBytes += chunkOutputBytes(&chunk)
 		if hasUsage {
 			u.prompt = chunk.Usage.PromptTokens
 			u.completion = chunk.Usage.CompletionTokens
@@ -321,6 +371,10 @@ func (a *openaiAdapter) forwardStream(w http.ResponseWriter, body io.Reader, cli
 		// u carries whatever usage was already captured before the stream
 		// broke — a usage chunk that arrived, then a dropped connection,
 		// must not report as zero and get treated as an unbilled request.
+		if u.completion == 0 && outBytes > 0 {
+			u.completion = estimateCompletionTokens(outBytes)
+			u.estimated = true
+		}
 		return u, fmt.Errorf("%w: stream: %w", errUpstream, err)
 	}
 	return withAnswerFlags(u, finish, hasOutput), nil
@@ -457,11 +511,14 @@ type upstreamErrorReporter interface {
 	upstreamErrors() []upstreamFailure
 }
 
-// upstreamErrors returns the modelBaseUrls failures of the latest listModels call.
+// upstreamErrors returns the modelBaseUrls failures of the latest listModels
+// call, followed by those of the latest metadata fetch.
 func (a *openaiAdapter) upstreamErrors() []upstreamFailure {
 	a.upstreamMu.Lock()
 	defer a.upstreamMu.Unlock()
-	return append([]upstreamFailure(nil), a.upstreamErrs...)
+	out := make([]upstreamFailure, 0, len(a.upstreamErrs)+len(a.metaErrs))
+	out = append(out, a.upstreamErrs...)
+	return append(out, a.metaErrs...)
 }
 
 func (a *openaiAdapter) setUpstreamErrors(errs []upstreamFailure) {
@@ -645,21 +702,34 @@ func (a *openaiAdapter) fetchModelMetadata(ctx context.Context) (map[string]int,
 	})
 	out := make(map[string]int)
 	var firstErr error
+	var failures []upstreamFailure
 	ok := false
+	a.upstreamMu.Lock()
+	if a.metaLast == nil {
+		a.metaLast = make(map[string]map[string]int)
+	}
 	for i, base := range bases {
+		src := got[i]
 		if errs[i] != nil {
 			if firstErr == nil {
 				firstErr = errs[i]
 			}
-			continue
+			failures = append(failures, upstreamFailure{Upstream: base, Err: "metadata: " + errs[i].Error()})
+			src = a.metaLast[base]
+		} else {
+			ok = true
+			a.metaLast[base] = got[i]
 		}
-		ok = true
-		for id, n := range got[i] {
+		for id, n := range src {
 			if a.baseForModel(id) == base {
 				out[id] = n
 			}
 		}
 	}
+	if ok && ctx.Err() == nil {
+		a.metaErrs = failures
+	}
+	a.upstreamMu.Unlock()
 	if !ok {
 		return nil, firstErr
 	}

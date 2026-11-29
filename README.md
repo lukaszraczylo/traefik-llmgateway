@@ -242,22 +242,21 @@ that still has requests after `-reload-drain-timeout` closes anyway.
   [`requestTimeout`](#request-timeout) — a progress-based watchdog, five
   minutes by default — not a proxy deadline.
 
-- **Config changes need a restart.** Traefik rebuilds the plugin
-  automatically on a CR change; a binary has no such hook. Roll the pods
-  by putting a checksum of the `ConfigMap` in the Deployment's pod
-  annotations, so an ArgoCD sync restarts them. There is deliberately no
-  SIGHUP and no file watcher: a rebuild re-runs the synchronous discovery
-  warm-fill, and a single-file watch never fires on a `ConfigMap` update
-  anyway (the kubelet swaps the whole directory's symlink).
+- **Config changes reload on their own.** Traefik rebuilds the plugin
+  automatically on a CR change. The binary reloads when the file content
+  changes and on `SIGHUP`; see [Config reload in the binary](#config-reload-in-the-binary).
+  A checksum of the `ConfigMap` in the Deployment's pod annotations, so an
+  ArgoCD sync restarts the pods, is optional.
 
   **The users file is the exception and needs none of this.** It still
   hot-reloads on its own 5-second mtime poll from the request path, exactly
   as in the plugin form. Do not add a watcher for it — it would race the
   existing one.
 
-- **Provider keys resolve once, at construction**, in both forms. Rotating
-  one means a restart even though the mounted file changed. Only
-  file-sourced *user* keys re-resolve on the users-file reload.
+- **Provider keys resolve once per gateway build.** In the binary, `SIGHUP`
+  rebuilds the gateway and picks up a rotated `file:` provider key. In the
+  plugin form, a rebuild is the only way. Only file-sourced *user* keys
+  re-resolve on the users-file reload.
 
 - **Mount the same secret volumes.** A `file:/llmgw/providers/openai`
   `apiKey` reads that exact path in the binary too. Reproduce the volumes,
@@ -412,7 +411,7 @@ config accepts them as YAML, which decodes to the same JSON shape.
 | `providers` | `map[string]ProviderConfig` | — | Required, at least one entry, or the plugin refuses to construct. |
 | `groups` | `map[string]GroupConfig` | `{}` | Optional. A user references one or more of these groups by name (`UserConfig.group`/`groups`); an unknown reference is a construction error. |
 | `pricing` | `map[string]ModelPricing` | `{}` | Per-model USD/1M-token overrides, keyed by model id (bare or `provider/model`). Merged over, not replacing, the built-in table (`pricing.go`). Every entry is validated at construction — see [Limits and accounting](#limits-and-accounting). |
-| `allowUnpricedWithCostBudget` | `bool` | `false` | `false`: a request for a model with no known price — no `pricing` override, no built-in table entry, and no `modelMeta` entry marking it `free: true` — is refused with **402** whenever the caller's user or group has `costPerDayUSD`/`costPerMonthUSD` configured, since that budget could not otherwise be enforced. Applies to the unified routes and to native passthrough when the model is identifiable from the request body. `true` serves the request anyway, billing it as unpriced (cost `0`) — prefer adding the missing `pricing` entry instead. A caller with no cost budget configured is unaffected either way. |
+| `allowUnpricedWithCostBudget` | `bool` | `false` | `false`: a request for a model with no known price — no `pricing` override, no built-in table entry, and no `modelMeta` entry marking it `free: true` — is refused with **402** whenever the caller's user or group has `costPerDayUSD`/`costPerMonthUSD` configured, since that budget could not otherwise be enforced. Applies to the unified routes and to native passthrough when the model is identifiable from the request body. Passthrough also refuses with **402** a JSON body whose top-level `model` is missing or repeated after the gateway has read the body up to the smaller of `maxRequestBytes` and the 32MiB passthrough cap (a body whose JSON object does not close within that bound gets **413**) because the first 64KiB did not settle it. A priced `model` placed after 64KiB is served. Two shapes are still not gated: a JSON body sent with a binary `Content-Type`, and Gemini passthrough, whose model is in the URL; both can reach an unpriced model at recorded cost `0`. `true` serves the request anyway, billing it as unpriced (cost `0`) — prefer adding the missing `pricing` entry instead. A caller with no cost budget configured is unaffected either way. |
 | `mcpServers` | `map[string]TargetConfig` | `{}` | MCP server registry; see [MCP/A2A](#mcp-and-a2a). |
 | `agents` | `map[string]AgentConfig` | `{}` | A2A agent registry; see [MCP/A2A](#mcp-and-a2a). |
 | `users` | `UsersConfig` | — | Inline and/or file-backed API-key holders. With none configured, every request is unauthenticated and gets 401. |
@@ -420,7 +419,7 @@ config accepts them as YAML, which decodes to the same JSON shape.
 | `retry` | `RetryConfig` | `{}` (disabled) | Same-provider retry for transient upstream failures — see [Retry](#retry). Omitted or `enabled: false` means no retry: every request makes exactly one upstream attempt, byte-identical to a gateway built before this field existed. |
 | `failover` | `FailoverConfig` | `{}` (disabled) | Cross-provider failover for a bare model id more than one configured provider serves — see [Failover](#failover). Omitted or `enabled: false` means no failover, byte-identical to a gateway built before this field existed. `enabled: true` opts in; a deployment with no overlapping providers behaves exactly as before regardless of this setting either way. |
 | `requestTimeout` | `string` (Go duration) | `5m` | Progress-based upstream request timeout, applied to every provider adapter call, native passthrough, and the MCP/A2A target proxy — see [Request timeout](#request-timeout). **Behavior change for every deployment**: before this field existed, no timeout was set at all, so a provider that accepted a connection and then went silent hung the request forever. A provider's own `requestTimeout` (`ProviderConfig`) overrides this. Empty means the default; a value that fails to parse, or parses to zero or a negative duration, is a construction error. |
-| `cache` | `CacheConfig` | `{}` (disabled) | Opt-in Redis-backed response cache for unified non-streaming chat/embeddings — see [Caching](#caching). Omitted or `enabled: false` means no caching, byte-identical to a gateway built before this field existed. |
+| `cache` | `CacheConfig` | `{}` (disabled) | Opt-in Redis-backed response cache for unified non-streaming chat, `/v1/messages` and embeddings — see [Caching](#caching). Omitted or `enabled: false` means no caching, byte-identical to a gateway built before this field existed. |
 | `breaker` | `BreakerConfig` | `{}` (every default) | Per-provider discovery circuit breaker — see [Provider health (discovery circuit breaker)](#provider-health-discovery-circuit-breaker). Every field is individually zero-means-default; a provider whose discovery never fails is unaffected regardless of what this block contains. |
 | `targetHealth` | `TargetHealthConfig` | `{}` (probes off) | Health tracking for MCP servers and A2A agents — see [MCP and A2A](#mcp-and-a2a)'s "Target health" section. Passive recording and exposure stay on regardless of this block; `enabled` gates only the active probe sweep. |
 | `admin` | `*AdminConfig` | `nil` (disabled) | Read-only admin dashboard — see [Admin](#admin). `nil` or `enabled: false` means the `/admin*` routes are not registered at all. |
@@ -751,7 +750,11 @@ as the reserved user `anonymous` in that group:
 ```yaml
 groups:
   public:
+    providers: ["openai"]
     models: ["gpt-5-mini"]
+    mcpServers: ["-none-"]
+    agents: ["-none-"]
+    passthroughPaths: ["-none-"]
     limits: { requestsPerDay: 5000 }
     memberLimits: { requestsPerMinute: 30 }
 users:
@@ -780,6 +783,9 @@ to serve those requests as `anonymous` too:
 - The admin API and the metrics key fallback still need a valid admin key.
 
 Anyone who can reach the gateway can spend the providers this group allows.
+An empty `mcpServers`, `agents` or `passthroughPaths` list on this group
+allows every MCP server, A2A agent and native passthrough path. The example
+sets each to a pattern that matches no name (`-none-`) to deny them.
 Set group `limits` and `memberLimits`, and restrict who can reach the route
 at the proxy.
 
@@ -1645,9 +1651,12 @@ model id) and per alias (`aliases[].modelMeta`) — see
   `ceil(request-body-bytes / 4)` counted as prompt tokens, no completion
   estimate — and marks it `estimated`. Estimated usage therefore lands
   entirely in the `tokin` counter below; `tokout` never moves for an
-  estimated request. A **streaming** unified-route response with no usage
-  is logged and the request itself is still counted, but no token
-  estimate is applied.
+  estimated request. A **streaming** unified-route response that ends
+  cleanly with no usage is logged and the request itself is still counted,
+  but no token estimate is applied. A streaming response that fails or is
+  cancelled after output reached the client, and reports no completion
+  usage, records an estimated `tokout` of `ceil(forwarded-output-bytes / 4)`
+  (text, reasoning and tool-call argument bytes) and is marked `estimated`.
 - **Tokens are tracked in two directions**: every prompt token increments
   a `tokin` counter, every completion token a separate `tokout` counter —
   the same split the admin usage API and usage-history API both expose
@@ -1773,7 +1782,10 @@ model id) and per alias (`aliases[].modelMeta`) — see
   reports one — the request-body-size estimate (`ceil(request-bytes / 4)`
   prompt tokens, `estimated`) covers it instead, so a streamed or
   malformed passthrough response is never billed zero just for never
-  finishing cleanly.
+  finishing cleanly. A 2xx stream that delivered `data:` events but no
+  completion usage — no `include_usage`, or a client that hung up before
+  the final usage event — is also billed an estimated completion of one
+  token per `data:` event (capped at 1048576), marked `estimated`.
 - **Native passthrough request bodies are capped at 32MiB**
   (`maxPassthroughBytes`, `routes_passthrough.go`) — generous enough for
   a multimodal payload the unified routes' own narrower caps do not need
@@ -1821,7 +1833,10 @@ released, so this never becomes a ceiling on total concurrent requests.
   memory, so there is nothing here for this limit to bound (the one
   exception, a bounded 64KiB peek for model-restricted groups, is
   already capped independently — see [Native passthrough model
-  authorization](#native-passthrough-model-authorization)).
+  authorization](#native-passthrough-model-authorization)). Under a cost
+  budget, when the first 64KiB does not settle the top-level `model`,
+  the gate buffers the body up to the smaller of `maxRequestBytes` (4MiB
+  by default) and this 32MiB cap, then restores it for forwarding.)
 
 ## Retry
 
@@ -2109,7 +2124,7 @@ stall there is bounded at whichever of those applies, not indefinite.
 ## Caching
 
 An opt-in, Redis-backed response cache for the unified, non-streaming
-`POST /v1/chat/completions` and `POST /v1/embeddings` routes. Off by
+`POST /v1/chat/completions`, `POST /v1/messages` and `POST /v1/embeddings` routes. Off by
 default (`cache.enabled: false`); every config that predates this field
 keeps calling the upstream on every request. Caching also requires
 `redis` to be configured — without it, `cache.enabled: true` is silently
@@ -2117,7 +2132,8 @@ disabled with one warning logged at construction, never a per-replica
 in-process fallback: divergent replicas would otherwise serve different
 cached bodies for the same request.
 
-- **What's cacheable**: a non-streaming chat request, or a non-streaming
+- **What's cacheable**: a non-streaming chat or `/v1/messages` request
+  (endpoint value `messages`), or a non-streaming
   embeddings request when `cache.cacheEmbeddings` is `true`, whose
   upstream response was HTTP 200 and no larger than `cache.maxBodyBytes`.
   Never cached: a streaming request, native passthrough, MCP/A2A, the
@@ -2125,9 +2141,12 @@ cached bodies for the same request.
   or any non-200 upstream response.
 - **Key**: `llmgw:cache:` plus a hex SHA-256 digest of the provider name,
   the resolved upstream model id, the client's own exactly-as-sent
-  `model` string (`requestedModel`), the endpoint (`chat` or
-  `embeddings`), and the canonical JSON of the request body with
-  `stream_options` and `user` removed. `requestedModel` and the endpoint
+  `model` string (`requestedModel`), the endpoint (`chat`,
+  `messages` or `embeddings`), and the canonical JSON of the request body with
+  `stream_options` and `user` removed. For `/v1/messages`, the forwarded
+  `anthropic-beta` set (split on commas, lower-cased, sorted, de-duplicated)
+  is also hashed in when present; with `stripClientAnthropicBeta: true` the
+  header is ignored. Entries are shared across users and groups. `requestedModel` and the endpoint
   are both part of the key so that two different alias forms of the same
   upstream model (`claude-x` versus `anthropic/claude-x`) never collide
   into one cache entry: a translating adapter (`anthropic`, `gemini`)
@@ -2409,8 +2428,12 @@ providers:
   timed-out `modelBaseUrls` upstream does not
   degrade the provider: its explicit `models` stay served, the other upstreams'
   ids still merge, and the admin overview lists it under `upstreamErrors` (also
-  logged, at most once per 10 minutes). Metadata keeps the ids of the upstreams
-  that answered. `modelBaseUrls` ids stay declared models.
+  logged, at most once per 10 minutes). Metadata of an upstream that
+  failed keeps its last known values, and the failure is listed under
+  `upstreamErrors`. `modelBaseUrls` ids stay declared models.
+  A provider keeps at most 10000 discovered ids, each at most 256 bytes. The gateway
+  drops empty ids, ids with control characters, longer ids and the overflow, and logs
+  the count at most once per 10 minutes.
 - **Admin catalog**: each `pathBaseUrls` key appears as a pseudo-model row
   (`gx10/v1/decide`). It is display only and never routable as a model.
   `kinds` labels a model id or a path key. The Models page then groups the
@@ -3526,7 +3549,7 @@ plugin's config.
   a temporary gap in the series is the honest signal; a fabricated `0`
   would read to Prometheus as a counter reset followed by a phantom spike
   the instant the store recovers. This holds regardless of
-  `redis.failOpen`: with `failOpen: false` (or unset) the request itself
+  `redis.failOpen`: with `failOpen: false` the request itself
   is refused during the outage, and with `failOpen: true` (the default)
   requests keep flowing against the in-process fallback, but `/metrics`
   still treats the affected scopes as unreadable rather than presenting
@@ -3550,7 +3573,9 @@ plugin's config.
   its own query string (the only way `TargetConfig`/`AgentConfig` can pass
   a credential today, since neither has a header field) keeps it — the
   incoming request's own query string is merged in alongside it, neither
-  one overwriting the other.
+  one overwriting the other. A target that carries a query string and
+  answers with a 3xx `Location` gets a 502 instead, so the configured query
+  cannot reach the client through a redirect.
 - Request-rate limits (`requestsPerMinute`/`requestsPerDay`) apply to
   target-proxy calls the same as everywhere else; token/cost metrics do
   not, since there is no usage to parse from an arbitrary MCP/A2A

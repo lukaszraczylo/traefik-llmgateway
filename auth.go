@@ -1462,6 +1462,19 @@ func (a *authStore) snapshot() ([]userSummary, []groupSummary) {
 			memberCounts[name]++
 		}
 	}
+	if anon := a.anonymous; anon != nil {
+		users = append(users, userSummary{
+			limits:       anon.user.limits,
+			limitSources: anon.user.limitSources,
+			name:         anon.user.name,
+			groupName:    anon.user.groupName,
+			groups:       cloneStringSlice(anon.user.groupNames),
+			source:       "anonymous",
+		})
+		for _, name := range anon.user.groupNames {
+			memberCounts[name]++
+		}
+	}
 	a.mu.RUnlock()
 	sort.Slice(users, func(i, j int) bool { return users[i].name < users[j].name })
 

@@ -224,11 +224,11 @@ func (a *anthropicAdapter) forwardStream(w http.ResponseWriter, body io.Reader, 
 		return terr
 	})
 	if err != nil {
-		return st.usage(), fmt.Errorf("%w: stream: %w", errUpstream, err)
+		return st.usageOnAbort(), fmt.Errorf("%w: stream: %w", errUpstream, err)
 	}
 	if clientAskedUsage {
 		if werr := sw.writeData(st.usageChunk()); werr != nil {
-			return st.usage(), fmt.Errorf("%w: stream: %w", errUpstream, werr)
+			return st.usageOnAbort(), fmt.Errorf("%w: stream: %w", errUpstream, werr)
 		}
 	}
 	sw.writeDone()
