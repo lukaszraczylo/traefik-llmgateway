@@ -723,10 +723,13 @@ func (g *Gateway) runMeteredCall(sw *statusTrackingWriter, r *http.Request, scop
 		// only when it is genuinely zero (a non-streaming failure), never
 		// skipped, so a later successful candidate's real usage is never
 		// silently doubled with a phantom first entry either.
+		completionEstimated := result.estimated && result.completion > 0
+		promptEstimated := false
 		if streaming && callErr != nil && sw.wroteHeader && result.prompt == 0 && result.total() != 0 {
 			// An estimated completion must not suppress the prompt estimate.
 			result.prompt = estimatePromptTokens(int64(len(body)))
 			result.estimated = true
+			promptEstimated = true
 		}
 		if result.total() == 0 {
 			switch {
@@ -756,12 +759,14 @@ func (g *Gateway) runMeteredCall(sw *statusTrackingWriter, r *http.Request, scop
 				// the next candidate's real usage.
 				result.prompt = estimatePromptTokens(int64(len(body)))
 				result.estimated = true
+				promptEstimated = true
 				g.logf("%s: streaming response from model %q failed or was canceled after starting to write to the client with zero usage reported; accounting an estimate derived from request body size", logPrefix, cand.canonical)
 			case streaming:
 				g.logf("%s: zero usage reported for a streaming response from model %q; accounting the request only", logPrefix, cand.canonical)
 			case callErr == nil:
 				result.prompt = estimatePromptTokens(int64(len(body)))
 				result.estimated = true
+				promptEstimated = true
 			}
 		}
 		// Q1 fix (DECISIONS; pre-existing defect, WP-A step 7): kindModel's
@@ -825,7 +830,8 @@ func (g *Gateway) runMeteredCall(sw *statusTrackingWriter, r *http.Request, scop
 		g.recordPromptCache(providerName, cand.upstreamModel, result)
 		g.limiter.accountWith(acctScopes, result, unifiedCostMicros(cand.canonical, cand.upstreamModel, result, g.cfg.Pricing, g.cfg.ModelMeta, g.pricingWarn), extras)
 		if result.estimated {
-			g.logf("%s: usage for model %q logged as estimated (%d prompt tokens derived from request body size, not the provider's reported usage)", logPrefix, cand.canonical, result.prompt)
+			detail := estimatedUsageDetail(promptEstimated, completionEstimated)
+			g.logf("%s: usage for model %q logged as estimated (%s, not the provider's reported usage)", logPrefix, cand.canonical, detail)
 		}
 
 		if calibrate {
@@ -1603,4 +1609,17 @@ func estimatePromptTokens(bodyBytes int64) int64 {
 		return maxEstimatedPromptTokens
 	}
 	return est
+}
+
+// estimatedUsageDetail says which usage counts were estimated and from what.
+func estimatedUsageDetail(prompt, completion bool) string {
+	switch {
+	case prompt && completion:
+		return "prompt tokens derived from request body size, completion tokens from streamed output size"
+	case completion:
+		return "completion tokens derived from streamed output size"
+	case prompt:
+		return "prompt tokens derived from request body size"
+	}
+	return "token counts derived from sizes"
 }
