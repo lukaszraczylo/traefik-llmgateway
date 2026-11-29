@@ -50,6 +50,8 @@ const (
 	sseAccountingTailBytes = 64 << 10
 )
 
+var sseDataMarker = []byte("data:")
+
 // maxModelPeekBytes caps how much of a passthrough request body
 // peekPassthroughModel reads to find a top-level "model" field: 64KiB
 // (security review fix, 2026-08-22, round 2). This is deliberately far
@@ -74,6 +76,23 @@ const (
 // modelRegistry.resolve enforces the same authorization against the
 // URL-independent "model" field those routes already require.
 const maxModelPeekBytes = 64 << 10
+
+// maxRefusedModelChars bounds caller-supplied model text in a refusal's
+// log line, event and 402 body.
+const maxRefusedModelChars = 128
+
+// undeterminedModelLabel stands in for the model of a refusal whose body
+// did not yield one.
+const undeterminedModelLabel = "(undetermined)"
+
+// shortenRefusedText cuts caller-supplied text to maxRefusedModelChars
+// bytes on a rune boundary, marking the cut.
+func shortenRefusedText(s string) string {
+	if len(s) <= maxRefusedModelChars {
+		return s
+	}
+	return strings.ToValidUTF8(s[:maxRefusedModelChars], "") + "..."
+}
 
 // passthroughBinaryContentTypePrefixes lists Content-Type prefixes
 // peekPassthroughModel treats as genuinely binary and never reads at all
@@ -512,6 +531,10 @@ func (c *cappedAccountingBuffer) Write(p []byte) (int, error) {
 type sseAccountingBuffer struct {
 	tail []byte
 	head bytes.Buffer
+	// events counts "data:" markers across all writes, for a completion
+	// estimate when no usage arrives. A marker split across two writes is
+	// missed; that is acceptable for an estimate.
+	events int64
 }
 
 // Write implements io.Writer. head fills once, like
@@ -524,6 +547,7 @@ type sseAccountingBuffer struct {
 // Chosen over a circular-index ring buffer for simplicity.
 func (b *sseAccountingBuffer) Write(p []byte) (int, error) {
 	n := len(p)
+	b.events += int64(bytes.Count(p, sseDataMarker))
 	if remaining := sseAccountingHeadBytes - b.head.Len(); remaining > 0 {
 		head := p
 		if len(head) > remaining {
@@ -822,35 +846,35 @@ func parseSSEUsageChunk(typeName string, raw []byte) (usage, string) {
 // deadline) distinct from merely reaching the end of a body shorter than
 // the peek window — the caller maps err to the same 400 runUnified's own
 // body-read failure uses (routes_unified.go).
-func peekPassthroughModel(r *http.Request) (model string, hasModel, truncated bool, err error) {
+func peekPassthroughModel(r *http.Request) (string, bool, bool, error) {
+	model, hasModel, truncated, _, _, err := peekPassthroughModelUpTo(r, maxModelPeekBytes)
+	return model, hasModel, truncated, err
+}
+
+// peekPassthroughModelUpTo is peekPassthroughModel with an explicit read
+// limit. It also reports a duplicate top-level "model" key, and
+// unparseable: the body opens a JSON object that the scan could not follow
+// to its closing brace (malformed, or cut off by the limit). A later
+// duplicate key could hide behind such a point, so the cost gate treats it
+// as undeterminable.
+func peekPassthroughModelUpTo(r *http.Request, limit int64) (string, bool, bool, bool, bool, error) {
 	if r.Body == nil || isPassthroughBinaryContentType(r.Header.Get("Content-Type")) {
-		return "", false, false, nil
+		return "", false, false, false, false, nil
 	}
 
-	head := make([]byte, maxModelPeekBytes)
-	n, readErr := io.ReadFull(r.Body, head)
-	capped := false
-	switch readErr { //nolint:errorlint // io.ReadFull returns these sentinels bare, never wrapped — see its own doc comment
-	case nil:
-		// Read exactly maxModelPeekBytes: the body has at least that much
-		// left unread on r.Body, restored below via io.MultiReader — a
-		// LATER "model" key beyond this window cannot be ruled out unless
-		// scanTopLevelModel confirms the object closed within it.
-		capped = true
-	case io.EOF, io.ErrUnexpectedEOF:
-		// Body was shorter than the peek window (io.EOF: empty; io.
-		// ErrUnexpectedEOF: 0 < n < len(head)) — head[:n] IS the whole
-		// body; r.Body is now exhausted, so appending it below is a
-		// harmless immediate EOF. No bytes exist beyond what was scanned,
-		// so "truncated" (in the hidden-duplicate sense) cannot apply.
-	default:
-		return "", false, false, readErr
+	head, readErr := io.ReadAll(io.LimitReader(r.Body, limit))
+	if readErr != nil {
+		return "", false, false, false, false, readErr
 	}
-	head = head[:n]
+	// A full read means the body has at least that much; a LATER "model"
+	// key beyond the window cannot be ruled out unless the scan confirms
+	// the object closed within it. A shorter read is the whole body.
+	capped := int64(len(head)) >= limit
 	r.Body = io.NopCloser(io.MultiReader(bytes.NewReader(head), r.Body))
 
-	model, hasModel, closed := scanTopLevelModel(head)
-	return model, hasModel, capped && !closed, nil
+	model, hasModel, closed, duplicate := scanTopLevelModel(head)
+	unparseable := !closed && bytes.HasPrefix(bytes.TrimLeft(head, " \t\r\n"), []byte("{"))
+	return model, hasModel, capped && !closed, duplicate, unparseable, nil
 }
 
 // scanTopLevelModel walks head — a bounded, possibly-truncated PREFIX of
@@ -882,59 +906,67 @@ func peekPassthroughModel(r *http.Request) (model string, hasModel, truncated bo
 // alone. peekPassthroughModel combines closed with its own knowledge of
 // whether the read actually hit the byte cap (there is more of r.Body
 // left unread) to decide whether a "found" model can be trusted.
-func scanTopLevelModel(head []byte) (model string, found, closed bool) {
+//
+// duplicate is true only when a second top-level "model" key was seen: the
+// model is then ambiguous, which is different from absent.
+func scanTopLevelModel(head []byte) (string, bool, bool, bool) {
+	var model string
+	var found bool
 	seenModel := false
 	dec := json.NewDecoder(bytes.NewReader(head))
 	tok, err := dec.Token()
 	if err != nil {
-		return "", false, false
+		return "", false, false, false
 	}
 	if d, ok := tok.(json.Delim); !ok || d != '{' {
-		return "", false, false
+		return "", false, false, false
 	}
 	for dec.More() {
 		keyTok, keyErr := dec.Token()
 		if keyErr != nil {
-			return model, found, false
+			return model, found, false, false
 		}
 		key, ok := keyTok.(string)
 		if !ok {
-			return model, found, false // malformed: expected an object key
+			return model, found, false, false // malformed: expected an object key
 		}
-		valTok, valErr := dec.Token()
-		if valErr != nil {
-			return model, found, false
-		}
-		if key == "model" {
-			// A DUPLICATE top-level "model" fails closed, matching
-			// extractMultipartModel's errDuplicateModelField rule
-			// (routes_media.go). Returning on the FIRST occurrence would be
-			// an authorization bypass: RFC 8259 permits duplicate names and
-			// every mainstream parser an upstream might use (Go's
-			// encoding/json, Python json.loads, Node JSON.parse, Ruby, PHP,
-			// Newtonsoft) resolves them LAST-wins, while this body is
-			// forwarded byte-for-byte unmodified — so a client could get
-			// {"model":"allowed","model":"expensive"} authorized against the
-			// first and executed as the second. Ambiguity is not
-			// resolvable here without rewriting the client's bytes, so the
-			// only safe answer is to refuse to answer.
-			if seenModel {
-				return "", false, false
-			}
-			seenModel = true
-			if s, isStr := valTok.(string); isStr && s != "" {
-				model = s
-				found = true
+		if key != "model" {
+			// Decode into RawMessage skips a whole value in one native call;
+			// stepping its tokens through the interpreter costs ~15x more CPU
+			// on a multi-MiB body.
+			var skipped json.RawMessage
+			if skipErr := dec.Decode(&skipped); skipErr != nil {
+				return model, found, false, false
 			}
 			continue
 		}
-		if d, ok := valTok.(json.Delim); ok && (d == '{' || d == '[') {
-			if skipErr := skipJSONValue(dec); skipErr != nil {
-				return model, found, false
+		var rawModel json.RawMessage
+		if valErr := dec.Decode(&rawModel); valErr != nil {
+			return model, found, false, false
+		}
+		// A DUPLICATE top-level "model" fails closed, matching
+		// extractMultipartModel's errDuplicateModelField rule
+		// (routes_media.go). Returning on the FIRST occurrence would be
+		// an authorization bypass: RFC 8259 permits duplicate names and
+		// every mainstream parser an upstream might use (Go's
+		// encoding/json, Python json.loads, Node JSON.parse, Ruby, PHP,
+		// Newtonsoft) resolves them LAST-wins, while this body is
+		// forwarded byte-for-byte unmodified — so a client could get
+		// {"model":"allowed","model":"expensive"} authorized against the
+		// first and executed as the second. Ambiguity is not
+		// resolvable here without rewriting the client's bytes, so the
+		// only safe answer is to refuse to answer.
+		if seenModel {
+			return "", false, false, true
+		}
+		seenModel = true
+		if len(rawModel) > 0 && rawModel[0] == '"' {
+			var s string
+			if json.Unmarshal(rawModel, &s) == nil && s != "" {
+				model = s
+				found = true
 			}
 		}
-		// Otherwise valTok was a scalar (string/float64/bool/nil) other
-		// than "model" — nothing further to do; loop to the next key.
 	}
 	// dec.More() returned false above: either the object legitimately
 	// closed, or the decoder simply ran out of bytes searching for the
@@ -944,37 +976,12 @@ func scanTopLevelModel(head []byte) (model string, found, closed bool) {
 	// within head.
 	closeTok, err := dec.Token()
 	if err != nil {
-		return model, found, false
+		return model, found, false, false
 	}
 	if d, ok := closeTok.(json.Delim); !ok || d != '}' {
-		return model, found, false
+		return model, found, false, false
 	}
-	return model, found, true
-}
-
-// skipJSONValue consumes the remainder of a nested JSON array/object
-// value whose opening delimiter dec has already emitted, so
-// scanTopLevelModel's own dec.More() call — which reports position in
-// whatever object/array dec is CURRENTLY inside — correctly reports the
-// outer top-level object's state again once this returns, rather than
-// still appearing "inside" the value just skipped.
-func skipJSONValue(dec *json.Decoder) error {
-	depth := 1
-	for depth > 0 {
-		tok, err := dec.Token()
-		if err != nil {
-			return err
-		}
-		if d, ok := tok.(json.Delim); ok {
-			switch d {
-			case '{', '[':
-				depth++
-			case '}', ']':
-				depth--
-			}
-		}
-	}
-	return nil
+	return model, found, true, false
 }
 
 // allowsPassthroughModel reports whether grp's Models glob authorizes
@@ -1275,34 +1282,74 @@ func (g *Gateway) handlePassthrough(w http.ResponseWriter, r *http.Request, u *u
 
 	// Finding 6 fix (review-routes.md): the same unpriced-model-under-a-
 	// cost-budget refusal runMeteredCall applies to /v1/chat/completions
-	// (routes_unified.go's own F-1 gate) must also cover native
-	// passthrough, or a tenant whose cost budget is exhausted on the
-	// unified routes can keep spending without limit simply by calling
-	// the identical model through "/{provider}/...". Passthrough has no
-	// resolved canonical/upstream model id the way the unified route
-	// does — only whatever "model" the CLIENT's OWN request body names,
-	// peeked the same bounded way model authorization above already does
-	// — so this only ever fires when that model is actually determinable
-	// from the body; a request this gateway cannot price at all (Gemini
-	// passthrough, whose model id lives in the URL, never the body; a
-	// binary content type; or a body whose "model" sits beyond the peek
-	// window) is let through unpriced, exactly as before this fix,
-	// rather than fail-closed on a value it never had. peekPassthroughModel
-	// is called again here even when the model-restriction branches above
-	// already called it (a second bounded, cheap 64KiB re-peek — r.Body
-	// was already restored via io.MultiReader after that first call) so
-	// this check runs independently of whether the group restricts
-	// models at all.
+	// must cover native passthrough, or a tenant whose cost budget is
+	// exhausted on the unified routes can keep spending through
+	// "/{provider}/...". Only the model the client's own body names is
+	// known here. A first 64KiB peek settles it when the object closes
+	// there; otherwise the body is read up to min(maxRequestBytes, the
+	// passthrough cap) and the request is refused (402 missing or repeated
+	// model, 413 object not closed) rather than served unpriced. Still
+	// ungated: Gemini passthrough (model in the URL) and a binary content
+	// type, whose body is never read.
 	var gatedModel string
 	if !g.cfg.AllowUnpricedWithCostBudget && scopesHaveCostBudget(scopes) {
-		if model, hasModel, _, peekErr := peekPassthroughModel(r); peekErr == nil && hasModel {
+		model, hasModel, truncated, duplicate, unparseable, peekErr := peekPassthroughModelUpTo(r, maxModelPeekBytes)
+		widened := peekErr == nil && truncated
+		if widened {
+			// The first window cannot settle the model (a later key may add or
+			// repeat it): look at the rest of the body, up to the smaller of
+			// maxRequestBytes and the route cap. The body is restored for
+			// forwarding.
+			if r.ContentLength > maxPassthroughBytes {
+				writeOAIError(w, http.StatusRequestEntityTooLarge, "invalid_request_error", "request body exceeds the maximum allowed size")
+				return
+			}
+			bound := g.unifiedRequestBytes
+			if bound <= 0 || bound > maxPassthroughBytes {
+				bound = maxPassthroughBytes
+			}
+			// The scan allocates a few times the body, so it runs inside a
+			// body-admission slot like the unified routes' decode.
+			release, admitted := g.acquireBodyAdmission(&statusTrackingWriter{ResponseWriter: w}, writeOAIError)
+			if !admitted {
+				return
+			}
+			// One byte past the bound tells an over-cap body from one that ends at it.
+			model, hasModel, truncated, duplicate, unparseable, peekErr = peekPassthroughModelUpTo(r, bound+1)
+			release()
+			if peekErr != nil {
+				writeOAIError(w, http.StatusBadRequest, "invalid_request_error", "cannot read request body")
+				return
+			}
+			// An object that does not close within the bound may repeat the
+			// model past it, so the model cannot be settled.
+			if truncated {
+				writeOAIError(w, http.StatusRequestEntityTooLarge, "invalid_request_error",
+					"request body exceeds maxRequestBytes before its top-level JSON object ends, so the model cannot be determined for the cost budget; send a smaller body or raise maxRequestBytes")
+				return
+			}
+		}
+		if peekErr == nil && (duplicate || unparseable || (!hasModel && widened)) {
+			g.logf("passthrough: refusing a request whose top-level model cannot be determined: a cost budget applies to this caller that cannot be enforced without it")
+			g.recordUnpricedRefusal(scopes, "", undeterminedModelLabel, providerName, routePassthrough)
+			writeOAIError(w, http.StatusPaymentRequired, "invalid_request_error",
+				"the model cannot be determined from the request body (missing or repeated top-level \"model\", or a malformed or unterminated JSON object), so the cost budget that applies to this request cannot be enforced; send the model once, or set allowUnpricedWithCostBudget to serve it unbounded")
+			return
+		}
+		if peekErr == nil && hasModel {
 			canonical := providerName + "/" + model
 			gatedModel = model
 			if !priceKnown(canonical, model, g.cfg.Pricing, g.cfg.ModelMeta) {
-				g.logf("passthrough: refusing model %q: it has no configured price, and a cost budget applies to this caller that cannot be enforced without one", model)
-				g.recordUnpricedRefusalEvent(scopes, canonical, providerName, routePassthrough) // F3 hook 5 (item 5, this round)
+				shown := shortenRefusedText(model)
+				// Only ids the provider is known to serve may name a counter key.
+				counterModel := ""
+				if g.registry.providerHasModel(providerName, model) {
+					counterModel = canonical
+				}
+				g.logf("passthrough: refusing model %q: it has no configured price, and a cost budget applies to this caller that cannot be enforced without one", shown)
+				g.recordUnpricedRefusal(scopes, counterModel, shortenRefusedText(canonical), providerName, routePassthrough) // F3 hook 5 (item 5, this round)
 				writeOAIError(w, http.StatusPaymentRequired, "invalid_request_error",
-					fmt.Sprintf("model %q has no configured price, so the cost budget that applies to this request cannot be enforced; add a \"pricing\" entry for it, or set allowUnpricedWithCostBudget to serve it unbounded", model))
+					fmt.Sprintf("model %q has no configured price, so the cost budget that applies to this request cannot be enforced; add a \"pricing\" entry for it, or set allowUnpricedWithCostBudget to serve it unbounded", shown))
 				return
 			}
 		}
@@ -1400,7 +1447,12 @@ func (g *Gateway) handlePassthrough(w http.ResponseWriter, r *http.Request, u *u
 		respUsage, respModel = extractPassthroughSSEUsage(adapter.typeName(), providerName, result.sseTee.head.Bytes(), result.sseTee.tailBytes())
 	}
 
-	if respUsage.total() == 0 {
+	is2xx := result.status >= 200 && result.status < 300
+	// An SSE reply that delivered events but no completion usage (no
+	// include_usage, or a hang-up before the final usage event) must not
+	// record zero output tokens: one token per data event is the floor.
+	sseNoCompletion := is2xx && result.isSSE && respUsage.completion == 0 && result.sseTee.events > 0
+	if respUsage.total() == 0 || sseNoCompletion {
 		// Verify-core fix (round 4): the estimate below is only a valid
 		// stand-in for real usage when the upstream actually accepted
 		// the request (2xx) AND either the response is SSE (whose usage
@@ -1416,17 +1468,25 @@ func (g *Gateway) handlePassthrough(w http.ResponseWriter, r *http.Request, u *u
 		// A 4xx/5xx JSON error body must never be estimated either: the
 		// upstream billed nothing for a rejected request, so neither
 		// should this gateway.
-		is2xx := result.status >= 200 && result.status < 300
 		copyAborted := !complete
 		canEstimate := is2xx && (result.isSSE || (result.isJSON && (result.tee.truncated || copyAborted)))
-		if !canEstimate || result.requestBytes <= 0 {
+		if !canEstimate || (respUsage.prompt == 0 && result.requestBytes <= 0) {
 			return
 		}
-		respUsage = usage{prompt: estimatePromptTokens(int64(result.requestBytes)), estimated: true}
+		if respUsage.prompt == 0 {
+			respUsage.prompt = estimatePromptTokens(int64(result.requestBytes))
+		}
+		if sseNoCompletion {
+			respUsage.completion = result.sseTee.events
+			if respUsage.completion > maxEstimatedPromptTokens {
+				respUsage.completion = maxEstimatedPromptTokens
+			}
+		}
+		respUsage.estimated = true
 		if respModel == "" {
 			respModel = "unknown/" + providerName
 		}
-		g.logf("passthrough: usage for provider %q logged as estimated (%d prompt tokens derived from request body size, not the provider's reported usage)", providerName, respUsage.prompt)
+		g.logf("passthrough: usage for provider %q logged as estimated (%d prompt, %d completion tokens derived from request size and stream events, not the provider's reported usage)", providerName, respUsage.prompt, respUsage.completion)
 	}
 
 	canonical := providerName + "/" + respModel

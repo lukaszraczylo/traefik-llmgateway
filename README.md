@@ -412,7 +412,7 @@ config accepts them as YAML, which decodes to the same JSON shape.
 | `providers` | `map[string]ProviderConfig` | — | Required, at least one entry, or the plugin refuses to construct. |
 | `groups` | `map[string]GroupConfig` | `{}` | Optional. A user references one or more of these groups by name (`UserConfig.group`/`groups`); an unknown reference is a construction error. |
 | `pricing` | `map[string]ModelPricing` | `{}` | Per-model USD/1M-token overrides, keyed by model id (bare or `provider/model`). Merged over, not replacing, the built-in table (`pricing.go`). Every entry is validated at construction — see [Limits and accounting](#limits-and-accounting). |
-| `allowUnpricedWithCostBudget` | `bool` | `false` | `false`: a request for a model with no known price — no `pricing` override, no built-in table entry, and no `modelMeta` entry marking it `free: true` — is refused with **402** whenever the caller's user or group has `costPerDayUSD`/`costPerMonthUSD` configured, since that budget could not otherwise be enforced. Applies to the unified routes and to native passthrough when the model is identifiable from the request body. `true` serves the request anyway, billing it as unpriced (cost `0`) — prefer adding the missing `pricing` entry instead. A caller with no cost budget configured is unaffected either way. |
+| `allowUnpricedWithCostBudget` | `bool` | `false` | `false`: a request for a model with no known price — no `pricing` override, no built-in table entry, and no `modelMeta` entry marking it `free: true` — is refused with **402** whenever the caller's user or group has `costPerDayUSD`/`costPerMonthUSD` configured, since that budget could not otherwise be enforced. Applies to the unified routes and to native passthrough when the model is identifiable from the request body. Passthrough also refuses with **402** a JSON body whose top-level `model` is missing or repeated after the gateway has read the body up to the smaller of `maxRequestBytes` and the 32MiB passthrough cap (a body whose JSON object does not close within that bound gets **413**) because the first 64KiB did not settle it. A priced `model` placed after 64KiB is served. Two shapes are still not gated: a JSON body sent with a binary `Content-Type`, and Gemini passthrough, whose model is in the URL; both can reach an unpriced model at recorded cost `0`. `true` serves the request anyway, billing it as unpriced (cost `0`) — prefer adding the missing `pricing` entry instead. A caller with no cost budget configured is unaffected either way. |
 | `mcpServers` | `map[string]TargetConfig` | `{}` | MCP server registry; see [MCP/A2A](#mcp-and-a2a). |
 | `agents` | `map[string]AgentConfig` | `{}` | A2A agent registry; see [MCP/A2A](#mcp-and-a2a). |
 | `users` | `UsersConfig` | — | Inline and/or file-backed API-key holders. With none configured, every request is unauthenticated and gets 401. |
@@ -1773,7 +1773,10 @@ model id) and per alias (`aliases[].modelMeta`) — see
   reports one — the request-body-size estimate (`ceil(request-bytes / 4)`
   prompt tokens, `estimated`) covers it instead, so a streamed or
   malformed passthrough response is never billed zero just for never
-  finishing cleanly.
+  finishing cleanly. A 2xx stream that delivered `data:` events but no
+  completion usage — no `include_usage`, or a client that hung up before
+  the final usage event — is also billed an estimated completion of one
+  token per `data:` event (capped at 1048576), marked `estimated`.
 - **Native passthrough request bodies are capped at 32MiB**
   (`maxPassthroughBytes`, `routes_passthrough.go`) — generous enough for
   a multimodal payload the unified routes' own narrower caps do not need
@@ -1821,7 +1824,10 @@ released, so this never becomes a ceiling on total concurrent requests.
   memory, so there is nothing here for this limit to bound (the one
   exception, a bounded 64KiB peek for model-restricted groups, is
   already capped independently — see [Native passthrough model
-  authorization](#native-passthrough-model-authorization)).
+  authorization](#native-passthrough-model-authorization)). Under a cost
+  budget, when the first 64KiB does not settle the top-level `model`,
+  the gate buffers the body up to the smaller of `maxRequestBytes` (4MiB
+  by default) and this 32MiB cap, then restores it for forwarding.)
 
 ## Retry
 

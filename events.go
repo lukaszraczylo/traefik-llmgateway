@@ -446,9 +446,16 @@ func (g *Gateway) recordUpstreamEvent(scopes []limitScope, model, provider, rout
 // apart in the feed (402 here, unset/0 there — a billed-0 event carries
 // no HTTP status of its own, since nothing was refused).
 func (g *Gateway) recordUnpricedRefusalEvent(scopes []limitScope, model, provider, route string) {
+	g.recordUnpricedRefusal(scopes, model, model, provider, route)
+}
+
+// recordUnpricedRefusal is recordUnpricedRefusalEvent with the counter key
+// and the displayed model split: counterModel names the per-model counter
+// ("" for the total scope only), shownModel goes into the event.
+func (g *Gateway) recordUnpricedRefusal(scopes []limitScope, counterModel, shownModel, provider, route string) {
 	ev := gatewayEvent{
-		Model: model, Provider: provider, Route: route, Kind: eventKindUnpriced, Status: http.StatusPaymentRequired,
-		Message: fmt.Sprintf("model %q refused: no configured price, so the cost budget that applies to this caller cannot be enforced", model),
+		Model: shownModel, Provider: provider, Route: route, Kind: eventKindUnpriced, Status: http.StatusPaymentRequired,
+		Message: fmt.Sprintf("model %q refused: no configured price, so the cost budget that applies to this caller cannot be enforced", shownModel),
 	}
 	applyScopeAttribution(&ev, scopes)
 	g.recordEvent(ev)
@@ -458,7 +465,7 @@ func (g *Gateway) recordUnpricedRefusalEvent(scopes []limitScope, model, provide
 	// without touching either route file again. Fire-and-forget
 	// (recordUnpriced402's own countAsync/l.spawn); no-op when admin
 	// stats are off.
-	g.limiter.recordUnpriced402(model)
+	g.limiter.recordUnpriced402(counterModel)
 }
 
 // recordProxyEvent records an upstream event for a proxyUpstream result
