@@ -294,11 +294,9 @@ func mergeQueryStrings(targetQuery, requestQuery string) string {
 	}
 	merged, err := url.ParseQuery(targetQuery)
 	if err != nil {
-		// targetQuery came from an already-parsed url.URL's own RawQuery,
-		// so this is unreachable in practice — falls back to the
-		// request's own query alone rather than panicking or silently
-		// dropping both.
-		return requestQuery
+		// url.Parse accepts a query that ParseQuery rejects (a bare
+		// semicolon); the configured credential still has to go upstream.
+		return targetQuery + "&" + requestQuery
 	}
 	reqValues, err := url.ParseQuery(requestQuery)
 	if err != nil {
