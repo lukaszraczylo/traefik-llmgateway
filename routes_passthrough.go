@@ -929,6 +929,31 @@ func extractPassthroughSSEUsage(typeName, providerName string, head, tail []byte
 // requirement.
 func parseSSEUsageChunk(typeName string, raw []byte) (usage, string) {
 	var u usage
+// relayHardeningHeaderNames are the headers setRelayHardeningHeaders owns.
+var relayHardeningHeaderNames = []string{"X-Content-Type-Options", "Content-Security-Policy"}
+
+// saveRelayHardeningHeaders copies the hardening headers already in h.
+func saveRelayHardeningHeaders(h http.Header) http.Header {
+	saved := http.Header{}
+	for _, name := range relayHardeningHeaderNames {
+		if v, ok := h[name]; ok {
+			saved[name] = append([]string(nil), v...)
+		}
+	}
+	return saved
+}
+
+// restoreRelayHardeningHeaders drops the gateway's hardening headers and
+// puts back the saved values, so a header an outer middleware set survives.
+func restoreRelayHardeningHeaders(h, saved http.Header) {
+	for _, name := range relayHardeningHeaderNames {
+		h.Del(name)
+		if v, ok := saved[name]; ok {
+			h[name] = v
+		}
+	}
+}
+
 	var model string
 
 	switch typeName {

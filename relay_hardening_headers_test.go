@@ -88,3 +88,17 @@ func TestRelayHardeningHeaders_NotSetForDownstreamApp(t *testing.T) {
 		t.Errorf("Content-Security-Policy = %q, want the downstream app's own", got)
 	}
 }
+
+func TestRelayHardeningHeaders_OuterMiddlewareValuesSurviveForDownstreamApp(t *testing.T) {
+	gw := relayHeaderGateway(t, func(w http.ResponseWriter, r *http.Request) {})
+	gw.cfg.PassthroughUnknown = true
+	var seen http.Header
+	gw.next = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { seen = w.Header().Clone() })
+	rec := httptest.NewRecorder()
+	rec.Header().Set("Content-Security-Policy", "default-src 'none'")
+	rec.Header().Set("X-Content-Type-Options", "outer")
+	gw.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/some/app/page", nil))
+	if seen.Get("Content-Security-Policy") != "default-src 'none'" || seen.Get("X-Content-Type-Options") != "outer" {
+		t.Errorf("downstream saw %v, want the outer middleware values", seen)
+	}
+}

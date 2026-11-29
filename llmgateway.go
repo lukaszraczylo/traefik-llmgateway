@@ -1487,6 +1487,10 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if g.cfg.MaxConcurrency > 0 {
 		sw.Header().Set(rateLimitPolicyHeader, concurrencyPolicyValue(g.cfg.MaxConcurrency))
 	}
+	var outerHardening http.Header
+	if g.cfg.PassthroughUnknown {
+		outerHardening = saveRelayHardeningHeaders(sw.Header())
+	}
 	if !isAdminPath(r.URL.Path) {
 		setRelayHardeningHeaders(sw.Header())
 	}
@@ -1663,8 +1667,7 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	if g.cfg.PassthroughUnknown {
 		// The downstream app owns its own response headers.
-		sw.Header().Del("X-Content-Type-Options")
-		sw.Header().Del("Content-Security-Policy")
+		restoreRelayHardeningHeaders(sw.Header(), outerHardening)
 		g.next.ServeHTTP(sw, r)
 		return
 	}
