@@ -2409,8 +2409,9 @@ providers:
   timed-out `modelBaseUrls` upstream does not
   degrade the provider: its explicit `models` stay served, the other upstreams'
   ids still merge, and the admin overview lists it under `upstreamErrors` (also
-  logged, at most once per 10 minutes). Metadata keeps the ids of the upstreams
-  that answered. `modelBaseUrls` ids stay declared models.
+  logged, at most once per 10 minutes). Metadata of an upstream that
+  failed keeps its last known values, and the failure is listed under
+  `upstreamErrors`. `modelBaseUrls` ids stay declared models.
 - **Admin catalog**: each `pathBaseUrls` key appears as a pseudo-model row
   (`gx10/v1/decide`). It is display only and never routable as a model.
   `kinds` labels a model id or a path key. The Models page then groups the

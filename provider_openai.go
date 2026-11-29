@@ -39,6 +39,9 @@ type openaiAdapter struct {
 	metadataPath string
 	// upstreamErrs is the modelBaseUrls failures of the latest listModels call; guarded by upstreamMu.
 	upstreamErrs []upstreamFailure
+	// metaLast is the last good metadata per upstream base; metaErrs the metadata failures of the latest fetchModelMetadata. Guarded by upstreamMu.
+	metaLast map[string]map[string]int
+	metaErrs []upstreamFailure
 	// timeout is this adapter's resolved per-request timeout
 	// (resolveProviderTimeout, timeout.go) — UNLIKE retry above, it is NOT
 	// left at its zero value by a bare newOpenAIAdapter call: a
@@ -457,11 +460,14 @@ type upstreamErrorReporter interface {
 	upstreamErrors() []upstreamFailure
 }
 
-// upstreamErrors returns the modelBaseUrls failures of the latest listModels call.
+// upstreamErrors returns the modelBaseUrls failures of the latest listModels
+// call, followed by those of the latest metadata fetch.
 func (a *openaiAdapter) upstreamErrors() []upstreamFailure {
 	a.upstreamMu.Lock()
 	defer a.upstreamMu.Unlock()
-	return append([]upstreamFailure(nil), a.upstreamErrs...)
+	out := make([]upstreamFailure, 0, len(a.upstreamErrs)+len(a.metaErrs))
+	out = append(out, a.upstreamErrs...)
+	return append(out, a.metaErrs...)
 }
 
 func (a *openaiAdapter) setUpstreamErrors(errs []upstreamFailure) {
@@ -645,21 +651,34 @@ func (a *openaiAdapter) fetchModelMetadata(ctx context.Context) (map[string]int,
 	})
 	out := make(map[string]int)
 	var firstErr error
+	var failures []upstreamFailure
 	ok := false
+	a.upstreamMu.Lock()
+	if a.metaLast == nil {
+		a.metaLast = make(map[string]map[string]int)
+	}
 	for i, base := range bases {
+		src := got[i]
 		if errs[i] != nil {
 			if firstErr == nil {
 				firstErr = errs[i]
 			}
-			continue
+			failures = append(failures, upstreamFailure{Upstream: base, Err: "metadata: " + errs[i].Error()})
+			src = a.metaLast[base]
+		} else {
+			ok = true
+			a.metaLast[base] = got[i]
 		}
-		ok = true
-		for id, n := range got[i] {
+		for id, n := range src {
 			if a.baseForModel(id) == base {
 				out[id] = n
 			}
 		}
 	}
+	if ok && ctx.Err() == nil {
+		a.metaErrs = failures
+	}
+	a.upstreamMu.Unlock()
 	if !ok {
 		return nil, firstErr
 	}
