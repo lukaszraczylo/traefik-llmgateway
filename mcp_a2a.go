@@ -2,6 +2,7 @@ package traefikllmgateway
 
 import (
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/url"
@@ -358,17 +359,23 @@ func validateTargetURLs(cfg *Config) error {
 }
 
 // validateTargetURL reports an error unless raw parses as a URL with an
-// http or https scheme.
+// http or https scheme. The errors are fixed text: raw, its scheme and the
+// parse error all echo a configured credential.
 func validateTargetURL(raw string) error {
 	u, err := url.Parse(raw)
 	if err != nil {
-		return fmt.Errorf("invalid url %q: %w", raw, err)
+		return errTargetURLUnparseable
 	}
 	if u.Scheme != "http" && u.Scheme != "https" {
-		return fmt.Errorf("url %q must use http or https scheme, got %q", raw, u.Scheme)
+		return errTargetURLScheme
 	}
 	return nil
 }
+
+var (
+	errTargetURLUnparseable = errors.New("url does not parse")
+	errTargetURLScheme      = errors.New("url must use the http or https scheme")
+)
 
 // queryAddedByGateway reports whether upstreamURL's query holds a pair that
 // the client's own query lacks, which means the gateway added it from config.
