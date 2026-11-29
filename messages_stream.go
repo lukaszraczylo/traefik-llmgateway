@@ -82,6 +82,7 @@ type anthropicStreamWriter struct {
 	raw      bytes.Buffer
 	queueCap int
 	queued   int
+	blocks   int
 	mode     int
 	next     int
 	openIdx  int
@@ -276,9 +277,10 @@ func (s *anthropicStreamWriter) handleText(text string) error {
 func (s *anthropicStreamWriter) handleToolCall(index int, id, name, args string) error {
 	tb, known := s.tools[index]
 	if !known || (id != "" && tb.id != "" && id != tb.id) {
-		if !known && len(s.tools) >= maxStreamToolBlocks {
+		if s.blocks >= maxStreamToolBlocks {
 			return fmt.Errorf("%w: more than %d tool blocks in one stream", errUpstream, maxStreamToolBlocks)
 		}
+		s.blocks++
 		tb = &streamToolBlock{id: id}
 		if s.toolOpen {
 			q := &queuedBlock{typ: "tool_use", id: id, name: name}

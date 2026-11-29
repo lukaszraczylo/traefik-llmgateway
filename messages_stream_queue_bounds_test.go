@@ -2,6 +2,7 @@ package traefikllmgateway
 
 import (
 	"errors"
+	"fmt"
 	"net/http/httptest"
 	"testing"
 )
@@ -62,5 +63,19 @@ func TestAnthropicStreamWriter_ToolBlocksUnderBoundStillWork(t *testing.T) {
 	)
 	if starts := blockStarts(evs); len(starts) != 3 {
 		t.Fatalf("starts = %v, want 3 blocks", starts)
+	}
+}
+
+func TestAnthropicStreamWriter_IDChurnOnOneIndexBounded(t *testing.T) {
+	sw := newAnthropicStreamWriter(httptest.NewRecorder(), "m")
+	var err error
+	for i := 0; i < flood && err == nil; i++ {
+		_, err = sw.Write(oaiFrame(toolFrame(0, fmt.Sprintf("call_%d", i), "n", "")))
+	}
+	if !errors.Is(err, errUpstream) {
+		t.Fatalf("err = %v, want errUpstream before the flood ended", err)
+	}
+	if len(sw.queue) > maxStreamToolBlocks {
+		t.Fatalf("queue holds %d blocks", len(sw.queue))
 	}
 }
