@@ -346,29 +346,93 @@ func replaceURLForm(msg, form string) string {
 	return msg
 }
 
+// secretDelims are the bytes that can precede a credential inside a URL.
+// Requiring one keeps a short or client-chosen value (say "context
+// canceled") from blanking unrelated message text.
+const secretDelims = "=?&;:@/"
+
 // scrubSecretComponents covers a dialed URL that is not a prefix-
 // preserving copy of the configured one (inserted path, re-ordered query).
 func scrubSecretComponents(msg string, u *url.URL) string {
 	var secrets []string
 	if u.User != nil {
-		if pw, ok := u.User.Password(); ok {
+		if pw, ok := u.User.Password(); ok && pw != "" {
 			secrets = append(secrets, pw)
 		} else {
 			secrets = append(secrets, u.User.Username())
 		}
 	}
-	for _, vals := range u.Query() {
-		secrets = append(secrets, vals...)
+	// Query() drops ";"-separated pairs and valueless keys, so split by hand.
+	for _, part := range strings.FieldsFunc(u.RawQuery, func(r rune) bool { return r == '&' || r == ';' }) {
+		val := part
+		if eq := strings.IndexByte(part, '='); eq >= 0 {
+			val = part[eq+1:]
+		}
+		secrets = append(secrets, val)
+		if dec, err := url.QueryUnescape(val); err == nil {
+			secrets = append(secrets, dec)
+		}
 	}
+	var forms []string
 	for _, secret := range secrets {
 		if len(secret) < secretMinBytes {
 			continue
 		}
-		for _, r := range textRenderings(secret) {
-			msg = strings.ReplaceAll(msg, r, secretRedaction)
+		forms = append(forms, textRenderings(secret)...)
+	}
+	sort.Slice(forms, func(a, b int) bool {
+		if len(forms[a]) != len(forms[b]) {
+			return len(forms[a]) > len(forms[b])
 		}
+		return forms[a] < forms[b]
+	})
+	for _, f := range forms {
+		msg = redactAfterDelim(msg, f)
 	}
 	return msg
+}
+
+// redactAfterDelim replaces occurrences of secret that follow a URL
+// delimiter.
+func redactAfterDelim(msg, secret string) string {
+	var b strings.Builder
+	i := 0
+	for {
+		j := strings.Index(msg[i:], secret)
+		if j < 0 {
+			break
+		}
+		j += i
+		if j > 0 && strings.IndexByte(secretDelims, msg[j-1]) >= 0 {
+			b.WriteString(msg[i:j])
+			b.WriteString(secretRedaction)
+			i = j + len(secret)
+			continue
+		}
+		b.WriteString(msg[i : j+1])
+		i = j + 1
+	}
+	b.WriteString(msg[i:])
+	return b.String()
+}
+
+// lowerPercentHex rewrites %XX escapes with lower-case hex digits.
+func lowerPercentHex(s string) string {
+	b := []byte(s)
+	for i := 0; i+2 < len(b); i++ {
+		if b[i] == '%' {
+			b[i+1] = lowerASCII(b[i+1])
+			b[i+2] = lowerASCII(b[i+2])
+		}
+	}
+	return string(b)
+}
+
+func lowerASCII(c byte) byte {
+	if c >= 'A' && c <= 'F' {
+		return c + ('a' - 'A')
+	}
+	return c
 }
 
 // textRenderings lists s as Go's error paths print it: verbatim, as the
@@ -376,7 +440,8 @@ func scrubSecretComponents(msg string, u *url.URL) string {
 // first, so a rendering that contains another is replaced whole.
 func textRenderings(s string) []string {
 	quoted := strconv.Quote(s)
-	cands := []string{s, quoted[1 : len(quoted)-1], url.QueryEscape(s), url.PathEscape(s)}
+	qe, pe := url.QueryEscape(s), url.PathEscape(s)
+	cands := []string{s, quoted[1 : len(quoted)-1], qe, pe, lowerPercentHex(qe), lowerPercentHex(pe)}
 	out := make([]string, 0, len(cands))
 	for _, c := range cands {
 		if c == "" {
