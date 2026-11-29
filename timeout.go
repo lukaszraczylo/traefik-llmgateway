@@ -289,10 +289,12 @@ func (wb *watchdogBody) fire() {
 		return
 	}
 	atomic.StoreInt32(&wb.timedOut, 1)
-	wb.cancel()
+	// Record before cancelling: cancel unblocks a parked Read, and its
+	// caller must find the failure already recorded.
 	if wb.onTimeout != nil {
 		wb.onTimeout(nil, wb.timeoutError())
 	}
+	wb.cancel()
 }
 
 // timeoutError builds the error Read returns once timedOut is set, and
