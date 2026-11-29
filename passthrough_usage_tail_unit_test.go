@@ -32,11 +32,11 @@ func TestCappedAccountingBuffer_KeepsBoundedRollingTailAfterCap(t *testing.T) {
 
 func TestExtractTruncatedJSONUsage_PicksLastUsageKeyOutsideStrings(t *testing.T) {
 	head := []byte(`{"model":"gpt-5","choices":[{"message":{"content":"text \"usage\": {\"prompt_tokens\": 9}"}}],"usage" : {"prompt_tokens":5,"completion_tokens":6}`)
-	u, model := extractTruncatedJSONUsage(providerTypeOpenAI, "up", head, nil)
+	u, model := extractTruncatedJSONUsage(providerTypeOpenAI, "up", head, nil, true)
 	if u.prompt != 5 || u.completion != 6 || model != "gpt-5" {
 		t.Fatalf("usage = %+v model = %q, want 5/6 gpt-5", u, model)
 	}
-	if u, _ := extractTruncatedJSONUsage(providerTypeOpenAI, "up", []byte(`{"a":"b"`), nil); u.total() != 0 {
+	if u, _ := extractTruncatedJSONUsage(providerTypeOpenAI, "up", []byte(`{"a":"b"`), nil, true); u.total() != 0 {
 		t.Errorf("usage without a usage key = %+v, want zero", u)
 	}
 }
@@ -63,8 +63,8 @@ func TestPassthroughSSE_TailBufferUnchanged(t *testing.T) {
 }
 
 func TestExtractTruncatedJSONUsage_SkipsEchoedAndEmptyUsage(t *testing.T) {
-	tail := []byte(`..."usage":{"prompt_tokens":700,"completion_tokens":30000},"metadata":{"usage":"x"},"schema":{"usage":{"type":"object"}},"z":{"usage":{}}}`)
-	u, _ := extractTruncatedJSONUsage(providerTypeOpenAI, "up", nil, tail)
+	tail := []byte(`x"},"usage":{"prompt_tokens":700,"completion_tokens":30000},"metadata":{"usage":"x"},"schema":{"usage":{"type":"object"}},"z":{"usage":{}}}`)
+	u, _ := extractTruncatedJSONUsage(providerTypeOpenAI, "up", nil, tail, true)
 	if u.prompt != 700 || u.completion != 30000 {
 		t.Fatalf("usage = %+v, want 700/30000", u)
 	}
@@ -73,7 +73,7 @@ func TestExtractTruncatedJSONUsage_SkipsEchoedAndEmptyUsage(t *testing.T) {
 func TestExtractTruncatedJSONUsage_NestedCandidatesAreBounded(t *testing.T) {
 	head := bytes.Repeat([]byte(`"usage":{`), maxAccountingTeeBytes/len(`"usage":{`))
 	start := time.Now()
-	u, _ := extractTruncatedJSONUsage(providerTypeOpenAI, "up", head, head[:sseAccountingTailBytes])
+	u, _ := extractTruncatedJSONUsage(providerTypeOpenAI, "up", head, head[:sseAccountingTailBytes], true)
 	if u.total() != 0 {
 		t.Errorf("usage = %+v, want zero", u)
 	}
@@ -92,5 +92,48 @@ func TestCappedAccountingBuffer_ScanTailJoinsHeadWhenContiguous(t *testing.T) {
 	_, _ = c.Write(bytes.Repeat([]byte("t"), 3*sseAccountingTailBytes))
 	if got := c.scanTail(); bytes.Contains(got, []byte("h")) {
 		t.Errorf("scanTail joined head across a gap")
+	}
+}
+
+func TestExtractTruncatedJSONUsage_NestedObjectsNeverWinTail(t *testing.T) {
+	cases := []struct {
+		name, typ string
+		tail      string
+		prompt    int64
+		out       int64
+	}{
+		{"schema object after real usage", providerTypeOpenAI, `x"},"usage":{"prompt_tokens":700,"completion_tokens":30000},"tool":{"usage":{"prompt_tokens":1,"completion_tokens":9000000}}}`, 700, 30000},
+		{"usage inside usage", providerTypeOpenAI, `x"},"usage":{"prompt_tokens":700,"completion_tokens":30000,"usage":{"prompt_tokens":1,"completion_tokens":0}}}`, 700, 30000},
+		{"anthropic tool_use input", providerTypeAnthropic, `x"},"usage":{"input_tokens":700,"output_tokens":30000},"z":{"type":"tool_use","input":{"usage":{"input_tokens":1,"output_tokens":0}}}}`, 700, 30000},
+		{"echo as last key, real one before", providerTypeOpenAI, `x"},"usage":{"prompt_tokens":700,"completion_tokens":30000},"echo":{"usage":{"prompt_tokens":1}}}`, 700, 30000},
+		{"cut short after echo", providerTypeOpenAI, `x"},"usage":{"prompt_tokens":700,"completion_tokens":30000},"echo":{"usage":{"prompt_tokens":1,"completion_tokens":0}`, 0, 0},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			u, _ := extractTruncatedJSONUsage(c.typ, "up", nil, []byte(c.tail), true)
+			if u.prompt != c.prompt || u.completion != c.out {
+				t.Errorf("usage = %d/%d, want %d/%d", u.prompt, u.completion, c.prompt, c.out)
+			}
+		})
+	}
+}
+
+func TestExtractTruncatedJSONUsage_HeadTopLevelUsageOnly(t *testing.T) {
+	head := []byte(`{"model":"gpt-5","usage":{"prompt_tokens":6,"completion_tokens":10000},"c":"` + string(bytes.Repeat([]byte("a"), 1<<10)) + `","echo":{"usage":{"prompt_tokens":1}`)
+	u, model := extractTruncatedJSONUsage(providerTypeOpenAI, "up", head, nil, true)
+	if u.prompt != 6 || u.completion != 10000 || model != "gpt-5" {
+		t.Fatalf("usage = %+v model = %q, want 6/10000 gpt-5", u, model)
+	}
+	nested := []byte(`{"model":"gpt-5","echo":{"usage":{"prompt_tokens":1,"completion_tokens":2}},"c":"x`)
+	if u, _ := extractTruncatedJSONUsage(providerTypeOpenAI, "up", nested, nil, true); u.total() != 0 {
+		t.Errorf("nested head usage = %+v, want zero", u)
+	}
+}
+
+func TestExtractTruncatedJSONUsage_AbortedCopyIgnoresClosedLookingTail(t *testing.T) {
+	head := []byte(`{"model":"gpt-5","usage":{"prompt_tokens":6,"completion_tokens":10000},"c":"x`)
+	tail := []byte(`x"},"echo":{"usage":{"prompt_tokens":1,"completion_tokens":0}}`)
+	if u, _ := extractTruncatedJSONUsage(providerTypeOpenAI, "up", head, tail, false); u.prompt != 6 || u.completion != 10000 {
+		t.Errorf("aborted usage = %+v, want 6/10000 from the head", u)
 	}
 }

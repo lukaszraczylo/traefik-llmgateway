@@ -773,10 +773,10 @@ func extractPassthroughUsage(typeName, providerName string, body []byte) (usage,
 const maxKeyDecodeAttempts = 16
 
 // lastJSONKeyValue returns the raw value of the last `"key":` in buf whose
-// value decodes completely and that accept (when non-nil) takes. A quote
+// value decodes completely. A quote
 // inside a JSON string is always escaped, so the bytes `"key"` cannot match
 // inside a string value.
-func lastJSONKeyValue(buf []byte, key string, accept func(json.RawMessage) bool) (json.RawMessage, bool) {
+func lastJSONKeyValue(buf []byte, key string) (json.RawMessage, bool) {
 	needle := []byte(`"` + key + `"`)
 	end := len(buf)
 	attempts := 0
@@ -804,46 +804,120 @@ func lastJSONKeyValue(buf []byte, key string, accept func(json.RawMessage) bool)
 		if json.NewDecoder(bytes.NewReader(buf[pos+1:])).Decode(&raw) != nil {
 			continue
 		}
-		if accept == nil || accept(raw) {
-			return raw, true
-		}
+		return raw, true
 	}
 	return nil, false
 }
 
+// closedTailUsage reads the usage of a reply from its tail alone. Every
+// `"usage":` key position is a candidate; the bytes from there to the end,
+// prefixed with `{`, must decode as one whole object. A usage nested in
+// another object leaves the parent's closing brace over, a reply cut short
+// never closes, and neither is accepted. The last candidate that closes wins.
+func closedTailUsage(typeName, providerName string, tail []byte, usageKey string) (usage, bool) {
+	needle := []byte(`"` + usageKey + `"`)
+	end := len(tail)
+	attempts := 0
+	for end > 0 {
+		i := bytes.LastIndex(tail[:end], needle)
+		if i < 0 {
+			break
+		}
+		end = i
+		j := i - 1
+		for j >= 0 && (tail[j] == ' ' || tail[j] == '\n' || tail[j] == '\r' || tail[j] == '\t') {
+			j--
+		}
+		if j >= 0 && tail[j] != '{' && tail[j] != ',' {
+			continue
+		}
+		pos := i + len(needle)
+		for pos < len(tail) && (tail[pos] == ' ' || tail[pos] == '\n' || tail[pos] == '\r' || tail[pos] == '\t') {
+			pos++
+		}
+		if pos >= len(tail) || tail[pos] != ':' {
+			continue
+		}
+		if attempts >= maxKeyDecodeAttempts {
+			break
+		}
+		attempts++
+		doc := make([]byte, 0, len(tail)-i+1)
+		doc = append(doc, '{')
+		doc = append(doc, tail[i:]...)
+		u, _, err := extractPassthroughUsage(typeName, providerName, doc)
+		if err == nil {
+			return u, true
+		}
+	}
+	return usage{}, false
+}
+
+// headTopLevelUsage walks the top-level keys of head from the start,
+// skipping each value in one native decode, and returns the last top-level
+// usage whose value is complete within head.
+func headTopLevelUsage(typeName, providerName string, head []byte, usageKey string) (usage, bool) {
+	dec := json.NewDecoder(bytes.NewReader(head))
+	tok, err := dec.Token()
+	if err != nil {
+		return usage{}, false
+	}
+	if d, ok := tok.(json.Delim); !ok || d != '{' {
+		return usage{}, false
+	}
+	var found usage
+	ok := false
+	for dec.More() {
+		keyTok, keyErr := dec.Token()
+		if keyErr != nil {
+			break
+		}
+		key, isString := keyTok.(string)
+		if !isString {
+			break
+		}
+		var raw json.RawMessage
+		if dec.Decode(&raw) != nil {
+			break
+		}
+		if strings.EqualFold(key, usageKey) {
+			u, _, extractErr := extractPassthroughUsage(typeName, providerName, []byte(`{"`+usageKey+`":`+string(raw)+`}`))
+			if extractErr == nil {
+				found = u
+				ok = true
+			}
+		}
+	}
+	return found, ok
+}
+
 // extractTruncatedJSONUsage reads the usage of a JSON reply that outgrew the
-// accounting tee: head is the stored prefix, tail the last bytes. The last
-// usage object with a non-zero token count wins, the tail before the head;
-// a string, an empty object or a schema fragment is skipped. Zero usage when
-// none qualifies, which sends the caller to its estimate.
-func extractTruncatedJSONUsage(typeName, providerName string, head, tail []byte) (usage, string) {
+// accounting tee: head is the stored prefix, tail the last bytes. A usage
+// that closes the reply in the tail wins, then a top-level usage inside the
+// head. A reply whose copy was cut short (complete false) never closes, so
+// its tail proves nothing and only the head counts. Zero usage when neither exists, which sends the caller to its
+// estimate.
+func extractTruncatedJSONUsage(typeName, providerName string, head, tail []byte, complete bool) (usage, string) {
 	usageKey := "usage"
 	if typeName == providerTypeGemini {
 		usageKey = "usageMetadata"
 	}
 	var found usage
-	accept := func(raw json.RawMessage) bool {
-		if len(raw) == 0 || raw[0] != '{' {
-			return false
-		}
-		u, _, err := extractPassthroughUsage(typeName, providerName, []byte(`{"`+usageKey+`":`+string(raw)+`}`))
-		if err != nil || u.total() <= 0 {
-			return false
-		}
-		found = u
-		return true
+	ok := false
+	if complete {
+		found, ok = closedTailUsage(typeName, providerName, tail, usageKey)
 	}
-	if _, ok := lastJSONKeyValue(tail, usageKey, accept); !ok {
-		_, _ = lastJSONKeyValue(head, usageKey, accept)
+	if !ok {
+		found, _ = headTopLevelUsage(typeName, providerName, head, usageKey)
 	}
 
 	model := ""
 	if typeName == providerTypeGemini {
-		rawVersion, ok := lastJSONKeyValue(tail, "modelVersion", nil)
-		if !ok {
-			rawVersion, ok = lastJSONKeyValue(head, "modelVersion", nil)
+		rawVersion, okVersion := lastJSONKeyValue(tail, "modelVersion")
+		if !okVersion {
+			rawVersion, okVersion = lastJSONKeyValue(head, "modelVersion")
 		}
-		if ok {
+		if okVersion {
 			_ = json.Unmarshal(rawVersion, &model)
 		}
 	} else {
@@ -853,6 +927,31 @@ func extractTruncatedJSONUsage(typeName, providerName string, head, tail []byte)
 		model = "unknown/" + providerName
 	}
 	return found, model
+}
+
+// relayHardeningHeaderNames are the headers setRelayHardeningHeaders owns.
+var relayHardeningHeaderNames = []string{"X-Content-Type-Options", "Content-Security-Policy"}
+
+// saveRelayHardeningHeaders copies the hardening headers already in h.
+func saveRelayHardeningHeaders(h http.Header) http.Header {
+	saved := http.Header{}
+	for _, name := range relayHardeningHeaderNames {
+		if v, ok := h[name]; ok {
+			saved[name] = append([]string(nil), v...)
+		}
+	}
+	return saved
+}
+
+// restoreRelayHardeningHeaders drops the gateway's hardening headers and
+// puts back the saved values, so a header an outer middleware set survives.
+func restoreRelayHardeningHeaders(h, saved http.Header) {
+	for _, name := range relayHardeningHeaderNames {
+		h.Del(name)
+		if v, ok := saved[name]; ok {
+			h[name] = v
+		}
+	}
 }
 
 // extractPassthroughSSEUsage best-effort parses head and tail — the
@@ -929,31 +1028,6 @@ func extractPassthroughSSEUsage(typeName, providerName string, head, tail []byte
 // requirement.
 func parseSSEUsageChunk(typeName string, raw []byte) (usage, string) {
 	var u usage
-// relayHardeningHeaderNames are the headers setRelayHardeningHeaders owns.
-var relayHardeningHeaderNames = []string{"X-Content-Type-Options", "Content-Security-Policy"}
-
-// saveRelayHardeningHeaders copies the hardening headers already in h.
-func saveRelayHardeningHeaders(h http.Header) http.Header {
-	saved := http.Header{}
-	for _, name := range relayHardeningHeaderNames {
-		if v, ok := h[name]; ok {
-			saved[name] = append([]string(nil), v...)
-		}
-	}
-	return saved
-}
-
-// restoreRelayHardeningHeaders drops the gateway's hardening headers and
-// puts back the saved values, so a header an outer middleware set survives.
-func restoreRelayHardeningHeaders(h, saved http.Header) {
-	for _, name := range relayHardeningHeaderNames {
-		h.Del(name)
-		if v, ok := saved[name]; ok {
-			h[name] = v
-		}
-	}
-}
-
 	var model string
 
 	switch typeName {
@@ -1707,7 +1781,7 @@ func (g *Gateway) handlePassthrough(w http.ResponseWriter, r *http.Request, u *u
 			g.logf("passthrough: response body did not decode as JSON for usage accounting (provider %q): %v", providerName, unmarshalErr)
 		}
 	case result.isJSON:
-		respUsage, respModel = extractTruncatedJSONUsage(adapter.typeName(), providerName, result.tee.buf.Bytes(), result.tee.scanTail())
+		respUsage, respModel = extractTruncatedJSONUsage(adapter.typeName(), providerName, result.tee.buf.Bytes(), result.tee.scanTail(), complete)
 		if respUsage.total() == 0 {
 			g.logf("passthrough: response body exceeded %d bytes; falling back to an estimate (provider %q)", maxAccountingTeeBytes, providerName)
 		}

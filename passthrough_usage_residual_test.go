@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -137,5 +138,41 @@ func TestPassthroughJSON_EchoedUsageAfterRealOneIgnored(t *testing.T) {
 	in, out := residualCounters(gw)
 	if in != residualPrompt || out != residualCompletion {
 		t.Fatalf("tokens in/out = %d/%d, want %d/%d", in, out, residualPrompt, residualCompletion)
+	}
+}
+
+func TestPassthroughJSON_EchoedObjectAfterRealUsageIgnored(t *testing.T) {
+	gw := newResidualGateway(t, providerTypeOpenAI, "gpt-5", jsonUpstream(func() string {
+		return `{"model":"gpt-5","c":"` + overCapFiller() + `","usage":{"prompt_tokens":700,"completion_tokens":30000},"tool":{"usage":{"prompt_tokens":1,"completion_tokens":9000000}}}`
+	}))
+	residualPost(gw, "/up/v1/native-endpoint", `{"model":"gpt-5","messages":[]}`)
+	in, out := residualCounters(gw)
+	if in != residualPrompt || out != residualCompletion {
+		t.Fatalf("tokens in/out = %d/%d, want %d/%d", in, out, residualPrompt, residualCompletion)
+	}
+}
+
+func TestPassthroughJSON_UsageInHeadBilled(t *testing.T) {
+	gw := newResidualGateway(t, providerTypeOpenAI, "gpt-5", jsonUpstream(func() string {
+		return `{"model":"gpt-5","usage":{"prompt_tokens":700,"completion_tokens":30000},"c":"` + overCapFiller() + `"}`
+	}))
+	residualPost(gw, "/up/v1/native-endpoint", `{"model":"gpt-5","messages":[]}`)
+	in, out := residualCounters(gw)
+	if in != residualPrompt || out != residualCompletion {
+		t.Fatalf("tokens in/out = %d/%d, want %d/%d", in, out, residualPrompt, residualCompletion)
+	}
+}
+
+func TestPassthroughJSON_HangupAfterEchoedObjectKeepsHeadUsage(t *testing.T) {
+	gw := newResidualGateway(t, providerTypeOpenAI, "gpt-5", func(w http.ResponseWriter, r *http.Request) {
+		body := `{"model":"gpt-5","usage":{"prompt_tokens":6,"completion_tokens":10000},"c":"` + overCapFiller() + `","echo":{"usage":{"prompt_tokens":1,"completion_tokens":0}}`
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Content-Length", strconv.Itoa(len(body)+1000))
+		_, _ = io.WriteString(w, body)
+	})
+	residualPost(gw, "/up/v1/native-endpoint", `{"model":"gpt-5","messages":[]}`)
+	in, out := residualCounters(gw)
+	if in != 6 || out != 10000 {
+		t.Fatalf("tokens in/out = %d/%d, want 6/10000", in, out)
 	}
 }
