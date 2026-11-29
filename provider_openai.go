@@ -161,54 +161,60 @@ func decodeChatStreamChunk(data []byte) (*chatStreamUsage, []json.RawMessage, bo
 	return c.Usage, choices, len(choices) > 0
 }
 
-// chatStreamChoice carries only the delta fields forwardStream sizes for an
-// abort-time completion estimate.
-type chatStreamChoice struct {
-	Delta chatStreamDelta `json:"delta"`
-}
+// deltaMetaKeys are delta keys whose string values are identifiers or binary
+// payloads, not output text.
+var deltaMetaKeys = map[string]bool{"role": true, "id": true, "type": true, "name": true, "data": true}
 
-// chatStreamDelta holds raw JSON so a non-string value cannot fail the
-// decode and drop the chunk's usage.
-type chatStreamDelta struct {
-	Content          json.RawMessage       `json:"content"`
-	ReasoningContent json.RawMessage       `json:"reasoning_content"`
-	Reasoning        json.RawMessage       `json:"reasoning"`
-	ToolCalls        []chatStreamToolDelta `json:"tool_calls"`
-}
+// maxDeltaDepth bounds the walk so a hostile upstream cannot drive deep
+// interpreted recursion.
+const maxDeltaDepth = 8
 
-type chatStreamToolDelta struct {
-	Function chatStreamToolFunction `json:"function"`
-}
-
-type chatStreamToolFunction struct {
-	Arguments json.RawMessage `json:"arguments"`
-}
-
-// rawTextLen is the byte length of a raw JSON string value without its quotes; 0 for null or absent.
-func rawTextLen(raw json.RawMessage) int64 {
-	n := int64(len(raw))
-	if n < 3 || raw[0] != '"' {
+// deltaTextBytes sums the byte length of every string leaf under v except
+// those under deltaMetaKeys.
+func deltaTextBytes(v any, depth int) int64 {
+	if depth > maxDeltaDepth {
 		return 0
 	}
-	return n - 2
-}
-
-// chunkOutputBytes sums the forwarded output text of every choice; a choice
-// that does not decode contributes nothing.
-func chunkOutputBytes(choices []json.RawMessage) int64 {
 	var n int64
-	for i := range choices {
-		var ch chatStreamChoice
-		if json.Unmarshal(choices[i], &ch) != nil {
-			continue
+	switch t := v.(type) {
+	case string:
+		n = int64(len(t))
+	case []any:
+		for i := range t {
+			n += deltaTextBytes(t[i], depth+1)
 		}
-		d := &ch.Delta
-		n += rawTextLen(d.Content) + rawTextLen(d.ReasoningContent) + rawTextLen(d.Reasoning)
-		for j := range d.ToolCalls {
-			n += rawTextLen(d.ToolCalls[j].Function.Arguments)
+	case map[string]any:
+		for k, e := range t {
+			if deltaMetaKeys[k] {
+				continue
+			}
+			n += deltaTextBytes(e, depth+1)
 		}
 	}
 	return n
+}
+
+// chunkOutputBytes sums the forwarded output text of every choice and
+// reports whether any delta carried a non-null key other than role; a choice
+// that does not decode contributes nothing.
+func chunkOutputBytes(choices []json.RawMessage) (int64, bool) {
+	var n int64
+	has := false
+	for i := range choices {
+		var ch struct {
+			Delta map[string]any `json:"delta"`
+		}
+		if json.Unmarshal(choices[i], &ch) != nil {
+			continue
+		}
+		for k, v := range ch.Delta {
+			if k != "role" && v != nil {
+				has = true
+			}
+		}
+		n += deltaTextBytes(ch.Delta, 0)
+	}
+	return n, has
 }
 
 // chatCompletion implements providerAdapter.
@@ -312,7 +318,8 @@ type chatChoice struct {
 }
 
 // forwardJSON reads resp's full body (capped at maxResponseBytes),
-// extracts its usage for accounting, and writes resp's Content-Type,
+// extracts its usage for accounting, and writes resp's Content-Type (chosen
+// by the upstream, stored and replayed by the response cache),
 // status code, and body verbatim to w — the non-streaming passthrough both
 // chatCompletion and embeddings use. A body that fails to decode as JSON
 // still passes through unchanged; forwardJSON only fails on a read error,
@@ -361,7 +368,7 @@ func (a *openaiAdapter) forwardStream(w http.ResponseWriter, body io.Reader, cli
 	var u usage
 	finish := ""
 	hasOutput := false
-	var outBytes int64
+	var outBytes, outChunks int64
 
 	sawDone := false
 
@@ -380,7 +387,11 @@ func (a *openaiAdapter) forwardStream(w http.ResponseWriter, body io.Reader, cli
 
 		chunkUsage, choices, hasChoices := decodeChatStreamChunk(ev.data)
 		hasUsage := chunkUsage != nil
-		outBytes += chunkOutputBytes(choices)
+		chunkBytes, chunkOut := chunkOutputBytes(choices)
+		outBytes += chunkBytes
+		if chunkOut {
+			outChunks++
+		}
 		if hasUsage {
 			u.prompt = chunkUsage.PromptTokens
 			u.completion = chunkUsage.CompletionTokens
@@ -402,6 +413,13 @@ func (a *openaiAdapter) forwardStream(w http.ResponseWriter, body io.Reader, cli
 		// must not report as zero and get treated as an unbilled request.
 		if u.completion == 0 && outBytes > 0 {
 			u.completion = estimateCompletionTokens(outBytes)
+			u.estimated = true
+		} else if u.completion == 0 && outChunks > 0 {
+			// Non-text deltas still cost output: floor at one token per chunk.
+			u.completion = outChunks
+			if u.completion > maxEstimatedPromptTokens {
+				u.completion = maxEstimatedPromptTokens
+			}
 			u.estimated = true
 		}
 		return u, fmt.Errorf("%w: stream: %w", errUpstream, err)

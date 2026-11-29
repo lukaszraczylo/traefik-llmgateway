@@ -181,6 +181,7 @@ func effectiveTTL(c *responseCache, grp *group) time.Duration {
 // Body automatically (it is a []byte field), matching spec §2's "value:
 // JSON {status, contentType, body(base64)}".
 type cachedResponse struct {
+	// ContentType is upstream-chosen and replayed verbatim on a hit.
 	ContentType string `json:"contentType"`
 	Body        []byte `json:"body"`
 	Status      int    `json:"status"`
