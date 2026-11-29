@@ -278,6 +278,19 @@ var dangerousResponseHeaders = map[string]bool{
 	"Anthropic-Organization-Id": true,
 }
 
+// Hardening values on every non-admin response. Set before dispatch, so an
+// upstream X-Content-Type-Options copied over them wins. An upstream
+// Content-Security-Policy is stripped above, so the gateway value stays.
+const (
+	relayContentTypeOptions    = "nosniff"
+	relayContentSecurityPolicy = "sandbox"
+)
+
+func setRelayHardeningHeaders(h http.Header) {
+	h.Set("X-Content-Type-Options", relayContentTypeOptions)
+	h.Set("Content-Security-Policy", relayContentSecurityPolicy)
+}
+
 // dangerousResponseHeaderPrefixes strips every Access-Control-* header
 // (Access-Control-Allow-Origin, Access-Control-Allow-Credentials, ...)
 // an upstream response sets (security review finding 5, round 3,

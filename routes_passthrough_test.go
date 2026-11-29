@@ -606,11 +606,14 @@ func TestHandlePassthrough_DangerousResponseHeadersStripped(t *testing.T) {
 	}
 	for _, hdr := range []string{
 		"Set-Cookie", "Access-Control-Allow-Origin", "Access-Control-Allow-Credentials",
-		"Strict-Transport-Security", "Content-Security-Policy",
+		"Strict-Transport-Security",
 	} {
 		if v := rec.Header().Get(hdr); v != "" {
 			t.Errorf("client saw dangerous response header %s = %q, want stripped", hdr, v)
 		}
+	}
+	if v := rec.Header().Get("Content-Security-Policy"); v != "sandbox" {
+		t.Errorf("Content-Security-Policy = %q, want the gateway's sandbox, not the upstream value", v)
 	}
 	if rec.Header().Get("Content-Type") != "application/json" {
 		t.Error("client must still see Content-Type — the strip is a deny-list, not an allowlist")

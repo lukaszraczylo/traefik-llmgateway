@@ -1487,6 +1487,9 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if g.cfg.MaxConcurrency > 0 {
 		sw.Header().Set(rateLimitPolicyHeader, concurrencyPolicyValue(g.cfg.MaxConcurrency))
 	}
+	if !isAdminPath(r.URL.Path) {
+		setRelayHardeningHeaders(sw.Header())
+	}
 	// pruneRejectionsAfterReload only runs when maybeReload just performed
 	// a REAL reload (users_file.go's own doc comment explains why it must
 	// never run on every request) — a deleted file-sourced user must not
