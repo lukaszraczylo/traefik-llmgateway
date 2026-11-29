@@ -1786,6 +1786,9 @@ model id) and per alias (`aliases[].modelMeta`) — see
   completion usage — no `include_usage`, or a client that hung up before
   the final usage event — is also billed an estimated completion of one
   token per `data:` event (capped at 1048576), marked `estimated`.
+  This applies to every configuration, not only cost-budgeted ones: the
+  estimate counts toward `tokout` and any token budget, so a passthrough
+  stream without usage can no longer record zero output tokens.
 - **Native passthrough request bodies are capped at 32MiB**
   (`maxPassthroughBytes`, `routes_passthrough.go`) — generous enough for
   a multimodal payload the unified routes' own narrower caps do not need
