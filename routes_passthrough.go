@@ -1697,8 +1697,9 @@ func (g *Gateway) handlePassthrough(w http.ResponseWriter, r *http.Request, u *u
 	// there; otherwise the body is read up to min(maxRequestBytes, the
 	// passthrough cap) and the request is refused (402 missing or repeated
 	// model, 413 object not closed) rather than served unpriced. Still
-	// ungated: Gemini passthrough (model in the URL) and a binary content
-	// type, whose body is never read.
+	// ungated: Gemini passthrough (model in the URL), a binary content
+	// type, whose body is never read, and a body of at most 64KiB that is
+	// not a JSON object.
 	var gatedModel string
 	if !g.cfg.AllowUnpricedWithCostBudget && scopesHaveCostBudget(scopes) {
 		model, hasModel, truncated, duplicate, unparseable, isObject, peekErr := peekPassthroughModelUpTo(r, maxModelPeekBytes)

@@ -163,7 +163,8 @@ func (g *Gateway) resolveTarget(kind, name string, grp *group) (targetURL string
 // credential is injected (proxyUpstream's injectAuth argument is nil):
 // MCP servers and A2A agents are in-cluster targets that trust the
 // gateway's network position, not a per-provider API key the gateway
-// holds on the caller's behalf. Accounting is likewise passthrough-only —
+// holds on the caller's behalf. The configured target url can still carry
+// a credential in its query or userinfo. Accounting is likewise passthrough-only —
 // a target request is counted by checkAndCount below (the caller's own
 // user/group/total scopes) and, additionally, attributed to name's own
 // per-target scope (limiter.countTargetRequest, Feature B v0.21) — but its

@@ -367,7 +367,8 @@ func run() error {
 	// The reloader exits on ctx; waiting for it means no swap lands after the close below.
 	<-reloadDone
 
-	// STRICTLY after Shutdown returns. Close releases the pooled Redis
+	// STRICTLY after Shutdown returns; when it timed out, requests still
+	// running are abandoned and lose their last Redis writes. Close releases the pooled Redis
 	// connections shared by the limiter's store and the response cache;
 	// closing them while requests are still draining would pull Redis out
 	// from under in-flight handlers, and under the common redis.failOpen

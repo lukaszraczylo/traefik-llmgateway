@@ -415,7 +415,7 @@ config accepts them as YAML, which decodes to the same JSON shape.
 | `providers` | `map[string]ProviderConfig` | — | Required, at least one entry, or the plugin refuses to construct. |
 | `groups` | `map[string]GroupConfig` | `{}` | Optional. A user references one or more of these groups by name (`UserConfig.group`/`groups`); an unknown reference is a construction error. |
 | `pricing` | `map[string]ModelPricing` | `{}` | Per-model USD/1M-token overrides, keyed by model id (bare or `provider/model`). Merged over, not replacing, the built-in table (`pricing.go`). Every entry is validated at construction — see [Limits and accounting](#limits-and-accounting). |
-| `allowUnpricedWithCostBudget` | `bool` | `false` | `false`: a request for a model with no known price — no `pricing` override, no built-in table entry, and no `modelMeta` entry marking it `free: true` — is refused with **402** whenever the caller's user or group has `costPerDayUSD`/`costPerMonthUSD` configured, since that budget could not otherwise be enforced. Applies to the unified routes and to native passthrough when the model is identifiable from the request body. Passthrough also refuses with **402** a JSON object body whose top-level `model` is repeated, or is missing at any size (Gemini is exempt, since its model is in the URL). For a body over 64KiB the gateway first reads the body up to the smaller of `maxRequestBytes` and the 32MiB passthrough cap (a body whose JSON object does not close within that bound gets **413**) because the first 64KiB did not settle it. A priced `model` placed after 64KiB is served. A top-level key that equals `model` only without regard to case (`Model`, `MODEL`) is refused, alone or beside `model`, like a repeated `model`. A leading UTF-8 BOM is skipped. Two shapes are still not gated: a JSON body sent with a binary `Content-Type`, and Gemini passthrough, whose model is in the URL; both can reach an unpriced model at recorded cost `0`. `true` serves the request anyway, billing it as unpriced (cost `0`) — prefer adding the missing `pricing` entry instead. A caller with no cost budget configured is unaffected either way. |
+| `allowUnpricedWithCostBudget` | `bool` | `false` | `false`: a request for a model with no known price — no `pricing` override, no built-in table entry, and no `modelMeta` entry marking it `free: true` — is refused with **402** whenever the caller's user or group has `costPerDayUSD`/`costPerMonthUSD` configured, since that budget could not otherwise be enforced. Applies to the unified routes and to native passthrough when the model is identifiable from the request body. Passthrough also refuses with **402** a JSON object body whose top-level `model` is repeated, or is missing at any size (Gemini is exempt, since its model is in the URL). For a body over 64KiB the gateway first reads the body up to the smaller of `maxRequestBytes` and the 32MiB passthrough cap (a body whose JSON object does not close within that bound gets **413**) because the first 64KiB did not settle it. A priced `model` placed after 64KiB is served. A top-level key that equals `model` only without regard to case (`Model`, `MODEL`) is refused, alone or beside `model`, like a repeated `model`. A leading UTF-8 BOM is skipped. Three shapes are still not gated: a JSON body sent with a binary `Content-Type`, Gemini passthrough, whose model is in the URL, and a body of at most 64KiB that is not a UTF-8 JSON object (an array, a scalar, UTF-16 or UTF-32 JSON); all can reach an unpriced model at recorded cost `0`. A native endpoint whose JSON object has no `model`, such as batches, threads or vector stores, gets **402** for a caller with a cost budget. `true` serves the request anyway, billing it as unpriced (cost `0`) — prefer adding the missing `pricing` entry instead. A caller with no cost budget configured is unaffected either way. |
 | `mcpServers` | `map[string]TargetConfig` | `{}` | MCP server registry; see [MCP/A2A](#mcp-and-a2a). |
 | `agents` | `map[string]AgentConfig` | `{}` | A2A agent registry; see [MCP/A2A](#mcp-and-a2a). |
 | `users` | `UsersConfig` | — | Inline and/or file-backed API-key holders. With none configured, every request is unauthenticated and gets 401. |
@@ -1659,6 +1659,7 @@ model id) and per alias (`aliases[].modelMeta`) — see
   but no token estimate is applied. A streaming response that fails or is
   cancelled after output reached the client, and reports no completion
   usage, records an estimated `tokout` of `ceil(forwarded-output-bytes / 4)`
+  on openai-type and anthropic-type providers (a gemini-type stream has no estimate)
   (every string value in the delta except `role`, `id`, `type`, `name` and
   audio `data`, counting escaped text at its decoded length and mirrored
   reasoning text once; when none is counted, one token per forwarded output chunk)
@@ -1798,10 +1799,12 @@ model id) and per alias (`aliases[].modelMeta`) — see
 - **Native passthrough meters three usage shapes only.** A non-streaming
   JSON reply over 4MiB is billed the usage it reports when the usage
   object lies in the first 4MiB or the last 64KiB of the body (the last
-  `usage` key wins; `usageMetadata` for Gemini). Otherwise it is billed a
+  top-level `usage` object wins; `usageMetadata` for Gemini, where an array
+  reply uses its last element with usage). Otherwise it is billed a
   request-size prompt estimate and no completion, because a size-based
   completion estimate would charge a large image reply about a million
-  phantom tokens. Gemini thinking tokens (`thoughtsTokenCount`) count as
+  phantom tokens. A JSON reply that the client cuts short before its
+  usage arrives is billed the same prompt estimate. Gemini thinking tokens (`thoughtsTokenCount`) count as
   completion. The gateway reads OpenAI, Anthropic and Gemini usage in
   JSON or SSE only. Other shapes are not metered: other usage field
   names, Ollama-native replies, NDJSON streams, other content types, and
