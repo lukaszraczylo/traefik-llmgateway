@@ -938,6 +938,7 @@ func newModelRegistry(adapters map[string]providerAdapter, cfg *Config, log func
 		}
 
 		m.states[name] = &providerState{
+			name:             name,
 			explicit:         explicit,
 			discovered:       make(map[string]bool),
 			discoveryEnabled: pc.Discovery,
