@@ -589,8 +589,15 @@ func (b *sseAccountingBuffer) tailBytes() []byte {
 // carry (Gemini's native response carries neither "model" nor any of the
 // URL-supplied model id).
 type passthroughUsagePayload struct {
-	Model string `json:"model"`
-	Usage struct {
+	// Response carries the Responses API's nested object on streaming
+	// events such as response.completed.
+	Response *struct {
+		Model string                `json:"model"`
+		Usage responsesUsagePayload `json:"usage"`
+	} `json:"response"`
+	Model        string `json:"model"`
+	ModelVersion string `json:"modelVersion"`
+	Usage        struct {
 		PromptTokens     int64 `json:"prompt_tokens"`
 		CompletionTokens int64 `json:"completion_tokens"`
 		InputTokens      int64 `json:"input_tokens"`
@@ -609,12 +616,49 @@ type passthroughUsagePayload struct {
 		// PromptDetails carries the OpenAI-shaped cached_tokens count.
 		PromptDetails        promptTokenDetails `json:"prompt_tokens_details"`
 		PromptCacheHitTokens int64              `json:"prompt_cache_hit_tokens"`
+		InputDetails         promptTokenDetails `json:"input_tokens_details"`
 	} `json:"usage"`
 	UsageMetadata struct {
 		PromptTokenCount        int64 `json:"promptTokenCount"`
 		CandidatesTokenCount    int64 `json:"candidatesTokenCount"`
 		CachedContentTokenCount int64 `json:"cachedContentTokenCount"`
 	} `json:"usageMetadata"`
+}
+
+// responsesUsagePayload is the OpenAI Responses API usage object.
+type responsesUsagePayload struct {
+	InputTokens  int64              `json:"input_tokens"`
+	OutputTokens int64              `json:"output_tokens"`
+	InputDetails promptTokenDetails `json:"input_tokens_details"`
+}
+
+// openAIUsageOf reads chat-completions figures, falling back to the
+// Responses API names when both chat counters are zero.
+func openAIUsageOf(p *passthroughUsagePayload) usage {
+	if p.Usage.PromptTokens == 0 && p.Usage.CompletionTokens == 0 {
+		return usage{prompt: p.Usage.InputTokens, completion: p.Usage.OutputTokens, cached: p.Usage.InputDetails.CachedTokens}
+	}
+	return usage{prompt: p.Usage.PromptTokens, completion: p.Usage.CompletionTokens, cached: cachedPromptTokens(p.Usage.PromptDetails.CachedTokens, p.Usage.PromptCacheHitTokens)}
+}
+
+func geminiUsageOf(p *passthroughUsagePayload) usage {
+	return usage{prompt: p.UsageMetadata.PromptTokenCount, completion: p.UsageMetadata.CandidatesTokenCount, cached: p.UsageMetadata.CachedContentTokenCount}
+}
+
+// decodeGeminiArrayUsage handles streamGenerateContent without alt=sse,
+// which replies with a JSON array of chunks; the last chunk reporting
+// usageMetadata wins.
+func decodeGeminiArrayUsage(body []byte) (passthroughUsagePayload, error) {
+	var chunks []passthroughUsagePayload
+	if err := json.Unmarshal(body, &chunks); err != nil {
+		return passthroughUsagePayload{}, err
+	}
+	for i := len(chunks) - 1; i >= 0; i-- {
+		if geminiUsageOf(&chunks[i]).total() > 0 {
+			return chunks[i], nil
+		}
+	}
+	return passthroughUsagePayload{}, nil
 }
 
 // extractPassthroughUsage best-effort parses body as one of the three
@@ -632,20 +676,32 @@ type passthroughUsagePayload struct {
 // response.
 func extractPassthroughUsage(typeName, providerName string, body []byte) (usage, string, error) {
 	var payload passthroughUsagePayload
-	err := json.Unmarshal(body, &payload)
+	var err error
+	first := 0
+	for first < len(body) && (body[first] == ' ' || body[first] == '\n' || body[first] == '\r' || body[first] == '\t') {
+		first++
+	}
+	if typeName == providerTypeGemini && first < len(body) && body[first] == '[' {
+		payload, err = decodeGeminiArrayUsage(body)
+	} else {
+		err = json.Unmarshal(body, &payload)
+	}
 
 	model := payload.Model
+	if model == "" {
+		model = payload.ModelVersion
+	}
 	if model == "" {
 		model = "unknown/" + providerName
 	}
 
 	switch typeName {
 	case providerTypeOpenAI:
-		return usage{prompt: payload.Usage.PromptTokens, completion: payload.Usage.CompletionTokens, cached: cachedPromptTokens(payload.Usage.PromptDetails.CachedTokens, payload.Usage.PromptCacheHitTokens)}, model, err
+		return openAIUsageOf(&payload), model, err
 	case providerTypeAnthropic:
 		return usage{prompt: payload.Usage.InputTokens + payload.Usage.CacheCreationInputTokens + payload.Usage.CacheReadInputTokens, completion: payload.Usage.OutputTokens, cached: payload.Usage.CacheReadInputTokens, cacheWrite: payload.Usage.CacheCreationInputTokens}, model, err
 	case providerTypeGemini:
-		return usage{prompt: payload.UsageMetadata.PromptTokenCount, completion: payload.UsageMetadata.CandidatesTokenCount, cached: payload.UsageMetadata.CachedContentTokenCount}, model, err
+		return geminiUsageOf(&payload), model, err
 	default:
 		return usage{}, model, err
 	}
@@ -667,11 +723,10 @@ func extractPassthroughUsage(typeName, providerName string, body []byte) (usage,
 // message_start.message.usage for the prompt side (folding in its own
 // prompt-cache counters, matching extractPassthroughUsage's
 // providerTypeAnthropic case) and the LAST message_delta.usage.
-// output_tokens for the completion side. Gemini's own SSE convention is
-// not documented here and is deliberately left unhandled — the returned
-// usage simply stays zero for it, exactly like any other unrecognized or
-// empty stream, and the caller's own request-body-size estimate covers
-// the rest. model falls back to "unknown/"+providerName when neither
+// output_tokens for the completion side. Gemini's usageMetadata is read from every
+// data event (last wins), and the Responses API's response.completed
+// event carries usage under "response". Any other unrecognized or empty
+// stream stays zero and the caller's own estimate covers the rest. model falls back to "unknown/"+providerName when neither
 // window named one, matching extractPassthroughUsage's own convention.
 //
 // head and tail are parsed independently (parseSSEUsageChunk, below),
@@ -738,11 +793,33 @@ func parseSSEUsageChunk(typeName string, raw []byte) (usage, string) {
 			if json.Unmarshal(ev.data, &chunk) != nil {
 				return nil
 			}
-			if chunk.Usage.PromptTokens > 0 || chunk.Usage.CompletionTokens > 0 {
-				u = usage{prompt: chunk.Usage.PromptTokens, completion: chunk.Usage.CompletionTokens, cached: cachedPromptTokens(chunk.Usage.PromptDetails.CachedTokens, chunk.Usage.PromptCacheHitTokens)}
+			if cu := openAIUsageOf(&chunk); cu.prompt > 0 || cu.completion > 0 {
+				u = cu
 			}
 			if chunk.Model != "" {
 				model = chunk.Model
+			}
+			if r := chunk.Response; r != nil {
+				if r.Usage.InputTokens > 0 || r.Usage.OutputTokens > 0 {
+					u = usage{prompt: r.Usage.InputTokens, completion: r.Usage.OutputTokens, cached: r.Usage.InputDetails.CachedTokens}
+				}
+				if r.Model != "" {
+					model = r.Model
+				}
+			}
+			return nil
+		})
+	case providerTypeGemini:
+		_ = readSSE(bytes.NewReader(raw), func(ev sseEvent) error {
+			var chunk passthroughUsagePayload
+			if json.Unmarshal(ev.data, &chunk) != nil {
+				return nil
+			}
+			if gu := geminiUsageOf(&chunk); gu.total() > 0 {
+				u = gu
+			}
+			if chunk.ModelVersion != "" {
+				model = chunk.ModelVersion
 			}
 			return nil
 		})
