@@ -2172,7 +2172,7 @@ cached bodies for the same request.
   `messages` or `embeddings`), and the canonical JSON of the request body with
   `stream_options` and `user` removed. For `/v1/messages`, the forwarded
   `anthropic-beta` set (split on commas, case preserved, sorted, de-duplicated)
-  is also hashed in when present; with `stripClientAnthropicBeta: true` the
+  is also hashed in when present (a header made only of commas and spaces counts as absent and is not forwarded); with `stripClientAnthropicBeta: true` the
   header is ignored. Entries are shared across users and groups. `requestedModel` and the endpoint
   are both part of the key so that two different alias forms of the same
   upstream model (`claude-x` versus `anthropic/claude-x`) never collide
@@ -2510,7 +2510,7 @@ Behavior depends entirely on the resolved provider's configured `type`:
 
 A few translation specifics worth knowing:
 
-- **`anthropic-beta` is forwarded** to an `anthropic`-type upstream (an
+- **`anthropic-beta` is forwarded** to an `anthropic`-type upstream (a header of only commas and spaces is dropped; an
   explicit allowlist — `Authorization`, `x-api-key`, `Cookie`, and every
   hop-by-hop header are never forwarded, and the gateway's own credential
   injection always overrides whatever the allowlist copied), so Claude
