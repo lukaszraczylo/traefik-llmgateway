@@ -52,6 +52,44 @@ func TestDiscovery_AtCapAccepted(t *testing.T) {
 	}
 }
 
+func TestBoundDiscoveredIDs_RepeatedIDsCountOnce(t *testing.T) {
+	cases := map[string]struct {
+		explicit    map[string]bool
+		ids         []string
+		wantKept    int
+		wantDropped int
+	}{
+		"copies of an explicit id cannot pass the cap": {
+			ids: append(repeatID("m-x", maxDiscoveredModels*2), "other"), explicit: map[string]bool{"m-x": true}, wantKept: 2,
+		},
+		"copies do not evict distinct ids": {
+			ids: append(repeatID("a", maxDiscoveredModels), manyIDs(10)...), wantKept: 11,
+		},
+		"copies are not reported as dropped": {
+			ids: append(repeatID("a", 3), "", "bad\nid"), wantKept: 1, wantDropped: 2,
+		},
+		"distinct ids past the cap are still dropped": {
+			ids: append(manyIDs(maxDiscoveredModels+5), manyIDs(7)...), wantKept: maxDiscoveredModels, wantDropped: 5,
+		},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			kept, dropped := boundDiscoveredIDs(c.ids, c.explicit)
+			if len(kept) != c.wantKept || dropped != c.wantDropped {
+				t.Errorf("kept %d dropped %d, want %d and %d", len(kept), dropped, c.wantKept, c.wantDropped)
+			}
+		})
+	}
+}
+
+func repeatID(id string, n int) []string {
+	ids := make([]string, n)
+	for i := range ids {
+		ids[i] = id
+	}
+	return ids
+}
+
 func TestDiscovery_OverCountKeepsCapAndLogsDebounced(t *testing.T) {
 	var mu sync.Mutex
 	var lines []string
