@@ -67,7 +67,7 @@ func TestDiscovery_OverCountKeepsCapAndLogsDebounced(t *testing.T) {
 		t.Errorf("discovered = %d, want %d", got, maxDiscoveredModels)
 	}
 	st.mu.Lock()
-	over := st.discovered["m-"+fmt.Sprint(maxDiscoveredModels)]
+	over := st.discovered["m-9999"] // lexicographically last, so the first surplus id dropped
 	st.mu.Unlock()
 	if over {
 		t.Error("an id past the cap was kept")
@@ -90,5 +90,47 @@ func TestDiscovery_OverCountKeepsCapAndLogsDebounced(t *testing.T) {
 	}
 	if n != 2 {
 		t.Errorf("drop log lines after the window = %d, want 2", n)
+	}
+}
+
+func TestDiscovery_OverCountKeepsExplicitIDsAndIsDeterministic(t *testing.T) {
+	adapters := map[string]providerAdapter{"openai": newFakeAdapter("openai")}
+	cfg := &Config{Providers: map[string]*ProviderConfig{"openai": {
+		Models:        []string{"zz-model"},
+		ModelBaseURLs: map[string]string{"zz-routed": "http://other.invalid"},
+	}}}
+	run := func(ids []string) map[string]bool {
+		reg, err := newModelRegistry(adapters, cfg, func(string, ...any) {})
+		if err != nil {
+			t.Fatalf("newModelRegistry: %v", err)
+		}
+		st := reg.states["openai"]
+		reg.finishRefresh(st, reg.now(), ids, nil)
+		st.mu.Lock()
+		defer st.mu.Unlock()
+		got := make(map[string]bool, len(st.discovered))
+		for id := range st.discovered {
+			got[id] = true
+		}
+		return got
+	}
+	ids := append(manyIDs(maxDiscoveredModels+50), "zz-model", "zz-routed")
+	rev := make([]string, len(ids))
+	for i, id := range ids {
+		rev[len(ids)-1-i] = id
+	}
+	a, b := run(ids), run(rev)
+	for _, id := range []string{"zz-model", "zz-routed"} {
+		if !a[id] || !b[id] {
+			t.Errorf("explicit id %q dropped by the cap", id)
+		}
+	}
+	if len(a) != maxDiscoveredModels {
+		t.Errorf("kept %d ids, want %d", len(a), maxDiscoveredModels)
+	}
+	for id := range a {
+		if !b[id] {
+			t.Fatalf("kept set depends on listing order: %q only in the forward run", id)
+		}
 	}
 }
