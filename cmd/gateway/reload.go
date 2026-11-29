@@ -130,10 +130,15 @@ type swapHandler struct {
 func (s *swapHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	for {
 		g := s.cur.Load()
-		// A false enter means a swap already installed a newer generation, so the next load finds it.
 		if g.enter() {
 			defer g.leave()
 			g.h.ServeHTTP(w, r)
+			return
+		}
+		// A swap installs the newer generation before it retires the old one, so an unchanged
+		// pointer means closeCurrent ran and no other generation will come.
+		if s.cur.Load() == g {
+			http.Error(w, http.StatusText(http.StatusServiceUnavailable), http.StatusServiceUnavailable)
 			return
 		}
 	}

@@ -191,6 +191,20 @@ func TestCloseCurrentTurnsAwayLaterRequests(t *testing.T) {
 	if g.enter() {
 		t.Error("enter after closeCurrent must return false")
 	}
+	rec := httptest.NewRecorder()
+	served := make(chan struct{})
+	go func() {
+		defer close(served)
+		sw.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/", nil))
+	}()
+	select {
+	case <-served:
+	case <-time.After(2 * time.Second):
+		t.Fatal("ServeHTTP did not return after closeCurrent")
+	}
+	if rec.Code != http.StatusServiceUnavailable {
+		t.Errorf("status = %d, want 503", rec.Code)
+	}
 }
 
 func TestShutStopsDrainTimer(t *testing.T) {
