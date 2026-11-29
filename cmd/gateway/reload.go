@@ -19,8 +19,10 @@ const genRetired int64 = 1 << 62
 
 // generation is one constructed gateway and the requests running on it.
 type generation struct {
-	h        http.Handler
-	closeFn  func()
+	h       http.Handler
+	closeFn func()
+	// overdue reports a generation that outlived its drain timeout, with the requests still running on it.
+	overdue  func(running int64)
 	timer    atomic.Pointer[time.Timer]
 	state    atomic.Int64
 	once     sync.Once
@@ -46,7 +48,9 @@ func (g *generation) leave() {
 	}
 }
 
-// retire stops new requests. The gateway closes when the last running request leaves, or after maxWait.
+// retire stops new requests. The gateway closes when the last running request leaves, however long that takes.
+// A request is never cancelled: closing the gateway under it would drop its Redis-backed accounting.
+// Each maxWait after the retire, a generation that still has requests reports them through overdue.
 func (g *generation) retire(maxWait time.Duration) {
 	if !g.markRetired() {
 		return
@@ -54,7 +58,20 @@ func (g *generation) retire(maxWait time.Duration) {
 	// Idle MCP event streams have no end of their own; ending them lets their
 	// clients reconnect to the new generation and this one close.
 	drainIdleStreams(g.h)
-	g.timer.Store(time.AfterFunc(maxWait, g.shut))
+	g.armOverdue(maxWait)
+}
+
+// armOverdue schedules the next overdue report in d.
+func (g *generation) armOverdue(d time.Duration) {
+	g.timer.Store(time.AfterFunc(d, func() {
+		if g.shutDone.Load() {
+			return
+		}
+		if g.overdue != nil {
+			g.overdue(g.state.Load() &^ genRetired)
+		}
+		g.armOverdue(d)
+	}))
 	// A shut that ran before the Store could not stop the timer, so stop it here.
 	if g.shutDone.Load() {
 		g.stopTimer()
@@ -79,7 +96,7 @@ func (g *generation) markRetired() bool {
 	}
 }
 
-// shut closes the gateway once and stops the drain timer, so a closed generation is not held until it fires.
+// shut closes the gateway once and stops the overdue timer, so a closed generation is not held until it fires.
 func (g *generation) shut() {
 	g.once.Do(func() {
 		g.closeFn()
@@ -195,7 +212,11 @@ func (r *reloader) check(force bool) {
 	}
 	r.buildErr = ""
 	r.last = sum
-	r.swap.swap(newGeneration(h, func() { closeGateway(h, r.log) }), r.drain)
+	g := newGeneration(h, func() { closeGateway(h, r.log) })
+	g.overdue = func(running int64) {
+		r.log.warn("reload: a replaced gateway still has %d running requests after %s; it stays open until they end", running, r.drain)
+	}
+	r.swap.swap(g, r.drain)
 	r.log.info("reload: config %s applied", r.path)
 }
 

@@ -66,21 +66,26 @@ func TestGenerationLifecycle(t *testing.T) {
 	}
 }
 
-func TestGenerationDrainTimeoutForcesClose(t *testing.T) {
+func TestGenerationDrainTimeoutKeepsGatewayOpen(t *testing.T) {
 	var closes atomic.Int32
 	g := countingGen(okHandler(), &closes)
+	var warned atomic.Int32
+	g.overdue = func(int64) { warned.Add(1) }
 	g.enter()
 	g.retire(20 * time.Millisecond)
 	deadline := time.Now().Add(2 * time.Second)
-	for closes.Load() == 0 && time.Now().Before(deadline) {
+	for warned.Load() == 0 && time.Now().Before(deadline) {
 		time.Sleep(5 * time.Millisecond)
 	}
-	if closes.Load() != 1 {
-		t.Fatalf("closes = %d after the drain timeout, want 1", closes.Load())
+	if warned.Load() == 0 {
+		t.Fatal("no warning after the drain timeout")
+	}
+	if closes.Load() != 0 {
+		t.Fatalf("closes = %d after the drain timeout, want 0", closes.Load())
 	}
 	g.leave()
 	if closes.Load() != 1 {
-		t.Errorf("a leave after the forced close closed again: %d", closes.Load())
+		t.Errorf("closes = %d after the last leave, want 1", closes.Load())
 	}
 }
 
