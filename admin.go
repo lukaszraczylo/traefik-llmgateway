@@ -313,24 +313,93 @@ func sanitizeProviderErr(lastErr, rawBaseURL string) string {
 	// net/http reports url.URL.String(), which lower-cases the scheme and
 	// re-escapes userinfo, so it can differ from the configured text.
 	out = replaceURLForm(out, u.String())
-	if u.User == nil {
-		return out
+	if u.User != nil {
+		if _, hasPassword := u.User.Password(); hasPassword {
+			// net/http's exact stripPassword output, mirrored call for call.
+			masked := strings.Replace(u.String(), u.User.String()+"@", u.User.Username()+":***@", 1)
+			out = replaceURLForm(out, masked)
+		}
 	}
-	if _, hasPassword := u.User.Password(); !hasPassword {
-		return out
-	}
-	// net/http's exact stripPassword output, mirrored call for call.
-	masked := strings.Replace(u.String(), u.User.String()+"@", u.User.Username()+":***@", 1)
-	return replaceURLForm(out, masked)
+	return scrubSecretComponents(out, u)
 }
 
-// replaceURLForm replaces every occurrence of one rendering of a URL in
-// msg with sanitizeBaseURL's cleaned form of that same rendering.
+// secretMinBytes keeps the component backstop from blanking short,
+// common substrings.
+const secretMinBytes = 6
+
+// secretRedaction replaces a credential component that survives outside
+// a recognisable copy of the configured URL.
+const secretRedaction = "***"
+
+// replaceURLForm replaces every rendering of form in msg with
+// sanitizeBaseURL's cleaned form of form itself.
 func replaceURLForm(msg, form string) string {
-	if form == "" || !strings.Contains(msg, form) {
+	if form == "" {
 		return msg
 	}
-	return strings.ReplaceAll(msg, form, sanitizeBaseURL(form))
+	clean := sanitizeBaseURL(form)
+	for _, r := range textRenderings(form) {
+		if strings.Contains(msg, r) {
+			msg = strings.ReplaceAll(msg, r, clean)
+		}
+	}
+	return msg
+}
+
+// scrubSecretComponents covers a dialed URL that is not a prefix-
+// preserving copy of the configured one (inserted path, re-ordered query).
+func scrubSecretComponents(msg string, u *url.URL) string {
+	var secrets []string
+	if u.User != nil {
+		if pw, ok := u.User.Password(); ok {
+			secrets = append(secrets, pw)
+		} else {
+			secrets = append(secrets, u.User.Username())
+		}
+	}
+	for _, vals := range u.Query() {
+		secrets = append(secrets, vals...)
+	}
+	for _, secret := range secrets {
+		if len(secret) < secretMinBytes {
+			continue
+		}
+		for _, r := range textRenderings(secret) {
+			msg = strings.ReplaceAll(msg, r, secretRedaction)
+		}
+	}
+	return msg
+}
+
+// textRenderings lists s as Go's error paths print it: verbatim, as the
+// body of a %q verb (*url.Error), and query- or path-escaped. Longest
+// first, so a rendering that contains another is replaced whole.
+func textRenderings(s string) []string {
+	quoted := strconv.Quote(s)
+	cands := []string{s, quoted[1 : len(quoted)-1], url.QueryEscape(s), url.PathEscape(s)}
+	out := make([]string, 0, len(cands))
+	for _, c := range cands {
+		if c == "" {
+			continue
+		}
+		dup := false
+		for _, o := range out {
+			if o == c {
+				dup = true
+				break
+			}
+		}
+		if dup {
+			continue
+		}
+		pos := len(out)
+		out = append(out, c)
+		for pos > 0 && len(out[pos-1]) < len(c) {
+			out[pos], out[pos-1] = out[pos-1], out[pos]
+			pos--
+		}
+	}
+	return out
 }
 
 // adminProviderView is one provider's read-only view in GET
