@@ -103,6 +103,8 @@ export interface AdminProviderView {
   baseUrl: string
   lastRefresh: string
   lastErr?: string
+  /** modelBaseUrls upstreams whose discovery failed while the provider stayed healthy (admin.go: adminProviderView.UpstreamErrors). */
+  upstreamErrors?: Array<{ upstream: string; error: string }>
   /** Sorted explicit∪discovered model ids (admin.go: adminProviderView.Models) — always an array, never omitted, even when empty. */
   models: string[]
   /** Display labels from the provider's `kinds` config, keyed by model id or endpoint path (admin.go: adminProviderView.Kinds). */

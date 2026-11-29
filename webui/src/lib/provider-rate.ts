@@ -180,11 +180,11 @@ export interface BreakerRow {
   state: ProviderHealthState
   openUntil: string
   lastErr: string
-  /** Closed breaker that still reports a last error. */
+  /** Closed breaker that still reports a last error or a failing upstream. */
   degraded: boolean
 }
 
-type BreakerSource = Pick<AdminProviderView, 'name' | 'healthState' | 'openUntil' | 'lastErr'>
+type BreakerSource = Pick<AdminProviderView, 'name' | 'healthState' | 'openUntil' | 'lastErr' | 'upstreamErrors'>
 
 const BREAKER_STATE_ORDER: Record<ProviderHealthState, number> = { open: 0, 'half-open': 1, closed: 2 }
 
@@ -193,15 +193,27 @@ function breakerTier(r: BreakerRow): number {
   return r.state === 'closed' && !r.degraded ? 3 : BREAKER_STATE_ORDER[r.state]
 }
 
+/** The last error, or the first upstream error (with a count of the rest) when there is none. */
+function breakerErrText(p: BreakerSource): string {
+  if (p.lastErr) return p.lastErr
+  const ups = p.upstreamErrors ?? []
+  if (ups.length === 0) return ''
+  const first = `${ups[0]!.upstream}: ${ups[0]!.error}`
+  return ups.length > 1 ? `${first} (+${ups.length - 1} more)` : first
+}
+
 /** One row per provider, ordered open, half-open, degraded, healthy; ties by name. */
 export function breakerRows(overview: { providers: ReadonlyArray<BreakerSource> } | null): BreakerRow[] {
-  const rows = (overview?.providers ?? []).map((p) => ({
-    provider: p.name,
-    state: p.healthState,
-    openUntil: p.openUntil,
-    lastErr: p.lastErr ?? '',
-    degraded: p.healthState === 'closed' && !!p.lastErr,
-  }))
+  const rows = (overview?.providers ?? []).map((p) => {
+    const lastErr = breakerErrText(p)
+    return {
+      provider: p.name,
+      state: p.healthState,
+      openUntil: p.openUntil,
+      lastErr,
+      degraded: p.healthState === 'closed' && lastErr !== '',
+    }
+  })
   return rows.sort((a, b) => breakerTier(a) - breakerTier(b) || a.provider.localeCompare(b.provider))
 }
 
