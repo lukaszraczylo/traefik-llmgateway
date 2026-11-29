@@ -95,11 +95,23 @@ func TestPassthroughModelRestriction_CaseVariantSecondModelKeyRefused(t *testing
 	}
 }
 
-func TestPassthroughModelRestriction_LoneCaseVariantAllowedModelServed(t *testing.T) {
+func TestPassthroughModelRestriction_LoneCaseVariantAllowedModelRefused(t *testing.T) {
 	e := newModelKeyEnv(t, restrictToAllowed)
-	rec := e.post(`{"Model":"gpt-allowed"}`, "application/json")
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d, want 200, body=%.200s", rec.Code, rec.Body.String())
+	for _, body := range []string{`{"Model":"gpt-allowed"}`, `{"model":"gpt-allowed","MODEL":"gpt-allowed"}`, `{"Model":"gpt-allowed","model":"gpt-allowed"}`} {
+		if rec := e.post(body, "application/json"); rec.Code != http.StatusForbidden {
+			t.Errorf("%s: status = %d, want 403", body, rec.Code)
+		}
+	}
+	if len(e.seen()) != 0 {
+		t.Errorf("upstream saw %v, want no call", e.seen())
+	}
+}
+
+func TestPassthroughCostGate_LoneCaseVariantPricedModelRefused(t *testing.T) {
+	e := newModelKeyEnv(t, nil)
+	rec := e.post(`{"Model":"gpt-5"}`, "application/json")
+	if rec.Code != http.StatusPaymentRequired || len(e.seen()) != 0 {
+		t.Fatalf("status = %d, upstream saw %v, want 402 and no upstream call", rec.Code, e.seen())
 	}
 }
 
@@ -132,11 +144,12 @@ func TestScanTopLevelModel_FoldsKeyCase(t *testing.T) {
 		duplicate bool
 	}{
 		{"exact", `{"model":"a"}`, "a", true, false},
-		{"Model", `{"Model":"a"}`, "a", true, false},
-		{"MODEL", `{"MODEL":"a"}`, "a", true, false},
-		{"mOdEl", `{"mOdEl":"a"}`, "a", true, false},
+		{"Model", `{"Model":"a"}`, "", false, true},
+		{"MODEL", `{"MODEL":"a"}`, "", false, true},
+		{"mOdEl", `{"mOdEl":"a"}`, "", false, true},
 		{"escaped key", `{"model":"a"}`, "a", true, false},
-		{"duplicate across case", `{"model":"a","MODEL":"b"}`, "", false, true},
+		{"variant then exact", `{"Model":"a","model":"a"}`, "", false, true},
+		{"exact then variant", `{"model":"a","MODEL":"b"}`, "", false, true},
 		{"unrelated key", `{"models":"a","modelx":"b"}`, "", false, false},
 	}
 	for _, c := range cases {

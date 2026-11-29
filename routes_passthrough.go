@@ -458,13 +458,14 @@ func hasTraversalSegment(rest string) bool {
 // caller knows a parse would only fail on cut-off JSON and skips it.
 // Bytes the buffer does not store also feed a rolling tail of
 // sseAccountingTailBytes, so a trailing usage object stays readable. The
-// tail sits outside teeBudget: at most 2*sseAccountingTailBytes per
-// truncated reply.
+// tail sits outside teeBudget: under 2*sseAccountingTailBytes retained per
+// truncated reply, with the allocation peaking above that during a trim.
 type cappedAccountingBuffer struct {
 	budget    *teeBudget
 	tail      []byte
 	buf       bytes.Buffer
 	reserved  int64
+	overflow  int64
 	truncated bool
 }
 
@@ -514,13 +515,13 @@ func (c *cappedAccountingBuffer) release() {
 func (c *cappedAccountingBuffer) Write(p []byte) (int, error) {
 	n := len(p)
 	if c.truncated {
-		c.tail = appendRollingTail(c.tail, p)
+		c.addTail(p)
 		return n, nil
 	}
 	remaining := maxAccountingTeeBytes - c.buf.Len()
 	if remaining <= 0 {
 		c.truncated = true
-		c.tail = appendRollingTail(c.tail, p)
+		c.addTail(p)
 		return n, nil
 	}
 	stored := p
@@ -533,16 +534,37 @@ func (c *cappedAccountingBuffer) Write(p []byte) (int, error) {
 	if c.budget != nil {
 		if !c.budget.reserve(int64(len(stored))) {
 			c.truncated = true
-			c.tail = appendRollingTail(c.tail, p)
+			c.addTail(p)
 			return n, nil
 		}
 		c.reserved += int64(len(stored))
 	}
 	c.buf.Write(stored) //nolint:errcheck // bytes.Buffer.Write never errors
 	if len(overflow) > 0 {
-		c.tail = appendRollingTail(c.tail, overflow)
+		c.addTail(overflow)
 	}
 	return n, nil
+}
+
+func (c *cappedAccountingBuffer) addTail(p []byte) {
+	c.tail = appendRollingTail(c.tail, p)
+	c.overflow += int64(len(p))
+}
+
+// scanTail returns the bytes that end the reply: the tail, preceded by the
+// end of the stored head when the tail still follows the head without a gap,
+// so a usage object that straddles the cap stays readable.
+func (c *cappedAccountingBuffer) scanTail() []byte {
+	if c.overflow != int64(len(c.tail)) {
+		return lastTailBytes(c.tail)
+	}
+	head := c.buf.Bytes()
+	if len(head) > sseAccountingTailBytes {
+		head = head[len(head)-sseAccountingTailBytes:]
+	}
+	joined := make([]byte, 0, len(head)+len(c.tail))
+	joined = append(joined, head...)
+	return append(joined, c.tail...)
 }
 
 // tailBytes returns the last (at most) sseAccountingTailBytes of the bytes
@@ -745,12 +767,19 @@ func extractPassthroughUsage(typeName, providerName string, body []byte) (usage,
 	}
 }
 
+// maxKeyDecodeAttempts bounds the decodes lastJSONKeyValue tries: a failed
+// decode of an unclosed value rescans to the end of buf, so unbounded
+// attempts over nested keys are quadratic.
+const maxKeyDecodeAttempts = 16
+
 // lastJSONKeyValue returns the raw value of the last `"key":` in buf whose
-// value decodes completely. A quote inside a JSON string is always escaped,
-// so the bytes `"key"` cannot match inside a string value.
-func lastJSONKeyValue(buf []byte, key string) (json.RawMessage, bool) {
+// value decodes completely and that accept (when non-nil) takes. A quote
+// inside a JSON string is always escaped, so the bytes `"key"` cannot match
+// inside a string value.
+func lastJSONKeyValue(buf []byte, key string, accept func(json.RawMessage) bool) (json.RawMessage, bool) {
 	needle := []byte(`"` + key + `"`)
 	end := len(buf)
+	attempts := 0
 	for end > 0 {
 		i := bytes.LastIndex(buf[:end], needle)
 		if i < 0 {
@@ -767,8 +796,15 @@ func lastJSONKeyValue(buf []byte, key string) (json.RawMessage, bool) {
 		if pos >= len(buf) || buf[pos] != ':' {
 			continue
 		}
+		if attempts >= maxKeyDecodeAttempts {
+			return nil, false
+		}
+		attempts++
 		var raw json.RawMessage
-		if json.NewDecoder(bytes.NewReader(buf[pos+1:])).Decode(&raw) == nil {
+		if json.NewDecoder(bytes.NewReader(buf[pos+1:])).Decode(&raw) != nil {
+			continue
+		}
+		if accept == nil || accept(raw) {
 			return raw, true
 		}
 	}
@@ -777,22 +813,35 @@ func lastJSONKeyValue(buf []byte, key string) (json.RawMessage, bool) {
 
 // extractTruncatedJSONUsage reads the usage of a JSON reply that outgrew the
 // accounting tee: head is the stored prefix, tail the last bytes. The last
-// usage key wins, the tail before the head. Zero usage when none decodes.
+// usage object with a non-zero token count wins, the tail before the head;
+// a string, an empty object or a schema fragment is skipped. Zero usage when
+// none qualifies, which sends the caller to its estimate.
 func extractTruncatedJSONUsage(typeName, providerName string, head, tail []byte) (usage, string) {
 	usageKey := "usage"
 	if typeName == providerTypeGemini {
 		usageKey = "usageMetadata"
 	}
-	raw, found := lastJSONKeyValue(tail, usageKey)
-	if !found {
-		raw, found = lastJSONKeyValue(head, usageKey)
+	var found usage
+	accept := func(raw json.RawMessage) bool {
+		if len(raw) == 0 || raw[0] != '{' {
+			return false
+		}
+		u, _, err := extractPassthroughUsage(typeName, providerName, []byte(`{"`+usageKey+`":`+string(raw)+`}`))
+		if err != nil || u.total() <= 0 {
+			return false
+		}
+		found = u
+		return true
+	}
+	if _, ok := lastJSONKeyValue(tail, usageKey, accept); !ok {
+		_, _ = lastJSONKeyValue(head, usageKey, accept)
 	}
 
 	model := ""
 	if typeName == providerTypeGemini {
-		rawVersion, ok := lastJSONKeyValue(tail, "modelVersion")
+		rawVersion, ok := lastJSONKeyValue(tail, "modelVersion", nil)
 		if !ok {
-			rawVersion, ok = lastJSONKeyValue(head, "modelVersion")
+			rawVersion, ok = lastJSONKeyValue(head, "modelVersion", nil)
 		}
 		if ok {
 			_ = json.Unmarshal(rawVersion, &model)
@@ -803,11 +852,7 @@ func extractTruncatedJSONUsage(typeName, providerName string, head, tail []byte)
 	if model == "" {
 		model = "unknown/" + providerName
 	}
-	if !found {
-		return usage{}, model
-	}
-	u, _, _ := extractPassthroughUsage(typeName, providerName, []byte(`{"`+usageKey+`":`+string(raw)+`}`))
-	return u, model
+	return found, model
 }
 
 // extractPassthroughSSEUsage best-effort parses head and tail — the
@@ -1114,7 +1159,13 @@ func scanTopLevelModel(head []byte) (string, bool, bool, bool) {
 		if !ok {
 			return model, found, false, false // malformed: expected an object key
 		}
-		if !strings.EqualFold(key, "model") {
+		if strings.EqualFold(key, "model") && key != "model" {
+			// A case-sensitive upstream ignores this key and runs its default
+			// model, a folding one runs this value; neither matches the
+			// model that would be gated.
+			return "", false, false, true
+		}
+		if key != "model" {
 			// Decode into RawMessage skips a whole value in one native call;
 			// stepping its tokens through the interpreter costs ~15x more CPU
 			// on a multi-MiB body.
@@ -1631,7 +1682,7 @@ func (g *Gateway) handlePassthrough(w http.ResponseWriter, r *http.Request, u *u
 			g.logf("passthrough: response body did not decode as JSON for usage accounting (provider %q): %v", providerName, unmarshalErr)
 		}
 	case result.isJSON:
-		respUsage, respModel = extractTruncatedJSONUsage(adapter.typeName(), providerName, result.tee.buf.Bytes(), result.tee.tailBytes())
+		respUsage, respModel = extractTruncatedJSONUsage(adapter.typeName(), providerName, result.tee.buf.Bytes(), result.tee.scanTail())
 		if respUsage.total() == 0 {
 			g.logf("passthrough: response body exceeded %d bytes; falling back to an estimate (provider %q)", maxAccountingTeeBytes, providerName)
 		}

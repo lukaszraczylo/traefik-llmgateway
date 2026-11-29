@@ -116,3 +116,26 @@ func TestPassthroughJSON_OverTeeCapWithoutUsageKeepsPromptEstimate(t *testing.T)
 		t.Errorf("tokout = %d, want 0", out)
 	}
 }
+
+func TestPassthroughJSON_UsageStraddlingTeeCapBilled(t *testing.T) {
+	gw := newResidualGateway(t, providerTypeOpenAI, "gpt-5", jsonUpstream(func() string {
+		pre := `{"model":"gpt-5","c":"` + strings.Repeat("a", maxAccountingTeeBytes-20-len(`{"model":"gpt-5","c":"`)) + `"`
+		return pre + `,"usage":{"prompt_tokens":700,"completion_tokens":30000}}`
+	}))
+	residualPost(gw, "/up/v1/native-endpoint", `{"model":"gpt-5","messages":[]}`)
+	in, out := residualCounters(gw)
+	if in != residualPrompt || out != residualCompletion {
+		t.Fatalf("tokens in/out = %d/%d, want %d/%d", in, out, residualPrompt, residualCompletion)
+	}
+}
+
+func TestPassthroughJSON_EchoedUsageAfterRealOneIgnored(t *testing.T) {
+	gw := newResidualGateway(t, providerTypeOpenAI, "gpt-5", jsonUpstream(func() string {
+		return `{"model":"gpt-5","c":"` + overCapFiller() + `","usage":{"prompt_tokens":700,"completion_tokens":30000},"metadata":{"usage":"x"}}`
+	}))
+	residualPost(gw, "/up/v1/native-endpoint", `{"model":"gpt-5","messages":[]}`)
+	in, out := residualCounters(gw)
+	if in != residualPrompt || out != residualCompletion {
+		t.Fatalf("tokens in/out = %d/%d, want %d/%d", in, out, residualPrompt, residualCompletion)
+	}
+}

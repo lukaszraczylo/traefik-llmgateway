@@ -3,6 +3,7 @@ package traefikllmgateway
 import (
 	"bytes"
 	"testing"
+	"time"
 )
 
 func TestCappedAccountingBuffer_KeepsBoundedRollingTailAfterCap(t *testing.T) {
@@ -58,5 +59,38 @@ func TestPassthroughSSE_TailBufferUnchanged(t *testing.T) {
 	_, _ = big.Write(bytes.Repeat([]byte("z"), 3*sseAccountingTailBytes))
 	if len(big.tailBytes()) != sseAccountingTailBytes {
 		t.Errorf("single oversized write tail len = %d, want %d", len(big.tailBytes()), sseAccountingTailBytes)
+	}
+}
+
+func TestExtractTruncatedJSONUsage_SkipsEchoedAndEmptyUsage(t *testing.T) {
+	tail := []byte(`..."usage":{"prompt_tokens":700,"completion_tokens":30000},"metadata":{"usage":"x"},"schema":{"usage":{"type":"object"}},"z":{"usage":{}}}`)
+	u, _ := extractTruncatedJSONUsage(providerTypeOpenAI, "up", nil, tail)
+	if u.prompt != 700 || u.completion != 30000 {
+		t.Fatalf("usage = %+v, want 700/30000", u)
+	}
+}
+
+func TestExtractTruncatedJSONUsage_NestedCandidatesAreBounded(t *testing.T) {
+	head := bytes.Repeat([]byte(`"usage":{`), maxAccountingTeeBytes/len(`"usage":{`))
+	start := time.Now()
+	u, _ := extractTruncatedJSONUsage(providerTypeOpenAI, "up", head, head[:sseAccountingTailBytes])
+	if u.total() != 0 {
+		t.Errorf("usage = %+v, want zero", u)
+	}
+	if d := time.Since(start); d > time.Second {
+		t.Errorf("scan took %v, want under 1s", d)
+	}
+}
+
+func TestCappedAccountingBuffer_ScanTailJoinsHeadWhenContiguous(t *testing.T) {
+	c := &cappedAccountingBuffer{}
+	_, _ = c.Write(bytes.Repeat([]byte("h"), maxAccountingTeeBytes-3))
+	_, _ = c.Write([]byte("ABCDEF"))
+	if got := c.scanTail(); !bytes.HasSuffix(got, []byte("ABCDEF")) || !bytes.Contains(got, []byte("hhhABC")) {
+		t.Errorf("scanTail does not join head and tail")
+	}
+	_, _ = c.Write(bytes.Repeat([]byte("t"), 3*sseAccountingTailBytes))
+	if got := c.scanTail(); bytes.Contains(got, []byte("h")) {
+		t.Errorf("scanTail joined head across a gap")
 	}
 }
