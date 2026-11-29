@@ -924,7 +924,7 @@ func parseSSEUsageChunk(typeName string, raw []byte) (usage, string) {
 // the peek window — the caller maps err to the same 400 runUnified's own
 // body-read failure uses (routes_unified.go).
 func peekPassthroughModel(r *http.Request) (string, bool, bool, error) {
-	model, hasModel, truncated, _, _, err := peekPassthroughModelUpTo(r, maxModelPeekBytes)
+	model, hasModel, truncated, _, _, _, err := peekPassthroughModelUpTo(r, maxModelPeekBytes)
 	return model, hasModel, truncated, err
 }
 
@@ -933,15 +933,15 @@ func peekPassthroughModel(r *http.Request) (string, bool, bool, error) {
 // unparseable: the body opens a JSON object that the scan could not follow
 // to its closing brace (malformed, or cut off by the limit). A later
 // duplicate key could hide behind such a point, so the cost gate treats it
-// as undeterminable.
-func peekPassthroughModelUpTo(r *http.Request, limit int64) (string, bool, bool, bool, bool, error) {
+// as undeterminable. isObject reports that the body opens a JSON object.
+func peekPassthroughModelUpTo(r *http.Request, limit int64) (string, bool, bool, bool, bool, bool, error) {
 	if r.Body == nil || isPassthroughBinaryContentType(r.Header.Get("Content-Type")) {
-		return "", false, false, false, false, nil
+		return "", false, false, false, false, false, nil
 	}
 
 	head, readErr := io.ReadAll(io.LimitReader(r.Body, limit))
 	if readErr != nil {
-		return "", false, false, false, false, readErr
+		return "", false, false, false, false, false, readErr
 	}
 	// A full read means the body has at least that much; a LATER "model"
 	// key beyond the window cannot be ruled out unless the scan confirms
@@ -950,8 +950,9 @@ func peekPassthroughModelUpTo(r *http.Request, limit int64) (string, bool, bool,
 	r.Body = io.NopCloser(io.MultiReader(bytes.NewReader(head), r.Body))
 
 	model, hasModel, closed, duplicate := scanTopLevelModel(head)
-	unparseable := !closed && bytes.HasPrefix(bytes.TrimLeft(head, " \t\r\n"), []byte("{"))
-	return model, hasModel, capped && !closed, duplicate, unparseable, nil
+	isObject := bytes.HasPrefix(bytes.TrimLeft(head, " \t\r\n"), []byte("{"))
+	unparseable := !closed && isObject
+	return model, hasModel, capped && !closed, duplicate, unparseable, isObject, nil
 }
 
 // scanTopLevelModel walks head — a bounded, possibly-truncated PREFIX of
@@ -1370,7 +1371,7 @@ func (g *Gateway) handlePassthrough(w http.ResponseWriter, r *http.Request, u *u
 	// type, whose body is never read.
 	var gatedModel string
 	if !g.cfg.AllowUnpricedWithCostBudget && scopesHaveCostBudget(scopes) {
-		model, hasModel, truncated, duplicate, unparseable, peekErr := peekPassthroughModelUpTo(r, maxModelPeekBytes)
+		model, hasModel, truncated, duplicate, unparseable, isObject, peekErr := peekPassthroughModelUpTo(r, maxModelPeekBytes)
 		widened := peekErr == nil && truncated
 		if widened {
 			// The first window cannot settle the model (a later key may add or
@@ -1392,7 +1393,7 @@ func (g *Gateway) handlePassthrough(w http.ResponseWriter, r *http.Request, u *u
 				return
 			}
 			// One byte past the bound tells an over-cap body from one that ends at it.
-			model, hasModel, truncated, duplicate, unparseable, peekErr = peekPassthroughModelUpTo(r, bound+1)
+			model, hasModel, truncated, duplicate, unparseable, isObject, peekErr = peekPassthroughModelUpTo(r, bound+1)
 			release()
 			if peekErr != nil {
 				writeOAIError(w, http.StatusBadRequest, "invalid_request_error", "cannot read request body")
@@ -1406,7 +1407,10 @@ func (g *Gateway) handlePassthrough(w http.ResponseWriter, r *http.Request, u *u
 				return
 			}
 		}
-		if peekErr == nil && (duplicate || unparseable || (!hasModel && widened)) {
+		// A JSON object that names no model is refused at any size; the
+		// model of a Gemini request is in the URL, so its body never has one.
+		noModelObject := isObject && !hasModel && adapter.typeName() != providerTypeGemini
+		if peekErr == nil && (duplicate || unparseable || (!hasModel && widened) || noModelObject) {
 			g.logf("passthrough: refusing a request whose top-level model cannot be determined: a cost budget applies to this caller that cannot be enforced without it")
 			g.recordUnpricedRefusal(scopes, "", undeterminedModelLabel, providerName, routePassthrough)
 			writeOAIError(w, http.StatusPaymentRequired, "invalid_request_error",
