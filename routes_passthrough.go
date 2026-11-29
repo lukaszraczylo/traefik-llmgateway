@@ -1652,7 +1652,8 @@ func (g *Gateway) handlePassthrough(w http.ResponseWriter, r *http.Request, u *u
 		if !canEstimate || (respUsage.prompt == 0 && result.requestBytes <= 0) {
 			return
 		}
-		if respUsage.prompt == 0 {
+		promptEstimated := respUsage.prompt == 0
+		if promptEstimated {
 			respUsage.prompt = estimatePromptTokens(int64(result.requestBytes))
 		}
 		if sseNoCompletion {
@@ -1665,7 +1666,17 @@ func (g *Gateway) handlePassthrough(w http.ResponseWriter, r *http.Request, u *u
 		if respModel == "" {
 			respModel = "unknown/" + providerName
 		}
-		g.logf("passthrough: usage for provider %q logged as estimated (%d prompt, %d completion tokens derived from request size and stream events, not the provider's reported usage)", providerName, respUsage.prompt, respUsage.completion)
+		var estimatedParts string
+		if promptEstimated {
+			estimatedParts = "prompt tokens estimated from the request size"
+		}
+		if sseNoCompletion {
+			if estimatedParts != "" {
+				estimatedParts += ", "
+			}
+			estimatedParts += "completion tokens estimated from the stream event count"
+		}
+		g.logf("passthrough: usage for provider %q logged as estimated (%s)", providerName, estimatedParts)
 	}
 
 	canonical := providerName + "/" + respModel
