@@ -330,6 +330,11 @@ func (g *Gateway) runMeteredCall(sw *statusTrackingWriter, r *http.Request, scop
 	cacheable := !streaming && g.cache != nil && groupCacheEnabled(grp) &&
 		(endpoint != cacheEndpointEmbeddings || g.cache.embeddings)
 
+	vary := ""
+	if cacheable && endpoint == cacheEndpointMessages && !g.cfg.StripClientAnthropicBeta {
+		vary = normalizeBetaSet(r.Header.Values("anthropic-beta"))
+	}
+
 	// pristineReq is the client's own decoded request, snapshotted ONCE,
 	// BEFORE any candidate's adapter ever touches it ("model" is rewritten
 	// per attempt below). Every attempt below
@@ -474,6 +479,9 @@ func (g *Gateway) runMeteredCall(sw *statusTrackingWriter, r *http.Request, scop
 		var cacheKeyStr string
 		if cacheable {
 			cacheKeyStr = cacheKey(cand.providerName, cand.upstreamModel, requestedModel, endpoint, attemptReq)
+			if vary != "" {
+				cacheKeyStr = cacheKeyWithVary(cacheKeyStr, vary)
+			}
 		}
 		g.applyPromptCacheKey(attemptReq, endpoint, cand.providerName, pck)
 		if endpoint == cacheEndpointChat {

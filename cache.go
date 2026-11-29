@@ -5,6 +5,8 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"sort"
+	"strings"
 	"sync"
 	"time"
 )
@@ -453,5 +455,40 @@ func cacheKey(provider, upstreamModel, requestedModel, endpoint string, req map[
 	_, _ = h.Write([]byte(endpoint))
 	_, _ = h.Write([]byte{0})
 	_, _ = h.Write(canonical)
+	return cacheKeyPrefix + hex.EncodeToString(h.Sum(nil))
+}
+
+// normalizeBetaSet canonicalises anthropic-beta header values into one
+// sorted, de-duplicated, lower-case comma list; "" when no value is set.
+func normalizeBetaSet(values []string) string {
+	var parts []string
+	for _, v := range values {
+		for _, f := range strings.Split(v, ",") {
+			f = strings.ToLower(strings.TrimSpace(f))
+			if f != "" {
+				parts = append(parts, f)
+			}
+		}
+	}
+	if len(parts) == 0 {
+		return ""
+	}
+	sort.Strings(parts)
+	out := parts[:1]
+	for _, f := range parts[1:] {
+		if f != out[len(out)-1] {
+			out = append(out, f)
+		}
+	}
+	return strings.Join(out, ",")
+}
+
+// cacheKeyWithVary folds a forwarded-header set into a cacheKey result so
+// requests that differ in it never share an entry.
+func cacheKeyWithVary(key, vary string) string {
+	h := sha256.New()
+	_, _ = h.Write([]byte(key))
+	_, _ = h.Write([]byte{0})
+	_, _ = h.Write([]byte(vary))
 	return cacheKeyPrefix + hex.EncodeToString(h.Sum(nil))
 }
