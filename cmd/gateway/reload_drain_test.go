@@ -3,6 +3,7 @@ package main
 import (
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -122,5 +123,19 @@ func TestGenerationNoWarningWhenDrainedInTime(t *testing.T) {
 	time.Sleep(60 * time.Millisecond)
 	if warned.Load() != 0 || closes.Load() != 1 {
 		t.Errorf("warned=%d closes=%d, want 0 and 1", warned.Load(), closes.Load())
+	}
+}
+
+// TestLoggedGenerationWarnsWhenOverdue covers the generation that main installs first: its first replacement must warn too.
+func TestLoggedGenerationWarnsWhenOverdue(t *testing.T) {
+	g := loggedGeneration(okHandler(), newLogger("info"), 10*time.Millisecond)
+	g.enter()
+	out := captureTelemetryStderr(t, func() {
+		g.retire(10 * time.Millisecond)
+		time.Sleep(60 * time.Millisecond)
+		g.leave()
+	})
+	if !strings.Contains(out, "still has 1 running requests") {
+		t.Errorf("no overdue warning from the initial generation: %q", out)
 	}
 }

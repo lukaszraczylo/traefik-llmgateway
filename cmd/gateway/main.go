@@ -260,7 +260,7 @@ func run() error {
 	}
 
 	sw := &swapHandler{}
-	sw.cur.Store(newGeneration(handler, func() { closeGateway(handler, log) }))
+	sw.cur.Store(loggedGeneration(handler, log, opts.reloadDrain))
 
 	var ready atomic.Bool
 	srv := &http.Server{

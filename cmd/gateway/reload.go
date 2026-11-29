@@ -33,6 +33,17 @@ func newGeneration(h http.Handler, closeFn func()) *generation {
 	return &generation{h: h, closeFn: closeFn}
 }
 
+const overdueFormat = "reload: a replaced gateway still has %d running requests after %s; it stays open until they end"
+
+// loggedGeneration wraps h in a generation that closes the gateway and warns when it outlives drain once retired.
+func loggedGeneration(h http.Handler, log *logger, drain time.Duration) *generation {
+	g := newGeneration(h, func() { closeGateway(h, log) })
+	g.overdue = func(running int64) {
+		log.warn(overdueFormat, running, drain)
+	}
+	return g
+}
+
 // enter counts a request in. It returns false when the generation is retired; the caller must not serve on it.
 func (g *generation) enter() bool {
 	if g.state.Add(1)&genRetired != 0 {
@@ -214,7 +225,7 @@ func (r *reloader) check(force bool) {
 	r.last = sum
 	g := newGeneration(h, func() { closeGateway(h, r.log) })
 	g.overdue = func(running int64) {
-		r.log.warn("reload: a replaced gateway still has %d running requests after %s; it stays open until they end", running, r.drain)
+		r.log.warn(overdueFormat, running, r.drain)
 	}
 	r.swap.swap(g, r.drain)
 	r.log.info("reload: config %s applied", r.path)

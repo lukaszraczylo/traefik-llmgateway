@@ -12,8 +12,8 @@ import (
 	"github.com/lukaszraczylo/oss-telemetry"
 )
 
-// captureStderr returns what fn writes to os.Stderr.
-func captureStderr(t *testing.T, fn func()) string {
+// captureTelemetryStderr returns what fn writes to os.Stderr.
+func captureTelemetryStderr(t *testing.T, fn func()) string {
 	t.Helper()
 	r, w, err := os.Pipe()
 	if err != nil {
@@ -46,7 +46,7 @@ func TestLogTelemetryOptOut_NonTruthyValuesAreNotReportedAsOptedOut(t *testing.T
 	for _, v := range []string{"y", "enabled", "0", "false", "disabled", "t"} {
 		t.Run(v, func(t *testing.T) {
 			setOptOutEnv(t, map[string]string{"DO_NOT_TRACK": v})
-			out := captureStderr(t, func() { logTelemetryOptOut(newLogger("info")) })
+			out := captureTelemetryStderr(t, func() { logTelemetryOptOut(newLogger("info")) })
 			if strings.Contains(out, "opted out via") {
 				t.Errorf("value %q reported as an opt-out: %s", v, out)
 			}
@@ -62,7 +62,7 @@ func TestLogTelemetryOptOut_NonTruthyValuesAreNotReportedAsOptedOut(t *testing.T
 
 func TestLogTelemetryOptOut_SkipsNonTruthyVariableToFindTruthyOne(t *testing.T) {
 	setOptOutEnv(t, map[string]string{"DO_NOT_TRACK": "0", "OSS_TELEMETRY_DISABLED": "1"})
-	out := captureStderr(t, func() { logTelemetryOptOut(newLogger("info")) })
+	out := captureTelemetryStderr(t, func() { logTelemetryOptOut(newLogger("info")) })
 	if !strings.Contains(out, "opted out via OSS_TELEMETRY_DISABLED=1") {
 		t.Errorf("the truthy variable was not reported: %s", out)
 	}
@@ -75,7 +75,7 @@ func TestLogTelemetryOptOut_TruthyValues(t *testing.T) {
 	for _, v := range []string{"1", "true", "yes", "on", " TRUE ", "On"} {
 		t.Run(v, func(t *testing.T) {
 			setOptOutEnv(t, map[string]string{"TRAEFIK_LLMGATEWAY_DISABLE_TELEMETRY": v})
-			out := captureStderr(t, func() { logTelemetryOptOut(newLogger("info")) })
+			out := captureTelemetryStderr(t, func() { logTelemetryOptOut(newLogger("info")) })
 			if !strings.Contains(out, "opted out via TRAEFIK_LLMGATEWAY_DISABLE_TELEMETRY=") {
 				t.Errorf("value %q not reported as an opt-out: %s", v, out)
 			}
@@ -85,7 +85,7 @@ func TestLogTelemetryOptOut_TruthyValues(t *testing.T) {
 
 func TestLogTelemetryOptOut_UnsetIsSilentAboutValues(t *testing.T) {
 	setOptOutEnv(t, nil)
-	out := captureStderr(t, func() { logTelemetryOptOut(newLogger("info")) })
+	out := captureTelemetryStderr(t, func() { logTelemetryOptOut(newLogger("info")) })
 	if strings.Contains(out, "WARN") || strings.Contains(out, "opted out via") {
 		t.Errorf("unset environment produced an opt-out or a warning: %s", out)
 	}
