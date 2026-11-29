@@ -2425,6 +2425,9 @@ providers:
   logged, at most once per 10 minutes). Metadata of an upstream that
   failed keeps its last known values, and the failure is listed under
   `upstreamErrors`. `modelBaseUrls` ids stay declared models.
+  A provider keeps at most 10000 discovered ids, each at most 256 bytes. The gateway
+  drops empty ids, ids with control characters, longer ids and the overflow, and logs
+  the count at most once per 10 minutes.
 - **Admin catalog**: each `pathBaseUrls` key appears as a pseudo-model row
   (`gx10/v1/decide`). It is display only and never routable as a model.
   `kinds` labels a model id or a path key. The Models page then groups the
@@ -3564,7 +3567,9 @@ plugin's config.
   its own query string (the only way `TargetConfig`/`AgentConfig` can pass
   a credential today, since neither has a header field) keeps it — the
   incoming request's own query string is merged in alongside it, neither
-  one overwriting the other.
+  one overwriting the other. A target that carries a query string and
+  answers with a 3xx `Location` gets a 502 instead, so the configured query
+  cannot reach the client through a redirect.
 - Request-rate limits (`requestsPerMinute`/`requestsPerDay`) apply to
   target-proxy calls the same as everywhere else; token/cost metrics do
   not, since there is no usage to parse from an arbitrary MCP/A2A

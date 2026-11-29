@@ -385,6 +385,12 @@ func (st *providerState) tryBeginWarmFillRetry(sinceWarmFill time.Time) bool {
 // upstreamErrLogEvery bounds how often a provider's tolerated upstream failures are logged.
 const upstreamErrLogEvery = 10 * time.Minute
 
+// Bounds on one provider's discovered model ids.
+const (
+	maxDiscoveredModels       = 10000
+	maxDiscoveredModelIDBytes = 256
+)
+
 // finishRefresh records the outcome of a refresh attempt started by
 // tryBeginRefresh (or, for the synchronous warm fill, run unconditionally).
 // lastRefresh always advances to now, on success or failure alike — that is
@@ -726,6 +732,8 @@ type modelRegistry struct {
 	warned    map[string]bool
 	// upstreamErrLogAt is each provider's last upstream-failure log time; guarded by warnedMu.
 	upstreamErrLogAt map[string]time.Time
+	// discoveryDropLogAt is each provider's last discovery-drop log time; guarded by warnedMu.
+	discoveryDropLogAt map[string]time.Time
 	// routerShadowClean maps a router name to modelsGen+1 of its last collision-free scan; guarded by warnedMu.
 	routerShadowClean map[string]int64
 	// modelsCache holds one encoded GET /v1/models response body per
@@ -870,6 +878,7 @@ func newModelRegistry(adapters map[string]providerAdapter, cfg *Config, log func
 		warmFillTimeout:    warmFillTimeout,
 		warned:             make(map[string]bool),
 		upstreamErrLogAt:   make(map[string]time.Time),
+		discoveryDropLogAt: make(map[string]time.Time),
 		routerShadowClean:  make(map[string]int64),
 		providerNames:      make([]string, 0, len(adapters)),
 		modelsCache:        make(map[string]modelsCacheEntry),
@@ -1099,10 +1108,57 @@ func (m *modelRegistry) discoveryHealthy(name string) bool {
 // succeeded, and a metadata-only change must invalidate the cache just as
 // much as a discovered-set change would.
 func (m *modelRegistry) finishRefresh(st *providerState, now time.Time, ids []string, err error) {
+	if err == nil {
+		var dropped int
+		ids, dropped = boundDiscoveredIDs(ids)
+		if dropped > 0 {
+			m.logDiscoveryDrop(st.name, now, dropped)
+		}
+	}
 	st.finishRefresh(now, ids, err)
 	atomic.AddInt64(&m.modelsGen, 1)
 	if err == nil {
 		m.logUpstreamErrors(st.name, now)
+	}
+}
+
+// boundDiscoveredIDs drops ids that are invalid or longer than
+// maxDiscoveredModelIDBytes, then keeps the first maxDiscoveredModels. It
+// returns the kept ids and how many it dropped.
+func boundDiscoveredIDs(ids []string) ([]string, int) {
+	kept := ids
+	copied := false
+	n := 0
+	for i := 0; i < len(ids); i++ {
+		id := ids[i]
+		ok := len(id) <= maxDiscoveredModelIDBytes && n < maxDiscoveredModels && isValidModelID(id)
+		if ok {
+			if copied {
+				kept = append(kept, id)
+			}
+			n++
+			continue
+		}
+		if !copied {
+			kept = make([]string, 0, len(ids))
+			kept = append(kept, ids[:i]...)
+			copied = true
+		}
+	}
+	return kept, len(ids) - len(kept)
+}
+
+// logDiscoveryDrop logs, at most once per upstreamErrLogEvery per provider, how many discovered ids were dropped. Never logs id text.
+func (m *modelRegistry) logDiscoveryDrop(name string, now time.Time, dropped int) {
+	m.warnedMu.Lock()
+	due := now.Sub(m.discoveryDropLogAt[name]) >= upstreamErrLogEvery
+	if due {
+		m.discoveryDropLogAt[name] = now
+	}
+	m.warnedMu.Unlock()
+	if due {
+		m.log("%s", fmt.Sprintf("model registry: provider %q discovery dropped %d model ids (empty, control characters, over %d bytes, or past the %d id cap)",
+			name, dropped, maxDiscoveredModelIDBytes, maxDiscoveredModels))
 	}
 }
 
