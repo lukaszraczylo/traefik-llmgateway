@@ -93,8 +93,9 @@ func TestTargetProxy_ClientQueryContributesNoComponents(t *testing.T) {
 }
 
 func TestUnparseableConfiguredURL_NoSecretInAnyErrorText(t *testing.T) {
-	raw := "http://user:" + configuredSecret + "/x@h"
-	_, perr := url.Parse(raw) //nolint:staticcheck // the invalid URL is the subject
+	// Joined at run time: staticcheck rejects a constant invalid URL, and the invalid URL is the subject.
+	raw := strings.Join([]string{"http://user:", configuredSecret, "/x@h"}, "")
+	_, perr := url.Parse(raw)
 	if perr == nil || !strings.Contains(perr.Error(), configuredSecret) {
 		t.Fatalf("precondition: parse error must carry the secret: %v", perr)
 	}
