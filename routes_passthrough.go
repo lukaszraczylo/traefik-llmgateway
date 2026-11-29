@@ -1919,6 +1919,16 @@ func (g *Gateway) proxyUpstream(w http.ResponseWriter, r *http.Request, upstream
 		writeOAIError(w, http.StatusBadGateway, "server_error", "upstream connection error")
 		return proxyResult{}, false
 	}
+	// A redirect Location commonly echoes the request query, so one that
+	// answers a request carrying a gateway-added query would hand the
+	// configured credential to the client.
+	if resp.StatusCode >= 300 && resp.StatusCode < 400 && resp.Header.Get("Location") != "" && queryAddedByGateway(upstreamURL, r.URL.RawQuery) {
+		_ = resp.Body.Close()
+		cancel()
+		g.errorf("%s: upstream answered %d with a redirect; not relaying it because the upstream URL carries a configured query", logPrefix, resp.StatusCode)
+		writeOAIError(w, http.StatusBadGateway, "server_error", "upstream answered with a redirect, which the gateway does not relay")
+		return proxyResult{}, false
+	}
 	// logPrefix, not a hardcoded "provider %q": handleTargetProxy's own
 	// calls here (mcp_a2a.go) pass "mcp target (name ...)"/"a2a target
 	// (name ...)" — an MCP/A2A target is not a provider, and the watchdog
