@@ -52,6 +52,8 @@ const (
 
 var sseDataMarker = []byte("data:")
 
+var utf8BOM = []byte{0xEF, 0xBB, 0xBF}
+
 // maxModelPeekBytes caps how much of a passthrough request body
 // peekPassthroughModel reads to find a top-level "model" field: 64KiB
 // (security review fix, 2026-08-22, round 2). This is deliberately far
@@ -1037,8 +1039,11 @@ func peekPassthroughModelUpTo(r *http.Request, limit int64) (string, bool, bool,
 	capped := int64(len(head)) >= limit
 	r.Body = io.NopCloser(io.MultiReader(bytes.NewReader(head), r.Body))
 
-	model, hasModel, closed, duplicate := scanTopLevelModel(head)
-	isObject := bytes.HasPrefix(bytes.TrimLeft(head, " \t\r\n"), []byte("{"))
+	// A leading BOM makes the scan fail at the first token; the forwarded
+	// body keeps its bytes.
+	scanned := bytes.TrimPrefix(head, utf8BOM)
+	model, hasModel, closed, duplicate := scanTopLevelModel(scanned)
+	isObject := bytes.HasPrefix(bytes.TrimLeft(scanned, " \t\r\n"), []byte("{"))
 	unparseable := !closed && isObject
 	return model, hasModel, capped && !closed, duplicate, unparseable, isObject, nil
 }
@@ -1096,7 +1101,7 @@ func scanTopLevelModel(head []byte) (string, bool, bool, bool) {
 		if !ok {
 			return model, found, false, false // malformed: expected an object key
 		}
-		if key != "model" {
+		if !strings.EqualFold(key, "model") {
 			// Decode into RawMessage skips a whole value in one native call;
 			// stepping its tokens through the interpreter costs ~15x more CPU
 			// on a multi-MiB body.
@@ -1121,7 +1126,9 @@ func scanTopLevelModel(head []byte) (string, bool, bool, bool) {
 		// {"model":"allowed","model":"expensive"} authorized against the
 		// first and executed as the second. Ambiguity is not
 		// resolvable here without rewriting the client's bytes, so the
-		// only safe answer is to refuse to answer.
+		// only safe answer is to refuse to answer. The key is matched
+		// case-insensitively because Go's encoding/json folds case, so
+		// {"model":"a","Model":"b"} runs "b" there.
 		if seenModel {
 			return "", false, false, true
 		}
