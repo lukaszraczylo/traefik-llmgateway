@@ -1097,6 +1097,9 @@ func run() error {
 	if err := exerciseSharedState(i, pkgName); err != nil {
 		return err
 	}
+	if err := exerciseConfiguredURLKey(i, pkgName); err != nil {
+		return err
+	}
 	return exerciseAdminRedesignStats(i, pkgName)
 }
 

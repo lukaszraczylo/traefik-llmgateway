@@ -370,11 +370,14 @@ func scrubSecretComponents(msg string, u *url.URL) string {
 	}
 	// Query() drops ";"-separated pairs and valueless keys, so split by hand.
 	for _, part := range strings.FieldsFunc(u.RawQuery, func(r rune) bool { return r == '&' || r == ';' }) {
-		for _, piece := range strings.SplitN(part, "=", 2) {
-			secrets = append(secrets, piece)
-			if dec, err := url.QueryUnescape(piece); err == nil {
-				secrets = append(secrets, dec)
-			}
+		// A name is a secret only when valueless (?TOKEN); otherwise it is a label such as timeout.
+		piece := part
+		if eq := strings.IndexByte(part, '='); eq >= 0 {
+			piece = part[eq+1:]
+		}
+		secrets = append(secrets, piece)
+		if dec, err := url.QueryUnescape(piece); err == nil {
+			secrets = append(secrets, dec)
 		}
 	}
 	var forms []string

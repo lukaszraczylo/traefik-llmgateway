@@ -398,7 +398,9 @@ func queryAddedByGateway(upstreamURL, clientRawQuery string) bool {
 	return false
 }
 
-type configuredURLKey struct{}
+// configuredURLKey must differ in size from every other context key: Yaegi
+// matches zero-size struct keys across types (see latencyRecorderCtxKey).
+type configuredURLKey struct{ _ [3]byte }
 
 // withConfiguredURL records the operator-configured URL behind a proxied
 // request, so error scrubbing never derives secrets from client text.
@@ -406,14 +408,9 @@ func withConfiguredURL(r *http.Request, raw string) *http.Request {
 	return r.WithContext(context.WithValue(r.Context(), configuredURLKey{}, raw))
 }
 
-// configuredURLOf returns the configured part of upstreamURL: the recorded
-// URL, or upstreamURL without the client query appended by the caller.
-func configuredURLOf(r *http.Request, upstreamURL string) string {
-	if v, ok := r.Context().Value(configuredURLKey{}).(string); ok {
-		return v
-	}
-	if q := r.URL.RawQuery; q != "" && strings.HasSuffix(upstreamURL, "?"+q) {
-		return upstreamURL[:len(upstreamURL)-len(q)-1]
-	}
-	return upstreamURL
+// configuredURLOf returns the URL withConfiguredURL recorded, or "" (no
+// components to scrub) when a caller recorded none.
+func configuredURLOf(r *http.Request) string {
+	v, _ := r.Context().Value(configuredURLKey{}).(string)
+	return v
 }
