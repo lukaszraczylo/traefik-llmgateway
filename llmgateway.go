@@ -1662,6 +1662,9 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if g.cfg.PassthroughUnknown {
+		// The downstream app owns its own response headers.
+		sw.Header().Del("X-Content-Type-Options")
+		sw.Header().Del("Content-Security-Policy")
 		g.next.ServeHTTP(sw, r)
 		return
 	}

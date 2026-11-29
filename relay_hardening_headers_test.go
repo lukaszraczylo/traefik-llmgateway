@@ -67,3 +67,24 @@ func TestRelayHardeningHeaders_AbsentOnAdmin(t *testing.T) {
 		t.Errorf("admin Content-Security-Policy = %q, want the admin policy", csp)
 	}
 }
+
+func TestRelayHardeningHeaders_NotSetForDownstreamApp(t *testing.T) {
+	gw := relayHeaderGateway(t, func(w http.ResponseWriter, r *http.Request) {})
+	gw.cfg.PassthroughUnknown = true
+	var seen http.Header
+	gw.next = http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seen = w.Header().Clone()
+		w.Header().Set("Content-Security-Policy", "default-src 'self'")
+	})
+	rec := httptest.NewRecorder()
+	gw.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/some/app/page", nil))
+	if seen == nil {
+		t.Fatal("downstream handler was not called")
+	}
+	if seen.Get("X-Content-Type-Options") != "" || seen.Get("Content-Security-Policy") != "" {
+		t.Errorf("downstream saw gateway headers: %v", seen)
+	}
+	if got := rec.Header().Get("Content-Security-Policy"); got != "default-src 'self'" {
+		t.Errorf("Content-Security-Policy = %q, want the downstream app's own", got)
+	}
+}
