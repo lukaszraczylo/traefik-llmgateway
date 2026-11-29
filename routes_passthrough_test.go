@@ -1063,16 +1063,11 @@ func TestHandlePassthrough_EncodedSlashSegment_PreservedAtUpstream(t *testing.T)
 	}
 }
 
-// TestHandlePassthrough_OversizedJSONBody_ClientGetsFullBody_EstimatedAccounting
+// TestHandlePassthrough_OversizedJSONBody_ClientGetsFullBody_ReportedUsageBilled
 // proves a JSON response body larger than maxAccountingTeeBytes still
-// reaches the client in full, while the accounting PARSE is skipped (the
-// tee never captured the "usage" field, which sits past the cap) — but
-// (finding 2 fix, review-routes.md, supersedes this test's own former
-// "request only" name and assertions) the request is no longer billed
-// zero usage just because its response happened to be too large to
-// parse: it falls back to the same request-body-size estimate a
-// streamed response with no usable usage now also gets.
-func TestHandlePassthrough_OversizedJSONBody_ClientGetsFullBody_EstimatedAccounting(t *testing.T) {
+// reaches the client in full, and that its usage object, which sits in the
+// last bytes past the tee cap, is billed as reported rather than estimated.
+func TestHandlePassthrough_OversizedJSONBody_ClientGetsFullBody_ReportedUsageBilled(t *testing.T) {
 	// Pad well past maxAccountingTeeBytes (4MiB) with an oversized field
 	// ahead of "usage", so the tee's cap is hit before "usage" is reached.
 	padding := strings.Repeat("x", maxAccountingTeeBytes+1024)
@@ -1115,17 +1110,13 @@ func TestHandlePassthrough_OversizedJSONBody_ClientGetsFullBody_EstimatedAccount
 		t.Errorf("client body = %d bytes, want the full %d bytes (client copy must never truncate)", rec.Body.Len(), len(respBody))
 	}
 
-	// The request body here is `{}` (2 bytes): ceil(2/4) = 1 estimated
-	// prompt token, 0 completion (finding 2's estimate has no basis for a
-	// completion-side number, matching the unified route's own identical
-	// estimate, routes_unified.go).
 	tokIn, ok := gw.limiter.getCounter("user", "alice", metricTokIn, windowDay, time.Now())
-	if !ok || tokIn != 1 {
-		t.Errorf("user tokin/day counter = %d (ok=%v), want 1 (estimated from the 2-byte request body)", tokIn, ok)
+	if !ok || tokIn != 7 {
+		t.Errorf("user tokin/day counter = %d (ok=%v), want 7 (reported)", tokIn, ok)
 	}
 	tokOut, ok := gw.limiter.getCounter("user", "alice", metricTokOut, windowDay, time.Now())
-	if !ok || tokOut != 0 {
-		t.Errorf("user tokout/day counter = %d (ok=%v), want 0", tokOut, ok)
+	if !ok || tokOut != 3 {
+		t.Errorf("user tokout/day counter = %d (ok=%v), want 3 (reported)", tokOut, ok)
 	}
 	reqCount, ok := gw.limiter.getCounter("user", "alice", metricReq, windowMin, time.Now())
 	if !ok || reqCount != 1 {

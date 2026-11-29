@@ -441,8 +441,13 @@ func hasTraversalSegment(rest string) bool {
 // retains the first maxAccountingTeeBytes of it for a best-effort usage
 // parse afterward. truncated records whether the cap was hit, so the
 // caller knows a parse would only fail on cut-off JSON and skips it.
+// Bytes the buffer does not store also feed a rolling tail of
+// sseAccountingTailBytes, so a trailing usage object stays readable. The
+// tail sits outside teeBudget: at most 2*sseAccountingTailBytes per
+// truncated reply.
 type cappedAccountingBuffer struct {
 	budget    *teeBudget
+	tail      []byte
 	buf       bytes.Buffer
 	reserved  int64
 	truncated bool
@@ -494,26 +499,62 @@ func (c *cappedAccountingBuffer) release() {
 func (c *cappedAccountingBuffer) Write(p []byte) (int, error) {
 	n := len(p)
 	if c.truncated {
+		c.tail = appendRollingTail(c.tail, p)
 		return n, nil
 	}
 	remaining := maxAccountingTeeBytes - c.buf.Len()
 	if remaining <= 0 {
 		c.truncated = true
+		c.tail = appendRollingTail(c.tail, p)
 		return n, nil
 	}
+	stored := p
+	var overflow []byte
 	if len(p) > remaining {
-		p = p[:remaining]
+		stored = p[:remaining]
+		overflow = p[remaining:]
 		c.truncated = true
 	}
 	if c.budget != nil {
-		if !c.budget.reserve(int64(len(p))) {
+		if !c.budget.reserve(int64(len(stored))) {
 			c.truncated = true
+			c.tail = appendRollingTail(c.tail, p)
 			return n, nil
 		}
-		c.reserved += int64(len(p))
+		c.reserved += int64(len(stored))
 	}
-	c.buf.Write(p) //nolint:errcheck // bytes.Buffer.Write never errors
+	c.buf.Write(stored) //nolint:errcheck // bytes.Buffer.Write never errors
+	if len(overflow) > 0 {
+		c.tail = appendRollingTail(c.tail, overflow)
+	}
 	return n, nil
+}
+
+// tailBytes returns the last (at most) sseAccountingTailBytes of the bytes
+// Write did not store in buf.
+func (c *cappedAccountingBuffer) tailBytes() []byte { return lastTailBytes(c.tail) }
+
+// appendRollingTail appends p to tail, keeping at least the last
+// sseAccountingTailBytes (up to twice that before a trim; read it via
+// lastTailBytes). It copies p. When p alone reaches the cap, the result
+// is p's own last sseAccountingTailBytes, which bounds memory for a single
+// oversized write.
+func appendRollingTail(tail, p []byte) []byte {
+	if len(p) >= sseAccountingTailBytes {
+		return append(tail[:0], p[len(p)-sseAccountingTailBytes:]...)
+	}
+	tail = append(tail, p...)
+	if len(tail) >= 2*sseAccountingTailBytes {
+		tail = append(tail[:0], tail[len(tail)-sseAccountingTailBytes:]...)
+	}
+	return tail
+}
+
+func lastTailBytes(tail []byte) []byte {
+	if len(tail) > sseAccountingTailBytes {
+		return tail[len(tail)-sseAccountingTailBytes:]
+	}
+	return tail
 }
 
 // sseAccountingBuffer is an io.Writer that keeps a bounded HEAD (the
@@ -559,29 +600,10 @@ func (b *sseAccountingBuffer) Write(p []byte) (int, error) {
 	return n, nil
 }
 
-// appendTail keeps b.tail holding at least the last sseAccountingTailBytes
-// written so far (up to twice that before a trim; read it via tailBytes). When p alone is already at or past the cap, the tail becomes
-// simply p's own last sseAccountingTailBytes — the fast path for the
-// (rare) single oversized write, and what keeps memory bounded even if a
-// caller ever writes one huge chunk instead of many small ones.
-func (b *sseAccountingBuffer) appendTail(p []byte) {
-	if len(p) >= sseAccountingTailBytes {
-		b.tail = append(b.tail[:0], p[len(p)-sseAccountingTailBytes:]...)
-		return
-	}
-	b.tail = append(b.tail, p...)
-	if len(b.tail) >= 2*sseAccountingTailBytes {
-		b.tail = append(b.tail[:0], b.tail[len(b.tail)-sseAccountingTailBytes:]...)
-	}
-}
+func (b *sseAccountingBuffer) appendTail(p []byte) { b.tail = appendRollingTail(b.tail, p) }
 
 // tailBytes returns the last (at most) sseAccountingTailBytes written.
-func (b *sseAccountingBuffer) tailBytes() []byte {
-	if len(b.tail) > sseAccountingTailBytes {
-		return b.tail[len(b.tail)-sseAccountingTailBytes:]
-	}
-	return b.tail
-}
+func (b *sseAccountingBuffer) tailBytes() []byte { return lastTailBytes(b.tail) }
 
 // passthroughUsagePayload captures every shape the three provider types'
 // native non-streaming JSON responses report token usage in, plus the
@@ -705,6 +727,71 @@ func extractPassthroughUsage(typeName, providerName string, body []byte) (usage,
 	default:
 		return usage{}, model, err
 	}
+}
+
+// lastJSONKeyValue returns the raw value of the last `"key":` in buf whose
+// value decodes completely. A quote inside a JSON string is always escaped,
+// so the bytes `"key"` cannot match inside a string value.
+func lastJSONKeyValue(buf []byte, key string) (json.RawMessage, bool) {
+	needle := []byte(`"` + key + `"`)
+	end := len(buf)
+	for end > 0 {
+		i := bytes.LastIndex(buf[:end], needle)
+		if i < 0 {
+			return nil, false
+		}
+		end = i
+		if i > 0 && buf[i-1] == '\\' {
+			continue
+		}
+		pos := i + len(needle)
+		for pos < len(buf) && (buf[pos] == ' ' || buf[pos] == '\n' || buf[pos] == '\r' || buf[pos] == '\t') {
+			pos++
+		}
+		if pos >= len(buf) || buf[pos] != ':' {
+			continue
+		}
+		var raw json.RawMessage
+		if json.NewDecoder(bytes.NewReader(buf[pos+1:])).Decode(&raw) == nil {
+			return raw, true
+		}
+	}
+	return nil, false
+}
+
+// extractTruncatedJSONUsage reads the usage of a JSON reply that outgrew the
+// accounting tee: head is the stored prefix, tail the last bytes. The last
+// usage key wins, the tail before the head. Zero usage when none decodes.
+func extractTruncatedJSONUsage(typeName, providerName string, head, tail []byte) (usage, string) {
+	usageKey := "usage"
+	if typeName == providerTypeGemini {
+		usageKey = "usageMetadata"
+	}
+	raw, found := lastJSONKeyValue(tail, usageKey)
+	if !found {
+		raw, found = lastJSONKeyValue(head, usageKey)
+	}
+
+	model := ""
+	if typeName == providerTypeGemini {
+		rawVersion, ok := lastJSONKeyValue(tail, "modelVersion")
+		if !ok {
+			rawVersion, ok = lastJSONKeyValue(head, "modelVersion")
+		}
+		if ok {
+			_ = json.Unmarshal(rawVersion, &model)
+		}
+	} else {
+		model, _, _, _ = scanTopLevelModel(head)
+	}
+	if model == "" {
+		model = "unknown/" + providerName
+	}
+	if !found {
+		return usage{}, model
+	}
+	u, _, _ := extractPassthroughUsage(typeName, providerName, []byte(`{"`+usageKey+`":`+string(raw)+`}`))
+	return u, model
 }
 
 // extractPassthroughSSEUsage best-effort parses head and tail — the
@@ -1523,7 +1610,10 @@ func (g *Gateway) handlePassthrough(w http.ResponseWriter, r *http.Request, u *u
 			g.logf("passthrough: response body did not decode as JSON for usage accounting (provider %q): %v", providerName, unmarshalErr)
 		}
 	case result.isJSON:
-		g.logf("passthrough: response body exceeded %d bytes; falling back to an estimate (provider %q)", maxAccountingTeeBytes, providerName)
+		respUsage, respModel = extractTruncatedJSONUsage(adapter.typeName(), providerName, result.tee.buf.Bytes(), result.tee.tailBytes())
+		if respUsage.total() == 0 {
+			g.logf("passthrough: response body exceeded %d bytes; falling back to an estimate (provider %q)", maxAccountingTeeBytes, providerName)
+		}
 	default: // result.isSSE
 		respUsage, respModel = extractPassthroughSSEUsage(adapter.typeName(), providerName, result.sseTee.head.Bytes(), result.sseTee.tailBytes())
 	}
