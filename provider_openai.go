@@ -41,7 +41,9 @@ type openaiAdapter struct {
 	upstreamErrs []upstreamFailure
 	// metaLast is the last good metadata per upstream base; metaErrs the metadata failures of the latest fetchModelMetadata. Guarded by upstreamMu.
 	metaLast map[string]map[string]int
-	metaErrs []upstreamFailure
+	// visionLast is the last good per-model vision flag per upstream base. Guarded by upstreamMu.
+	visionLast map[string]map[string]bool
+	metaErrs   []upstreamFailure
 	// timeout is this adapter's resolved per-request timeout
 	// (resolveProviderTimeout, timeout.go) — UNLIKE retry above, it is NOT
 	// left at its zero value by a bare newOpenAIAdapter call: a
@@ -728,12 +730,59 @@ func (a *openaiAdapter) listModelsFrom(ctx context.Context, base string) ([]stri
 // Distinct from modelsPayload above, which is the same /v1/models
 // endpoint decoded for ids alone.
 type modelMetadataPayload struct {
-	Data []struct {
-		ID                  string `json:"id"`
-		MaxContextLength    int    `json:"max_context_length"`
-		LoadedContextLength int    `json:"loaded_context_length"`
-		MaxModelLen         int    `json:"max_model_len"`
-	} `json:"data"`
+	Data []modelMetadataEntry `json:"data"`
+}
+
+// modelMetadataEntry is one model in a metadata response. Architecture and
+// Info stay raw: their shape varies between engines, and a field this gateway
+// cannot read must not fail the whole payload.
+type modelMetadataEntry struct {
+	ID                  string          `json:"id"`
+	Architecture        json.RawMessage `json:"architecture"`
+	Info                json.RawMessage `json:"info"`
+	MaxContextLength    int             `json:"max_context_length"`
+	LoadedContextLength int             `json:"loaded_context_length"`
+	MaxModelLen         int             `json:"max_model_len"`
+}
+
+// imageModality names image input in architecture.input_modalities
+// (OpenRouter and llama.cpp).
+const imageModality = "image"
+
+// discoveredVisionOf reads a model's vision flag from the two dialects an
+// upstream can send: Open WebUI's info.meta.capabilities.vision, which wins,
+// then architecture.input_modalities. It returns nil when neither says.
+func discoveredVisionOf(architecture, info json.RawMessage) *bool {
+	if len(info) > 0 {
+		var i struct {
+			Meta struct {
+				Capabilities struct {
+					Vision *bool `json:"vision"`
+				} `json:"capabilities"`
+			} `json:"meta"`
+		}
+		if json.Unmarshal(info, &i) == nil && i.Meta.Capabilities.Vision != nil {
+			v := *i.Meta.Capabilities.Vision
+			return &v
+		}
+	}
+	if len(architecture) == 0 {
+		return nil
+	}
+	var a struct {
+		InputModalities []string `json:"input_modalities"`
+	}
+	if json.Unmarshal(architecture, &a) != nil || len(a.InputModalities) == 0 {
+		return nil
+	}
+	v := false
+	for _, m := range a.InputModalities {
+		if m == imageModality {
+			v = true
+			break
+		}
+	}
+	return &v
 }
 
 // fetchModelMetadata implements modelMetadataFetcher (feature v0.23,
@@ -758,9 +807,10 @@ func (a *openaiAdapter) fetchModelMetadata(ctx context.Context) (map[string]int,
 
 	bases := a.upstreamBases()
 	got := make([]map[string]int, len(bases))
+	vis := make([]map[string]bool, len(bases))
 	errs := a.queryUpstreams(ctx, bases, func(uctx context.Context, i int) error {
 		var err error
-		got[i], err = a.fetchModelMetadataFrom(uctx, bases[i])
+		got[i], vis[i], err = a.fetchModelMetadataFrom(uctx, bases[i])
 		return err
 	})
 	out := make(map[string]int)
@@ -770,6 +820,9 @@ func (a *openaiAdapter) fetchModelMetadata(ctx context.Context) (map[string]int,
 	a.upstreamMu.Lock()
 	if a.metaLast == nil {
 		a.metaLast = make(map[string]map[string]int)
+	}
+	if a.visionLast == nil {
+		a.visionLast = make(map[string]map[string]bool)
 	}
 	for i, base := range bases {
 		src := got[i]
@@ -782,6 +835,7 @@ func (a *openaiAdapter) fetchModelMetadata(ctx context.Context) (map[string]int,
 		} else {
 			ok = true
 			a.metaLast[base] = got[i]
+			a.visionLast[base] = vis[i]
 		}
 		for id, n := range src {
 			if a.baseForModel(id) == base {
@@ -799,29 +853,50 @@ func (a *openaiAdapter) fetchModelMetadata(ctx context.Context) (map[string]int,
 	return out, nil
 }
 
-func (a *openaiAdapter) fetchModelMetadataFrom(ctx context.Context, base string) (map[string]int, error) {
+// discoveredVision returns each model's vision flag from the latest good
+// metadata of the upstream that serves it. Models whose upstream said
+// nothing are absent.
+func (a *openaiAdapter) discoveredVision() map[string]bool {
+	a.upstreamMu.Lock()
+	defer a.upstreamMu.Unlock()
+	out := make(map[string]bool)
+	for base, m := range a.visionLast {
+		for id, v := range m {
+			if a.baseForModel(id) == base {
+				out[id] = v
+			}
+		}
+	}
+	return out
+}
+
+func (a *openaiAdapter) fetchModelMetadataFrom(ctx context.Context, base string) (map[string]int, map[string]bool, error) {
 	resp, err := upstreamJSON(ctx, a.client, http.MethodGet, base+a.metadataPath, a.requestHeaders(false), nil, a.retry, a.timeout, a.adapterName)
 	if err != nil {
-		return nil, err
+		return nil, nil, err
 	}
 	defer resp.Body.Close() //nolint:errcheck
 
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		return nil, newProviderHTTPError(resp)
+		return nil, nil, newProviderHTTPError(resp)
 	}
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes))
 	if err != nil {
-		return nil, fmt.Errorf("%w: read metadata response body: %w", errUpstream, err)
+		return nil, nil, fmt.Errorf("%w: read metadata response body: %w", errUpstream, err)
 	}
 
 	var payload modelMetadataPayload
 	if err := json.Unmarshal(body, &payload); err != nil {
-		return nil, fmt.Errorf("%w: decode metadata response: %w", errUpstream, err)
+		return nil, nil, fmt.Errorf("%w: decode metadata response: %w", errUpstream, err)
 	}
 
 	out := make(map[string]int, len(payload.Data))
+	vision := make(map[string]bool)
 	for _, d := range payload.Data {
+		if v := discoveredVisionOf(d.Architecture, d.Info); v != nil {
+			vision[d.ID] = *v
+		}
 		// Widest declared window first, by dialect: LM Studio's
 		// max_context_length, else vLLM's max_model_len. An upstream
 		// reports one or the other, never both.
@@ -839,5 +914,5 @@ func (a *openaiAdapter) fetchModelMetadataFrom(ctx context.Context, base string)
 			out[d.ID] = ctxLen
 		}
 	}
-	return out, nil
+	return out, vision, nil
 }

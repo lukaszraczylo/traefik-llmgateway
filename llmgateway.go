@@ -670,8 +670,9 @@ type ModelPricing struct {
 // fallback a zero cost field means when Free is false. Setting Free
 // true together with a non-zero cost field is rejected at construction
 // (validateModelMeta) as a contradictory config. Vision, when set, declares
-// whether the model accepts image input; nil means unknown, treated as
-// capable (modelVisionCapable, modelmeta.go).
+// whether the model accepts image input and wins over a discovered flag; nil
+// falls back to discovery, and unknown is treated as capable (visionCapable,
+// modelmeta.go).
 type ModelMetaConfig struct {
 	Vision                    *bool `json:"vision,omitempty"`
 	ContextTokens             int   `json:"contextTokens,omitempty"`

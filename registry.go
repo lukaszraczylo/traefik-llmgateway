@@ -187,6 +187,9 @@ type providerState struct {
 	// failed capture leaves the previous map in place rather than
 	// clearing it (captureModelMetadata, below).
 	discoveredContext map[string]int
+	// discoveredVision holds discovery-captured vision flags, keyed by
+	// upstream model id; same stale-while-error rule as discoveredContext.
+	discoveredVision map[string]bool
 	// lastErr is the most recent finishRefresh call's error message, or
 	// "" when that call succeeded (or discovery is disabled and
 	// finishRefresh was never called at all). Read by snapshot for the
@@ -271,6 +274,24 @@ func (st *providerState) contextFor(id string) (int, bool) {
 	defer st.mu.Unlock()
 	n, ok := st.discoveredContext[id]
 	return n, ok
+}
+
+// visionFor returns id's discovery-captured vision flag, or nil when the
+// upstream did not report one.
+func (st *providerState) visionFor(id string) *bool {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	v, ok := st.discoveredVision[id]
+	if !ok {
+		return nil
+	}
+	return &v
+}
+
+func (st *providerState) setDiscoveredVision(m map[string]bool) {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	st.discoveredVision = m
 }
 
 // setDiscoveredContext replaces st's discoveredContext wholesale on a
@@ -1326,6 +1347,12 @@ type modelMetadataFetcher interface {
 	fetchModelMetadata(ctx context.Context) (map[string]int, error)
 }
 
+// modelVisionReporter is an optional capability of a modelMetadataFetcher:
+// the vision flags its latest fetchModelMetadata call captured.
+type modelVisionReporter interface {
+	discoveredVision() map[string]bool
+}
+
 // captureModelMetadata is warmFill/refreshProvider's shared, best-effort
 // discovery-metadata step (feature v0.23): when adapter also implements
 // modelMetadataFetcher (see that interface's own doc comment for why
@@ -1372,6 +1399,9 @@ func (m *modelRegistry) captureModelMetadata(ctx context.Context, name string, a
 		return
 	}
 	st.setDiscoveredContext(meta)
+	if vr, ok := adapter.(modelVisionReporter); ok {
+		st.setDiscoveredVision(vr.discoveredVision())
+	}
 }
 
 // infof writes msg through the info field, falling back to log when no
@@ -2405,6 +2435,17 @@ func modelObject(id, ownedBy string, meta resolvedModelMeta) map[string]any {
 			"output_per_mtok_usd": microUSDPerMTokToUSD(meta.OutputCostPerMTokMicroUSD),
 		}
 	}
+	if meta.Vision != nil {
+		// Two dialects: architecture for OpenRouter-style clients and a
+		// downstream gateway, info for Open WebUI, which spreads the entry
+		// into its own model record.
+		modalities := []string{"text"}
+		if *meta.Vision {
+			modalities = append(modalities, imageModality)
+		}
+		obj["architecture"] = map[string]any{"input_modalities": modalities}
+		obj["info"] = map[string]any{"meta": map[string]any{"capabilities": map[string]any{"vision": *meta.Vision}}}
+	}
 	return obj
 }
 
@@ -2414,10 +2455,15 @@ func modelObject(id, ownedBy string, meta resolvedModelMeta) map[string]any {
 func (m *modelRegistry) resolveMetaFor(provider, bareModel string) resolvedModelMeta {
 	var ctxVal int
 	var ctxKnown bool
-	if st, ok := m.states[provider]; ok {
+	st, ok := m.states[provider]
+	if ok {
 		ctxVal, ctxKnown = st.contextFor(bareModel)
 	}
-	return resolveModelMeta(provider, bareModel, m.modelMeta, ctxVal, ctxKnown)
+	out := resolveModelMeta(provider, bareModel, m.modelMeta, ctxVal, ctxKnown)
+	if out.Vision == nil && ok {
+		out.Vision = st.visionFor(bareModel)
+	}
+	return out
 }
 
 // resolveMetaForAliasName resolves alias's metadata for the admin
@@ -2449,10 +2495,15 @@ func (m *modelRegistry) resolveMetaForAliasName(alias string) resolvedModelMeta 
 func (m *modelRegistry) resolveMetaForAlias(alias, targetProvider, targetModel string) resolvedModelMeta {
 	var ctxVal int
 	var ctxKnown bool
-	if st, ok := m.states[targetProvider]; ok {
+	st, ok := m.states[targetProvider]
+	if ok {
 		ctxVal, ctxKnown = st.contextFor(targetModel)
 	}
-	return resolveAliasModelMeta(alias, targetProvider, targetModel, m.modelMeta, ctxVal, ctxKnown)
+	out := resolveAliasModelMeta(alias, targetProvider, targetModel, m.modelMeta, ctxVal, ctxKnown)
+	if out.Vision == nil && ok {
+		out.Vision = st.visionFor(targetModel)
+	}
+	return out
 }
 
 // providerSnapshot is one provider's read-only view for the admin

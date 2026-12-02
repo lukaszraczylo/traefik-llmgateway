@@ -337,7 +337,7 @@ func (g *Gateway) routerTargetCandidates(rt *smartRouter, tier, target string, f
 }
 
 func (g *Gateway) routerCandidateSkipped(cand resolveCandidate, tier string, rt *smartRouter, facts routerRequestFacts, skips *routerSkips) bool {
-	if facts.hasImage && !modelVisionCapable(cand.providerName, cand.upstreamModel, g.cfg.ModelMeta) {
+	if facts.hasImage && !visionCapable(g.registry.resolveMetaFor(cand.providerName, cand.upstreamModel).Vision) {
 		skips.vision++
 		return true
 	}
