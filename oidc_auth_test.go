@@ -308,3 +308,41 @@ func TestClaims_WholeKeyBeforeDottedPath(t *testing.T) {
 		})
 	}
 }
+
+func TestAuthenticate_IDTokenRejectedByTyp(t *testing.T) {
+	tests := []struct {
+		payload   any
+		name      string
+		headerTyp string
+		wantOK    bool
+	}{
+		{name: "payload typ ID", headerTyp: "JWT", payload: "ID"},
+		{name: "payload typ id lowercase", headerTyp: "JWT", payload: "id"},
+		{name: "header typ id+jwt", headerTyp: "id+jwt"},
+		{name: "header typ ID+JWT", headerTyp: "ID+JWT"},
+		{name: "payload Bearer", headerTyp: "JWT", payload: "Bearer", wantOK: true},
+		{name: "header at+jwt", headerTyp: "at+jwt", wantOK: true},
+		{name: "no typ anywhere", headerTyp: "", wantOK: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			fx := newAuthFixture(t, nil)
+			c := baseClaims(fx.clock.Now())
+			c["iss"] = fx.idp.srv.URL
+			if tc.payload != nil {
+				c["typ"] = tc.payload
+			}
+			tok := signTestJWTTyp(t, tc.headerTyp, "RS256", "rsa", oidcKeys(t), nil, c)
+			_, st, reason := fx.run(t, tok, nil)
+			if tc.wantOK {
+				if st != authOK {
+					t.Fatalf("status %v reason %q, want accepted", st, reason)
+				}
+				return
+			}
+			if st != authUnauthorized || reason != oidcReasonIDToken {
+				t.Fatalf("status %v reason %q, want 401 %q", st, reason, oidcReasonIDToken)
+			}
+		})
+	}
+}

@@ -98,7 +98,17 @@ func digestFor(alg string, data []byte) (crypto.Hash, []byte) {
 // "HS256" signs with secret.
 func signTestJWT(t *testing.T, alg, kid string, k *testKeys, secret []byte, claims map[string]any) string {
 	t.Helper()
-	hdr, err := json.Marshal(map[string]string{"alg": alg, "kid": kid, "typ": "JWT"})
+	return signTestJWTTyp(t, "JWT", alg, kid, k, secret, claims)
+}
+
+// signTestJWTTyp is signTestJWT with a chosen header typ ("" omits it).
+func signTestJWTTyp(t *testing.T, typ, alg, kid string, k *testKeys, secret []byte, claims map[string]any) string {
+	t.Helper()
+	h := map[string]string{"alg": alg, "kid": kid}
+	if typ != "" {
+		h["typ"] = typ
+	}
+	hdr, err := json.Marshal(h)
 	if err != nil {
 		t.Fatal(err)
 	}

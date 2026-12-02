@@ -861,8 +861,10 @@ How the gateway verifies a token:
   passes, and that service can replay it to the gateway. Prefer an
   audience mapper in the IdP that puts the gateway audience in `aud`. In
   Keycloak, add an "Audience" mapper to the Open WebUI client.
-- The gateway does not check the `typ` header, so an ID token whose `aud`
-  names one of `audiences` also passes.
+- The gateway refuses a token whose payload `typ` is `ID` or whose header
+  `typ` is `id+jwt` (any letter case), because that is an ID token. An
+  IdP that marks ID tokens in another way still lets an ID token pass if
+  its `aud` names one of `audiences`.
 - A bearer token over 16384 bytes gets 401 before any parse or IdP call.
 - **Opaque token.** Only with `userinfo: true`, the gateway sends the token
   to the IdP's `userinfo_endpoint` and reads the claims from a 200 reply.
@@ -932,8 +934,8 @@ aud)`. For `no_group`, the line also names the identity. When the IdP
 cannot be reached, a separate error line gives the cause, for example an
 issuer mismatch. The gateway writes that line at most once per 30 seconds. The reasons are `expired`, `not_yet_valid`, `bad_sig`, `bad_alg`,
 `issuer`, `aud`, `unknown_kid`, `malformed`, `no_identity`, `no_group`,
-`email_unverified`, `userinfo_rejected`, `opaque_disabled` and
-`idp_unavailable`. The gateway never logs the token.
+`email_unverified`, `id_token`, `userinfo_rejected`, `opaque_disabled`
+and `idp_unavailable`. The gateway never logs the token.
 
 To connect Open WebUI:
 

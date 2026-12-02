@@ -43,6 +43,7 @@ const (
 	oidcReasonUserinfo        = "userinfo_rejected"
 	oidcReasonIDPUnavailable  = "idp_unavailable"
 	oidcReasonEmailUnverified = "email_unverified"
+	oidcReasonIDToken         = "id_token"
 )
 
 // oidcCall is one verification in flight; waiters read slot after done.
@@ -375,6 +376,8 @@ func oidcErrorReason(err error) string {
 		return "unknown_kid"
 	case errors.Is(err, errEmailNotVerified):
 		return oidcReasonEmailUnverified
+	case errors.Is(err, errTokenIsIDToken):
+		return oidcReasonIDToken
 	}
 	return "malformed"
 }

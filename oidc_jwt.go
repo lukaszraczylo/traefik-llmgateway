@@ -27,10 +27,19 @@ var (
 	errTokenAudience     = errors.New("oidc: token audience not accepted")
 	errTokenUnknownKid   = errors.New("oidc: token signed by an unknown key")
 	errEmailNotVerified  = errors.New("oidc: email not verified")
+	errTokenIsIDToken    = errors.New("oidc: an ID token is not an access token")
 )
 
 // oidcClockSkew tolerates small clock drift between the IdP and the gateway.
 const oidcClockSkew = 60 * time.Second
+
+const (
+	// oidcPayloadTypID is the payload typ Keycloak sets on ID tokens.
+	oidcPayloadTypID = "id"
+	// oidcHeaderTypID is the header typ of an ID token JWT (RFC 9068 names
+	// "at+jwt" for access tokens).
+	oidcHeaderTypID = "id+jwt"
+)
 
 // jwk is one JSON Web Key (RFC 7517) as published in a JWKS document.
 type jwk struct {
@@ -180,6 +189,7 @@ const oidcMinRSABits = 2048
 type jwtHeader struct {
 	Alg string `json:"alg"`
 	Kid string `json:"kid"`
+	Typ string `json:"typ"`
 }
 
 func splitJWT(token string) ([]string, *jwtHeader, error) {
@@ -215,6 +225,9 @@ func jwtKid(token string) (string, error) {
 	if _, ok := allowedJWSAlgs[hdr.Alg]; !ok {
 		return "", errTokenBadAlg
 	}
+	if strings.EqualFold(hdr.Typ, oidcHeaderTypID) {
+		return "", errTokenIsIDToken
+	}
 	return hdr.Kid, nil
 }
 
@@ -228,6 +241,9 @@ func verifyJWT(token string, keys *jwkSet, s *oidcSettings, now time.Time) (map[
 	alg, ok := allowedJWSAlgs[hdr.Alg]
 	if !ok {
 		return nil, errTokenBadAlg
+	}
+	if strings.EqualFold(hdr.Typ, oidcHeaderTypID) {
+		return nil, errTokenIsIDToken
 	}
 	pub, err := keys.lookup(hdr.Kid)
 	if err != nil {
@@ -318,6 +334,9 @@ func hashInput(h crypto.Hash, input []byte) []byte {
 }
 
 func checkClaims(claims map[string]any, s *oidcSettings, now time.Time) error {
+	if typ, _ := claims["typ"].(string); strings.EqualFold(typ, oidcPayloadTypID) {
+		return errTokenIsIDToken
+	}
 	if iss, _ := claims["iss"].(string); iss != s.issuer {
 		return errTokenIssuer
 	}
