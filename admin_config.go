@@ -63,6 +63,7 @@ var hiddenConfigKeys = map[string]bool{
 var baseURLLikeConfigKeys = map[string]bool{
 	"baseUrl": true,
 	"url":     true,
+	"issuer":  true,
 }
 
 // redactConfig returns a redacted map[string]any view of cfg, safe to

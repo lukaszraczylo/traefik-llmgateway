@@ -49,7 +49,10 @@ type Config struct {
 	MCPServers map[string]*TargetConfig `json:"mcpServers,omitempty"`
 	Agents     map[string]*AgentConfig  `json:"agents,omitempty"`
 	Users      *UsersConfig             `json:"users,omitempty"`
-	Groups     map[string]*GroupConfig  `json:"groups,omitempty"`
+	// OIDC admits verified OIDC bearer tokens as per-identity virtual users
+	// (oidc_config.go). Nil keeps every route key-only.
+	OIDC   *OIDCConfig             `json:"oidc,omitempty"`
+	Groups map[string]*GroupConfig `json:"groups,omitempty"`
 	// ModelAliases maps an operator-defined alias id to a target model id
 	// (spec §5, v0.2) — e.g. {"aliased/coding": "anthropic/claude-sonnet-4-5"}.
 	// An exact alias match wins resolution before any other rule
@@ -422,6 +425,10 @@ type UserConfig struct {
 	// (effectiveGroup's own back-compat rule, auth.go).
 	Groups []string `json:"groups,omitempty"`
 	APIKey string   `json:"apiKey"`
+	// OIDCIdentity turns this entry into a per-user override for the OIDC
+	// virtual user with that identity: only Name and Limits apply, and the
+	// token's group mapping decides membership.
+	OIDCIdentity string `json:"oidcIdentity,omitempty"`
 	// Providers and Models together describe this user's own PERSONAL
 	// grant — access beyond whatever their member group(s) already allow,
 	// with the identical glob semantics a group's own Providers/Models

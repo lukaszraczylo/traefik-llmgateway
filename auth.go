@@ -731,13 +731,21 @@ type authStore struct {
 	inline               map[[32]byte]*authEntry
 	// anonymous is the principal for keyless requests; nil unless
 	// UsersConfig.AnonymousGroup is set.
-	anonymous        *authEntry
+	anonymous *authEntry
+	// oidc is the validated OIDC config; nil when Config.OIDC is unset.
+	oidc *oidcSettings
+	// oidcInline and oidcOverrides are the OIDC per-identity overrides,
+	// keyed by normalizeIdentity: the inline set, and the live set
+	// (inline merged with the users file), the latter guarded by mu.
+	oidcInline       map[string]*oidcOverride
+	oidcOverrides    map[string]*oidcOverride
 	lastReloadErrMsg string
 	failureLog       logGate
 	throttleLog      logGate
 	fileUserCount    int
 	// anonymousAnyKey admits an unknown key as anonymous instead of 401.
 	anonymousAnyKey bool
+	oidcEnabled     bool
 	mu              sync.RWMutex
 	buildMu         sync.Mutex
 	reloadMu        sync.Mutex
@@ -818,30 +826,31 @@ func newAuthStore(cfg *Config) (*authStore, error) {
 		return nil, fmt.Errorf("llmgateway: users.anonymousAcceptAnyKey needs users.anonymousGroup")
 	}
 
-	if cfg.Users != nil {
-		// seenNames rejects two INLINE users sharing the same name
-		// (security audit finding 5, 2026-08-22) — scoped to inline only,
-		// not cross-checked against a later file-sourced set: replaceFileUsers
-		// intentionally allows a file user to override an inline user of the
-		// same name (its own doc comment), so "duplicate name" only ever
-		// means "duplicate within the same source".
-		seenNames := make(map[string]bool, len(cfg.Users.Inline))
-		for _, uc := range cfg.Users.Inline {
-			entry, err := a.buildEntry(uc)
-			if err != nil {
-				return nil, err
-			}
-			if seenNames[entry.user.name] {
-				return nil, fmt.Errorf("llmgateway: duplicate user name %q", entry.user.name)
-			}
-			seenNames[entry.user.name] = true
-			if _, exists := a.inline[entry.digest]; exists {
-				return nil, fmt.Errorf("llmgateway: duplicate API key for user %q", uc.Name)
-			}
-			a.inline[entry.digest] = entry
-			a.byDigest[entry.digest] = entry
+	if cfg.OIDC != nil {
+		settings, err := parseOIDCConfig(cfg.OIDC, a.groups)
+		if err != nil {
+			return nil, err
 		}
+		a.oidc = settings
+		a.oidcEnabled = true
 	}
+
+	a.oidcInline = map[string]*oidcOverride{}
+	if cfg.Users != nil {
+		// buildUserSet rejects duplicate names within the inline source only;
+		// a file user may still override an inline user of the same name
+		// (replaceFileUsers).
+		set, err := a.buildUserSet(cfg.Users.Inline)
+		if err != nil {
+			return nil, err
+		}
+		for digest, entry := range set.keyed {
+			a.inline[digest] = entry
+			a.byDigest[digest] = entry
+		}
+		a.oidcInline = set.overrides
+	}
+	a.oidcOverrides = a.oidcInline
 	return a, nil
 }
 
@@ -1017,11 +1026,8 @@ func (a *authStore) buildEntry(uc *UserConfig) (*authEntry, error) {
 	if uc == nil {
 		return nil, fmt.Errorf("llmgateway: user config entry must not be nil")
 	}
-	if uc.Name == "" {
-		return nil, fmt.Errorf("llmgateway: user config entry must have a non-empty name")
-	}
-	if a.anonymous != nil && uc.Name == anonymousUserName {
-		return nil, fmt.Errorf("llmgateway: user name %q is reserved while users.anonymousGroup is set", uc.Name)
+	if err := a.checkUserName(uc.Name); err != nil {
+		return nil, err
 	}
 	groupNames := effectiveGroupNames(uc.Group, uc.Groups)
 	if len(groupNames) == 0 {
@@ -1106,43 +1112,39 @@ func (a *authStore) replaceFileUsers(us []*UserConfig) error {
 	a.buildMu.Lock()
 	defer a.buildMu.Unlock()
 
-	fileNames := make(map[string]bool, len(us))
-	for _, uc := range us {
-		if uc != nil {
-			fileNames[uc.Name] = true
-		}
+	// buildUserSet rejects duplicate names within the file only: a file user
+	// overriding an inline user of the same name is intended (doc above).
+	set, err := a.buildUserSet(us)
+	if err != nil {
+		return err
 	}
-
-	next := make(map[[32]byte]*authEntry, len(a.inline)+len(us))
+	next := make(map[[32]byte]*authEntry, len(a.inline)+len(set.keyed))
 	for digest, entry := range a.inline {
-		if fileNames[entry.user.name] {
+		if set.names[entry.user.name] {
 			continue // a file user of the same name overrides this inline user
 		}
 		next[digest] = entry
 	}
-	// seenFileNames rejects two FILE users sharing the same name (security
-	// audit finding 5, 2026-08-22) — scoped to this call's own us slice
-	// only, never checked against a.inline: a file user overriding an
-	// inline user of the same name is this function's own documented,
-	// intentional behavior (doc comment above), not a duplicate.
-	seenFileNames := make(map[string]bool, len(us))
-	for _, uc := range us {
-		entry, err := a.buildEntry(uc)
-		if err != nil {
-			return err
+	for digest, entry := range set.keyed {
+		if _, exists := next[digest]; exists {
+			return fmt.Errorf("llmgateway: duplicate API key for user %q", entry.user.name)
 		}
-		if seenFileNames[entry.user.name] {
-			return fmt.Errorf("llmgateway: duplicate user name %q", entry.user.name)
+		next[digest] = entry
+	}
+	overrides := make(map[string]*oidcOverride, len(a.oidcInline)+len(set.overrides))
+	for identity, ov := range a.oidcInline {
+		if _, replaced := set.overrides[identity]; replaced || set.names[ov.name] {
+			continue
 		}
-		seenFileNames[entry.user.name] = true
-		if _, exists := next[entry.digest]; exists {
-			return fmt.Errorf("llmgateway: duplicate API key for user %q", uc.Name)
-		}
-		next[entry.digest] = entry
+		overrides[identity] = ov
+	}
+	for identity, ov := range set.overrides {
+		overrides[identity] = ov
 	}
 
 	a.mu.Lock()
 	a.byDigest = next
+	a.oidcOverrides = overrides
 	a.fileUserCount = len(us)
 	a.mu.Unlock()
 	return nil
