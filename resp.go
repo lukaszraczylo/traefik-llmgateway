@@ -35,11 +35,15 @@ const (
 // actually reads (integer counter values and short simple/error strings).
 const respMaxBulkLen = 64 << 20
 
-// respMaxArrayLen caps a RESP2 array's declared element count. None of
-// this client's commands (AUTH, SELECT, INCRBY, EXPIRE, GET) ever return
-// an array reply, so 1024 is already generous headroom, not a limit tuned
-// to real traffic.
+// respMaxArrayLen caps a RESP2 array's declared element count. The largest
+// array this client reads is one HSCAN page (oidcRegistryScanCount fields),
+// so 1024 leaves headroom for a server that returns more than the hint.
 const respMaxArrayLen = 1024
+
+// respMaxArrayDepth is how deep an array may nest. An HSCAN reply is
+// [cursor, [field, value, ...]], one level. A deeper reply is refused so
+// decoding cannot recurse to Go's stack limit.
+const respMaxArrayDepth = 1
 
 // respMaxLineLen caps a single RESP2 header line (the "+", "-", ":", "$",
 // or "*" line preceding any body) read by readLine. Without a cap, a peer
@@ -704,14 +708,11 @@ func decodeReply(r *bufio.Reader, depth int) (any, error) {
 	case '$':
 		return decodeBulk(r, rest)
 	case '*':
-		if depth > 0 {
-			// A nested array reply — "*1\r\n*1\r\n..." repeated — could
-			// otherwise recurse to Go's stack limit (a fatal, unrecoverable
-			// error, not a panic recoverPanic could catch) with only a few
-			// megabytes of crafted wire input. No command this client sends
-			// ever gets one back, so reject it outright instead of
-			// recursing.
-			return nil, fmt.Errorf("resp: nested array reply not supported")
+		if depth > respMaxArrayDepth {
+			// "*1\r\n*1\r\n..." repeated would otherwise recurse to Go's
+			// stack limit (fatal, not a recoverable panic) from a few
+			// megabytes of crafted wire input.
+			return nil, fmt.Errorf("resp: array nested deeper than %d not supported", respMaxArrayDepth)
 		}
 		return decodeArray(r, rest, depth)
 	default:
@@ -786,10 +787,8 @@ func readBulkBody(r io.Reader, total int) ([]byte, error) {
 // lenField, returning nil for a null array ("*-1"). It rejects a negative
 // length other than -1 and a length exceeding respMaxArrayLen before
 // allocating, for the same reason as decodeBulk's cap. depth is the
-// depth decodeReply was called at for this array's own "*" line (always
-// 0 — see decodeReply's '*' case); each element decodes at depth+1, so an
-// element that is itself an array is rejected by decodeReply rather than
-// recursed into.
+// depth of this array's own "*" line; each element decodes at depth+1, so
+// decodeReply refuses an element array past respMaxArrayDepth.
 func decodeArray(r *bufio.Reader, lenField string, depth int) (any, error) {
 	n, err := strconv.Atoi(lenField)
 	if err != nil {

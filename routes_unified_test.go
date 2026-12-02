@@ -13,6 +13,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"sort"
 	"strconv"
 	"strings"
 	"sync"
@@ -1357,6 +1358,8 @@ type behavioralRedisServer struct {
 	data map[string]string
 	// hashes backs HSET/HGETALL for the OIDC user registry.
 	hashes map[string]map[string]string
+	// hscanReply, when set, answers HSCAN in place of the hash.
+	hscanReply func(args []string) []byte
 	// lastSetEX is the EX seconds argument from the most recent SET...EX
 	// command this server has handled — item B's per-group cache TTL
 	// override needs a way to observe the actual wire value a real
@@ -1487,6 +1490,19 @@ func (s *behavioralRedisServer) handle(args []string) []byte {
 		}
 		s.mu.Unlock()
 		return []byte(fmt.Sprintf(":%d\r\n", removed))
+	case "HSCAN":
+		s.mu.Lock()
+		hook := s.hscanReply
+		s.mu.Unlock()
+		if hook != nil {
+			return hook(args)
+		}
+		return s.hscan(args)
+	case "HLEN":
+		s.mu.Lock()
+		n := len(s.hashes[args[1]])
+		s.mu.Unlock()
+		return []byte(fmt.Sprintf(":%d\r\n", n))
 	case "HGETALL":
 		s.mu.Lock()
 		h := s.hashes[args[1]]
@@ -1500,6 +1516,38 @@ func (s *behavioralRedisServer) handle(args []string) []byte {
 	default:
 		return []byte("-ERR unknown command\r\n")
 	}
+}
+
+// hscan pages HSCAN key cursor COUNT n over the hash in sorted field order;
+// the cursor is the index of the next field.
+func (s *behavioralRedisServer) hscan(args []string) []byte {
+	if len(args) != 5 || !strings.EqualFold(args[3], "COUNT") {
+		return []byte("-ERR syntax error\r\n")
+	}
+	start, err1 := strconv.Atoi(args[2])
+	count, err2 := strconv.Atoi(args[4])
+	if err1 != nil || err2 != nil || count <= 0 {
+		return []byte("-ERR invalid cursor or count\r\n")
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	h := s.hashes[args[1]]
+	keys := make([]string, 0, len(h))
+	for k := range h {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	end := min(start+count, len(keys))
+	next := "0"
+	if end < len(keys) {
+		next = strconv.Itoa(end)
+	}
+	var b strings.Builder
+	fmt.Fprintf(&b, "*2\r\n$%d\r\n%s\r\n*%d\r\n", len(next), next, 2*(end-min(start, end)))
+	for _, k := range keys[min(start, end):end] {
+		fmt.Fprintf(&b, "$%d\r\n%s\r\n$%d\r\n%s\r\n", len(k), k, len(h[k]), h[k])
+	}
+	return []byte(b.String())
 }
 
 // newCacheTestGateway builds a *Gateway with cfg.Redis pointed at a

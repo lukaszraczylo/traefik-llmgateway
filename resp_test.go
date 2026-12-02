@@ -310,14 +310,22 @@ func TestDecodeReply(t *testing.T) {
 	// be the new, much lower respMaxArrayLen (1024), since no command
 	// this client sends ever gets an array reply back at all.
 
-	t.Run("nested array reply is a protocol error, not unbounded recursion", func(t *testing.T) {
-		// A one-element array whose element is itself a one-element array.
-		// Repeated, this pattern is what would otherwise recurse to Go's
-		// stack limit (a fatal, unrecoverable error) from only a few
-		// megabytes of wire input; one level already exercises the guard,
-		// since decodeReply rejects any '*' at depth > 0 outright.
-		if _, err := decodeReply(newReader("*1\r\n*1\r\n:1\r\n"), 0); err == nil {
-			t.Fatal("want an error for an array nested inside another array")
+	t.Run("array nested two levels is a protocol error, not unbounded recursion", func(t *testing.T) {
+		// Repeated, this pattern would otherwise recurse to Go's stack limit
+		// (a fatal, unrecoverable error) from a few megabytes of wire input.
+		if _, err := decodeReply(newReader("*1\r\n*1\r\n*1\r\n:1\r\n"), 0); err == nil {
+			t.Fatal("want an error for an array nested two levels deep")
+		}
+	})
+
+	t.Run("HSCAN reply nests one level", func(t *testing.T) {
+		v, err := decodeReply(newReader("*2\r\n$1\r\n0\r\n*2\r\n$1\r\nf\r\n$1\r\nv\r\n"), 0)
+		if err != nil {
+			t.Fatal(err)
+		}
+		arr := v.([]any)
+		if string(arr[0].([]byte)) != "0" || len(arr[1].([]any)) != 2 {
+			t.Fatalf("decoded %#v", v)
 		}
 	})
 
