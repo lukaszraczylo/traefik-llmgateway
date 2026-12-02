@@ -327,7 +327,7 @@ func (g *Gateway) routerTargetCandidates(rt *smartRouter, tier, target string, f
 	ordered := g.orderedFailoverCandidates(primary, extra)
 	usable := make([]resolveCandidate, 0, len(ordered))
 	for _, cand := range ordered {
-		if g.routerCandidateSkipped(cand, tier, rt, facts, skips) {
+		if g.routerCandidateSkipped(cand, target, tier, rt, facts, skips) {
 			continue
 		}
 		usable = append(usable, cand)
@@ -336,8 +336,9 @@ func (g *Gateway) routerTargetCandidates(rt *smartRouter, tier, target string, f
 	return capFailoverCandidates(usable, g.failover.maxAttempts)
 }
 
-func (g *Gateway) routerCandidateSkipped(cand resolveCandidate, tier string, rt *smartRouter, facts routerRequestFacts, skips *routerSkips) bool {
-	if facts.hasImage && !visionCapable(g.registry.resolveMetaFor(cand.providerName, cand.upstreamModel).Vision) {
+func (g *Gateway) routerCandidateSkipped(cand resolveCandidate, target, tier string, rt *smartRouter, facts routerRequestFacts, skips *routerSkips) bool {
+	meta := g.registry.candidateMeta(target, cand.providerName, cand.upstreamModel)
+	if facts.hasImage && !visionCapable(meta.Vision) {
 		skips.vision++
 		return true
 	}
@@ -347,7 +348,6 @@ func (g *Gateway) routerCandidateSkipped(cand resolveCandidate, tier string, rt 
 	}
 	// Checked last so the fallback candidate already passed vision and cost.
 	if rt.contextEscalation {
-		meta := g.registry.resolveMetaFor(cand.providerName, cand.upstreamModel)
 		if meta.ContextKnown && !contextFits(facts, g.tokenCalib.promptTokens(cand.providerName, cand.upstreamModel, facts.promptBytes), int64(meta.ContextTokens)) {
 			skips.context++
 			if skips.largest == nil || meta.ContextTokens > skips.largestCtx {

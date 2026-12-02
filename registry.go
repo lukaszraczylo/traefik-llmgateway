@@ -2489,6 +2489,15 @@ func (m *modelRegistry) resolveMetaForAliasName(alias string) resolvedModelMeta 
 	return m.resolveMetaForAlias(alias, providerName, bareTarget)
 }
 
+// candidateMeta resolves a router candidate's metadata as /v1/models shows
+// the target: through the alias when target is one.
+func (m *modelRegistry) candidateMeta(target, providerName, model string) resolvedModelMeta {
+	if _, isAlias := m.aliases[target]; isAlias {
+		return m.resolveMetaForAlias(target, providerName, model)
+	}
+	return m.resolveMetaFor(providerName, model)
+}
+
 // resolveMetaForAlias resolves alias's metadata (feature v0.23) via
 // resolveAliasModelMeta: target-inherited unless the alias itself has
 // its own modelMeta entry — see that function's own doc comment.
