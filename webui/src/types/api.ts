@@ -905,7 +905,8 @@ export interface AdminCatalogResponse {
  * One configured user's consumer-directory row (admin.go:
  * adminConsumerUser — phase 2 redesign). `source` is 'inline' (defined
  * directly in the plugin config), 'file' (loaded from users.file) or
- * 'anonymous' (the keyless principal);
+ * 'anonymous' (the keyless principal) or 'oidc' (a virtual user admitted
+ * by an OIDC bearer token);
  * `providers`/`models` are this user's OWN personal grant, distinct from
  * anything their group(s) already allow.
  */
@@ -913,7 +914,7 @@ export interface AdminConsumerUser {
   limits?: LimitsConfig
   limitSources?: LimitSources
   name: string
-  source: 'inline' | 'file' | 'anonymous'
+  source: 'inline' | 'file' | 'anonymous' | 'oidc'
   groups: string[]
   providers?: string[]
   models?: string[]
