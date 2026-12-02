@@ -43,6 +43,7 @@ const (
 	oidcReasonUserinfo        = "userinfo_rejected"
 	oidcReasonIDPUnavailable  = "idp_unavailable"
 	oidcReasonEmailUnverified = "email_unverified"
+	oidcReasonIDToken         = "id_token"
 )
 
 // oidcCall is one verification in flight; waiters read slot after done.
@@ -272,7 +273,7 @@ func (o *oidcAuthenticator) verify(ctx context.Context, token string, now time.T
 	if len(identity) > oidcMaxIdentityBytes {
 		return o.refuse(authUnauthorized, oidcReasonIdentityTooLong, now), true
 	}
-	groups := o.mapGroups(claimStrings(claims, o.settings.groupClaim))
+	groups := o.mapGroups(o.settings.groupValues(claims))
 	if len(groups) == 0 {
 		return o.refuse(authForbidden, oidcReasonNoGroup+" identity="+strconv.Quote(identity), now), true
 	}
@@ -375,6 +376,8 @@ func oidcErrorReason(err error) string {
 		return "unknown_kid"
 	case errors.Is(err, errEmailNotVerified):
 		return oidcReasonEmailUnverified
+	case errors.Is(err, errTokenIsIDToken):
+		return oidcReasonIDToken
 	}
 	return "malformed"
 }
@@ -402,6 +405,12 @@ func claimString(claims map[string]any, path []string) (string, bool) {
 	}
 	s, ok := v.(string)
 	return s, ok
+}
+
+// groupValues reads the group claim at its parsed path. A namespaced
+// groupClaim is one top-level key (parseClaimPath).
+func (s *oidcSettings) groupValues(claims map[string]any) []string {
+	return claimStrings(claims, s.groupClaim)
 }
 
 // claimStrings returns the string, or the strings of the array, at path.

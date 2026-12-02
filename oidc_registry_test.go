@@ -1,9 +1,11 @@
 package traefikllmgateway
 
 import (
+	"fmt"
 	"net/http"
 	"reflect"
 	"strconv"
+	"strings"
 	"testing"
 	"time"
 )
@@ -179,3 +181,149 @@ func TestSnapshot_NoRedis(t *testing.T) {
 }
 
 func itoa(n int64) string { return strconv.FormatInt(n, 10) }
+
+func TestSnapshot_RegistryHidesRenamedOverride(t *testing.T) {
+	ln := newBehavioralRedisServer(t)
+	fx := newOIDCGateway(t, func(cfg *Config) { cfg.Redis = &RedisConfig{Address: ln.Addr().String()} })
+	now := fx.gw.auth.nowFn().Unix()
+	put := func(name, identity string) {
+		t.Helper()
+		rec := `{"identity":"` + identity + `","groups":["default"],"lastSeen":` + itoa(now) + `}`
+		if _, err := fx.gw.redisClient.do("HSET", oidcRegistryKey, name, rec); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put("alice-old", "alice@x.com")
+	put("oidc:bob@x.com", "bob@x.com")
+	put("bob-old", "bob@x.com")
+	if err := fx.gw.auth.replaceFileUsers([]*UserConfig{{Name: "alice-new", OIDCIdentity: "alice@x.com"}}); err != nil {
+		t.Fatal(err)
+	}
+	put("alice-new", "alice@x.com")
+	reg := fx.gw.auth.oidcRegistry
+	reg.mu.Lock()
+	reg.cached = nil
+	reg.mu.Unlock()
+	users, _ := fx.gw.auth.snapshot()
+	for name, want := range map[string]bool{
+		"alice-old":      false,
+		"alice-new":      true,
+		"oidc:bob@x.com": true,
+		"bob-old":        false,
+	} {
+		if _, ok := findUserSummary(users, name); ok != want {
+			t.Errorf("%s listed = %v, want %v", name, ok, want)
+		}
+	}
+}
+
+// More records than one HGETALL reply can carry (512) still load, and the
+// stale ones are pruned.
+func TestRegistry_LoadsAndPrunesPastOneReply(t *testing.T) {
+	r, client, clock := newRegistryFixture(t)
+	const n = 600
+	stale := clock.Now().Add(-oidcRegistryRetention - time.Hour).Unix()
+	fresh := clock.Now().Unix()
+	for i := 0; i < n; i++ {
+		seen := fresh
+		if i%2 == 0 {
+			seen = stale
+		}
+		rec := fmt.Sprintf(`{"identity":"u%d@x.com","groups":["default"],"lastSeen":%d}`, i, seen)
+		if _, err := client.do("HSET", oidcRegistryKey, fmt.Sprintf("oidc:u%d@x.com", i), rec); err != nil {
+			t.Fatal(err)
+		}
+	}
+	recs, err := r.load()
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if len(recs) != n/2 {
+		t.Fatalf("loaded %d records, want %d", len(recs), n/2)
+	}
+	left, err := client.do("HLEN", oidcRegistryKey)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if left != int64(n/2) {
+		t.Fatalf("HLEN after prune = %v, want %d", left, n/2)
+	}
+}
+
+func TestRegistry_ScanFailures(t *testing.T) {
+	const overrun = 2000
+	bigPage := func() []byte {
+		var b strings.Builder
+		b.WriteString("*2\r\n$1\r\n1\r\n*1024\r\n")
+		for i := 0; i < 512; i++ {
+			f := fmt.Sprintf("oidc:u%d", i)
+			fmt.Fprintf(&b, "$%d\r\n%s\r\n$2\r\n{}\r\n", len(f), f)
+		}
+		return []byte(b.String())
+	}()
+	tests := []struct {
+		reply   func(calls int) []byte
+		name    string
+		wantErr string
+	}{
+		{name: "error reply", wantErr: "boom", reply: func(int) []byte { return []byte("-ERR boom\r\n") }},
+		{name: "not an array", wantErr: "malformed", reply: func(int) []byte { return []byte(":1\r\n") }},
+		{name: "one element", wantErr: "malformed", reply: func(int) []byte { return []byte("*1\r\n$1\r\n0\r\n") }},
+		{name: "null cursor", wantErr: "malformed", reply: func(int) []byte { return []byte("*2\r\n$-1\r\n*0\r\n") }},
+		{name: "cursor never returns to 0", wantErr: "pages", reply: func(int) []byte { return []byte("*2\r\n$1\r\n1\r\n*0\r\n") }},
+		{name: "full pages hit the item cap", wantErr: "records", reply: func(calls int) []byte {
+			if calls > overrun {
+				return []byte("-ERR test overrun\r\n")
+			}
+			return bigPage
+		}},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			ln, srv := newBehavioralRedisServerAndHandle(t)
+			calls := 0
+			srv.mu.Lock()
+			srv.hscanReply = func([]string) []byte { calls++; return tt.reply(calls) }
+			srv.mu.Unlock()
+			client, err := buildRedisClient(&RedisConfig{Address: ln.Addr().String()})
+			if err != nil {
+				t.Fatal(err)
+			}
+			t.Cleanup(func() { _ = client.Close() })
+			r := newOIDCRegistry(client, newFakeClock().Now, func(f func()) { f() }, func(string, ...any) {}, 4*oidcDefaultMaxUsers)
+			recs, err := r.load()
+			if err == nil || !strings.Contains(err.Error(), tt.wantErr) {
+				t.Fatalf("err = %v, want it to contain %q", err, tt.wantErr)
+			}
+			if recs != nil {
+				t.Fatalf("records = %d, want none on a failed first read", len(recs))
+			}
+		})
+	}
+}
+
+// HSCAN may return a field twice; the record appears once.
+func TestRegistry_ScanDuplicateField(t *testing.T) {
+	ln, srv := newBehavioralRedisServerAndHandle(t)
+	rec := `{"identity":"a@x.com","groups":["default"],"lastSeen":%d}`
+	srv.mu.Lock()
+	srv.hscanReply = func(args []string) []byte {
+		next := "7"
+		if args[2] != "0" {
+			next = "0"
+		}
+		v := fmt.Sprintf(rec, newFakeClock().Now().Unix())
+		return []byte(fmt.Sprintf("*2\r\n$1\r\n%s\r\n*2\r\n$12\r\noidc:a@x.com\r\n$%d\r\n%s\r\n", next, len(v), v))
+	}
+	srv.mu.Unlock()
+	client, err := buildRedisClient(&RedisConfig{Address: ln.Addr().String()})
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() { _ = client.Close() })
+	r := newOIDCRegistry(client, newFakeClock().Now, func(f func()) { f() }, func(string, ...any) {}, 4*oidcDefaultMaxUsers)
+	recs, err := r.load()
+	if err != nil || len(recs) != 1 {
+		t.Fatalf("records = %d, err = %v, want 1 record", len(recs), err)
+	}
+}

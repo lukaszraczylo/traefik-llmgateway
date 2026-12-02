@@ -3,6 +3,7 @@ package traefikllmgateway
 import (
 	"encoding/json"
 	"fmt"
+	"strconv"
 	"sync"
 	"time"
 )
@@ -18,6 +19,15 @@ const (
 	// oidcRegistryRetention hides, then deletes, users not seen for longer
 	// than the monthly usage window.
 	oidcRegistryRetention = 32 * 24 * time.Hour
+	// oidcRegistryScanCount is the HSCAN COUNT hint: one page stays well
+	// under respMaxArrayLen even when the server returns several times it.
+	oidcRegistryScanCount = 100
+	// oidcRegistryScanMaxPages stops a server whose cursor never returns
+	// to 0; at oidcRegistryScanCount it reads about a million records.
+	oidcRegistryScanMaxPages = 10000
+	// oidcRegistryScanMaxItems bounds the field/value list scan keeps, so a
+	// server that sends full pages cannot grow it to pages x respMaxArrayLen.
+	oidcRegistryScanMaxItems = 2 * oidcRegistryScanMaxPages * oidcRegistryScanCount
 )
 
 // oidcRegistryRecord is one virtual user as stored in the registry.
@@ -85,12 +95,7 @@ func (r *oidcRegistry) load() (map[string]oidcRegistryRecord, error) {
 	}
 	r.mu.Unlock()
 
-	reply, err := r.client.do("HGETALL", oidcRegistryKey)
-	if err == nil {
-		if rerr, ok := reply.(error); ok {
-			err = rerr
-		}
-	}
+	reply, err := r.scan()
 	if err != nil {
 		r.logError("read", err)
 		r.mu.Lock()
@@ -103,6 +108,41 @@ func (r *oidcRegistry) load() (map[string]oidcRegistryRecord, error) {
 	r.cached, r.cachedAt = recs, now
 	r.mu.Unlock()
 	return recs, nil
+}
+
+// scan reads the whole registry hash with HSCAN pages, as one flat
+// field/value list. One HGETALL reply cannot carry more than
+// respMaxArrayLen/2 records.
+func (r *oidcRegistry) scan() ([]any, error) {
+	var out []any
+	cursor := "0"
+	for page := 0; page < oidcRegistryScanMaxPages; page++ {
+		reply, err := r.client.do("HSCAN", oidcRegistryKey, cursor, "COUNT", strconv.Itoa(oidcRegistryScanCount))
+		if err != nil {
+			return nil, err
+		}
+		if rerr, ok := reply.(error); ok {
+			return nil, rerr
+		}
+		arr, ok := reply.([]any)
+		if !ok || len(arr) != 2 {
+			return nil, fmt.Errorf("oidc registry: malformed HSCAN reply")
+		}
+		next, ok1 := arr[0].([]byte)
+		items, ok2 := arr[1].([]any)
+		if !ok1 || !ok2 {
+			return nil, fmt.Errorf("oidc registry: malformed HSCAN reply")
+		}
+		out = append(out, items...)
+		if len(out) > oidcRegistryScanMaxItems {
+			return nil, fmt.Errorf("oidc registry: more than %d records", oidcRegistryScanMaxItems/2)
+		}
+		cursor = string(next)
+		if cursor == "0" {
+			return out, nil
+		}
+	}
+	return nil, fmt.Errorf("oidc registry: HSCAN did not finish in %d pages", oidcRegistryScanMaxPages)
 }
 
 // prune drops records past oidcRegistryRetention from recs and deletes them
@@ -126,7 +166,7 @@ func (r *oidcRegistry) prune(recs map[string]oidcRegistryRecord, now time.Time) 
 	})
 }
 
-// decodeRegistry reads a RESP2 HGETALL reply (a flat field/value array).
+// decodeRegistry reads a flat field/value list (scan).
 // A malformed record is skipped.
 func decodeRegistry(reply any) map[string]oidcRegistryRecord {
 	arr, _ := reply.([]any)
@@ -156,8 +196,9 @@ func (r *oidcRegistry) logError(op string, err error) {
 
 // oidcSummaries lists the OIDC virtual users for snapshot: the ones in
 // memory, then registry records for users this replica has not seen.
-// Registry users whose groups are all gone, or whose last request is older
-// than oidcRegistryRetention, are hidden.
+// Registry users whose groups are all gone, whose last request is older
+// than oidcRegistryRetention, or whose stored name is not the name their
+// identity resolves to now, are hidden.
 func (a *authStore) oidcSummaries(skip map[string]bool) []userSummary {
 	if a.oidcAuth == nil {
 		return nil
@@ -182,7 +223,7 @@ func (a *authStore) oidcSummaries(skip map[string]bool) []userSummary {
 	a.mu.RUnlock()
 	cutoff := a.nowFn().Add(-oidcRegistryRetention).Unix()
 	for name, rec := range recs {
-		if skip[name] || rec.LastSeen < cutoff {
+		if skip[name] || rec.LastSeen < cutoff || name != resolvedOIDCName(overrides[rec.Identity], rec.Identity) {
 			continue
 		}
 		var members []*group
@@ -197,7 +238,7 @@ func (a *authStore) oidcSummaries(skip map[string]bool) []userSummary {
 			continue
 		}
 		var own *LimitsConfig
-		if ov := overrides[rec.Identity]; ov != nil && ov.name == name {
+		if ov := overrides[rec.Identity]; ov != nil {
 			own = ov.limits
 		}
 		limits, sources := effectiveUserLimits(own, members)
@@ -208,6 +249,15 @@ func (a *authStore) oidcSummaries(skip map[string]bool) []userSummary {
 		}))
 	}
 	return out
+}
+
+// resolvedOIDCName is the accounting name an identity gets now: its
+// override's name, else the default prefixed name.
+func resolvedOIDCName(ov *oidcOverride, identity string) string {
+	if ov != nil {
+		return ov.name
+	}
+	return oidcNamePrefix + identity
 }
 
 func virtualSummary(u *user) userSummary {

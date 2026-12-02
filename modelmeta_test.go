@@ -479,8 +479,8 @@ func TestModelVisionCapable(t *testing.T) {
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
 			t.Parallel()
-			if got := modelVisionCapable("p", "m", tt.cfg); got != tt.want {
-				t.Errorf("modelVisionCapable = %v, want %v", got, tt.want)
+			if got := visionCapable(configuredVision("p", "m", tt.cfg)); got != tt.want {
+				t.Errorf("visionCapable(configuredVision) = %v, want %v", got, tt.want)
 			}
 		})
 	}

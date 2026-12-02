@@ -861,8 +861,10 @@ How the gateway verifies a token:
   passes, and that service can replay it to the gateway. Prefer an
   audience mapper in the IdP that puts the gateway audience in `aud`. In
   Keycloak, add an "Audience" mapper to the Open WebUI client.
-- The gateway does not check the `typ` header, so an ID token whose `aud`
-  names one of `audiences` also passes.
+- The gateway refuses a token whose payload `typ` is `ID` or whose header
+  `typ` is `id+jwt` (any letter case), because that is an ID token. An
+  IdP that marks ID tokens in another way still lets an ID token pass if
+  its `aud` names one of `audiences`.
 - A bearer token over 16384 bytes gets 401 before any parse or IdP call.
 - **Opaque token.** Only with `userinfo: true`, the gateway sends the token
   to the IdP's `userinfo_endpoint` and reads the claims from a 200 reply.
@@ -932,8 +934,8 @@ aud)`. For `no_group`, the line also names the identity. When the IdP
 cannot be reached, a separate error line gives the cause, for example an
 issuer mismatch. The gateway writes that line at most once per 30 seconds. The reasons are `expired`, `not_yet_valid`, `bad_sig`, `bad_alg`,
 `issuer`, `aud`, `unknown_kid`, `malformed`, `no_identity`, `no_group`,
-`email_unverified`, `userinfo_rejected`, `opaque_disabled` and
-`idp_unavailable`. The gateway never logs the token.
+`email_unverified`, `id_token`, `userinfo_rejected`, `opaque_disabled`
+and `idp_unavailable`. The gateway never logs the token.
 
 To connect Open WebUI:
 
@@ -973,7 +975,7 @@ byte-identically to before multi-group support existed.
 | `issuer` | `string` | — | Required. The IdP issuer URL. Must be `https`, or `http` on a loopback host only. |
 | `audiences` | `[]string` | — | Required, at least one. A JWT's `aud` must name one of them. |
 | `acceptAzp` | `bool` | `false` | Also accept a JWT whose `azp` names one of `audiences` when `aud` does not. A token the client obtained for another service then passes too. |
-| `groupClaim` | `string` | — | Required. The claim that holds the person's groups or roles, as a dotted path, for example `realm_access.roles`. A string or an array of strings. |
+| `groupClaim` | `string` | — | Required. The claim that holds the person's groups or roles, as a dotted path, for example `realm_access.roles`. A value that contains `://`, such as the namespaced claim `https://example.com/groups`, is one top-level claim name and is not split on dots. A string or an array of strings. |
 | `groupMap` | `map[string]string` | — | Required, at least one entry. Claim value to gateway group. Every target must be a configured group. |
 | `identityClaim` | `string` | `email` | The claim that names the person, for example `sub`. Use a claim the user cannot change. The value is case-folded only for `email`. |
 | `requireEmailVerified` | `*bool` | `true` when `identityClaim` is `email`, else `false` | Require `email_verified` to be true. |
@@ -1106,7 +1108,7 @@ changes what a request is billed.
 | `inputCostPerMTokMicroUsd` | `int64` | `0` (not overridden) | Input cost per 1,000,000 tokens, in micro-USD (1 USD = 1,000,000). `0` falls through to the next layer unless `free` is set. Must not be negative. |
 | `outputCostPerMTokMicroUsd` | `int64` | `0` (not overridden) | Output cost per 1,000,000 tokens, in micro-USD. Same fallthrough rule as `inputCostPerMTokMicroUsd`. |
 | `free` | `bool` | `false` | `true` sets both cost fields to an explicit, known zero — distinct from leaving them at `0`, which means "not overridden here, keep looking." Rejected at construction when combined with a non-zero cost field (contradictory). |
-| `vision` | `bool` | unset (treated as capable) | Declares whether the model accepts image input. A [smart router](#smart-routers) skips a model with `vision: false` when the request carries an image. An unset value or a missing entry counts as capable. |
+| `vision` | `bool` | unset (discovery, then treated as capable) | Declares whether the model accepts image input. It wins over a flag that discovery captured. A [smart router](#smart-routers) skips a model with `vision: false` when the request carries an image. When neither `modelMeta` nor discovery sets it, the model counts as capable. `GET /v1/models` advertises a known value (see [extension fields](#get-v1models-extension-fields)). |
 
 ### `TargetConfig` (an `mcpServers` entry)
 
@@ -1604,7 +1606,7 @@ The gateway picks the highest tier below the first attempted tier, and goes lowe
 - **Estimate**: the prompt estimate counts one token per four bytes of these inputs: message text, the system prompt, the `tools` schema, OpenAI `tool_calls` arguments, and Anthropic `tool_use` input. Each image adds 1000 tokens. Very large structured payloads count as a lower bound.
 - **Learned ratio**: after 50 served requests with provider-reported usage, the gateway learns bytes per token for each upstream model. The ratio stays between 1.5 and 6.0 and lives in memory on each instance.
 - **No fit**: when the check would skip every target, the gateway uses the model with the largest known window instead of returning `404`.
-- **Vision**: a request with an image skips models that set `vision: false` in `modelMeta`.
+- **Vision**: a request with an image skips models whose resolved vision flag is `false`: from `modelMeta`, else from discovery. A target that is a model alias uses the alias's own `modelMeta` entry first, as `GET /v1/models` does. This also applies to its `contextTokens`.
 - **Advertised window**: `GET /v1/models` lists a router when the group may use its name and at least one target. With `contextEscalation` on, the entry advertises the largest known window of all targets in `context_window`, `context_length`, `max_model_len`, and `max_context_length`. With `contextEscalation: false`, it advertises the smallest known window. Targets with an unknown window do not count. When no target has a known window, the fields are omitted.
 - **Override**: a `modelMeta` entry keyed by the router name replaces the value. It needs `contextTokens` above zero. The gateway logs a one-time warning when the override exceeds the largest known target window.
 
@@ -1741,6 +1743,13 @@ providers:
 The response's context fields rank `loaded_context_length`, then
 `max_context_length`, then `max_model_len` (vLLM and TensorFold report
 only the last, so a plain `/v1/models` works as `metadataPath`).
+The same response can carry a vision flag per model, in one of two
+dialects. Open WebUI's `info.meta.capabilities.vision` wins. Otherwise a
+non-empty `architecture.input_modalities` list (OpenRouter, llama.cpp)
+means vision when it names `image`. A field in another shape is ignored
+and does not fail the fetch. vLLM, TensorFold and TEI send neither field,
+so set `modelMeta.<model>.vision` for their vision models.
+
 `loaded_context_length` is preferred when present — it reflects the context
 actually usable right now, which an operator can configure smaller than
 the model's own maximum under VRAM-constrained runtime settings. This
@@ -1783,7 +1792,9 @@ known:
   "context_length": 400000,
   "max_model_len": 400000,
   "max_context_length": 400000,
-  "pricing": {"input_per_mtok_usd": 1.25, "output_per_mtok_usd": 10}
+  "pricing": {"input_per_mtok_usd": 1.25, "output_per_mtok_usd": 10},
+  "architecture": {"input_modalities": ["text", "image"]},
+  "info": {"meta": {"capabilities": {"vision": true}}}
 }
 ```
 
@@ -1804,6 +1815,13 @@ known:
   in USD per 1,000,000 tokens. Omitted when unknown; present with `0`
   values for an explicitly free model — a known zero, not an absent
   field.
+- `architecture.input_modalities` and `info.meta.capabilities.vision` —
+  the resolved vision flag (`modelMeta.vision`, then discovery), in two
+  dialects, omitted together when unknown. Open WebUI copies `info` into
+  its model record and enables image upload from it. A saved Open WebUI
+  model entry or `DEFAULT_MODEL_METADATA` still overrides it on the Open
+  WebUI side. A downstream gateway reads either field through its
+  `metadataPath`, so a flag set on one gateway reaches the next one.
 
 The admin dashboard's `GET /admin/api/overview` exposes the identical
 resolved values per provider (`providers[].modelMeta`, keyed by upstream

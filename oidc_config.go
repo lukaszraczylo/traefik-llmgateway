@@ -51,6 +51,9 @@ const (
 	// oidcNamePrefix marks a virtual user's accounting name, so it can never
 	// collide with a configured user or the reserved anonymous principal.
 	oidcNamePrefix = "oidc:"
+	// oidcNamespacedClaimMark marks a groupClaim that is one namespaced claim
+	// name, not a dotted path.
+	oidcNamespacedClaimMark = "://"
 )
 
 // oidcSettings is OIDCConfig validated and defaulted.
@@ -183,9 +186,17 @@ func isLoopbackHost(h string) bool {
 	return h == "localhost" || h == "127.0.0.1" || h == "::1"
 }
 
+// parseClaimPath splits a dotted claim path. A raw key with a URL scheme
+// separator is a namespaced claim name (Auth0), so it stays one segment.
 func parseClaimPath(raw string) ([]string, error) {
 	if raw == "" {
 		return nil, fmt.Errorf("llmgateway: oidc.groupClaim is required")
+	}
+	if strings.Contains(raw, oidcNamespacedClaimMark) {
+		if strings.TrimSpace(raw) != raw {
+			return nil, fmt.Errorf("llmgateway: oidc.groupClaim %q has padding", raw)
+		}
+		return []string{raw}, nil
 	}
 	path := strings.Split(raw, ".")
 	for _, seg := range path {

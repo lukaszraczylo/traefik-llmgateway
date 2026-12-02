@@ -5,6 +5,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 // oidcGatewayFixture is a Gateway with OIDC on, a fake IdP and a fake
@@ -240,5 +241,93 @@ func TestOIDC_XAPIKeyNotTreatedAsToken(t *testing.T) {
 	}
 	if d := fx.idp.discoveryHits.Load(); d != 0 {
 		t.Fatalf("discovery hits = %d, want 0", d)
+	}
+}
+
+// A reload that renames an override or changes its limits must reach a token
+// that is already cached, on the very next request.
+func TestOIDC_ReloadReachesCachedTokenNameAndLimits(t *testing.T) {
+	fx := newOIDCGateway(t, nil)
+	tok := fx.token(t, nil)
+	reload := func(name string, rpm int64) {
+		t.Helper()
+		err := fx.gw.auth.replaceFileUsers([]*UserConfig{{Name: name, OIDCIdentity: "alice@x.com", Limits: &LimitsConfig{RequestsPerMinute: rpm}}})
+		if err != nil {
+			t.Fatal(err)
+		}
+	}
+	reload("alice-a", 5)
+	if rec := fx.chat(t, tok); rec.Code != http.StatusOK {
+		t.Fatalf("status %d", rec.Code)
+	}
+	if fx.userRequests("alice-a") != 1 {
+		t.Fatal("first request must be accounted to alice-a")
+	}
+	reload("alice-b", 7)
+	u, _, st := fx.gw.auth.authenticate(adminRequest(http.MethodPost, "/v1/chat/completions", tok))
+	if st != authOK || u.name != "alice-b" || u.limits.RequestsPerMinute != 7 {
+		t.Fatalf("status %v user %+v, want the renamed override with its new limits", st, u)
+	}
+	if rec := fx.chat(t, tok); rec.Code != http.StatusOK {
+		t.Fatalf("status %d", rec.Code)
+	}
+	if fx.userRequests("alice-b") != 1 {
+		t.Fatal("request after the rename must be accounted to alice-b")
+	}
+	if hits := fx.idp.jwksHits.Load(); hits != 1 {
+		t.Fatalf("jwks hits = %d: the token must stay cached across the reload", hits)
+	}
+}
+
+// Slow IdP knobs: the IdP delay is far over the provider timeout, and the
+// wait bound sits between the two.
+const (
+	slowIDPProviderTimeout = 150 * time.Millisecond
+	slowIDPDelay           = time.Second
+	slowIDPBound           = 800 * time.Millisecond
+)
+
+func TestOIDC_SlowIdPRefusedInBoundedTimeThenRecovers(t *testing.T) {
+	tests := []struct {
+		mutate func(cfg *Config)
+		bearer func(t *testing.T, fx *oidcGatewayFixture) string
+		name   string
+	}{
+		{
+			name:   "jwks endpoint",
+			bearer: func(t *testing.T, fx *oidcGatewayFixture) string { return fx.token(t, nil) },
+		},
+		{
+			name:   "userinfo endpoint",
+			mutate: func(cfg *Config) { cfg.OIDC.Userinfo = true },
+			bearer: func(*testing.T, *oidcGatewayFixture) string { return "opaque-token" },
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			fx := newOIDCGateway(t, tc.mutate)
+			fx.idp.userinfo.Store(map[string]any{"email": "alice@x.com", "email_verified": true, "groups": []string{"llm-users"}})
+			prov := fx.gw.auth.oidcAuth.provider
+			prov.timeout = slowIDPProviderTimeout
+			bearer := tc.bearer(t, fx)
+
+			fx.idp.delay.Store(int64(slowIDPDelay))
+			start := time.Now()
+			rec := fx.chat(t, bearer)
+			if took := time.Since(start); took > slowIDPBound {
+				t.Fatalf("request took %s, want under %s: the gateway hung on the slow IdP", took, slowIDPBound)
+			}
+			if rec.Code != http.StatusUnauthorized {
+				t.Fatalf("status %d, want 401 while the IdP is slow", rec.Code)
+			}
+
+			fx.idp.delay.Store(0)
+			prov.stateMu.Lock()
+			prov.failedAt = time.Time{}
+			prov.stateMu.Unlock()
+			if rec := fx.chat(t, bearer); rec.Code != http.StatusOK {
+				t.Fatalf("status %d body %s, want 200 after the IdP recovers", rec.Code, rec.Body.String())
+			}
+		})
 	}
 }

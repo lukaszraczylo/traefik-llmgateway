@@ -188,12 +188,11 @@ func lookupModelMetaConfig(provider, model string, cfg map[string]*ModelMetaConf
 	return nil
 }
 
-// modelVisionCapable reports whether (provider, model) accepts image input.
-// An unset Vision, or no modelMeta entry, counts as capable so existing
-// deployments keep today's behaviour. The exact "provider/model" key wins
-// over the bare key only when it sets Vision itself.
-func modelVisionCapable(provider, model string, cfg map[string]*ModelMetaConfig) bool {
-	if v := configuredVision(provider, model, cfg); v != nil {
+// visionCapable reports whether a resolved vision flag admits image input.
+// An unknown flag counts as capable so existing deployments keep today's
+// behaviour.
+func visionCapable(v *bool) bool {
+	if v != nil {
 		return *v
 	}
 	return true
@@ -229,6 +228,10 @@ func resolveAliasModelMeta(alias, targetProvider, targetModel string, cfg map[st
 	override, ok := cfg[alias]
 	if !ok || override == nil {
 		return out
+	}
+	if override.Vision != nil {
+		v := *override.Vision
+		out.Vision = &v
 	}
 	if override.ContextTokens > 0 {
 		out.ContextTokens, out.ContextKnown = override.ContextTokens, true

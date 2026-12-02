@@ -246,3 +246,35 @@ func TestRedactConfig_OIDCIssuerSanitized(t *testing.T) {
 		t.Fatalf("issuer host lost: %q", got)
 	}
 }
+
+func TestParseOIDCConfig_NamespacedGroupClaim(t *testing.T) {
+	for _, key := range []string{"https://example.com/groups", "https://a..b/x"} {
+		c := validOIDCConfig()
+		c.GroupClaim = key
+		s, err := parseOIDCConfig(c, oidcTestGroups())
+		if err != nil {
+			t.Fatalf("%q: %v", key, err)
+		}
+		if len(s.groupClaim) != 1 || s.groupClaim[0] != key {
+			t.Fatalf("groupClaim = %q, want one segment %q", s.groupClaim, key)
+		}
+	}
+}
+
+// A flat top-level claim spelled like a dotted groupClaim must not shadow the
+// nested value the IdP asserts.
+func TestGroupValues_FlatKeyDoesNotShadowDottedPath(t *testing.T) {
+	c := validOIDCConfig()
+	c.GroupClaim = "realm_access.roles"
+	s, err := parseOIDCConfig(c, oidcTestGroups())
+	if err != nil {
+		t.Fatal(err)
+	}
+	claims := map[string]any{
+		"realm_access.roles": []any{"unmapped"},
+		"realm_access":       map[string]any{"roles": []any{"llm-users"}},
+	}
+	if got := s.groupValues(claims); !reflect.DeepEqual(got, []string{"llm-users"}) {
+		t.Fatalf("groupValues = %v, want the nested [llm-users]", got)
+	}
+}

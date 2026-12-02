@@ -267,3 +267,124 @@ func TestAuthenticate_LRUBound(t *testing.T) {
 		}
 	}
 }
+
+func TestClaims_NamespacedKeyAndDottedPath(t *testing.T) {
+	const ns = "https://example.com/groups"
+	tests := []struct {
+		mutate func(c map[string]any)
+		name   string
+		key    string
+	}{
+		{name: "namespaced top-level key", key: ns, mutate: func(c map[string]any) {
+			delete(c, "groups")
+			c[ns] = []string{"llm-users"}
+		}},
+		{name: "flat key does not shadow the nested path", key: "realm_access.roles", mutate: func(c map[string]any) {
+			delete(c, "groups")
+			c["realm_access.roles"] = []string{"unmapped"}
+			c["realm_access"] = map[string]any{"roles": []string{"llm-users"}}
+		}},
+		{name: "absent key walks the dotted path", key: "realm_access.roles", mutate: func(c map[string]any) {
+			delete(c, "groups")
+			c["realm_access"] = map[string]any{"roles": []string{"llm-users"}}
+		}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			fx := newAuthFixture(t, func(s *oidcSettings) {
+				path, err := parseClaimPath(tc.key)
+				if err != nil {
+					t.Fatal(err)
+				}
+				s.groupClaim = path
+			})
+			entry, st, reason := fx.run(t, fx.token(t, tc.mutate), nil)
+			if st != authOK {
+				t.Fatalf("status %v reason %q", st, reason)
+			}
+			if !reflect.DeepEqual(entry.user.groupNames, []string{"staff"}) {
+				t.Fatalf("groups = %v", entry.user.groupNames)
+			}
+		})
+	}
+}
+
+func TestAuthenticate_IDTokenRejectedByTyp(t *testing.T) {
+	tests := []struct {
+		payload   any
+		name      string
+		headerTyp string
+		wantOK    bool
+	}{
+		{name: "payload typ ID", headerTyp: "JWT", payload: "ID"},
+		{name: "payload typ id lowercase", headerTyp: "JWT", payload: "id"},
+		{name: "header typ id+jwt", headerTyp: "id+jwt"},
+		{name: "header typ ID+JWT", headerTyp: "ID+JWT"},
+		{name: "header typ application/id+jwt", headerTyp: "application/id+jwt"},
+		{name: "header typ Application/ID+JWT", headerTyp: "Application/ID+JWT"},
+		{name: "header application/at+jwt", headerTyp: "application/at+jwt", wantOK: true},
+		{name: "prefix only at the start", headerTyp: "x-application/id+jwt", wantOK: true},
+		{name: "bare media-type prefix", headerTyp: "application/", wantOK: true},
+		{name: "payload Bearer", headerTyp: "JWT", payload: "Bearer", wantOK: true},
+		{name: "header at+jwt", headerTyp: "at+jwt", wantOK: true},
+		{name: "no typ anywhere", headerTyp: "", wantOK: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			fx := newAuthFixture(t, nil)
+			c := baseClaims(fx.clock.Now())
+			c["iss"] = fx.idp.srv.URL
+			if tc.payload != nil {
+				c["typ"] = tc.payload
+			}
+			tok := signTestJWTTyp(t, tc.headerTyp, "RS256", "rsa", oidcKeys(t), nil, c)
+			_, st, reason := fx.run(t, tok, nil)
+			if tc.wantOK {
+				if st != authOK {
+					t.Fatalf("status %v reason %q, want accepted", st, reason)
+				}
+				return
+			}
+			if st != authUnauthorized || reason != oidcReasonIDToken {
+				t.Fatalf("status %v reason %q, want 401 %q", st, reason, oidcReasonIDToken)
+			}
+		})
+	}
+}
+
+// A token of the maximum size with a disallowed alg is refused from its
+// header alone: no IdP call, and the oversized payload is never decoded.
+func TestAuthenticate_MaxSizeBadAlgTokenCostsNoIdPCall(t *testing.T) {
+	for _, alg := range []string{"none", "HS256", "bogus"} {
+		t.Run(alg, func(t *testing.T) {
+			fx := newAuthFixture(t, nil)
+			hdr := b64([]byte(`{"alg":"` + alg + `","kid":"rsa"}`))
+			// "!" is not base64url: a payload decode would fail as malformed.
+			filler := strings.Repeat("!", oidcMaxTokenBytes-len(hdr)-len(".."))
+			tok := hdr + "." + filler + "."
+			if len(tok) != oidcMaxTokenBytes {
+				t.Fatalf("token is %d bytes, want %d", len(tok), oidcMaxTokenBytes)
+			}
+			_, st, reason := fx.run(t, tok, nil)
+			if st != authUnauthorized || reason != "bad_alg" {
+				t.Fatalf("status %v reason %q, want 401 bad_alg", st, reason)
+			}
+			d, j, u := fx.idp.discoveryHits.Load(), fx.idp.jwksHits.Load(), fx.idp.userinfoHits.Load()
+			if d+j+u != 0 {
+				t.Fatalf("IdP hits discovery %d jwks %d userinfo %d, want 0", d, j, u)
+			}
+		})
+	}
+}
+
+// A signature that fails is refused before the payload is decoded: the
+// payload here is invalid base64, yet the reason is bad_sig, not malformed.
+func TestVerifyJWT_SignatureBeforePayloadDecode(t *testing.T) {
+	fx := newAuthFixture(t, nil)
+	hdr := b64([]byte(`{"alg":"RS256","kid":"rsa"}`))
+	tok := hdr + ".!!!!." + b64([]byte("not a signature"))
+	_, st, reason := fx.run(t, tok, nil)
+	if st != authUnauthorized || reason != "bad_sig" {
+		t.Fatalf("status %v reason %q, want 401 bad_sig", st, reason)
+	}
+}

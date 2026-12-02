@@ -246,6 +246,28 @@ func TestRouter_TargetSkipping(t *testing.T) {
 			content: "hi", wantStatus: 200, wantModel: "alpha/a1", wantA1Hit: 1,
 		},
 		{
+			name: "alias vision false is skipped for image requests",
+			mut: func(c *Config) {
+				c.ModelAliases = map[string]string{"a1-text": "alpha/a1"}
+				c.ModelMeta = map[string]*ModelMetaConfig{"a1-text": {Vision: &no}}
+				twoTiers(c, "a1-text", "b1")
+			},
+			content: []any{
+				map[string]any{"type": "text", "text": "hi"},
+				map[string]any{"type": "image_url", "image_url": map[string]any{"url": "data:image/png;base64,AAAA"}},
+			},
+			wantStatus: 200, wantModel: "beta/b1",
+		},
+		{
+			name: "alias small context window skipped when escalation on",
+			mut: func(c *Config) {
+				c.ModelAliases = map[string]string{"a1-small": "alpha/a1"}
+				c.ModelMeta = map[string]*ModelMetaConfig{"a1-small": {ContextTokens: 50}}
+				twoTiers(c, "a1-small", "b1")
+			},
+			content: longPrompt, wantStatus: 200, wantModel: "beta/b1",
+		},
+		{
 			name: "small context window skipped when escalation on",
 			mut: func(c *Config) {
 				c.ModelMeta = map[string]*ModelMetaConfig{"a1": {ContextTokens: 50}}
