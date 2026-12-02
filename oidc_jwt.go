@@ -39,6 +39,8 @@ const (
 	// oidcHeaderTypID is the header typ of an ID token JWT (RFC 9068 names
 	// "at+jwt" for access tokens).
 	oidcHeaderTypID = "id+jwt"
+	// mediaTypePrefix is the prefix RFC 7515 4.1.9 lets a typ value omit.
+	mediaTypePrefix = "application/"
 )
 
 // jwk is one JSON Web Key (RFC 7517) as published in a JWKS document.
@@ -215,6 +217,15 @@ func looksLikeJWT(token string) bool {
 	return err == nil
 }
 
+// headerTypIsIDToken reports whether a JOSE header typ names an ID token.
+// RFC 7515 4.1.9 lets a typ omit its "application/" prefix, so both forms match.
+func headerTypIsIDToken(typ string) bool {
+	if len(typ) > len(mediaTypePrefix) && strings.EqualFold(typ[:len(mediaTypePrefix)], mediaTypePrefix) {
+		typ = typ[len(mediaTypePrefix):]
+	}
+	return strings.EqualFold(typ, oidcHeaderTypID)
+}
+
 // jwtKid returns the kid of token's protected header. A disallowed alg is
 // refused here, before any key fetch.
 func jwtKid(token string) (string, error) {
@@ -225,7 +236,7 @@ func jwtKid(token string) (string, error) {
 	if _, ok := allowedJWSAlgs[hdr.Alg]; !ok {
 		return "", errTokenBadAlg
 	}
-	if strings.EqualFold(hdr.Typ, oidcHeaderTypID) {
+	if headerTypIsIDToken(hdr.Typ) {
 		return "", errTokenIsIDToken
 	}
 	return hdr.Kid, nil
@@ -242,7 +253,7 @@ func verifyJWT(token string, keys *jwkSet, s *oidcSettings, now time.Time) (map[
 	if !ok {
 		return nil, errTokenBadAlg
 	}
-	if strings.EqualFold(hdr.Typ, oidcHeaderTypID) {
+	if headerTypIsIDToken(hdr.Typ) {
 		return nil, errTokenIsIDToken
 	}
 	pub, err := keys.lookup(hdr.Kid)
