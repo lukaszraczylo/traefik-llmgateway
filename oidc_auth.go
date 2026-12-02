@@ -1,0 +1,346 @@
+package traefikllmgateway
+
+import (
+	"container/list"
+	"context"
+	"crypto/sha256"
+	"errors"
+	"sort"
+	"strings"
+	"sync"
+	"time"
+)
+
+// authStatus is the outcome of authenticating one request.
+type authStatus int
+
+const (
+	authOK authStatus = iota
+	authUnauthorized
+	authForbidden
+)
+
+// oidcNegativeTTL holds a rejected token's verdict, so a garbage bearer
+// cannot turn every request into an IdP call.
+const oidcNegativeTTL = 30 * time.Second
+
+// Reasons logged for an OIDC verdict. They never contain the token.
+const (
+	oidcReasonNoGroup         = "no_group"
+	oidcReasonNoIdentity      = "no_identity"
+	oidcReasonOpaqueDisabled  = "opaque_disabled"
+	oidcReasonUserinfo        = "userinfo_rejected"
+	oidcReasonIDPUnavailable  = "idp_unavailable"
+	oidcReasonEmailUnverified = "email_unverified"
+)
+
+// oidcSlot is one entry of an oidcAuthenticator cache. A token slot holds a
+// verdict (identity and mapped groups, or a negative reason) until expires;
+// a user slot holds the virtual principal built for an identity.
+type oidcSlot struct {
+	expires   time.Time
+	entry     *authEntry
+	override  *oidcOverride
+	identity  string
+	groupsKey string
+	reason    string
+	groups    []string
+	status    authStatus
+}
+
+// lruCache is a size-bounded map with least-recently-used eviction. The
+// caller serializes access.
+type lruCache struct {
+	ll    *list.List
+	items map[string]*list.Element
+	max   int
+}
+
+type lruItem struct {
+	slot *oidcSlot
+	key  string
+}
+
+func newLRU(maxEntries int) *lruCache {
+	return &lruCache{ll: list.New(), items: make(map[string]*list.Element), max: maxEntries}
+}
+
+func (c *lruCache) get(key string) (*oidcSlot, bool) {
+	el, ok := c.items[key]
+	if !ok {
+		return nil, false
+	}
+	c.ll.MoveToFront(el)
+	return el.Value.(*lruItem).slot, true
+}
+
+func (c *lruCache) put(key string, slot *oidcSlot) {
+	if el, ok := c.items[key]; ok {
+		el.Value.(*lruItem).slot = slot
+		c.ll.MoveToFront(el)
+		return
+	}
+	c.items[key] = c.ll.PushFront(&lruItem{key: key, slot: slot})
+	for c.ll.Len() > c.max {
+		oldest := c.ll.Back()
+		c.ll.Remove(oldest)
+		delete(c.items, oldest.Value.(*lruItem).key)
+	}
+}
+
+func (c *lruCache) remove(key string) {
+	if el, ok := c.items[key]; ok {
+		c.ll.Remove(el)
+		delete(c.items, key)
+	}
+}
+
+// slots returns every slot, most recently used first.
+func (c *lruCache) slots() []*oidcSlot {
+	out := make([]*oidcSlot, 0, c.ll.Len())
+	for el := c.ll.Front(); el != nil; el = el.Next() {
+		out = append(out, el.Value.(*lruItem).slot)
+	}
+	return out
+}
+
+// oidcAuthenticator turns a bearer token into a virtual user.
+type oidcAuthenticator struct {
+	now        func() time.Time
+	settings   *oidcSettings
+	provider   *oidcProvider
+	groups     map[string]*group
+	tokens     *lruCache
+	principals *lruCache
+	mu         sync.Mutex
+}
+
+func newOIDCAuthenticator(s *oidcSettings, p *oidcProvider, groups map[string]*group, now func() time.Time) *oidcAuthenticator {
+	return &oidcAuthenticator{
+		now:        now,
+		settings:   s,
+		provider:   p,
+		groups:     groups,
+		tokens:     newLRU(2 * s.maxUsers),
+		principals: newLRU(s.maxUsers),
+	}
+}
+
+// authenticate verifies token and returns its virtual user. overrides is the
+// live per-identity override set; a changed override rebuilds the user. The
+// reason names why a token was refused and is safe to log.
+func (o *oidcAuthenticator) authenticate(ctx context.Context, token string, overrides map[string]*oidcOverride) (*authEntry, authStatus, string) {
+	digest := sha256.Sum256([]byte(token))
+	key := string(digest[:])
+	now := o.now()
+
+	o.mu.Lock()
+	if slot, ok := o.tokens.get(key); ok {
+		if now.Before(slot.expires) {
+			defer o.mu.Unlock()
+			if slot.status != authOK {
+				return nil, slot.status, slot.reason
+			}
+			return o.userFor(slot, overrides[slot.identity]), authOK, ""
+		}
+		o.tokens.remove(key)
+	}
+	o.mu.Unlock()
+
+	slot, cacheable := o.verify(ctx, token, now)
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	if cacheable {
+		o.tokens.put(key, slot)
+	}
+	if slot.status != authOK {
+		return nil, slot.status, slot.reason
+	}
+	return o.userFor(slot, overrides[slot.identity]), authOK, ""
+}
+
+// verify checks token at the IdP or locally and returns its verdict as a
+// token slot. cacheable is false for an IdP outage, which must not pin a
+// refusal on a valid token.
+func (o *oidcAuthenticator) verify(ctx context.Context, token string, now time.Time) (*oidcSlot, bool) {
+	expires := now.Add(o.settings.cacheTTL)
+	var claims map[string]any
+	switch {
+	case looksLikeJWT(token):
+		kid, err := jwtKid(token)
+		if err != nil {
+			return o.refuse(authUnauthorized, oidcErrorReason(err), now), true
+		}
+		keys, err := o.provider.keysFor(ctx, kid)
+		if err != nil {
+			return o.refuse(authUnauthorized, oidcReasonIDPUnavailable, now), false
+		}
+		if claims, err = verifyJWT(token, keys, o.settings, now); err != nil {
+			return o.refuse(authUnauthorized, oidcErrorReason(err), now), true
+		}
+	case o.settings.userinfo:
+		var err error
+		if claims, err = o.provider.userinfo(ctx, token); err != nil {
+			return o.refuse(authUnauthorized, oidcReasonUserinfo, now), true
+		}
+		if o.settings.requireEmailVerified && !emailVerified(claims) {
+			return o.refuse(authUnauthorized, oidcReasonEmailUnverified, now), true
+		}
+	default:
+		return o.refuse(authUnauthorized, oidcReasonOpaqueDisabled, now), false
+	}
+	if exp, ok := numericClaim(claims, "exp"); ok {
+		if tokenExp := time.Unix(exp, 0); tokenExp.Before(expires) {
+			expires = tokenExp
+		}
+	}
+
+	raw, ok := claimString(claims, []string{o.settings.identityClaim})
+	identity := normalizeIdentity(raw)
+	if !ok || identity == "" {
+		return o.refuse(authUnauthorized, oidcReasonNoIdentity, now), true
+	}
+	groups := o.mapGroups(claimStrings(claims, o.settings.groupClaim))
+	if len(groups) == 0 {
+		return o.refuse(authForbidden, oidcReasonNoGroup, now), true
+	}
+	return &oidcSlot{
+		expires:   expires,
+		identity:  identity,
+		groups:    groups,
+		groupsKey: strings.Join(groups, ","),
+		status:    authOK,
+	}, true
+}
+
+func (o *oidcAuthenticator) refuse(status authStatus, reason string, now time.Time) *oidcSlot {
+	return &oidcSlot{expires: now.Add(oidcNegativeTTL), status: status, reason: reason}
+}
+
+// mapGroups returns the sorted, de-duplicated gateway groups that values map to.
+func (o *oidcAuthenticator) mapGroups(values []string) []string {
+	seen := make(map[string]bool, len(values))
+	var out []string
+	for _, v := range values {
+		g, ok := o.settings.groupMap[v]
+		if !ok || seen[g] {
+			continue
+		}
+		seen[g] = true
+		out = append(out, g)
+	}
+	sort.Strings(out)
+	return out
+}
+
+// userFor returns the cached virtual user for slot's identity, rebuilding it
+// when its groups or its override changed. The caller holds mu.
+func (o *oidcAuthenticator) userFor(slot *oidcSlot, ov *oidcOverride) *authEntry {
+	if u, ok := o.principals.get(slot.identity); ok && u.groupsKey == slot.groupsKey && u.override == ov {
+		return u.entry
+	}
+	members := make([]*group, len(slot.groups))
+	for i, name := range slot.groups {
+		members[i] = o.groups[name]
+	}
+	var own *LimitsConfig
+	name := oidcNamePrefix + slot.identity
+	if ov != nil {
+		own, name = ov.limits, ov.name
+	}
+	limits, sources := effectiveUserLimits(own, members)
+	entry := &authEntry{
+		user: &user{
+			limits:       limits,
+			limitSources: sources,
+			groupNames:   append([]string(nil), slot.groups...),
+			name:         name,
+			groupName:    slot.groups[0],
+		},
+		group: effectiveGroup(members, nil),
+	}
+	o.principals.put(slot.identity, &oidcSlot{entry: entry, override: ov, identity: slot.identity, groupsKey: slot.groupsKey})
+	return entry
+}
+
+// users returns the cached virtual users, most recently used first.
+func (o *oidcAuthenticator) users() []*authEntry {
+	o.mu.Lock()
+	defer o.mu.Unlock()
+	slots := o.principals.slots()
+	out := make([]*authEntry, len(slots))
+	for i, s := range slots {
+		out[i] = s.entry
+	}
+	return out
+}
+
+// oidcErrorReason maps a verification error to a log reason.
+func oidcErrorReason(err error) string {
+	switch {
+	case errors.Is(err, errTokenExpired):
+		return "expired"
+	case errors.Is(err, errTokenNotYetValid):
+		return "not_yet_valid"
+	case errors.Is(err, errTokenBadSignature):
+		return "bad_sig"
+	case errors.Is(err, errTokenBadAlg):
+		return "bad_alg"
+	case errors.Is(err, errTokenIssuer):
+		return "issuer"
+	case errors.Is(err, errTokenAudience):
+		return "aud"
+	case errors.Is(err, errTokenUnknownKid):
+		return "unknown_kid"
+	case errors.Is(err, errEmailNotVerified):
+		return oidcReasonEmailUnverified
+	}
+	return "malformed"
+}
+
+// claimValue walks a dotted claim path through nested JSON objects.
+func claimValue(claims map[string]any, path []string) (any, bool) {
+	var cur any = claims
+	for _, seg := range path {
+		m, ok := cur.(map[string]any)
+		if !ok {
+			return nil, false
+		}
+		if cur, ok = m[seg]; !ok {
+			return nil, false
+		}
+	}
+	return cur, true
+}
+
+// claimString returns the string at path.
+func claimString(claims map[string]any, path []string) (string, bool) {
+	v, ok := claimValue(claims, path)
+	if !ok {
+		return "", false
+	}
+	s, ok := v.(string)
+	return s, ok
+}
+
+// claimStrings returns the string, or the strings of the array, at path.
+// Non-string array members are skipped.
+func claimStrings(claims map[string]any, path []string) []string {
+	v, ok := claimValue(claims, path)
+	if !ok {
+		return nil
+	}
+	switch t := v.(type) {
+	case string:
+		return []string{t}
+	case []any:
+		var out []string
+		for _, e := range t {
+			if s, ok := e.(string); ok {
+				out = append(out, s)
+			}
+		}
+		return out
+	}
+	return nil
+}
