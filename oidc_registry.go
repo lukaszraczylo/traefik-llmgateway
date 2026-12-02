@@ -156,8 +156,9 @@ func (r *oidcRegistry) logError(op string, err error) {
 
 // oidcSummaries lists the OIDC virtual users for snapshot: the ones in
 // memory, then registry records for users this replica has not seen.
-// Registry users whose groups are all gone, or whose last request is older
-// than oidcRegistryRetention, are hidden.
+// Registry users whose groups are all gone, whose last request is older
+// than oidcRegistryRetention, or whose stored name is not the name their
+// identity resolves to now, are hidden.
 func (a *authStore) oidcSummaries(skip map[string]bool) []userSummary {
 	if a.oidcAuth == nil {
 		return nil
@@ -182,7 +183,7 @@ func (a *authStore) oidcSummaries(skip map[string]bool) []userSummary {
 	a.mu.RUnlock()
 	cutoff := a.nowFn().Add(-oidcRegistryRetention).Unix()
 	for name, rec := range recs {
-		if skip[name] || rec.LastSeen < cutoff {
+		if skip[name] || rec.LastSeen < cutoff || name != resolvedOIDCName(overrides[rec.Identity], rec.Identity) {
 			continue
 		}
 		var members []*group
@@ -197,7 +198,7 @@ func (a *authStore) oidcSummaries(skip map[string]bool) []userSummary {
 			continue
 		}
 		var own *LimitsConfig
-		if ov := overrides[rec.Identity]; ov != nil && ov.name == name {
+		if ov := overrides[rec.Identity]; ov != nil {
 			own = ov.limits
 		}
 		limits, sources := effectiveUserLimits(own, members)
@@ -208,6 +209,15 @@ func (a *authStore) oidcSummaries(skip map[string]bool) []userSummary {
 		}))
 	}
 	return out
+}
+
+// resolvedOIDCName is the accounting name an identity gets now: its
+// override's name, else the default prefixed name.
+func resolvedOIDCName(ov *oidcOverride, identity string) string {
+	if ov != nil {
+		return ov.name
+	}
+	return oidcNamePrefix + identity
 }
 
 func virtualSummary(u *user) userSummary {

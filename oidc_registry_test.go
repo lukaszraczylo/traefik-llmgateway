@@ -179,3 +179,38 @@ func TestSnapshot_NoRedis(t *testing.T) {
 }
 
 func itoa(n int64) string { return strconv.FormatInt(n, 10) }
+
+func TestSnapshot_RegistryHidesRenamedOverride(t *testing.T) {
+	ln := newBehavioralRedisServer(t)
+	fx := newOIDCGateway(t, func(cfg *Config) { cfg.Redis = &RedisConfig{Address: ln.Addr().String()} })
+	now := fx.gw.auth.nowFn().Unix()
+	put := func(name, identity string) {
+		t.Helper()
+		rec := `{"identity":"` + identity + `","groups":["default"],"lastSeen":` + itoa(now) + `}`
+		if _, err := fx.gw.redisClient.do("HSET", oidcRegistryKey, name, rec); err != nil {
+			t.Fatal(err)
+		}
+	}
+	put("alice-old", "alice@x.com")
+	put("oidc:bob@x.com", "bob@x.com")
+	put("bob-old", "bob@x.com")
+	if err := fx.gw.auth.replaceFileUsers([]*UserConfig{{Name: "alice-new", OIDCIdentity: "alice@x.com"}}); err != nil {
+		t.Fatal(err)
+	}
+	put("alice-new", "alice@x.com")
+	reg := fx.gw.auth.oidcRegistry
+	reg.mu.Lock()
+	reg.cached = nil
+	reg.mu.Unlock()
+	users, _ := fx.gw.auth.snapshot()
+	for name, want := range map[string]bool{
+		"alice-old":      false,
+		"alice-new":      true,
+		"oidc:bob@x.com": true,
+		"bob-old":        false,
+	} {
+		if _, ok := findUserSummary(users, name); ok != want {
+			t.Errorf("%s listed = %v, want %v", name, ok, want)
+		}
+	}
+}
