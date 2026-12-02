@@ -5,6 +5,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 )
 
 // oidcGatewayFixture is a Gateway with OIDC on, a fake IdP and a fake
@@ -275,5 +276,58 @@ func TestOIDC_ReloadReachesCachedTokenNameAndLimits(t *testing.T) {
 	}
 	if hits := fx.idp.jwksHits.Load(); hits != 1 {
 		t.Fatalf("jwks hits = %d: the token must stay cached across the reload", hits)
+	}
+}
+
+// Slow IdP knobs: the IdP delay is far over the provider timeout, and the
+// wait bound sits between the two.
+const (
+	slowIDPProviderTimeout = 150 * time.Millisecond
+	slowIDPDelay           = time.Second
+	slowIDPBound           = 800 * time.Millisecond
+)
+
+func TestOIDC_SlowIdPRefusedInBoundedTimeThenRecovers(t *testing.T) {
+	tests := []struct {
+		mutate func(cfg *Config)
+		bearer func(t *testing.T, fx *oidcGatewayFixture) string
+		name   string
+	}{
+		{
+			name:   "jwks endpoint",
+			bearer: func(t *testing.T, fx *oidcGatewayFixture) string { return fx.token(t, nil) },
+		},
+		{
+			name:   "userinfo endpoint",
+			mutate: func(cfg *Config) { cfg.OIDC.Userinfo = true },
+			bearer: func(*testing.T, *oidcGatewayFixture) string { return "opaque-token" },
+		},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			fx := newOIDCGateway(t, tc.mutate)
+			fx.idp.userinfo.Store(map[string]any{"email": "alice@x.com", "email_verified": true, "groups": []string{"llm-users"}})
+			prov := fx.gw.auth.oidcAuth.provider
+			prov.timeout = slowIDPProviderTimeout
+			bearer := tc.bearer(t, fx)
+
+			fx.idp.delay.Store(int64(slowIDPDelay))
+			start := time.Now()
+			rec := fx.chat(t, bearer)
+			if took := time.Since(start); took > slowIDPBound {
+				t.Fatalf("request took %s, want under %s: the gateway hung on the slow IdP", took, slowIDPBound)
+			}
+			if rec.Code != http.StatusUnauthorized {
+				t.Fatalf("status %d, want 401 while the IdP is slow", rec.Code)
+			}
+
+			fx.idp.delay.Store(0)
+			prov.stateMu.Lock()
+			prov.failedAt = time.Time{}
+			prov.stateMu.Unlock()
+			if rec := fx.chat(t, bearer); rec.Code != http.StatusOK {
+				t.Fatalf("status %d body %s, want 200 after the IdP recovers", rec.Code, rec.Body.String())
+			}
+		})
 	}
 }
