@@ -1228,6 +1228,10 @@ func newGateway(ctx context.Context, next http.Handler, config *Config, name str
 	// providerAttemptSpawnCap semaphore) rather than a second one, so an
 	// event-feed write storm and a provider-attempt write storm compete
 	// for the identical bounded pool instead of two independent ones.
+	if redisClient != nil && auth.oidcAuth != nil {
+		// spawn reads lim.spawn per call, so a later swap of it applies.
+		auth.oidcRegistry = newOIDCRegistry(redisClient, func() time.Time { return auth.nowFn() }, func(f func()) { lim.spawn(f) }, g.errorf)
+	}
 	g.events = &eventLog{
 		ring:     &eventRing{},
 		client:   redisClient,

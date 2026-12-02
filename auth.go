@@ -22,6 +22,9 @@ type user struct {
 	// limitSources maps each non-zero limits field to its origin.
 	limitSources    map[string]string
 	name, groupName string
+	// oidcIdentity is the normalized token identity of an OIDC virtual
+	// user; empty for keyed and anonymous users.
+	oidcIdentity string
 	// groupNames is this user's full, de-duplicated, order-preserving
 	// member group list (effectiveGroupNames, below) — groupName above
 	// keeps only the first, for back-compat display; groupNames is the
@@ -736,6 +739,9 @@ type authStore struct {
 	oidc *oidcSettings
 	// oidcAuth verifies bearer tokens as OIDC virtual users; nil when off.
 	oidcAuth *oidcAuthenticator
+	// oidcRegistry shares seen virtual users through Redis; nil without
+	// Redis or OIDC.
+	oidcRegistry *oidcRegistry
 	// oidcInline and oidcOverrides are the OIDC per-identity overrides,
 	// keyed by normalizeIdentity: the inline set, and the live set
 	// (inline merged with the users file), the latter guarded by mu.
@@ -1325,6 +1331,9 @@ func (a *authStore) authenticateDetail(r *http.Request) (*user, *group, authStat
 		entry, st, reason = a.oidcAuth.authenticate(r.Context(), token, overrides)
 		switch st {
 		case authOK:
+			if a.oidcRegistry != nil {
+				a.oidcRegistry.touch(entry.user.name, entry.user.oidcIdentity, entry.user.groupNames)
+			}
 			return entry.user, entry.group, authOK, ""
 		case authForbidden:
 			return nil, nil, authForbidden, reason
@@ -1528,6 +1537,17 @@ func (a *authStore) snapshot() ([]userSummary, []groupSummary) {
 		}
 	}
 	a.mu.RUnlock()
+	// oidcSummaries takes a.mu itself, so it runs after the unlock.
+	listed := make(map[string]bool, len(users))
+	for _, u := range users {
+		listed[u.name] = true
+	}
+	for _, s := range a.oidcSummaries(listed) {
+		users = append(users, s)
+		for _, name := range s.groups {
+			memberCounts[name]++
+		}
+	}
 	sort.Slice(users, func(i, j int) bool { return users[i].name < users[j].name })
 
 	groups := make([]groupSummary, 0, len(a.groups))

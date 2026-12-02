@@ -256,6 +256,7 @@ func (o *oidcAuthenticator) userFor(slot *oidcSlot, ov *oidcOverride) *authEntry
 			groupNames:   append([]string(nil), slot.groups...),
 			name:         name,
 			groupName:    slot.groups[0],
+			oidcIdentity: slot.identity,
 		},
 		group: effectiveGroup(members, nil),
 	}
