@@ -22,6 +22,9 @@ type user struct {
 	// limitSources maps each non-zero limits field to its origin.
 	limitSources    map[string]string
 	name, groupName string
+	// oidcIdentity is the normalized token identity of an OIDC virtual
+	// user; empty for keyed and anonymous users.
+	oidcIdentity string
 	// groupNames is this user's full, de-duplicated, order-preserving
 	// member group list (effectiveGroupNames, below) — groupName above
 	// keeps only the first, for back-compat display; groupNames is the
@@ -731,13 +734,26 @@ type authStore struct {
 	inline               map[[32]byte]*authEntry
 	// anonymous is the principal for keyless requests; nil unless
 	// UsersConfig.AnonymousGroup is set.
-	anonymous        *authEntry
+	anonymous *authEntry
+	// oidc is the validated OIDC config; nil when Config.OIDC is unset.
+	oidc *oidcSettings
+	// oidcAuth verifies bearer tokens as OIDC virtual users; nil when off.
+	oidcAuth *oidcAuthenticator
+	// oidcRegistry shares seen virtual users through Redis; nil without
+	// Redis or OIDC.
+	oidcRegistry *oidcRegistry
+	// oidcInline and oidcOverrides are the OIDC per-identity overrides,
+	// keyed by normalizeIdentity: the inline set, and the live set
+	// (inline merged with the users file), the latter guarded by mu.
+	oidcInline       map[string]*oidcOverride
+	oidcOverrides    map[string]*oidcOverride
 	lastReloadErrMsg string
 	failureLog       logGate
 	throttleLog      logGate
 	fileUserCount    int
 	// anonymousAnyKey admits an unknown key as anonymous instead of 401.
 	anonymousAnyKey bool
+	oidcEnabled     bool
 	mu              sync.RWMutex
 	buildMu         sync.Mutex
 	reloadMu        sync.Mutex
@@ -818,30 +834,40 @@ func newAuthStore(cfg *Config) (*authStore, error) {
 		return nil, fmt.Errorf("llmgateway: users.anonymousAcceptAnyKey needs users.anonymousGroup")
 	}
 
-	if cfg.Users != nil {
-		// seenNames rejects two INLINE users sharing the same name
-		// (security audit finding 5, 2026-08-22) — scoped to inline only,
-		// not cross-checked against a later file-sourced set: replaceFileUsers
-		// intentionally allows a file user to override an inline user of the
-		// same name (its own doc comment), so "duplicate name" only ever
-		// means "duplicate within the same source".
-		seenNames := make(map[string]bool, len(cfg.Users.Inline))
-		for _, uc := range cfg.Users.Inline {
-			entry, err := a.buildEntry(uc)
-			if err != nil {
-				return nil, err
+	if cfg.OIDC != nil {
+		settings, err := parseOIDCConfig(cfg.OIDC, a.groups)
+		if err != nil {
+			return nil, err
+		}
+		a.oidc = settings
+		a.oidcEnabled = true
+		now := func() time.Time { return a.nowFn() }
+		provider := newOIDCProvider(settings, &http.Client{Timeout: oidcHTTPTimeout}, now)
+		a.oidcAuth = newOIDCAuthenticator(settings, provider, a.groups, now)
+		// a.log is set after construction, so it is read per call.
+		a.oidcAuth.logf = func(msg string) {
+			if a.log != nil {
+				a.log.errorf("%s", msg)
 			}
-			if seenNames[entry.user.name] {
-				return nil, fmt.Errorf("llmgateway: duplicate user name %q", entry.user.name)
-			}
-			seenNames[entry.user.name] = true
-			if _, exists := a.inline[entry.digest]; exists {
-				return nil, fmt.Errorf("llmgateway: duplicate API key for user %q", uc.Name)
-			}
-			a.inline[entry.digest] = entry
-			a.byDigest[entry.digest] = entry
 		}
 	}
+
+	a.oidcInline = map[string]*oidcOverride{}
+	if cfg.Users != nil {
+		// buildUserSet rejects duplicate names within the inline source only;
+		// a file user may still override an inline user of the same name
+		// (replaceFileUsers).
+		set, err := a.buildUserSet(cfg.Users.Inline)
+		if err != nil {
+			return nil, err
+		}
+		for digest, entry := range set.keyed {
+			a.inline[digest] = entry
+			a.byDigest[digest] = entry
+		}
+		a.oidcInline = set.overrides
+	}
+	a.oidcOverrides = a.oidcInline
 	return a, nil
 }
 
@@ -1017,11 +1043,8 @@ func (a *authStore) buildEntry(uc *UserConfig) (*authEntry, error) {
 	if uc == nil {
 		return nil, fmt.Errorf("llmgateway: user config entry must not be nil")
 	}
-	if uc.Name == "" {
-		return nil, fmt.Errorf("llmgateway: user config entry must have a non-empty name")
-	}
-	if a.anonymous != nil && uc.Name == anonymousUserName {
-		return nil, fmt.Errorf("llmgateway: user name %q is reserved while users.anonymousGroup is set", uc.Name)
+	if err := a.checkUserName(uc.Name); err != nil {
+		return nil, err
 	}
 	groupNames := effectiveGroupNames(uc.Group, uc.Groups)
 	if len(groupNames) == 0 {
@@ -1106,43 +1129,39 @@ func (a *authStore) replaceFileUsers(us []*UserConfig) error {
 	a.buildMu.Lock()
 	defer a.buildMu.Unlock()
 
-	fileNames := make(map[string]bool, len(us))
-	for _, uc := range us {
-		if uc != nil {
-			fileNames[uc.Name] = true
-		}
+	// buildUserSet rejects duplicate names within the file only: a file user
+	// overriding an inline user of the same name is intended (doc above).
+	set, err := a.buildUserSet(us)
+	if err != nil {
+		return err
 	}
-
-	next := make(map[[32]byte]*authEntry, len(a.inline)+len(us))
+	next := make(map[[32]byte]*authEntry, len(a.inline)+len(set.keyed))
 	for digest, entry := range a.inline {
-		if fileNames[entry.user.name] {
+		if set.names[entry.user.name] {
 			continue // a file user of the same name overrides this inline user
 		}
 		next[digest] = entry
 	}
-	// seenFileNames rejects two FILE users sharing the same name (security
-	// audit finding 5, 2026-08-22) — scoped to this call's own us slice
-	// only, never checked against a.inline: a file user overriding an
-	// inline user of the same name is this function's own documented,
-	// intentional behavior (doc comment above), not a duplicate.
-	seenFileNames := make(map[string]bool, len(us))
-	for _, uc := range us {
-		entry, err := a.buildEntry(uc)
-		if err != nil {
-			return err
+	for digest, entry := range set.keyed {
+		if _, exists := next[digest]; exists {
+			return fmt.Errorf("llmgateway: duplicate API key for user %q", entry.user.name)
 		}
-		if seenFileNames[entry.user.name] {
-			return fmt.Errorf("llmgateway: duplicate user name %q", entry.user.name)
+		next[digest] = entry
+	}
+	overrides := make(map[string]*oidcOverride, len(a.oidcInline)+len(set.overrides))
+	for identity, ov := range a.oidcInline {
+		if _, replaced := set.overrides[identity]; replaced || set.names[ov.name] {
+			continue
 		}
-		seenFileNames[entry.user.name] = true
-		if _, exists := next[entry.digest]; exists {
-			return fmt.Errorf("llmgateway: duplicate API key for user %q", uc.Name)
-		}
-		next[entry.digest] = entry
+		overrides[identity] = ov
+	}
+	for identity, ov := range set.overrides {
+		overrides[identity] = ov
 	}
 
 	a.mu.Lock()
 	a.byDigest = next
+	a.oidcOverrides = overrides
 	a.fileUserCount = len(us)
 	a.mu.Unlock()
 	return nil
@@ -1281,19 +1300,56 @@ func (a *authStore) shouldLogThrottleEngaged() (log bool, suppressed int64) {
 // — there is no separate secret-bytes compare here for a non-constant-time
 // implementation to leak timing from).
 func (a *authStore) identify(r *http.Request) (*user, *group, bool) {
-	if a.anonymous == nil {
-		return a.identifyKeyed(r)
-	}
+	u, g, st := a.authenticate(r)
+	return u, g, st == authOK
+}
+
+// authenticate resolves r to a principal: a configured key first, then an
+// OIDC bearer token, then the anonymous fallbacks. A valid OIDC token with
+// no mapped group is authForbidden and never falls back to anonymous.
+func (a *authStore) authenticate(r *http.Request) (*user, *group, authStatus) {
+	u, g, st, _ := a.authenticateDetail(r)
+	return u, g, st
+}
+
+// authenticateDetail is authenticate plus the OIDC refusal reason, which
+// is safe to log.
+func (a *authStore) authenticateDetail(r *http.Request) (*user, *group, authStatus, string) {
 	if !hasCredentialHeader(r.Header) {
-		return a.anonymous.user, a.anonymous.group, true
-	}
-	if !a.anonymousAnyKey {
-		return a.identifyKeyed(r)
+		if a.anonymous != nil {
+			return a.anonymous.user, a.anonymous.group, authOK, ""
+		}
+		a.recordAuthFailure(clientIP(r))
+		return nil, nil, authUnauthorized, ""
 	}
 	if entry, ok := a.lookupKey(r); ok {
-		return entry.user, entry.group, true
+		return entry.user, entry.group, authOK, ""
 	}
-	return a.anonymous.user, a.anonymous.group, true
+	var reason string
+	if token, ok := bearerToken(r.Header); ok && a.oidcAuth != nil {
+		a.mu.RLock()
+		overrides := a.oidcOverrides
+		a.mu.RUnlock()
+		var (
+			entry *authEntry
+			st    authStatus
+		)
+		entry, st, reason = a.oidcAuth.authenticate(r.Context(), token, overrides)
+		switch st {
+		case authOK:
+			if a.oidcRegistry != nil {
+				a.oidcRegistry.touch(entry.user.name, entry.user.oidcIdentity, entry.user.groupNames)
+			}
+			return entry.user, entry.group, authOK, ""
+		case authForbidden:
+			return nil, nil, authForbidden, reason
+		}
+	}
+	if a.anonymous != nil && a.anonymousAnyKey {
+		return a.anonymous.user, a.anonymous.group, authOK, ""
+	}
+	a.recordAuthFailure(clientIP(r))
+	return nil, nil, authUnauthorized, reason
 }
 
 // identifyKeyed is identify without the anonymous fallback: the request
@@ -1351,6 +1407,17 @@ func (a *authStore) anonymousEntry(groupName string) (*authEntry, error) {
 		},
 		group: effectiveGroup(members, nil),
 	}, nil
+}
+
+// bearerToken returns the Authorization Bearer credential only: an OIDC
+// token never arrives in x-api-key.
+func bearerToken(h http.Header) (string, bool) {
+	scheme, rest, found := strings.Cut(h.Get("Authorization"), " ")
+	if !found || !strings.EqualFold(scheme, "bearer") {
+		return "", false
+	}
+	token := strings.TrimSpace(rest)
+	return token, token != ""
 }
 
 // presentedKey extracts the API key from r's Authorization Bearer header or
@@ -1476,6 +1543,17 @@ func (a *authStore) snapshot() ([]userSummary, []groupSummary) {
 		}
 	}
 	a.mu.RUnlock()
+	// oidcSummaries takes a.mu itself, so it runs after the unlock.
+	listed := make(map[string]bool, len(users))
+	for _, u := range users {
+		listed[u.name] = true
+	}
+	for _, s := range a.oidcSummaries(listed) {
+		users = append(users, s)
+		for _, name := range s.groups {
+			memberCounts[name]++
+		}
+	}
 	sort.Slice(users, func(i, j int) bool { return users[i].name < users[j].name })
 
 	groups := make([]groupSummary, 0, len(a.groups))

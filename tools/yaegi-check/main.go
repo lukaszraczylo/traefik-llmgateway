@@ -1107,6 +1107,10 @@ func run() error {
 	if err := exerciseMessagesCacheUnrewritten(i, pkgName); err != nil {
 		return err
 	}
+	// exerciseOIDC builds its own Gateway with its own fake IdP and upstream.
+	if err := exerciseOIDC(i, pkgName); err != nil {
+		return err
+	}
 	return exerciseAdminRedesignStats(i, pkgName)
 }
 

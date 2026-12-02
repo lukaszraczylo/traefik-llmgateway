@@ -6,7 +6,7 @@ import LimitsForm from '@/components/forms/LimitsForm.vue'
 import { useNow } from '@/composables/useNow'
 import { providerAccessCell } from '@/lib/access-matrix'
 import { kindLabel } from '@/lib/events-filter'
-import { formatCompactCount } from '@/lib/format'
+import { formatCompactCount, userSourceLabel } from '@/lib/format'
 import { formatLastSeen } from '@/lib/last-seen'
 import { loadState } from '@/lib/load-state'
 import { effectiveLimitRows, meterModel } from '@/lib/meters'
@@ -134,7 +134,7 @@ onUnmounted(() => {
       <template v-else>
         <div class="flex flex-wrap items-center gap-2 pb-3 text-sm">
           <Badge v-if="consumer?.admin" tone="danger" size="sm">admin</Badge>
-          <Badge v-if="consumer?.source" tone="neutral" variant="outline" size="sm">{{ consumer.source }}</Badge>
+          <Badge v-if="consumer?.source" tone="neutral" variant="outline" size="sm" data-testid="user-source">{{ userSourceLabel(consumer.source) }}</Badge>
           <button
             v-for="g in groups"
             :key="g"

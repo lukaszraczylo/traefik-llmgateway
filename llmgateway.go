@@ -49,7 +49,10 @@ type Config struct {
 	MCPServers map[string]*TargetConfig `json:"mcpServers,omitempty"`
 	Agents     map[string]*AgentConfig  `json:"agents,omitempty"`
 	Users      *UsersConfig             `json:"users,omitempty"`
-	Groups     map[string]*GroupConfig  `json:"groups,omitempty"`
+	// OIDC admits verified OIDC bearer tokens as per-identity virtual users
+	// (oidc_config.go). Nil keeps every route key-only.
+	OIDC   *OIDCConfig             `json:"oidc,omitempty"`
+	Groups map[string]*GroupConfig `json:"groups,omitempty"`
 	// ModelAliases maps an operator-defined alias id to a target model id
 	// (spec §5, v0.2) — e.g. {"aliased/coding": "anthropic/claude-sonnet-4-5"}.
 	// An exact alias match wins resolution before any other rule
@@ -422,6 +425,10 @@ type UserConfig struct {
 	// (effectiveGroup's own back-compat rule, auth.go).
 	Groups []string `json:"groups,omitempty"`
 	APIKey string   `json:"apiKey"`
+	// OIDCIdentity turns this entry into a per-user override for the OIDC
+	// virtual user with that identity: only Name and Limits apply, and the
+	// token's group mapping decides membership.
+	OIDCIdentity string `json:"oidcIdentity,omitempty"`
 	// Providers and Models together describe this user's own PERSONAL
 	// grant — access beyond whatever their member group(s) already allow,
 	// with the identical glob semantics a group's own Providers/Models
@@ -1221,6 +1228,10 @@ func newGateway(ctx context.Context, next http.Handler, config *Config, name str
 	// providerAttemptSpawnCap semaphore) rather than a second one, so an
 	// event-feed write storm and a provider-attempt write storm compete
 	// for the identical bounded pool instead of two independent ones.
+	if redisClient != nil && auth.oidcAuth != nil {
+		// spawn reads lim.spawn per call, so a later swap of it applies.
+		auth.oidcRegistry = newOIDCRegistry(redisClient, func() time.Time { return auth.nowFn() }, func(f func()) { lim.spawn(f) }, g.errorf, 4*auth.oidc.maxUsers)
+	}
 	g.events = &eventLog{
 		ring:     &eventRing{},
 		client:   redisClient,
@@ -1511,10 +1522,8 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if r.Method == http.MethodPost && (r.URL.Path == "/v1/chat/completions" || r.URL.Path == "/v1/embeddings") {
-		u, grp, ok := g.auth.identify(r)
-		g.logAuthEvent(ok, authEventUserName(u), r)
+		u, grp, ok := g.requireAuth(sw, r, false)
 		if !ok {
-			writeOAIError(sw, http.StatusUnauthorized, "authentication_error", "invalid or missing API key")
 			return
 		}
 		if r.URL.Path == "/v1/chat/completions" {
@@ -1534,10 +1543,8 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// makes. A failed auth gets the Anthropic error shape
 		// (writeAnthropicError, routes_messages.go), not writeOAIError's
 		// — the one thing that differs from every route above.
-		u, grp, ok := g.auth.identify(r)
-		g.logAuthEvent(ok, authEventUserName(u), r)
+		u, grp, ok := g.requireAuth(sw, r, true)
 		if !ok {
-			writeAnthropicError(sw, http.StatusUnauthorized, "authentication_error", "invalid or missing API key")
 			return
 		}
 		g.handleMessages(sw, r, u, grp)
@@ -1545,10 +1552,8 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if r.Method == http.MethodPost && (r.URL.Path == imagesGenerationsPath || r.URL.Path == audioSpeechPath || r.URL.Path == audioTranscriptionsPath) {
-		u, grp, ok := g.auth.identify(r)
-		g.logAuthEvent(ok, authEventUserName(u), r)
+		u, grp, ok := g.requireAuth(sw, r, false)
 		if !ok {
-			writeOAIError(sw, http.StatusUnauthorized, "authentication_error", "invalid or missing API key")
 			return
 		}
 		switch r.URL.Path {
@@ -1581,10 +1586,8 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if r.Method == http.MethodGet && (r.URL.Path == "/v1/mcp/servers" || r.URL.Path == "/v1/agents") {
-		u, grp, ok := g.auth.identify(r)
-		g.logAuthEvent(ok, authEventUserName(u), r)
+		_, grp, ok := g.requireAuth(sw, r, false)
 		if !ok {
-			writeOAIError(sw, http.StatusUnauthorized, "authentication_error", "invalid or missing API key")
 			return
 		}
 		if r.URL.Path == "/v1/mcp/servers" {
@@ -1617,10 +1620,8 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			writeOAIError(sw, http.StatusMethodNotAllowed, "invalid_request_error", "method not allowed")
 			return
 		}
-		u, grp, ok := g.auth.identify(r)
-		g.logAuthEvent(ok, authEventUserName(u), r)
+		u, grp, ok := g.requireAuth(sw, r, false)
 		if !ok {
-			writeOAIError(sw, http.StatusUnauthorized, "authentication_error", "invalid or missing API key")
 			return
 		}
 		g.handleMCPFederated(sw, r, u, grp)
@@ -1628,20 +1629,16 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if name, rest, ok := targetRoute(r.URL.EscapedPath(), targetKindMCP); ok {
-		u, grp, authOK := g.auth.identify(r)
-		g.logAuthEvent(authOK, authEventUserName(u), r)
-		if !authOK {
-			writeOAIError(sw, http.StatusUnauthorized, "authentication_error", "invalid or missing API key")
+		u, grp, authed := g.requireAuth(sw, r, false)
+		if !authed {
 			return
 		}
 		g.handleTargetProxy(sw, r, u, grp, targetKindMCP, name, rest)
 		return
 	}
 	if name, rest, ok := targetRoute(r.URL.EscapedPath(), targetKindAgent); ok {
-		u, grp, authOK := g.auth.identify(r)
-		g.logAuthEvent(authOK, authEventUserName(u), r)
-		if !authOK {
-			writeOAIError(sw, http.StatusUnauthorized, "authentication_error", "invalid or missing API key")
+		u, grp, authed := g.requireAuth(sw, r, false)
+		if !authed {
 			return
 		}
 		g.handleTargetProxy(sw, r, u, grp, targetKindAgent, name, rest)
@@ -1655,10 +1652,8 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// request falls through to the same unknown-route 404 below,
 		// without even reaching auth.identify.
 		if _, known := g.adapters[providerName]; known && providerPassthroughEnabled(g.cfg, providerName) {
-			u, grp, ok := g.auth.identify(r)
-			g.logAuthEvent(ok, authEventUserName(u), r)
+			u, grp, ok := g.requireAuth(sw, r, false)
 			if !ok {
-				writeOAIError(sw, http.StatusUnauthorized, "authentication_error", "invalid or missing API key")
 				return
 			}
 			g.handlePassthrough(sw, r, u, grp, providerName, rest)

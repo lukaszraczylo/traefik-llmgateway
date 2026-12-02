@@ -1355,6 +1355,8 @@ func TestHandleChat_MidStreamDropAfterUsageChunk_AccountsPartialUsage(t *testing
 // resp_test.go's scripted tests already pin.
 type behavioralRedisServer struct {
 	data map[string]string
+	// hashes backs HSET/HGETALL for the OIDC user registry.
+	hashes map[string]map[string]string
 	// lastSetEX is the EX seconds argument from the most recent SET...EX
 	// command this server has handled — item B's per-group cache TTL
 	// override needs a way to observe the actual wire value a real
@@ -1455,6 +1457,46 @@ func (s *behavioralRedisServer) handle(args []string) []byte {
 		s.data[args[1]] = strconv.FormatInt(cur, 10)
 		s.mu.Unlock()
 		return []byte(fmt.Sprintf(":%d\r\n", cur))
+	case "HSET":
+		s.mu.Lock()
+		if s.hashes == nil {
+			s.hashes = map[string]map[string]string{}
+		}
+		h := s.hashes[args[1]]
+		if h == nil {
+			h = map[string]string{}
+			s.hashes[args[1]] = h
+		}
+		added := 0
+		for i := 2; i+1 < len(args); i += 2 {
+			if _, ok := h[args[i]]; !ok {
+				added++
+			}
+			h[args[i]] = args[i+1]
+		}
+		s.mu.Unlock()
+		return []byte(fmt.Sprintf(":%d\r\n", added))
+	case "HDEL":
+		s.mu.Lock()
+		removed := 0
+		for _, f := range args[2:] {
+			if _, ok := s.hashes[args[1]][f]; ok {
+				delete(s.hashes[args[1]], f)
+				removed++
+			}
+		}
+		s.mu.Unlock()
+		return []byte(fmt.Sprintf(":%d\r\n", removed))
+	case "HGETALL":
+		s.mu.Lock()
+		h := s.hashes[args[1]]
+		var b strings.Builder
+		fmt.Fprintf(&b, "*%d\r\n", 2*len(h))
+		for k, v := range h {
+			fmt.Fprintf(&b, "$%d\r\n%s\r\n$%d\r\n%s\r\n", len(k), k, len(v), v)
+		}
+		s.mu.Unlock()
+		return []byte(b.String())
 	default:
 		return []byte("-ERR unknown command\r\n")
 	}

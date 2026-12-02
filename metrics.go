@@ -131,7 +131,7 @@ func (g *Gateway) handleMetrics(sw *statusTrackingWriter, r *http.Request) {
 		return
 	}
 	u, _, ok := g.auth.identifyKeyed(r)
-	g.logAuthEvent(ok, authEventUserName(u), r)
+	g.logAuthEvent(ok, authEventUserName(u), r, "")
 	if !ok {
 		writeOAIError(sw, http.StatusUnauthorized, "authentication_error", "invalid or missing API key")
 		return

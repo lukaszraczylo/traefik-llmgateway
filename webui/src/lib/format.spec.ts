@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { formatBucketLabel, formatCompactCount, formatContextWindow, formatCostAxis, formatCostDisplay, formatElapsedAgo, formatLimits, formatLatencyMs, formatModelCostHover, formatPercentAxis, formatPercentValue, formatUntil, refreshDetailLabel, refreshLabel, ZERO_TIME } from './format'
+import { formatBucketLabel, formatCompactCount, formatContextWindow, formatCostAxis, formatCostDisplay, formatElapsedAgo, formatLimits, formatLatencyMs, formatModelCostHover, formatPercentAxis, formatPercentValue, formatUntil, refreshDetailLabel, refreshLabel, userSourceLabel, ZERO_TIME } from './format'
 
 describe('refreshLabel', () => {
   it('reads "discovery off" when discovery is disabled, regardless of lastRefresh', () => {
@@ -335,5 +335,17 @@ describe('formatLimits', () => {
         { requestsPerMinute: 'user', tokensPerMinute: 'memberLimits:friends' },
       ),
     ).toBe('req/min 9 (user), tok/min 100 (memberLimits:friends)')
+  })
+})
+
+describe('userSourceLabel', () => {
+  it('reads "OIDC" for an OIDC virtual user', () => {
+    expect(userSourceLabel('oidc')).toBe('OIDC')
+  })
+
+  it('keeps the other sources as they are', () => {
+    expect(userSourceLabel('inline')).toBe('inline')
+    expect(userSourceLabel('file')).toBe('file')
+    expect(userSourceLabel('anonymous')).toBe('anonymous')
   })
 })

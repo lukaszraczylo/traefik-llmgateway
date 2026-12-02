@@ -106,10 +106,8 @@ const gatewayAliasKey = "__alias"
 // re-marshals — registry.go owns the cache; this call site just writes
 // its result).
 func (g *Gateway) handleModels(w http.ResponseWriter, r *http.Request) {
-	u, grp, ok := g.auth.identify(r)
-	g.logAuthEvent(ok, authEventUserName(u), r)
+	_, grp, ok := g.requireAuth(w, r, false)
 	if !ok {
-		writeOAIError(w, http.StatusUnauthorized, "authentication_error", "invalid or missing API key")
 		return
 	}
 

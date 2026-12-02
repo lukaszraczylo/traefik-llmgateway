@@ -419,6 +419,7 @@ config accepts them as YAML, which decodes to the same JSON shape.
 | `mcpServers` | `map[string]TargetConfig` | `{}` | MCP server registry; see [MCP/A2A](#mcp-and-a2a). |
 | `agents` | `map[string]AgentConfig` | `{}` | A2A agent registry; see [MCP/A2A](#mcp-and-a2a). |
 | `users` | `UsersConfig` | — | Inline and/or file-backed API-key holders. With none configured, every request is unauthenticated and gets 401. |
+| `oidc` | `*OIDCConfig` | `nil` (disabled) | Admit OIDC bearer tokens as per-person virtual users — see [OIDC users (Open WebUI)](#oidc-users-open-webui). `nil` keeps key-only authentication. |
 | `redis` | `RedisConfig` | — | Distributed limit-counter backend. Omitted means in-process counters only (per-replica, approximate across multiple Traefik instances). |
 | `retry` | `RetryConfig` | `{}` (disabled) | Same-provider retry for transient upstream failures — see [Retry](#retry). Omitted or `enabled: false` means no retry: every request makes exactly one upstream attempt, byte-identical to a gateway built before this field existed. |
 | `failover` | `FailoverConfig` | `{}` (disabled) | Cross-provider failover for a bare model id more than one configured provider serves — see [Failover](#failover). Omitted or `enabled: false` means no failover, byte-identical to a gateway built before this field existed. `enabled: true` opts in; a deployment with no overlapping providers behaves exactly as before regardless of this setting either way. |
@@ -793,6 +794,160 @@ sets each to a pattern that matches no name (`-none-`) to deny them.
 Set group `limits` and `memberLimits`, and restrict who can reach the route
 at the proxy.
 
+#### OIDC users (Open WebUI)
+
+You can let people who sign in to a separate app through OIDC use the
+gateway without a key per person. Open WebUI is the main case. The gateway
+verifies the person's access token and serves the request as a virtual
+user. A virtual user exists for accounting and limits only. It shows in the
+admin dashboard with an `OIDC` badge.
+
+```yaml
+groups:
+  staff:
+    providers: ["openai"]
+    memberLimits: { requestsPerDay: 500 }
+  power:
+    memberLimits: { requestsPerDay: 5000 }
+oidc:
+  issuer: https://idp.example.com/realms/main
+  audiences: ["openwebui"]
+  groupClaim: groups
+  groupMap:
+    llm-users: staff
+    llm-power: power
+users:
+  inline:
+    - name: alice
+      oidcIdentity: alice@example.com
+      limits: { requestsPerDay: 2000 }
+```
+
+How the gateway reads a request:
+
+1. A key that matches a configured user always wins. The gateway does not
+   contact the IdP.
+2. If `oidc` is set and the request has `Authorization: Bearer <token>`, the
+   gateway verifies the token. A token in `x-api-key` is never treated as an
+   OIDC token.
+3. A valid token whose group claim maps to at least one gateway group runs
+   as that person's virtual user.
+4. A valid token with no mapped group gets **403** `permission_error`
+   ("token has no group mapped for this gateway"). This also applies when
+   `users.anonymousAcceptAnyKey` is set. A 403 does not count toward the
+   auth-failure throttle.
+5. An invalid token gets **401**, as a wrong key does, and counts toward
+   the throttle. With `users.anonymousAcceptAnyKey`, it runs as
+   `anonymous` instead. This also applies to a valid token while the IdP
+   cannot be reached: the person then runs with `anonymous` limits.
+
+On `/v1/messages`, the 401 and 403 bodies use the Anthropic error shape.
+The admin API and the metrics key fallback accept only keys.
+
+How the gateway verifies a token:
+
+- **JWT.** The gateway fetches `{issuer}/.well-known/openid-configuration`
+  on the first token, then the JWKS. The `issuer` in that document must
+  equal `oidc.issuer` exactly. The gateway refreshes the keys every
+  `jwksRefresh`. An unknown `kid` causes at most one refetch per minute.
+  If a refresh fails, the old keys stay in use. The gateway skips a
+  malformed key and an RSA key under 2048 bits, and uses the other keys.
+- The gateway accepts RS256, RS384, RS512, PS256, ES256 and ES384 only. It
+  checks `iss`, `exp` and `nbf` with 60 seconds of clock skew. The `aud`
+  claim must name one of `audiences`.
+- The `azp` claim counts only when you set `acceptAzp: true`. `azp` names
+  the client that asked for the token, not the service it is for. With
+  `acceptAzp`, a token that Open WebUI obtained for another service also
+  passes, and that service can replay it to the gateway. Prefer an
+  audience mapper in the IdP that puts the gateway audience in `aud`. In
+  Keycloak, add an "Audience" mapper to the Open WebUI client.
+- The gateway does not check the `typ` header, so an ID token whose `aud`
+  names one of `audiences` also passes.
+- A bearer token over 16384 bytes gets 401 before any parse or IdP call.
+- **Opaque token.** Only with `userinfo: true`, the gateway sends the token
+  to the IdP's `userinfo_endpoint` and reads the claims from a 200 reply.
+  At most 16 userinfo calls run at once. A request over that limit waits up
+  to 2 seconds for a free slot, then gets 401, and the result is not
+  cached. Concurrent requests with the same token share one userinfo call.
+  This path runs before any authentication, so put a rate limit in front
+  of the gateway (for example Traefik `rateLimit` or `inFlightReq`): a
+  flood of unique bearers can still fill the 16 slots.
+- In userinfo mode, a bearer that matches no static key goes to the IdP.
+  A mistyped static key therefore reaches the IdP userinfo endpoint.
+- `jwks_uri` and `userinfo_endpoint` from discovery must be `https`, or
+  `http` on a loopback host. The gateway refuses any other endpoint, and
+  it does not follow redirects from the IdP.
+- The identity claim must be a non-empty string of at most 256 bytes. The
+  gateway trims it. For the `email` claim only, it changes ASCII `A`-`Z`
+  to lower case. It does not fold other characters, so a look-alike such
+  as U+212A (Kelvin sign) stays a different identity. When the
+  identity claim is `email`, `email_verified` must be true unless you set
+  `requireEmailVerified: false`.
+- **Use an identity claim that the IdP controls and the user cannot
+  change**, such as `sub` or a verified `email`. Some IdPs let users edit
+  `preferred_username`. A user who renames to another person's name gets
+  that person's override and usage.
+
+The virtual user's name is `oidc:<identity>`, for example
+`oidc:alice@example.com`. Its limits are the `memberLimits` of its mapped
+groups, merged as for a keyed user in several groups. Usage counters use
+that name, like any other user. While `oidc` is set, an inline or file user
+whose name starts with `oidc:` is a config error.
+
+To change one person's limits or accounting name, add an entry with
+`oidcIdentity` to `users.inline` or to the users file. The entry's `name`
+replaces `oidc:<identity>`. Its `limits` override the group `memberLimits`
+per field. The token's group claim still decides membership. Two entries
+with the same `oidcIdentity` are a config error. A users-file entry
+replaces an inline entry with the same identity, and a reload applies the
+change on the next request.
+
+Caching and its limits:
+
+- The gateway keeps a verified token until its `exp` or for `cacheTTL`,
+  whichever comes first. A token that the IdP revokes stays valid at the
+  gateway until then.
+- A rejected token is kept for 30 seconds, so a bad token cannot cause one
+  IdP call per request. Rejected tokens use a separate cache, so they
+  cannot push out verified ones. An IdP outage, a userinfo error other than
+  401 or 403, and an unknown `kid` are not cached.
+- The gateway keeps at most `maxUsers` virtual users in memory and drops
+  the least recently used. Usage counters are not affected.
+- The `scope_id` label on `/metrics` holds `oidc:<identity>`, for example
+  an email address. Any scraper in `metrics.allowedCIDRs` can read it.
+- The userinfo path cannot check the audience. Any live access token from
+  the same issuer passes, and `groupMap` is the only gate. Keep
+  `userinfo: false` unless your IdP issues opaque tokens.
+
+With `redis` configured, each replica records the virtual users it admits
+in the Redis hash `llmgw:oidc:users`, at most once per minute per user.
+Every replica then lists the same users in the admin dashboard, and the
+list survives a restart. The list hides a user not seen for 32 days, or
+whose mapped groups no longer exist. Without Redis, each replica lists only
+the users it has seen since it started.
+
+When a token is refused, the auth failure log line names the reason, for
+example `auth failed: POST "/v1/chat/completions" from 10.0.0.5:4312 (oidc:
+aud)`. For `no_group`, the line also names the identity. When the IdP
+cannot be reached, a separate error line gives the cause, for example an
+issuer mismatch. The gateway writes that line at most once per 30 seconds. The reasons are `expired`, `not_yet_valid`, `bad_sig`, `bad_alg`,
+`issuer`, `aud`, `unknown_kid`, `malformed`, `no_identity`, `no_group`,
+`email_unverified`, `userinfo_rejected`, `opaque_disabled` and
+`idp_unavailable`. The gateway never logs the token.
+
+To connect Open WebUI:
+
+1. Use Open WebUI 0.9.0 or later, with OIDC sign-in configured.
+2. Make sure that the IdP issues refresh tokens to Open WebUI, for example
+   with the `offline_access` scope. Open WebUI uses them to keep the access
+   token current.
+3. Add the gateway as an OpenAI-compatible connection with the base URL
+   `https://<gateway>/v1`. Set the connection's auth type to
+   `system_oauth`. Open WebUI then sends each person's access token as
+   `Authorization: Bearer`, also on `GET /v1/models`.
+4. Add the Open WebUI client ID to `oidc.audiences`, or the audience your
+   IdP puts in access tokens for it.
+
 ### `UserConfig`
 
 | Field | Type | Default | Semantics |
@@ -801,6 +956,7 @@ at the proxy.
 | `group` | `string` | — | The user's primary group. May be left empty when `groups` below names at least one group instead — see `groups` for the "at least one" rule. Any non-empty value here or in `groups` must reference a configured group, or construction fails. |
 | `groups` | `[]string` | `[]` | Further member groups, alongside `group` — see [`GroupConfig`](#groupconfig) for the full multi-group authorization/limits/cache contract. Effective membership is `group` first (when non-empty), then `groups`, de-duplicated, order preserved. At least one group, from either field, is required — a user naming none at all fails construction. |
 | `apiKey` | `string` | — | Secret form (see [Secret forms](#secret-forms)); must resolve non-empty and unique across every inline **and** file-sourced user. |
+| `oidcIdentity` | `string` | — | Makes this entry a per-person override for an OIDC virtual user, not a keyed user — see [OIDC users (Open WebUI)](#oidc-users-open-webui). Needs `oidc`. The entry must not set `apiKey`, `group`, `groups`, `providers`, `models` or `admin`. |
 | `providers` | `[]string` | `[]` | This user's own personal grant — access beyond whatever their group(s) already allow, glob-matched exactly like a group's own `providers`. Set alone (with `models` left empty), it grants **every** model on those providers — the same empty-`models`-means-all-models contract a group's own `models` carries. The personal grant exists at all only when `providers` is non-empty — leaving it empty/omitted never means "allow everything" on its own, regardless of `models`. |
 | `models` | `[]string` | `[]` | The personal grant's own model glob, narrowing `providers` above — same semantics as a group's own `models`. Requires `providers` to be non-empty too: a `models`-only personal grant (no `providers`) would reach every configured provider, not just the ones already covered — a construction error naming the user. |
 | `limits` | `*LimitsConfig` | `nil` (governed by group's limits alone) | Overrides the groups' `memberLimits` per non-zero field (see [Group, member and user limits](#group-member-and-user-limits)). When set, enforced alongside — not instead of — every member group's own limits (one independent scope per member group); the request is refused by whichever scope is breached first. The personal grant above carries no limits of its own. |
@@ -809,6 +965,22 @@ at the proxy.
 A user belonging to exactly one group (`group` alone, `groups` empty)
 with no personal grant (`providers`/`models` both empty) behaves
 byte-identically to before multi-group support existed.
+
+### `OIDCConfig`
+
+| Field | Type | Default | Semantics |
+|---|---|---|---|
+| `issuer` | `string` | — | Required. The IdP issuer URL. Must be `https`, or `http` on a loopback host only. |
+| `audiences` | `[]string` | — | Required, at least one. A JWT's `aud` must name one of them. |
+| `acceptAzp` | `bool` | `false` | Also accept a JWT whose `azp` names one of `audiences` when `aud` does not. A token the client obtained for another service then passes too. |
+| `groupClaim` | `string` | — | Required. The claim that holds the person's groups or roles, as a dotted path, for example `realm_access.roles`. A string or an array of strings. |
+| `groupMap` | `map[string]string` | — | Required, at least one entry. Claim value to gateway group. Every target must be a configured group. |
+| `identityClaim` | `string` | `email` | The claim that names the person, for example `sub`. Use a claim the user cannot change. The value is case-folded only for `email`. |
+| `requireEmailVerified` | `*bool` | `true` when `identityClaim` is `email`, else `false` | Require `email_verified` to be true. |
+| `userinfo` | `bool` | `false` | Verify opaque tokens through the IdP's userinfo endpoint. See the audience limit in [OIDC users (Open WebUI)](#oidc-users-open-webui). |
+| `cacheTTL` | `string` (Go duration) | `5m` | The longest time a verified token stays cached. The token's `exp` always applies too. |
+| `jwksRefresh` | `string` (Go duration) | `1h` | How often the gateway refetches the IdP signing keys. |
+| `maxUsers` | `int` | `10000` | The most virtual users held in memory. Negative is a config error. |
 
 ### `RedisConfig`
 
@@ -987,10 +1159,15 @@ Secret (`users_file.go`):
       "apiKey": "env:LLMGW_KEY_CAROL",
       "providers": ["gx10"],
       "models": ["gx10/GLM-5.3-Flash-EXL3"]
-    }
+    },
+    {"name": "dave", "oidcIdentity": "dave@example.com", "limits": {"requestsPerDay": 50}}
   ]
 }
 ```
+
+Dave has no key. His entry changes the limits and accounting name of the
+OIDC virtual user for `dave@example.com` — see
+[OIDC users (Open WebUI)](#oidc-users-open-webui).
 
 Carol belongs to both `engineering` and `friends` (each group's own
 grant authorizes her independently — see [`GroupConfig`](#groupconfig)),

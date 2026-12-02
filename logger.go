@@ -149,7 +149,9 @@ func (g *Gateway) pricingWarn(msg string) {
 // appends that count to the line when non-zero. The success line stays
 // completely unbounded — see shouldLogAuthFailure's own doc comment for
 // why that is safe.
-func (g *Gateway) logAuthEvent(ok bool, userName string, r *http.Request) {
+// detail, when non-empty, names why an OIDC token was refused; it never
+// holds the token.
+func (g *Gateway) logAuthEvent(ok bool, userName string, r *http.Request, detail string) {
 	if !ok {
 		ip := clientIP(r)
 		if g.auth.authThrottled(ip) {
@@ -159,7 +161,10 @@ func (g *Gateway) logAuthEvent(ok bool, userName string, r *http.Request) {
 			return
 		}
 		if log, suppressed := g.auth.shouldLogAuthFailure(); log {
-			g.logf("auth failed: %s %q from %s%s", r.Method, r.URL.Path, r.RemoteAddr, suppressedSuffix(suppressed))
+			if detail != "" {
+				detail = " (oidc: " + detail + ")"
+			}
+			g.logf("auth failed: %s %q from %s%s%s", r.Method, r.URL.Path, r.RemoteAddr, detail, suppressedSuffix(suppressed))
 		}
 		return
 	}

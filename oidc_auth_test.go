@@ -1,0 +1,269 @@
+package traefikllmgateway
+
+import (
+	"context"
+	"fmt"
+	"net/http"
+	"reflect"
+	"strings"
+	"testing"
+	"time"
+)
+
+func oidcAuthTestGroups(t *testing.T) map[string]*group {
+	t.Helper()
+	a, err := newAuthStore(&Config{
+		Providers: map[string]*ProviderConfig{"openai": {Type: "openai", APIKey: "k"}},
+		Groups: map[string]*GroupConfig{
+			"staff": {MemberLimits: &LimitsConfig{RequestsPerMinute: 10, TokensPerDay: 500}},
+			"power": {MemberLimits: &LimitsConfig{RequestsPerMinute: 20}},
+		},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return a.groups
+}
+
+type authFixture struct {
+	idp   *fakeIDP
+	clock *fakeClock
+	auth  *oidcAuthenticator
+}
+
+func newAuthFixture(t *testing.T, mutate func(s *oidcSettings)) *authFixture {
+	t.Helper()
+	f := newFakeIDP(t)
+	clock := newFakeClock()
+	s := f.settings()
+	s.groupMap = map[string]string{"llm-users": "staff", "llm-power": "power"}
+	if mutate != nil {
+		mutate(s)
+	}
+	p := newOIDCProvider(s, &http.Client{Timeout: 5 * time.Second}, clock.Now)
+	return &authFixture{idp: f, clock: clock, auth: newOIDCAuthenticator(s, p, oidcAuthTestGroups(t), clock.Now)}
+}
+
+func (fx *authFixture) token(t *testing.T, mutate func(c map[string]any)) string {
+	t.Helper()
+	c := baseClaims(fx.clock.Now())
+	c["iss"] = fx.idp.srv.URL
+	if mutate != nil {
+		mutate(c)
+	}
+	return signTestJWT(t, "RS256", "rsa", oidcKeys(t), nil, c)
+}
+
+func (fx *authFixture) run(t *testing.T, tok string, overrides map[string]*oidcOverride) (*authEntry, authStatus, string) {
+	t.Helper()
+	return fx.auth.authenticate(context.Background(), tok, overrides)
+}
+
+func TestClaims_GroupShapes(t *testing.T) {
+	tests := []struct {
+		mutateClaims func(c map[string]any)
+		name         string
+		groupClaim   []string
+	}{
+		{name: "string", groupClaim: []string{"groups"}, mutateClaims: func(c map[string]any) { c["groups"] = "llm-users" }},
+		{name: "array", groupClaim: []string{"groups"}, mutateClaims: func(c map[string]any) { c["groups"] = []string{"x", "llm-users"} }},
+		{name: "nested path", groupClaim: []string{"realm_access", "roles"}, mutateClaims: func(c map[string]any) {
+			delete(c, "groups")
+			c["realm_access"] = map[string]any{"roles": []string{"llm-users"}}
+		}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			fx := newAuthFixture(t, func(s *oidcSettings) { s.groupClaim = tc.groupClaim })
+			entry, st, reason := fx.run(t, fx.token(t, tc.mutateClaims), nil)
+			if st != authOK {
+				t.Fatalf("status %v reason %q", st, reason)
+			}
+			if !reflect.DeepEqual(entry.user.groupNames, []string{"staff"}) {
+				t.Fatalf("groups = %v", entry.user.groupNames)
+			}
+		})
+	}
+}
+
+func TestClaimStrings_IgnoresNonStrings(t *testing.T) {
+	claims := map[string]any{"a": map[string]any{"b": []any{"x", 3.0, true, "y"}}, "n": 5.0}
+	if got := claimStrings(claims, []string{"a", "b"}); !reflect.DeepEqual(got, []string{"x", "y"}) {
+		t.Fatalf("claimStrings = %v", got)
+	}
+	if got := claimStrings(claims, []string{"a", "missing"}); got != nil {
+		t.Fatalf("missing path = %v", got)
+	}
+	if _, ok := claimString(claims, []string{"n"}); ok {
+		t.Fatal("a number is not an identity string")
+	}
+}
+
+func TestAuthenticate_NoMappedGroup(t *testing.T) {
+	fx := newAuthFixture(t, nil)
+	_, st, reason := fx.run(t, fx.token(t, func(c map[string]any) { c["groups"] = []string{"other"} }), nil)
+	if st != authForbidden || !strings.HasPrefix(reason, oidcReasonNoGroup) {
+		t.Fatalf("status %v reason %q", st, reason)
+	}
+}
+
+func TestAuthenticate_MultiGroup(t *testing.T) {
+	fx := newAuthFixture(t, nil)
+	entry, st, _ := fx.run(t, fx.token(t, func(c map[string]any) { c["groups"] = []string{"llm-users", "llm-power", "llm-users"} }), nil)
+	if st != authOK {
+		t.Fatal(st)
+	}
+	if !reflect.DeepEqual(entry.user.groupNames, []string{"power", "staff"}) {
+		t.Fatalf("groupNames = %v", entry.user.groupNames)
+	}
+	if entry.user.limits.RequestsPerMinute != 10 || entry.user.limits.TokensPerDay != 500 {
+		t.Fatalf("limits = %+v, want the per-field minimum", entry.user.limits)
+	}
+}
+
+func TestAuthenticate_VirtualName(t *testing.T) {
+	fx := newAuthFixture(t, nil)
+	tok := fx.token(t, nil)
+	entry, st, _ := fx.run(t, tok, nil)
+	if st != authOK || entry.user.name != "oidc:alice@x.com" {
+		t.Fatalf("status %v name %q", st, entry.user.name)
+	}
+	if entry.digest != ([32]byte{}) {
+		t.Fatal("a virtual user must have no key digest")
+	}
+	overrides := map[string]*oidcOverride{"alice@x.com": {name: "alice", limits: &LimitsConfig{RequestsPerMinute: 3}}}
+	entry, st, _ = fx.run(t, tok, overrides)
+	if st != authOK || entry.user.name != "alice" {
+		t.Fatalf("status %v name %q", st, entry.user.name)
+	}
+	if entry.user.limits.RequestsPerMinute != 3 || entry.user.limitSources["requestsPerMinute"] != "user" {
+		t.Fatalf("limits %+v sources %v", entry.user.limits, entry.user.limitSources)
+	}
+	if entry.user.limits.TokensPerDay != 500 {
+		t.Fatalf("unset override fields must fall back to memberLimits: %+v", entry.user.limits)
+	}
+}
+
+func TestAuthenticate_IdentityCaseFolded(t *testing.T) {
+	fx := newAuthFixture(t, nil)
+	overrides := map[string]*oidcOverride{"alice@x.com": {name: "alice"}}
+	entry, st, _ := fx.run(t, fx.token(t, func(c map[string]any) { c["email"] = "Alice@X.com" }), overrides)
+	if st != authOK || entry.user.name != "alice" {
+		t.Fatalf("status %v name %q", st, entry.user.name)
+	}
+}
+
+func TestAuthenticate_MissingIdentityClaim(t *testing.T) {
+	fx := newAuthFixture(t, nil)
+	_, st, reason := fx.run(t, fx.token(t, func(c map[string]any) { delete(c, "email") }), nil)
+	if st != authUnauthorized || reason != "no_identity" {
+		t.Fatalf("status %v reason %q", st, reason)
+	}
+}
+
+func TestAuthenticate_InvalidTokenReasons(t *testing.T) {
+	fx := newAuthFixture(t, nil)
+	_, st, reason := fx.run(t, fx.token(t, func(c map[string]any) { c["aud"] = "other" }), nil)
+	if st != authUnauthorized || reason != "aud" {
+		t.Fatalf("status %v reason %q", st, reason)
+	}
+	_, st, reason = fx.run(t, fx.token(t, func(c map[string]any) { c["exp"] = fx.clock.Now().Add(-2 * time.Minute).Unix() }), nil)
+	if st != authUnauthorized || reason != "expired" {
+		t.Fatalf("status %v reason %q", st, reason)
+	}
+}
+
+func TestAuthenticate_TokenCacheHit(t *testing.T) {
+	fx := newAuthFixture(t, func(s *oidcSettings) { s.jwksRefresh = time.Minute })
+	tok := fx.token(t, nil)
+	if _, st, _ := fx.run(t, tok, nil); st != authOK {
+		t.Fatal(st)
+	}
+	// Rotate the IdP keys and let the JWKS go stale: only a cache hit can
+	// still admit the token without a JWKS fetch.
+	fx.idp.jwks.Store([]byte(`{"keys":[]}`))
+	fx.clock.Advance(2 * time.Minute)
+	if _, st, reason := fx.run(t, tok, nil); st != authOK {
+		t.Fatalf("cached token rejected: %v %q", st, reason)
+	}
+	if j := fx.idp.jwksHits.Load(); j != 1 {
+		t.Fatalf("jwks hits = %d, want 1", j)
+	}
+}
+
+func TestAuthenticate_CacheClampedToExp(t *testing.T) {
+	fx := newAuthFixture(t, nil)
+	tok := fx.token(t, func(c map[string]any) { c["exp"] = fx.clock.Now().Add(30 * time.Second).Unix() })
+	if _, st, _ := fx.run(t, tok, nil); st != authOK {
+		t.Fatal(st)
+	}
+	fx.clock.Advance(91 * time.Second)
+	if _, st, reason := fx.run(t, tok, nil); st != authUnauthorized || reason != "expired" {
+		t.Fatalf("status %v reason %q, want expired once past exp", st, reason)
+	}
+}
+
+func TestAuthenticate_NegativeCache(t *testing.T) {
+	fx := newAuthFixture(t, nil)
+	for range 2 {
+		if _, st, _ := fx.run(t, "opaque-garbage", nil); st != authUnauthorized {
+			t.Fatal(st)
+		}
+	}
+	if h := fx.idp.userinfoHits.Load(); h != 1 {
+		t.Fatalf("userinfo hits = %d, want 1 within the negative TTL", h)
+	}
+	fx.clock.Advance(31 * time.Second)
+	if _, st, _ := fx.run(t, "opaque-garbage", nil); st != authUnauthorized {
+		t.Fatal(st)
+	}
+	if h := fx.idp.userinfoHits.Load(); h != 2 {
+		t.Fatalf("userinfo hits = %d, want 2 after the negative TTL", h)
+	}
+}
+
+func TestAuthenticate_OpaqueAccepted(t *testing.T) {
+	fx := newAuthFixture(t, nil)
+	fx.idp.userinfo.Store(map[string]any{"email": "bob@x.com", "email_verified": true, "groups": []string{"llm-users"}})
+	entry, st, reason := fx.run(t, "opaque-ok", nil)
+	if st != authOK || entry.user.name != "oidc:bob@x.com" {
+		t.Fatalf("status %v reason %q", st, reason)
+	}
+	fx.idp.userinfo.Store(map[string]any{"email": "eve@x.com", "email_verified": false, "groups": []string{"llm-users"}})
+	if _, st, reason := fx.run(t, "opaque-unverified", nil); st != authUnauthorized || reason != "email_unverified" {
+		t.Fatalf("status %v reason %q", st, reason)
+	}
+}
+
+func TestAuthenticate_OpaqueDisabled(t *testing.T) {
+	fx := newAuthFixture(t, func(s *oidcSettings) { s.userinfo = false })
+	if _, st, reason := fx.run(t, "opaque-token", nil); st != authUnauthorized || reason != "opaque_disabled" {
+		t.Fatalf("status %v reason %q", st, reason)
+	}
+	if d, u := fx.idp.discoveryHits.Load(), fx.idp.userinfoHits.Load(); d != 0 || u != 0 {
+		t.Fatalf("IdP hits discovery %d userinfo %d, want 0", d, u)
+	}
+}
+
+func TestAuthenticate_LRUBound(t *testing.T) {
+	fx := newAuthFixture(t, func(s *oidcSettings) { s.maxUsers = 3 })
+	for i := range 5 {
+		tok := fx.token(t, func(c map[string]any) { c["email"] = fmt.Sprintf("u%d@x.com", i) })
+		if _, st, _ := fx.run(t, tok, nil); st != authOK {
+			t.Fatal(st)
+		}
+	}
+	users := fx.auth.users()
+	if len(users) != 3 {
+		t.Fatalf("users = %d, want 3", len(users))
+	}
+	got := map[string]bool{}
+	for _, u := range users {
+		got[u.user.name] = true
+	}
+	for _, want := range []string{"oidc:u2@x.com", "oidc:u3@x.com", "oidc:u4@x.com"} {
+		if !got[want] {
+			t.Fatalf("most recent users missing %q: %v", want, got)
+		}
+	}
+}

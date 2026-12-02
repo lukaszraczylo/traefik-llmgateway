@@ -70,7 +70,7 @@ func TestLogAuthEvent_Failure_RateLimited(t *testing.T) {
 
 	out := captureStderr(t, func() {
 		for i := 0; i < 5; i++ {
-			gw.logAuthEvent(false, "", r)
+			gw.logAuthEvent(false, "", r, "")
 		}
 	})
 
@@ -91,9 +91,9 @@ func TestLogAuthEvent_Failure_LogsAgainAfterIntervalElapses(t *testing.T) {
 	r.RemoteAddr = "203.0.113.9:1234"
 
 	out := captureStderr(t, func() {
-		gw.logAuthEvent(false, "", r)
+		gw.logAuthEvent(false, "", r, "")
 		clock.Advance(authFailureLogEvery + time.Second)
-		gw.logAuthEvent(false, "", r)
+		gw.logAuthEvent(false, "", r, "")
 	})
 
 	if n := strings.Count(out, "auth failed:"); n != 2 {
@@ -115,7 +115,7 @@ func TestLogAuthEvent_Success_NeverRateLimited(t *testing.T) {
 
 	out := captureStderr(t, func() {
 		for i := 0; i < 5; i++ {
-			gw.logAuthEvent(true, "alice", r)
+			gw.logAuthEvent(true, "alice", r, "")
 		}
 	})
 
@@ -141,7 +141,7 @@ func TestLogAuthEvent_ThrottleEngaged_DistinctLine(t *testing.T) {
 	}
 
 	out := captureStderr(t, func() {
-		gw.logAuthEvent(false, "", r)
+		gw.logAuthEvent(false, "", r, "")
 	})
 
 	if !strings.Contains(out, "auth throttle:") {
@@ -167,14 +167,14 @@ func TestLogAuthEvent_Failure_SuppressedCountReported(t *testing.T) {
 	r.RemoteAddr = "203.0.113.9:1234"
 
 	captureStderr(t, func() {
-		gw.logAuthEvent(false, "", r) // logged (first call on a fresh gate)
-		gw.logAuthEvent(false, "", r) // suppressed #1
-		gw.logAuthEvent(false, "", r) // suppressed #2
+		gw.logAuthEvent(false, "", r, "") // logged (first call on a fresh gate)
+		gw.logAuthEvent(false, "", r, "") // suppressed #1
+		gw.logAuthEvent(false, "", r, "") // suppressed #2
 	})
 
 	clock.Advance(authFailureLogEvery + time.Second)
 	out := captureStderr(t, func() {
-		gw.logAuthEvent(false, "", r)
+		gw.logAuthEvent(false, "", r, "")
 	})
 
 	if !strings.Contains(out, "2 more suppressed since last log") {
