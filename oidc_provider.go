@@ -26,6 +26,9 @@ const (
 	// oidcUserinfoMaxInFlight caps concurrent userinfo calls, so a flood of
 	// opaque bearers cannot become a flood of IdP requests.
 	oidcUserinfoMaxInFlight = 16
+	// oidcUserinfoQueueWait is how long a userinfo call waits for a free
+	// slot, so a burst shares the slots instead of failing at once.
+	oidcUserinfoQueueWait = 2 * time.Second
 )
 
 var (
@@ -61,12 +64,20 @@ type oidcProvider struct {
 	// timeout bounds one whole fetch: discovery plus JWKS, or one userinfo
 	// call.
 	timeout time.Duration
-	stateMu sync.RWMutex
-	fetchMu sync.Mutex
+	// queueWait bounds how long a userinfo call waits for a free slot.
+	queueWait time.Duration
+	stateMu   sync.RWMutex
+	fetchMu   sync.Mutex
 }
 
 func newOIDCProvider(s *oidcSettings, client *http.Client, now func() time.Time) *oidcProvider {
-	return &oidcProvider{settings: s, client: client, now: now, timeout: oidcHTTPTimeout, userinfoSlots: make(chan struct{}, oidcUserinfoMaxInFlight)}
+	// A redirect would skip the https-or-loopback check on the endpoint,
+	// and a redirected userinfo body would become identity claims.
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	return &oidcProvider{
+		settings: s, client: client, now: now, timeout: oidcHTTPTimeout,
+		queueWait: oidcUserinfoQueueWait, userinfoSlots: make(chan struct{}, oidcUserinfoMaxInFlight),
+	}
 }
 
 // keysFor returns the issuer's signing keys, fetching them when none are
@@ -197,21 +208,23 @@ func (p *oidcProvider) fetchDiscovery(ctx context.Context) (*oidcDiscovery, erro
 }
 
 // userinfo resolves an opaque token's claims at the IdP userinfo endpoint.
-// At most oidcUserinfoMaxInFlight calls run at once; the rest fail fast
-// with errIDPBusy. An IdP 401 or 403 wraps errIDPRejected.
+// At most oidcUserinfoMaxInFlight calls run at once; the rest wait up to
+// queueWait for a slot, then fail with errIDPBusy. An IdP 401 or 403 wraps
+// errIDPRejected.
 func (p *oidcProvider) userinfo(ctx context.Context, token string) (map[string]any, error) {
+	wait := time.NewTimer(p.queueWait)
 	select {
 	case p.userinfoSlots <- struct{}{}:
-	default:
+		wait.Stop()
+	case <-wait.C:
 		return nil, errIDPBusy
+	case <-ctx.Done():
+		wait.Stop()
+		return nil, ctx.Err()
 	}
 	defer func() { <-p.userinfoSlots }()
 
-	p.fetchMu.Lock()
-	dctx, cancel := context.WithTimeout(context.Background(), p.timeout)
-	disc, err := p.discovery(dctx)
-	cancel()
-	p.fetchMu.Unlock()
+	disc, err := p.cachedDiscovery()
 	if err != nil {
 		return nil, err
 	}
@@ -221,7 +234,7 @@ func (p *oidcProvider) userinfo(ctx context.Context, token string) (map[string]a
 	if !secureIDPURL(disc.UserinfoEndpoint) {
 		return nil, fmt.Errorf("%w: userinfo_endpoint %q", errInsecureIDPURL, disc.UserinfoEndpoint)
 	}
-	ctx, cancel = context.WithTimeout(ctx, p.timeout)
+	ctx, cancel := context.WithTimeout(ctx, p.timeout)
 	defer cancel()
 	body, err := p.get(ctx, disc.UserinfoEndpoint, token)
 	if err != nil {
@@ -232,6 +245,22 @@ func (p *oidcProvider) userinfo(ctx context.Context, token string) (map[string]a
 		return nil, fmt.Errorf("oidc: userinfo: %w", err)
 	}
 	return claims, nil
+}
+
+// cachedDiscovery returns the discovery document, taking fetchMu only when
+// it is not cached yet, so userinfo slots never wait behind a JWKS fetch.
+func (p *oidcProvider) cachedDiscovery() (*oidcDiscovery, error) {
+	p.stateMu.RLock()
+	disc := p.disc
+	p.stateMu.RUnlock()
+	if disc != nil {
+		return disc, nil
+	}
+	p.fetchMu.Lock()
+	defer p.fetchMu.Unlock()
+	ctx, cancel := context.WithTimeout(context.Background(), p.timeout)
+	defer cancel()
+	return p.discovery(ctx)
 }
 
 func (p *oidcProvider) get(ctx context.Context, url, bearer string) ([]byte, error) {

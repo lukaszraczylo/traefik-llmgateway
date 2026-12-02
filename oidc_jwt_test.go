@@ -206,7 +206,7 @@ func TestVerifyJWT(t *testing.T) {
 		{name: "ES384 header on P-256 key", alg: "ES384", kid: "p256", wantErr: errTokenBadAlg},
 		{name: "wrong issuer", alg: "RS256", kid: "rsa", claims: with(func(c map[string]any) { c["iss"] = "https://evil.example.com" }), wantErr: errTokenIssuer},
 		{name: "aud array match", alg: "RS256", kid: "rsa", claims: with(func(c map[string]any) { c["aud"] = []string{"account", "openwebui"} })},
-		{name: "azp match", alg: "RS256", kid: "rsa", claims: with(func(c map[string]any) { c["aud"] = "account"; c["azp"] = "openwebui" })},
+		{name: "azp alone refused without acceptAzp", alg: "RS256", kid: "rsa", claims: with(func(c map[string]any) { c["aud"] = "account"; c["azp"] = "openwebui" }), wantErr: errTokenAudience},
 		{name: "aud and azp mismatch", alg: "RS256", kid: "rsa", claims: with(func(c map[string]any) { c["aud"] = "account"; c["azp"] = "other" }), wantErr: errTokenAudience},
 		{name: "no aud", alg: "RS256", kid: "rsa", claims: with(func(c map[string]any) { delete(c, "aud") }), wantErr: errTokenAudience},
 		{name: "email not verified", alg: "RS256", kid: "rsa", claims: with(func(c map[string]any) { c["email_verified"] = false }), wantErr: errEmailNotVerified},

@@ -66,6 +66,9 @@ func newFakeIDP(t *testing.T) *fakeIDP {
 		}
 		_ = json.NewEncoder(w).Encode(doc)
 	})
+	mux.HandleFunc("/redirect-jwks", func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "/jwks", http.StatusFound)
+	})
 	mux.HandleFunc("/jwks", func(w http.ResponseWriter, r *http.Request) {
 		f.jwksHits.Add(1)
 		time.Sleep(time.Duration(f.delay.Load()))
@@ -78,6 +81,7 @@ func newFakeIDP(t *testing.T) *fakeIDP {
 	mux.HandleFunc("/userinfo", func(w http.ResponseWriter, r *http.Request) {
 		f.userinfoHits.Add(1)
 		f.lastAuthz.Store(r.Header.Get("Authorization"))
+		time.Sleep(time.Duration(f.delay.Load()))
 		if code := f.userinfoStatus.Load(); code != 0 {
 			http.Error(w, "forced", int(code))
 			return

@@ -25,8 +25,18 @@ const (
 // cannot turn every request into an IdP call.
 const oidcNegativeTTL = 30 * time.Second
 
+const (
+	// oidcMaxTokenBytes caps a bearer before any parse or IdP call.
+	oidcMaxTokenBytes = 16384
+	// oidcMaxIdentityBytes caps the identity that becomes a Redis field,
+	// a metric label and a log value.
+	oidcMaxIdentityBytes = 256
+)
+
 // Reasons logged for an OIDC verdict. They never contain the token.
 const (
+	oidcReasonTokenTooLarge   = "token_too_large"
+	oidcReasonIdentityTooLong = "identity_too_long"
 	oidcReasonNoGroup         = "no_group"
 	oidcReasonNoIdentity      = "no_identity"
 	oidcReasonOpaqueDisabled  = "opaque_disabled"
@@ -34,6 +44,13 @@ const (
 	oidcReasonIDPUnavailable  = "idp_unavailable"
 	oidcReasonEmailUnverified = "email_unverified"
 )
+
+// oidcCall is one verification in flight; waiters read slot after done.
+type oidcCall struct {
+	done      chan struct{}
+	slot      *oidcSlot
+	cacheable bool
+}
 
 // oidcSlot is one entry of an oidcAuthenticator cache. A token slot holds a
 // verdict (identity and mapped groups, or a negative reason) until expires;
@@ -116,6 +133,9 @@ type oidcAuthenticator struct {
 	tokens     *lruCache
 	rejects    *lruCache
 	principals *lruCache
+	// calls holds the verification in flight per token digest, so a burst
+	// of one cold token makes one IdP call.
+	calls map[string]*oidcCall
 	// logf receives IdP failure causes; it never sees a token.
 	logf    func(string)
 	logGate logGate
@@ -131,6 +151,7 @@ func newOIDCAuthenticator(s *oidcSettings, p *oidcProvider, groups map[string]*g
 		tokens:     newLRU(2 * s.maxUsers),
 		rejects:    newLRU(s.maxUsers),
 		principals: newLRU(s.maxUsers),
+		calls:      map[string]*oidcCall{},
 		logf:       func(string) {},
 	}
 }
@@ -139,6 +160,9 @@ func newOIDCAuthenticator(s *oidcSettings, p *oidcProvider, groups map[string]*g
 // live per-identity override set; a changed override rebuilds the user. The
 // reason names why a token was refused and is safe to log.
 func (o *oidcAuthenticator) authenticate(ctx context.Context, token string, overrides map[string]*oidcOverride) (*authEntry, authStatus, string) {
+	if len(token) > oidcMaxTokenBytes {
+		return nil, authUnauthorized, oidcReasonTokenTooLarge
+	}
 	digest := sha256.Sum256([]byte(token))
 	key := string(digest[:])
 	now := o.now()
@@ -158,16 +182,37 @@ func (o *oidcAuthenticator) authenticate(ctx context.Context, token string, over
 		}
 		c.remove(key)
 	}
+	call, waiting := o.calls[key]
+	if !waiting {
+		call = &oidcCall{done: make(chan struct{})}
+		o.calls[key] = call
+	}
 	o.mu.Unlock()
 
-	slot, cacheable := o.verify(ctx, token, now)
+	if waiting {
+		select {
+		case <-call.done:
+		case <-ctx.Done():
+			return nil, authUnauthorized, oidcReasonIDPUnavailable
+		}
+	} else {
+		// The verification serves every waiter, so no single caller's
+		// cancel may abort it; the provider bounds it with its own timeout.
+		call.slot, call.cacheable = o.verify(context.Background(), token, now)
+	}
+	slot := call.slot
+
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	if cacheable {
-		if slot.status == authOK {
-			o.tokens.put(key, slot)
-		} else {
-			o.rejects.put(key, slot)
+	if !waiting {
+		delete(o.calls, key)
+		close(call.done)
+		if call.cacheable {
+			if slot.status == authOK {
+				o.tokens.put(key, slot)
+			} else {
+				o.rejects.put(key, slot)
+			}
 		}
 	}
 	if slot.status != authOK {
@@ -223,6 +268,9 @@ func (o *oidcAuthenticator) verify(ctx context.Context, token string, now time.T
 	identity := normalizeIdentity(o.settings.identityClaim, raw)
 	if !ok || identity == "" {
 		return o.refuse(authUnauthorized, oidcReasonNoIdentity, now), true
+	}
+	if len(identity) > oidcMaxIdentityBytes {
+		return o.refuse(authUnauthorized, oidcReasonIdentityTooLong, now), true
 	}
 	groups := o.mapGroups(claimStrings(claims, o.settings.groupClaim))
 	if len(groups) == 0 {

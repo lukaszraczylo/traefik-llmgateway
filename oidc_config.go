@@ -37,6 +37,10 @@ type OIDCConfig struct {
 	// Userinfo verifies opaque (non-JWT) tokens at the IdP userinfo
 	// endpoint. That path cannot check the audience.
 	Userinfo bool `json:"userinfo,omitempty"`
+	// AcceptAzp also accepts a JWT whose azp, not aud, names one of
+	// Audiences. Off by default: azp names the client that asked for the
+	// token, not the service it was issued for.
+	AcceptAzp bool `json:"acceptAzp,omitempty"`
 }
 
 const (
@@ -61,6 +65,7 @@ type oidcSettings struct {
 	maxUsers             int
 	requireEmailVerified bool
 	userinfo             bool
+	acceptAzp            bool
 }
 
 // oidcOverride is a users-config entry with OIDCIdentity set: the accounting
@@ -85,6 +90,7 @@ func parseOIDCConfig(c *OIDCConfig, groups map[string]*group) (*oidcSettings, er
 		jwksRefresh: oidcDefaultJWKSRefresh,
 		maxUsers:    oidcDefaultMaxUsers,
 		userinfo:    c.Userinfo,
+		acceptAzp:   c.AcceptAzp,
 	}
 	if len(c.Audiences) == 0 {
 		return nil, fmt.Errorf("llmgateway: oidc.audiences must list at least one audience")
@@ -211,9 +217,21 @@ func positiveDuration(field, raw string, def time.Duration) (time.Duration, erro
 func normalizeIdentity(claim, raw string) string {
 	id := strings.TrimSpace(raw)
 	if claim == oidcDefaultIdentityClaim {
-		id = strings.ToLower(id)
+		id = asciiLower(id)
 	}
 	return id
+}
+
+// asciiLower folds only A-Z. Unicode folding maps distinct characters onto
+// ASCII (U+212A KELVIN SIGN to k), which would merge two mailboxes.
+func asciiLower(s string) string {
+	b := []byte(s)
+	for i, c := range b {
+		if c >= 'A' && c <= 'Z' {
+			b[i] = c + ('a' - 'A')
+		}
+	}
+	return string(b)
 }
 
 // buildOIDCOverride validates a users-config entry with OIDCIdentity set.

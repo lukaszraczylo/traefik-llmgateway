@@ -838,7 +838,8 @@ How the gateway reads a request:
    auth-failure throttle.
 5. An invalid token gets **401**, as a wrong key does, and counts toward
    the throttle. With `users.anonymousAcceptAnyKey`, it runs as
-   `anonymous` instead.
+   `anonymous` instead. This also applies to a valid token while the IdP
+   cannot be reached: the person then runs with `anonymous` limits.
 
 On `/v1/messages`, the 401 and 403 bodies use the Anthropic error shape.
 The admin API and the metrics key fallback accept only keys.
@@ -853,15 +854,33 @@ How the gateway verifies a token:
   malformed key and an RSA key under 2048 bits, and uses the other keys.
 - The gateway accepts RS256, RS384, RS512, PS256, ES256 and ES384 only. It
   checks `iss`, `exp` and `nbf` with 60 seconds of clock skew. The `aud`
-  claim, or the `azp` claim, must name one of `audiences`.
+  claim must name one of `audiences`.
+- The `azp` claim counts only when you set `acceptAzp: true`. `azp` names
+  the client that asked for the token, not the service it is for. With
+  `acceptAzp`, a token that Open WebUI obtained for another service also
+  passes, and that service can replay it to the gateway. Prefer an
+  audience mapper in the IdP that puts the gateway audience in `aud`. In
+  Keycloak, add an "Audience" mapper to the Open WebUI client.
+- The gateway does not check the `typ` header, so an ID token whose `aud`
+  names one of `audiences` also passes.
+- A bearer token over 16384 bytes gets 401 before any parse or IdP call.
 - **Opaque token.** Only with `userinfo: true`, the gateway sends the token
   to the IdP's `userinfo_endpoint` and reads the claims from a 200 reply.
-  At most 16 userinfo calls run at once. A request over that limit gets 401
-  and is not cached.
+  At most 16 userinfo calls run at once. A request over that limit waits up
+  to 2 seconds for a free slot, then gets 401, and the result is not
+  cached. Concurrent requests with the same token share one userinfo call.
+  This path runs before any authentication, so put a rate limit in front
+  of the gateway (for example Traefik `rateLimit` or `inFlightReq`): a
+  flood of unique bearers can still fill the 16 slots.
+- In userinfo mode, a bearer that matches no static key goes to the IdP.
+  A mistyped static key therefore reaches the IdP userinfo endpoint.
 - `jwks_uri` and `userinfo_endpoint` from discovery must be `https`, or
-  `http` on a loopback host. The gateway refuses any other endpoint.
-- The identity claim must be a non-empty string. The gateway trims it. It
-  changes the value to lower case only for the `email` claim. When the
+  `http` on a loopback host. The gateway refuses any other endpoint, and
+  it does not follow redirects from the IdP.
+- The identity claim must be a non-empty string of at most 256 bytes. The
+  gateway trims it. For the `email` claim only, it changes ASCII `A`-`Z`
+  to lower case. It does not fold other characters, so a look-alike such
+  as U+212A (Kelvin sign) stays a different identity. When the
   identity claim is `email`, `email_verified` must be true unless you set
   `requireEmailVerified: false`.
 - **Use an identity claim that the IdP controls and the user cannot
@@ -894,6 +913,8 @@ Caching and its limits:
   401 or 403, and an unknown `kid` are not cached.
 - The gateway keeps at most `maxUsers` virtual users in memory and drops
   the least recently used. Usage counters are not affected.
+- The `scope_id` label on `/metrics` holds `oidc:<identity>`, for example
+  an email address. Any scraper in `metrics.allowedCIDRs` can read it.
 - The userinfo path cannot check the audience. Any live access token from
   the same issuer passes, and `groupMap` is the only gate. Keep
   `userinfo: false` unless your IdP issues opaque tokens.
@@ -950,7 +971,8 @@ byte-identically to before multi-group support existed.
 | Field | Type | Default | Semantics |
 |---|---|---|---|
 | `issuer` | `string` | — | Required. The IdP issuer URL. Must be `https`, or `http` on a loopback host only. |
-| `audiences` | `[]string` | — | Required, at least one. A JWT's `aud` or `azp` must name one of them. |
+| `audiences` | `[]string` | — | Required, at least one. A JWT's `aud` must name one of them. |
+| `acceptAzp` | `bool` | `false` | Also accept a JWT whose `azp` names one of `audiences` when `aud` does not. A token the client obtained for another service then passes too. |
 | `groupClaim` | `string` | — | Required. The claim that holds the person's groups or roles, as a dotted path, for example `realm_access.roles`. A string or an array of strings. |
 | `groupMap` | `map[string]string` | — | Required, at least one entry. Claim value to gateway group. Every target must be a configured group. |
 | `identityClaim` | `string` | `email` | The claim that names the person, for example `sub`. Use a claim the user cannot change. The value is case-folded only for `email`. |

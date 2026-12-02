@@ -70,6 +70,7 @@ func TestAuthenticate_UserinfoRejectionCached(t *testing.T) {
 func TestProvider_UserinfoInFlightCap(t *testing.T) {
 	f := newFakeIDP(t)
 	p := newTestProvider(f, newFakeClock())
+	p.queueWait = 20 * time.Millisecond
 	for i := 0; i < cap(p.userinfoSlots); i++ {
 		p.userinfoSlots <- struct{}{}
 	}

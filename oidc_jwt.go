@@ -328,7 +328,7 @@ func checkClaims(claims map[string]any, s *oidcSettings, now time.Time) error {
 	if nbf, ok := numericClaim(claims, "nbf"); ok && now.Add(oidcClockSkew).Before(time.Unix(nbf, 0)) {
 		return errTokenNotYetValid
 	}
-	if !audienceAccepted(claims, s.audiences) {
+	if !audienceAccepted(claims, s.audiences, s.acceptAzp) {
 		return errTokenAudience
 	}
 	if s.requireEmailVerified && !emailVerified(claims) {
@@ -345,9 +345,11 @@ func numericClaim(claims map[string]any, name string) (int64, bool) {
 	return int64(v), true
 }
 
-// audienceAccepted matches aud (a string or an array) or azp: Keycloak and
-// similar IdPs put the requesting client in azp, not aud, of access tokens.
-func audienceAccepted(claims map[string]any, accepted map[string]bool) bool {
+// audienceAccepted matches aud (a string or an array). With acceptAzp it
+// also matches azp: Keycloak and similar IdPs put the requesting client in
+// azp, not aud, of access tokens. azp alone also passes a token the client
+// obtained for another service, so it is opt-in.
+func audienceAccepted(claims map[string]any, accepted map[string]bool, acceptAzp bool) bool {
 	switch aud := claims["aud"].(type) {
 	case string:
 		if accepted[aud] {
@@ -359,6 +361,9 @@ func audienceAccepted(claims map[string]any, accepted map[string]bool) bool {
 				return true
 			}
 		}
+	}
+	if !acceptAzp {
+		return false
 	}
 	azp, _ := claims["azp"].(string)
 	return azp != "" && accepted[azp]
