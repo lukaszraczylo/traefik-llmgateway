@@ -163,6 +163,16 @@ func validateIssuer(raw string) (string, error) {
 	return raw, nil
 }
 
+// secureIDPURL reports whether raw is an https URL, or http on a loopback
+// host, so no token or key travels over plain HTTP on the network.
+func secureIDPURL(raw string) bool {
+	u, err := url.Parse(raw)
+	if err != nil || u.Host == "" {
+		return false
+	}
+	return u.Scheme == "https" || (u.Scheme == "http" && isLoopbackHost(u.Hostname()))
+}
+
 func isLoopbackHost(h string) bool {
 	return h == "localhost" || h == "127.0.0.1" || h == "::1"
 }
@@ -196,8 +206,14 @@ func positiveDuration(field, raw string, def time.Duration) (time.Duration, erro
 
 // normalizeIdentity folds case and trims, because IdPs differ in the case
 // they return for the same email.
-func normalizeIdentity(s string) string {
-	return strings.ToLower(strings.TrimSpace(s))
+// normalizeIdentity trims raw and folds case only for the email claim:
+// other claims, such as sub, can be case-sensitive.
+func normalizeIdentity(claim, raw string) string {
+	id := strings.TrimSpace(raw)
+	if claim == oidcDefaultIdentityClaim {
+		id = strings.ToLower(id)
+	}
+	return id
 }
 
 // buildOIDCOverride validates a users-config entry with OIDCIdentity set.
@@ -208,7 +224,7 @@ func (a *authStore) buildOIDCOverride(uc *UserConfig) (string, *oidcOverride, er
 	if err := a.checkUserName(uc.Name); err != nil {
 		return "", nil, err
 	}
-	identity := normalizeIdentity(uc.OIDCIdentity)
+	identity := normalizeIdentity(a.oidc.identityClaim, uc.OIDCIdentity)
 	if identity == "" {
 		return "", nil, fmt.Errorf("llmgateway: user %q: oidcIdentity must not be blank", uc.Name)
 	}

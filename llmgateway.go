@@ -1230,7 +1230,7 @@ func newGateway(ctx context.Context, next http.Handler, config *Config, name str
 	// for the identical bounded pool instead of two independent ones.
 	if redisClient != nil && auth.oidcAuth != nil {
 		// spawn reads lim.spawn per call, so a later swap of it applies.
-		auth.oidcRegistry = newOIDCRegistry(redisClient, func() time.Time { return auth.nowFn() }, func(f func()) { lim.spawn(f) }, g.errorf)
+		auth.oidcRegistry = newOIDCRegistry(redisClient, func() time.Time { return auth.nowFn() }, func(f func()) { lim.spawn(f) }, g.errorf, 4*auth.oidc.maxUsers)
 	}
 	g.events = &eventLog{
 		ring:     &eventRing{},

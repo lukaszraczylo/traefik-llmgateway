@@ -1476,6 +1476,17 @@ func (s *behavioralRedisServer) handle(args []string) []byte {
 		}
 		s.mu.Unlock()
 		return []byte(fmt.Sprintf(":%d\r\n", added))
+	case "HDEL":
+		s.mu.Lock()
+		removed := 0
+		for _, f := range args[2:] {
+			if _, ok := s.hashes[args[1]][f]; ok {
+				delete(s.hashes[args[1]], f)
+				removed++
+			}
+		}
+		s.mu.Unlock()
+		return []byte(fmt.Sprintf(":%d\r\n", removed))
 	case "HGETALL":
 		s.mu.Lock()
 		h := s.hashes[args[1]]

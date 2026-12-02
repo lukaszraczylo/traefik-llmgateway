@@ -15,11 +15,9 @@ const (
 	oidcTouchEvery = time.Minute
 	// oidcRegistryReadTTL bounds how often snapshot reads the hash.
 	oidcRegistryReadTTL = 2 * time.Second
-	// oidcRegistryRetention hides users not seen for longer than the
-	// monthly usage window.
+	// oidcRegistryRetention hides, then deletes, users not seen for longer
+	// than the monthly usage window.
 	oidcRegistryRetention = 32 * 24 * time.Hour
-	// oidcTouchedMax bounds the per-replica write throttle map.
-	oidcTouchedMax = 4 * oidcDefaultMaxUsers
 )
 
 // oidcRegistryRecord is one virtual user as stored in the registry.
@@ -40,11 +38,13 @@ type oidcRegistry struct {
 	touched  map[string]time.Time
 	cached   map[string]oidcRegistryRecord
 	logGate  logGate
-	mu       sync.Mutex
+	// maxTouched bounds the per-replica write throttle map.
+	maxTouched int
+	mu         sync.Mutex
 }
 
-func newOIDCRegistry(client *respClient, now func() time.Time, spawn func(func()), logf func(string, ...any)) *oidcRegistry {
-	return &oidcRegistry{client: client, now: now, spawn: spawn, logf: logf, touched: map[string]time.Time{}}
+func newOIDCRegistry(client *respClient, now func() time.Time, spawn func(func()), logf func(string, ...any), maxTouched int) *oidcRegistry {
+	return &oidcRegistry{client: client, now: now, spawn: spawn, logf: logf, touched: map[string]time.Time{}, maxTouched: maxTouched}
 }
 
 // touch records that name was seen now, at most once per oidcTouchEvery.
@@ -56,7 +56,7 @@ func (r *oidcRegistry) touch(name, identity string, groups []string) {
 		r.mu.Unlock()
 		return
 	}
-	if len(r.touched) >= oidcTouchedMax {
+	if len(r.touched) >= r.maxTouched {
 		r.touched = map[string]time.Time{}
 	}
 	r.touched[name] = now
@@ -98,10 +98,32 @@ func (r *oidcRegistry) load() (map[string]oidcRegistryRecord, error) {
 		return r.cached, err
 	}
 	recs := decodeRegistry(reply)
+	r.prune(recs, now)
 	r.mu.Lock()
 	r.cached, r.cachedAt = recs, now
 	r.mu.Unlock()
 	return recs, nil
+}
+
+// prune drops records past oidcRegistryRetention from recs and deletes them
+// from Redis, so the hash stops growing.
+func (r *oidcRegistry) prune(recs map[string]oidcRegistryRecord, now time.Time) {
+	cutoff := now.Add(-oidcRegistryRetention).Unix()
+	args := []string{"HDEL", oidcRegistryKey}
+	for name, rec := range recs {
+		if rec.LastSeen < cutoff {
+			args = append(args, name)
+			delete(recs, name)
+		}
+	}
+	if len(args) == 2 {
+		return
+	}
+	r.spawn(func() {
+		if _, err := r.client.do(args...); err != nil {
+			r.logError("prune", err)
+		}
+	})
 }
 
 // decodeRegistry reads a RESP2 HGETALL reply (a flat field/value array).

@@ -15,16 +15,21 @@ import (
 // fakeIDP is an in-process OIDC issuer: discovery, JWKS and userinfo, with
 // per-endpoint hit counters and switchable failure modes.
 type fakeIDP struct {
-	srv           *httptest.Server
-	jwks          atomic.Value // []byte
-	userinfo      atomic.Value // map[string]any; nil means 401
-	issuerInDoc   atomic.Value // string; "" means srv.URL
-	lastAuthz     atomic.Value // string
-	discoveryHits atomic.Int64
-	jwksHits      atomic.Int64
-	userinfoHits  atomic.Int64
-	failDiscovery atomic.Bool
-	noUserinfo    atomic.Bool
+	srv            *httptest.Server
+	jwks           atomic.Value // []byte
+	userinfo       atomic.Value // map[string]any; nil means 401
+	issuerInDoc    atomic.Value // string; "" means srv.URL
+	lastAuthz      atomic.Value // string
+	jwksURI        atomic.Value // string; "" means srv.URL + "/jwks"
+	userinfoURI    atomic.Value // string; "" means srv.URL + "/userinfo"
+	discoveryHits  atomic.Int64
+	jwksHits       atomic.Int64
+	userinfoHits   atomic.Int64
+	delay          atomic.Int64 // nanoseconds added to every reply
+	userinfoStatus atomic.Int32 // non-zero forces this status on /userinfo
+	failDiscovery  atomic.Bool
+	failJWKS       atomic.Bool
+	noUserinfo     atomic.Bool
 }
 
 func newFakeIDP(t *testing.T) *fakeIDP {
@@ -33,9 +38,12 @@ func newFakeIDP(t *testing.T) *fakeIDP {
 	f.jwks.Store(testJWKS(t, oidcKeys(t)))
 	f.issuerInDoc.Store("")
 	f.lastAuthz.Store("")
+	f.jwksURI.Store("")
+	f.userinfoURI.Store("")
 	mux := http.NewServeMux()
 	mux.HandleFunc("/.well-known/openid-configuration", func(w http.ResponseWriter, r *http.Request) {
 		f.discoveryHits.Add(1)
+		time.Sleep(time.Duration(f.delay.Load()))
 		if f.failDiscovery.Load() {
 			http.Error(w, "down", http.StatusInternalServerError)
 			return
@@ -44,19 +52,36 @@ func newFakeIDP(t *testing.T) *fakeIDP {
 		if iss == "" {
 			iss = f.srv.URL
 		}
-		doc := map[string]string{"issuer": iss, "jwks_uri": f.srv.URL + "/jwks"}
+		jwksURI, _ := f.jwksURI.Load().(string)
+		if jwksURI == "" {
+			jwksURI = f.srv.URL + "/jwks"
+		}
+		doc := map[string]string{"issuer": iss, "jwks_uri": jwksURI}
 		if !f.noUserinfo.Load() {
-			doc["userinfo_endpoint"] = f.srv.URL + "/userinfo"
+			userinfoURI, _ := f.userinfoURI.Load().(string)
+			if userinfoURI == "" {
+				userinfoURI = f.srv.URL + "/userinfo"
+			}
+			doc["userinfo_endpoint"] = userinfoURI
 		}
 		_ = json.NewEncoder(w).Encode(doc)
 	})
 	mux.HandleFunc("/jwks", func(w http.ResponseWriter, r *http.Request) {
 		f.jwksHits.Add(1)
+		time.Sleep(time.Duration(f.delay.Load()))
+		if f.failJWKS.Load() {
+			http.Error(w, "down", http.StatusServiceUnavailable)
+			return
+		}
 		_, _ = w.Write(f.jwks.Load().([]byte))
 	})
 	mux.HandleFunc("/userinfo", func(w http.ResponseWriter, r *http.Request) {
 		f.userinfoHits.Add(1)
 		f.lastAuthz.Store(r.Header.Get("Authorization"))
+		if code := f.userinfoStatus.Load(); code != 0 {
+			http.Error(w, "forced", int(code))
+			return
+		}
 		claims, _ := f.userinfo.Load().(map[string]any)
 		if claims == nil {
 			http.Error(w, "invalid token", http.StatusUnauthorized)
@@ -92,7 +117,7 @@ func TestProvider_LazyDiscoveryAndCache(t *testing.T) {
 		t.Fatal("discovery must be lazy")
 	}
 	for range 2 {
-		set, err := p.keysFor(context.Background(), "rsa")
+		set, err := p.keysFor("rsa")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -109,11 +134,11 @@ func TestProvider_PeriodicRefresh(t *testing.T) {
 	f := newFakeIDP(t)
 	clock := newFakeClock()
 	p := newTestProvider(f, clock)
-	if _, err := p.keysFor(context.Background(), "rsa"); err != nil {
+	if _, err := p.keysFor("rsa"); err != nil {
 		t.Fatal(err)
 	}
 	clock.Advance(time.Hour + time.Second)
-	if _, err := p.keysFor(context.Background(), "rsa"); err != nil {
+	if _, err := p.keysFor("rsa"); err != nil {
 		t.Fatal(err)
 	}
 	if j := f.jwksHits.Load(); j != 2 {
@@ -125,8 +150,7 @@ func TestProvider_UnknownKidRefetchThrottled(t *testing.T) {
 	f := newFakeIDP(t)
 	clock := newFakeClock()
 	p := newTestProvider(f, clock)
-	ctx := context.Background()
-	if _, err := p.keysFor(ctx, "rsa"); err != nil {
+	if _, err := p.keysFor("rsa"); err != nil {
 		t.Fatal(err)
 	}
 	steps := []struct {
@@ -139,7 +163,7 @@ func TestProvider_UnknownKidRefetchThrottled(t *testing.T) {
 	}
 	for i, st := range steps {
 		clock.Advance(st.advance)
-		if _, err := p.keysFor(ctx, "rotated"); err != nil {
+		if _, err := p.keysFor("rotated"); err != nil {
 			t.Fatal(err)
 		}
 		if got := f.jwksHits.Load(); got != st.wantHits {
@@ -152,7 +176,7 @@ func TestProvider_IssuerMismatch(t *testing.T) {
 	f := newFakeIDP(t)
 	f.issuerInDoc.Store("https://evil.example.com")
 	p := newTestProvider(f, newFakeClock())
-	if _, err := p.keysFor(context.Background(), "rsa"); err == nil || !strings.Contains(err.Error(), "issuer") {
+	if _, err := p.keysFor("rsa"); err == nil || !strings.Contains(err.Error(), "issuer") {
 		t.Fatalf("err = %v, want issuer mismatch", err)
 	}
 }
@@ -161,7 +185,7 @@ func TestProvider_BodyCap(t *testing.T) {
 	f := newFakeIDP(t)
 	f.jwks.Store([]byte(`{"keys":[],"pad":"` + strings.Repeat("a", 2<<20) + `"}`))
 	p := newTestProvider(f, newFakeClock())
-	if _, err := p.keysFor(context.Background(), "rsa"); err == nil || !strings.Contains(err.Error(), "too large") {
+	if _, err := p.keysFor("rsa"); err == nil || !strings.Contains(err.Error(), "too large") {
 		t.Fatalf("err = %v, want body-too-large", err)
 	}
 }
@@ -170,12 +194,11 @@ func TestProvider_DiscoveryFailureThenRecovery(t *testing.T) {
 	f := newFakeIDP(t)
 	clock := newFakeClock()
 	p := newTestProvider(f, clock)
-	ctx := context.Background()
 	f.failDiscovery.Store(true)
-	if _, err := p.keysFor(ctx, "rsa"); err == nil {
+	if _, err := p.keysFor("rsa"); err == nil {
 		t.Fatal("want error while discovery fails")
 	}
-	if _, err := p.keysFor(ctx, "rsa"); err == nil {
+	if _, err := p.keysFor("rsa"); err == nil {
 		t.Fatal("want cached error inside the retry backoff")
 	}
 	if h := f.discoveryHits.Load(); h != 1 {
@@ -183,7 +206,7 @@ func TestProvider_DiscoveryFailureThenRecovery(t *testing.T) {
 	}
 	f.failDiscovery.Store(false)
 	clock.Advance(oidcFetchRetryAfter + time.Second)
-	if _, err := p.keysFor(ctx, "rsa"); err != nil {
+	if _, err := p.keysFor("rsa"); err != nil {
 		t.Fatalf("want recovery after backoff: %v", err)
 	}
 }
@@ -192,13 +215,12 @@ func TestProvider_StaleKeysSurviveFailedRefresh(t *testing.T) {
 	f := newFakeIDP(t)
 	clock := newFakeClock()
 	p := newTestProvider(f, clock)
-	ctx := context.Background()
-	if _, err := p.keysFor(ctx, "rsa"); err != nil {
+	if _, err := p.keysFor("rsa"); err != nil {
 		t.Fatal(err)
 	}
 	f.jwks.Store([]byte(`not json`))
 	clock.Advance(time.Hour + time.Second)
-	set, err := p.keysFor(ctx, "rsa")
+	set, err := p.keysFor("rsa")
 	if err != nil {
 		t.Fatalf("a failed refresh must keep serving the last good keys: %v", err)
 	}
@@ -245,7 +267,7 @@ func TestProvider_ConcurrentFetchSingleFlight(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			if _, err := p.keysFor(context.Background(), "rsa"); err != nil {
+			if _, err := p.keysFor("rsa"); err != nil {
 				t.Error(err)
 			}
 		}()

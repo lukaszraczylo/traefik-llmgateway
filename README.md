@@ -849,16 +849,25 @@ How the gateway verifies a token:
   on the first token, then the JWKS. The `issuer` in that document must
   equal `oidc.issuer` exactly. The gateway refreshes the keys every
   `jwksRefresh`. An unknown `kid` causes at most one refetch per minute.
-  If a refresh fails, the old keys stay in use.
+  If a refresh fails, the old keys stay in use. The gateway skips a
+  malformed key and an RSA key under 2048 bits, and uses the other keys.
 - The gateway accepts RS256, RS384, RS512, PS256, ES256 and ES384 only. It
   checks `iss`, `exp` and `nbf` with 60 seconds of clock skew. The `aud`
   claim, or the `azp` claim, must name one of `audiences`.
 - **Opaque token.** Only with `userinfo: true`, the gateway sends the token
   to the IdP's `userinfo_endpoint` and reads the claims from a 200 reply.
-- The identity claim must be a non-empty string. The gateway trims it and
-  changes it to lower case. When the identity claim is `email`,
-  `email_verified` must be true unless you set
+  At most 16 userinfo calls run at once. A request over that limit gets 401
+  and is not cached.
+- `jwks_uri` and `userinfo_endpoint` from discovery must be `https`, or
+  `http` on a loopback host. The gateway refuses any other endpoint.
+- The identity claim must be a non-empty string. The gateway trims it. It
+  changes the value to lower case only for the `email` claim. When the
+  identity claim is `email`, `email_verified` must be true unless you set
   `requireEmailVerified: false`.
+- **Use an identity claim that the IdP controls and the user cannot
+  change**, such as `sub` or a verified `email`. Some IdPs let users edit
+  `preferred_username`. A user who renames to another person's name gets
+  that person's override and usage.
 
 The virtual user's name is `oidc:<identity>`, for example
 `oidc:alice@example.com`. Its limits are the `memberLimits` of its mapped
@@ -880,7 +889,9 @@ Caching and its limits:
   whichever comes first. A token that the IdP revokes stays valid at the
   gateway until then.
 - A rejected token is kept for 30 seconds, so a bad token cannot cause one
-  IdP call per request. An IdP outage is not cached.
+  IdP call per request. Rejected tokens use a separate cache, so they
+  cannot push out verified ones. An IdP outage, a userinfo error other than
+  401 or 403, and an unknown `kid` are not cached.
 - The gateway keeps at most `maxUsers` virtual users in memory and drops
   the least recently used. Usage counters are not affected.
 - The userinfo path cannot check the audience. Any live access token from
@@ -896,7 +907,9 @@ the users it has seen since it started.
 
 When a token is refused, the auth failure log line names the reason, for
 example `auth failed: POST "/v1/chat/completions" from 10.0.0.5:4312 (oidc:
-aud)`. The reasons are `expired`, `not_yet_valid`, `bad_sig`, `bad_alg`,
+aud)`. For `no_group`, the line also names the identity. When the IdP
+cannot be reached, a separate error line gives the cause, for example an
+issuer mismatch. The gateway writes that line at most once per 30 seconds. The reasons are `expired`, `not_yet_valid`, `bad_sig`, `bad_alg`,
 `issuer`, `aud`, `unknown_kid`, `malformed`, `no_identity`, `no_group`,
 `email_unverified`, `userinfo_rejected`, `opaque_disabled` and
 `idp_unavailable`. The gateway never logs the token.
@@ -940,7 +953,7 @@ byte-identically to before multi-group support existed.
 | `audiences` | `[]string` | — | Required, at least one. A JWT's `aud` or `azp` must name one of them. |
 | `groupClaim` | `string` | — | Required. The claim that holds the person's groups or roles, as a dotted path, for example `realm_access.roles`. A string or an array of strings. |
 | `groupMap` | `map[string]string` | — | Required, at least one entry. Claim value to gateway group. Every target must be a configured group. |
-| `identityClaim` | `string` | `email` | The claim that names the person, for example `sub` or `preferred_username`. |
+| `identityClaim` | `string` | `email` | The claim that names the person, for example `sub`. Use a claim the user cannot change. The value is case-folded only for `email`. |
 | `requireEmailVerified` | `*bool` | `true` when `identityClaim` is `email`, else `false` | Require `email_verified` to be true. |
 | `userinfo` | `bool` | `false` | Verify opaque tokens through the IdP's userinfo endpoint. See the audience limit in [OIDC users (Open WebUI)](#oidc-users-open-webui). |
 | `cacheTTL` | `string` (Go duration) | `5m` | The longest time a verified token stays cached. The token's `exp` always applies too. |

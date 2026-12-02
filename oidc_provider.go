@@ -23,6 +23,20 @@ const (
 	// oidcFetchRetryAfter holds a failed discovery or JWKS fetch error, so
 	// an IdP outage does not turn every request into a new IdP call.
 	oidcFetchRetryAfter = 5 * time.Second
+	// oidcUserinfoMaxInFlight caps concurrent userinfo calls, so a flood of
+	// opaque bearers cannot become a flood of IdP requests.
+	oidcUserinfoMaxInFlight = 16
+)
+
+var (
+	// errIDPBusy refuses a userinfo call while oidcUserinfoMaxInFlight are
+	// already running.
+	errIDPBusy = errors.New("oidc: too many userinfo calls in flight")
+	// errInsecureIDPURL rejects an IdP endpoint that is not https or
+	// loopback http.
+	errInsecureIDPURL = errors.New("oidc: endpoint must be https or loopback http")
+	// errIDPRejected marks an IdP 401 or 403: the IdP refused the token.
+	errIDPRejected = errors.New("oidc: idp rejected the token")
 )
 
 // oidcDiscovery is the subset of the OpenID Provider Metadata the gateway uses.
@@ -38,23 +52,29 @@ type oidcProvider struct {
 	failedAt  time.Time
 	client    *http.Client
 	now       func() time.Time
-	settings  *oidcSettings
-	disc      *oidcDiscovery
-	keys      *jwkSet
-	failErr   error
-	stateMu   sync.RWMutex
-	fetchMu   sync.Mutex
+	// userinfoSlots is a semaphore of oidcUserinfoMaxInFlight tokens.
+	userinfoSlots chan struct{}
+	settings      *oidcSettings
+	disc          *oidcDiscovery
+	keys          *jwkSet
+	failErr       error
+	// timeout bounds one whole fetch: discovery plus JWKS, or one userinfo
+	// call.
+	timeout time.Duration
+	stateMu sync.RWMutex
+	fetchMu sync.Mutex
 }
 
 func newOIDCProvider(s *oidcSettings, client *http.Client, now func() time.Time) *oidcProvider {
-	return &oidcProvider{settings: s, client: client, now: now}
+	return &oidcProvider{settings: s, client: client, now: now, timeout: oidcHTTPTimeout, userinfoSlots: make(chan struct{}, oidcUserinfoMaxInFlight)}
 }
 
 // keysFor returns the issuer's signing keys, fetching them when none are
 // cached, when they are older than jwksRefresh, or when kid is unknown and
 // the last fetch is older than oidcKidRefetchAfter. A failed refresh keeps
-// serving the last good keys.
-func (p *oidcProvider) keysFor(ctx context.Context, kid string) (*jwkSet, error) {
+// serving the last good keys. The fetch runs on its own deadline: one
+// caller's cancel must not fail it for everyone else.
+func (p *oidcProvider) keysFor(kid string) (*jwkSet, error) {
 	if keys, ok := p.cachedKeys(kid); ok {
 		return keys, nil
 	}
@@ -63,16 +83,18 @@ func (p *oidcProvider) keysFor(ctx context.Context, kid string) (*jwkSet, error)
 	if keys, ok := p.cachedKeys(kid); ok {
 		return keys, nil
 	}
-	p.stateMu.RLock()
-	keys, failedAt, failErr := p.keys, p.failedAt, p.failErr
-	p.stateMu.RUnlock()
-	if failErr != nil && p.now().Sub(failedAt) < oidcFetchRetryAfter {
+	if err := p.recentFailure(); err != nil {
+		p.stateMu.RLock()
+		keys := p.keys
+		p.stateMu.RUnlock()
 		if keys != nil {
 			return keys, nil
 		}
-		return nil, failErr
+		return nil, err
 	}
 
+	ctx, cancel := context.WithTimeout(context.Background(), p.timeout)
+	defer cancel()
 	fresh, err := p.fetchKeys(ctx)
 	p.stateMu.Lock()
 	defer p.stateMu.Unlock()
@@ -85,6 +107,17 @@ func (p *oidcProvider) keysFor(ctx context.Context, kid string) (*jwkSet, error)
 	}
 	p.keys, p.fetchedAt, p.failErr = fresh, p.now(), nil
 	return fresh, nil
+}
+
+// recentFailure returns the last fetch error while it is inside
+// oidcFetchRetryAfter.
+func (p *oidcProvider) recentFailure() error {
+	p.stateMu.RLock()
+	defer p.stateMu.RUnlock()
+	if p.failErr != nil && p.now().Sub(p.failedAt) < oidcFetchRetryAfter {
+		return p.failErr
+	}
+	return nil
 }
 
 // cachedKeys reports the cached keys when no fetch is due for kid.
@@ -116,8 +149,8 @@ func (p *oidcProvider) fetchKeys(ctx context.Context) (*jwkSet, error) {
 	return parseJWKS(body)
 }
 
-// discovery returns the cached discovery document, fetching it once. The
-// caller holds fetchMu.
+// discovery returns the cached discovery document, fetching it once. A
+// failure is held for oidcFetchRetryAfter. The caller holds fetchMu.
 func (p *oidcProvider) discovery(ctx context.Context) (*oidcDiscovery, error) {
 	p.stateMu.RLock()
 	disc := p.disc
@@ -125,6 +158,21 @@ func (p *oidcProvider) discovery(ctx context.Context) (*oidcDiscovery, error) {
 	if disc != nil {
 		return disc, nil
 	}
+	if err := p.recentFailure(); err != nil {
+		return nil, err
+	}
+	doc, err := p.fetchDiscovery(ctx)
+	p.stateMu.Lock()
+	defer p.stateMu.Unlock()
+	if err != nil {
+		p.failedAt, p.failErr = p.now(), err
+		return nil, err
+	}
+	p.disc = doc
+	return doc, nil
+}
+
+func (p *oidcProvider) fetchDiscovery(ctx context.Context) (*oidcDiscovery, error) {
 	url := strings.TrimSuffix(p.settings.issuer, "/") + "/.well-known/openid-configuration"
 	body, err := p.get(ctx, url, "")
 	if err != nil {
@@ -142,16 +190,27 @@ func (p *oidcProvider) discovery(ctx context.Context) (*oidcDiscovery, error) {
 	if doc.JWKSURI == "" {
 		return nil, errors.New("oidc: discovery has no jwks_uri")
 	}
-	p.stateMu.Lock()
-	p.disc = &doc
-	p.stateMu.Unlock()
+	if !secureIDPURL(doc.JWKSURI) {
+		return nil, fmt.Errorf("%w: jwks_uri %q", errInsecureIDPURL, doc.JWKSURI)
+	}
 	return &doc, nil
 }
 
 // userinfo resolves an opaque token's claims at the IdP userinfo endpoint.
+// At most oidcUserinfoMaxInFlight calls run at once; the rest fail fast
+// with errIDPBusy. An IdP 401 or 403 wraps errIDPRejected.
 func (p *oidcProvider) userinfo(ctx context.Context, token string) (map[string]any, error) {
+	select {
+	case p.userinfoSlots <- struct{}{}:
+	default:
+		return nil, errIDPBusy
+	}
+	defer func() { <-p.userinfoSlots }()
+
 	p.fetchMu.Lock()
-	disc, err := p.discovery(ctx)
+	dctx, cancel := context.WithTimeout(context.Background(), p.timeout)
+	disc, err := p.discovery(dctx)
+	cancel()
 	p.fetchMu.Unlock()
 	if err != nil {
 		return nil, err
@@ -159,6 +218,11 @@ func (p *oidcProvider) userinfo(ctx context.Context, token string) (map[string]a
 	if disc.UserinfoEndpoint == "" {
 		return nil, errors.New("oidc: discovery has no userinfo_endpoint")
 	}
+	if !secureIDPURL(disc.UserinfoEndpoint) {
+		return nil, fmt.Errorf("%w: userinfo_endpoint %q", errInsecureIDPURL, disc.UserinfoEndpoint)
+	}
+	ctx, cancel = context.WithTimeout(ctx, p.timeout)
+	defer cancel()
 	body, err := p.get(ctx, disc.UserinfoEndpoint, token)
 	if err != nil {
 		return nil, fmt.Errorf("oidc: userinfo: %w", err)
@@ -191,8 +255,11 @@ func (p *oidcProvider) get(ctx context.Context, url, bearer string) ([]byte, err
 	if len(body) > oidcMaxBody {
 		return nil, fmt.Errorf("response too large (over %d bytes)", oidcMaxBody)
 	}
-	if resp.StatusCode != http.StatusOK {
-		return nil, fmt.Errorf("status %d", resp.StatusCode)
+	switch resp.StatusCode {
+	case http.StatusOK:
+		return body, nil
+	case http.StatusUnauthorized, http.StatusForbidden:
+		return nil, fmt.Errorf("%w: status %d", errIDPRejected, resp.StatusCode)
 	}
-	return body, nil
+	return nil, fmt.Errorf("status %d", resp.StatusCode)
 }

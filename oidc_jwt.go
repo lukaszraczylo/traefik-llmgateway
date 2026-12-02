@@ -69,8 +69,9 @@ var allowedJWSAlgs = map[string]jwsAlg{
 }
 
 // parseJWKS reads the signature keys from a JWKS document. Keys for
-// encryption and key types this gateway does not verify are skipped; a
-// malformed key of a supported type is an error.
+// encryption, key types this gateway does not verify and malformed or weak
+// keys are skipped, so one bad key cannot block the others. It fails only
+// when a supported key was malformed and no usable key remains.
 func parseJWKS(body []byte) (*jwkSet, error) {
 	var doc struct {
 		Keys []jwk `json:"keys"`
@@ -79,6 +80,7 @@ func parseJWKS(body []byte) (*jwkSet, error) {
 		return nil, fmt.Errorf("oidc: jwks: %w", err)
 	}
 	set := &jwkSet{keys: make(map[string]crypto.PublicKey, len(doc.Keys))}
+	var firstErr error
 	for _, k := range doc.Keys {
 		if k.Use != "" && k.Use != "sig" {
 			continue
@@ -100,9 +102,15 @@ func parseJWKS(body []byte) (*jwkSet, error) {
 			continue
 		}
 		if err != nil {
-			return nil, fmt.Errorf("oidc: jwks key %q: %w", k.Kid, err)
+			if firstErr == nil {
+				firstErr = fmt.Errorf("oidc: jwks key %q: %w", k.Kid, err)
+			}
+			continue
 		}
 		set.keys[k.Kid] = pub
+	}
+	if len(set.keys) == 0 && firstErr != nil {
+		return nil, firstErr
 	}
 	return set, nil
 }
@@ -137,7 +145,11 @@ func rsaKey(k jwk) (*rsa.PublicKey, error) {
 	if len(n) == 0 || !exp.IsInt64() || exp.Int64() < 3 || exp.Int64() > 1<<31-1 {
 		return nil, errors.New("invalid RSA parameters")
 	}
-	return &rsa.PublicKey{N: new(big.Int).SetBytes(n), E: int(exp.Int64())}, nil
+	mod := new(big.Int).SetBytes(n)
+	if mod.BitLen() < oidcMinRSABits {
+		return nil, fmt.Errorf("RSA key of %d bits is under %d", mod.BitLen(), oidcMinRSABits)
+	}
+	return &rsa.PublicKey{N: mod, E: int(exp.Int64())}, nil
 }
 
 func ecKey(k jwk, curve elliptic.Curve) (*ecdsa.PublicKey, error) {
@@ -160,6 +172,9 @@ func ecKey(k jwk, curve elliptic.Curve) (*ecdsa.PublicKey, error) {
 	}
 	return &ecdsa.PublicKey{Curve: curve, X: new(big.Int).SetBytes(x), Y: new(big.Int).SetBytes(y)}, nil
 }
+
+// oidcMinRSABits is the smallest RSA modulus accepted for token signatures.
+const oidcMinRSABits = 2048
 
 // jwtHeader is the protected header of a compact JWS.
 type jwtHeader struct {
@@ -190,11 +205,15 @@ func looksLikeJWT(token string) bool {
 	return err == nil
 }
 
-// jwtKid returns the kid of token's protected header.
+// jwtKid returns the kid of token's protected header. A disallowed alg is
+// refused here, before any key fetch.
 func jwtKid(token string) (string, error) {
 	_, hdr, err := splitJWT(token)
 	if err != nil {
 		return "", err
+	}
+	if _, ok := allowedJWSAlgs[hdr.Alg]; !ok {
+		return "", errTokenBadAlg
 	}
 	return hdr.Kid, nil
 }

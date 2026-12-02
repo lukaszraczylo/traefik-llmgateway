@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 )
@@ -101,7 +102,7 @@ func TestClaimStrings_IgnoresNonStrings(t *testing.T) {
 func TestAuthenticate_NoMappedGroup(t *testing.T) {
 	fx := newAuthFixture(t, nil)
 	_, st, reason := fx.run(t, fx.token(t, func(c map[string]any) { c["groups"] = []string{"other"} }), nil)
-	if st != authForbidden || reason != "no_group" {
+	if st != authForbidden || !strings.HasPrefix(reason, oidcReasonNoGroup) {
 		t.Fatalf("status %v reason %q", st, reason)
 	}
 }

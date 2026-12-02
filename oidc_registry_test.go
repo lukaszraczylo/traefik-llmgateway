@@ -82,7 +82,7 @@ func newRegistryFixture(t *testing.T) (*oidcRegistry, *respClient, *fakeClock) {
 	}
 	t.Cleanup(func() { _ = client.Close() })
 	clock := newFakeClock()
-	r := newOIDCRegistry(client, clock.Now, func(f func()) { f() }, func(string, ...any) {})
+	r := newOIDCRegistry(client, clock.Now, func(f func()) { f() }, func(string, ...any) {}, 4*oidcDefaultMaxUsers)
 	return r, client, clock
 }
 
@@ -98,7 +98,8 @@ func TestRegistry_PersistAndLoad(t *testing.T) {
 		t.Fatalf("record = %+v, want %+v", got, want)
 	}
 
-	if _, err = client.do("HSET", oidcRegistryKey, "oidc:a@x.com", `{"identity":"a@x.com","groups":["marker"],"lastSeen":1}`); err != nil {
+	marker := `{"identity":"a@x.com","groups":["marker"],"lastSeen":` + itoa(clock.Now().Unix()) + `}`
+	if _, err = client.do("HSET", oidcRegistryKey, "oidc:a@x.com", marker); err != nil {
 		t.Fatal(err)
 	}
 	clock.Advance(30 * time.Second)

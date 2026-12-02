@@ -6,6 +6,7 @@ import (
 	"crypto/sha256"
 	"errors"
 	"sort"
+	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -106,13 +107,19 @@ func (c *lruCache) slots() []*oidcSlot {
 
 // oidcAuthenticator turns a bearer token into a virtual user.
 type oidcAuthenticator struct {
-	now        func() time.Time
-	settings   *oidcSettings
-	provider   *oidcProvider
-	groups     map[string]*group
+	now      func() time.Time
+	settings *oidcSettings
+	provider *oidcProvider
+	groups   map[string]*group
+	// tokens holds verified tokens; rejects holds refused ones apart, so a
+	// flood of bad tokens cannot evict valid verdicts.
 	tokens     *lruCache
+	rejects    *lruCache
 	principals *lruCache
-	mu         sync.Mutex
+	// logf receives IdP failure causes; it never sees a token.
+	logf    func(string)
+	logGate logGate
+	mu      sync.Mutex
 }
 
 func newOIDCAuthenticator(s *oidcSettings, p *oidcProvider, groups map[string]*group, now func() time.Time) *oidcAuthenticator {
@@ -122,7 +129,9 @@ func newOIDCAuthenticator(s *oidcSettings, p *oidcProvider, groups map[string]*g
 		provider:   p,
 		groups:     groups,
 		tokens:     newLRU(2 * s.maxUsers),
+		rejects:    newLRU(s.maxUsers),
 		principals: newLRU(s.maxUsers),
+		logf:       func(string) {},
 	}
 }
 
@@ -135,7 +144,11 @@ func (o *oidcAuthenticator) authenticate(ctx context.Context, token string, over
 	now := o.now()
 
 	o.mu.Lock()
-	if slot, ok := o.tokens.get(key); ok {
+	for _, c := range []*lruCache{o.tokens, o.rejects} {
+		slot, ok := c.get(key)
+		if !ok {
+			continue
+		}
 		if now.Before(slot.expires) {
 			defer o.mu.Unlock()
 			if slot.status != authOK {
@@ -143,7 +156,7 @@ func (o *oidcAuthenticator) authenticate(ctx context.Context, token string, over
 			}
 			return o.userFor(slot, overrides[slot.identity]), authOK, ""
 		}
-		o.tokens.remove(key)
+		c.remove(key)
 	}
 	o.mu.Unlock()
 
@@ -151,7 +164,11 @@ func (o *oidcAuthenticator) authenticate(ctx context.Context, token string, over
 	o.mu.Lock()
 	defer o.mu.Unlock()
 	if cacheable {
-		o.tokens.put(key, slot)
+		if slot.status == authOK {
+			o.tokens.put(key, slot)
+		} else {
+			o.rejects.put(key, slot)
+		}
 	}
 	if slot.status != authOK {
 		return nil, slot.status, slot.reason
@@ -160,8 +177,8 @@ func (o *oidcAuthenticator) authenticate(ctx context.Context, token string, over
 }
 
 // verify checks token at the IdP or locally and returns its verdict as a
-// token slot. cacheable is false for an IdP outage, which must not pin a
-// refusal on a valid token.
+// token slot. cacheable is false for an IdP outage and for an unknown kid,
+// which must not pin a refusal on a valid token.
 func (o *oidcAuthenticator) verify(ctx context.Context, token string, now time.Time) (*oidcSlot, bool) {
 	expires := now.Add(o.settings.cacheTTL)
 	var claims map[string]any
@@ -171,17 +188,24 @@ func (o *oidcAuthenticator) verify(ctx context.Context, token string, now time.T
 		if err != nil {
 			return o.refuse(authUnauthorized, oidcErrorReason(err), now), true
 		}
-		keys, err := o.provider.keysFor(ctx, kid)
+		keys, err := o.provider.keysFor(kid)
 		if err != nil {
+			o.warn("oidc: signing keys unavailable: " + err.Error())
 			return o.refuse(authUnauthorized, oidcReasonIDPUnavailable, now), false
 		}
 		if claims, err = verifyJWT(token, keys, o.settings, now); err != nil {
-			return o.refuse(authUnauthorized, oidcErrorReason(err), now), true
+			// Keys can be stale during an IdP outage or the refetch
+			// throttle, so an unknown kid may be valid moments later.
+			return o.refuse(authUnauthorized, oidcErrorReason(err), now), !errors.Is(err, errTokenUnknownKid)
 		}
 	case o.settings.userinfo:
 		var err error
 		if claims, err = o.provider.userinfo(ctx, token); err != nil {
-			return o.refuse(authUnauthorized, oidcReasonUserinfo, now), true
+			if errors.Is(err, errIDPRejected) {
+				return o.refuse(authUnauthorized, oidcReasonUserinfo, now), true
+			}
+			o.warn("oidc: userinfo unavailable: " + err.Error())
+			return o.refuse(authUnauthorized, oidcReasonIDPUnavailable, now), false
 		}
 		if o.settings.requireEmailVerified && !emailVerified(claims) {
 			return o.refuse(authUnauthorized, oidcReasonEmailUnverified, now), true
@@ -196,13 +220,13 @@ func (o *oidcAuthenticator) verify(ctx context.Context, token string, now time.T
 	}
 
 	raw, ok := claimString(claims, []string{o.settings.identityClaim})
-	identity := normalizeIdentity(raw)
+	identity := normalizeIdentity(o.settings.identityClaim, raw)
 	if !ok || identity == "" {
 		return o.refuse(authUnauthorized, oidcReasonNoIdentity, now), true
 	}
 	groups := o.mapGroups(claimStrings(claims, o.settings.groupClaim))
 	if len(groups) == 0 {
-		return o.refuse(authForbidden, oidcReasonNoGroup, now), true
+		return o.refuse(authForbidden, oidcReasonNoGroup+" identity="+strconv.Quote(identity), now), true
 	}
 	return &oidcSlot{
 		expires:   expires,
@@ -211,6 +235,14 @@ func (o *oidcAuthenticator) verify(ctx context.Context, token string, now time.T
 		groupsKey: strings.Join(groups, ","),
 		status:    authOK,
 	}, true
+}
+
+// warn logs an IdP failure cause, rate-gated so an outage cannot flood the
+// log. msg never holds a token.
+func (o *oidcAuthenticator) warn(msg string) {
+	if log, suppressed := o.logGate.shouldLog(o.now()); log {
+		o.logf(msg + suppressedSuffix(suppressed))
+	}
 }
 
 func (o *oidcAuthenticator) refuse(status authStatus, reason string, now time.Time) *oidcSlot {

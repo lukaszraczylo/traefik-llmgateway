@@ -844,6 +844,12 @@ func newAuthStore(cfg *Config) (*authStore, error) {
 		now := func() time.Time { return a.nowFn() }
 		provider := newOIDCProvider(settings, &http.Client{Timeout: oidcHTTPTimeout}, now)
 		a.oidcAuth = newOIDCAuthenticator(settings, provider, a.groups, now)
+		// a.log is set after construction, so it is read per call.
+		a.oidcAuth.logf = func(msg string) {
+			if a.log != nil {
+				a.log.errorf("%s", msg)
+			}
+		}
 	}
 
 	a.oidcInline = map[string]*oidcOverride{}
