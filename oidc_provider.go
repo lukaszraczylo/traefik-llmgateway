@@ -15,6 +15,8 @@ import (
 const (
 	// oidcMaxBody caps every IdP response the gateway reads.
 	oidcMaxBody = 1 << 20
+	// oidcHTTPTimeout bounds one IdP round trip on the request path.
+	oidcHTTPTimeout = 5 * time.Second
 	// oidcKidRefetchAfter throttles JWKS refetches triggered by an unknown
 	// kid, so forged kids cannot turn every request into an IdP call.
 	oidcKidRefetchAfter = 60 * time.Second

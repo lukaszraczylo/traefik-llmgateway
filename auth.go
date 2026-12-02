@@ -734,6 +734,8 @@ type authStore struct {
 	anonymous *authEntry
 	// oidc is the validated OIDC config; nil when Config.OIDC is unset.
 	oidc *oidcSettings
+	// oidcAuth verifies bearer tokens as OIDC virtual users; nil when off.
+	oidcAuth *oidcAuthenticator
 	// oidcInline and oidcOverrides are the OIDC per-identity overrides,
 	// keyed by normalizeIdentity: the inline set, and the live set
 	// (inline merged with the users file), the latter guarded by mu.
@@ -833,6 +835,9 @@ func newAuthStore(cfg *Config) (*authStore, error) {
 		}
 		a.oidc = settings
 		a.oidcEnabled = true
+		now := func() time.Time { return a.nowFn() }
+		provider := newOIDCProvider(settings, &http.Client{Timeout: oidcHTTPTimeout}, now)
+		a.oidcAuth = newOIDCAuthenticator(settings, provider, a.groups, now)
 	}
 
 	a.oidcInline = map[string]*oidcOverride{}
@@ -1283,19 +1288,53 @@ func (a *authStore) shouldLogThrottleEngaged() (log bool, suppressed int64) {
 // — there is no separate secret-bytes compare here for a non-constant-time
 // implementation to leak timing from).
 func (a *authStore) identify(r *http.Request) (*user, *group, bool) {
-	if a.anonymous == nil {
-		return a.identifyKeyed(r)
-	}
+	u, g, st := a.authenticate(r)
+	return u, g, st == authOK
+}
+
+// authenticate resolves r to a principal: a configured key first, then an
+// OIDC bearer token, then the anonymous fallbacks. A valid OIDC token with
+// no mapped group is authForbidden and never falls back to anonymous.
+func (a *authStore) authenticate(r *http.Request) (*user, *group, authStatus) {
+	u, g, st, _ := a.authenticateDetail(r)
+	return u, g, st
+}
+
+// authenticateDetail is authenticate plus the OIDC refusal reason, which
+// is safe to log.
+func (a *authStore) authenticateDetail(r *http.Request) (*user, *group, authStatus, string) {
 	if !hasCredentialHeader(r.Header) {
-		return a.anonymous.user, a.anonymous.group, true
-	}
-	if !a.anonymousAnyKey {
-		return a.identifyKeyed(r)
+		if a.anonymous != nil {
+			return a.anonymous.user, a.anonymous.group, authOK, ""
+		}
+		a.recordAuthFailure(clientIP(r))
+		return nil, nil, authUnauthorized, ""
 	}
 	if entry, ok := a.lookupKey(r); ok {
-		return entry.user, entry.group, true
+		return entry.user, entry.group, authOK, ""
 	}
-	return a.anonymous.user, a.anonymous.group, true
+	var reason string
+	if token, ok := bearerToken(r.Header); ok && a.oidcAuth != nil {
+		a.mu.RLock()
+		overrides := a.oidcOverrides
+		a.mu.RUnlock()
+		var (
+			entry *authEntry
+			st    authStatus
+		)
+		entry, st, reason = a.oidcAuth.authenticate(r.Context(), token, overrides)
+		switch st {
+		case authOK:
+			return entry.user, entry.group, authOK, ""
+		case authForbidden:
+			return nil, nil, authForbidden, reason
+		}
+	}
+	if a.anonymous != nil && a.anonymousAnyKey {
+		return a.anonymous.user, a.anonymous.group, authOK, ""
+	}
+	a.recordAuthFailure(clientIP(r))
+	return nil, nil, authUnauthorized, reason
 }
 
 // identifyKeyed is identify without the anonymous fallback: the request
@@ -1353,6 +1392,17 @@ func (a *authStore) anonymousEntry(groupName string) (*authEntry, error) {
 		},
 		group: effectiveGroup(members, nil),
 	}, nil
+}
+
+// bearerToken returns the Authorization Bearer credential only: an OIDC
+// token never arrives in x-api-key.
+func bearerToken(h http.Header) (string, bool) {
+	scheme, rest, found := strings.Cut(h.Get("Authorization"), " ")
+	if !found || !strings.EqualFold(scheme, "bearer") {
+		return "", false
+	}
+	token := strings.TrimSpace(rest)
+	return token, token != ""
 }
 
 // presentedKey extracts the API key from r's Authorization Bearer header or

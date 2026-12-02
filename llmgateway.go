@@ -1518,10 +1518,8 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if r.Method == http.MethodPost && (r.URL.Path == "/v1/chat/completions" || r.URL.Path == "/v1/embeddings") {
-		u, grp, ok := g.auth.identify(r)
-		g.logAuthEvent(ok, authEventUserName(u), r)
+		u, grp, ok := g.requireAuth(sw, r, false)
 		if !ok {
-			writeOAIError(sw, http.StatusUnauthorized, "authentication_error", "invalid or missing API key")
 			return
 		}
 		if r.URL.Path == "/v1/chat/completions" {
@@ -1541,10 +1539,8 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// makes. A failed auth gets the Anthropic error shape
 		// (writeAnthropicError, routes_messages.go), not writeOAIError's
 		// — the one thing that differs from every route above.
-		u, grp, ok := g.auth.identify(r)
-		g.logAuthEvent(ok, authEventUserName(u), r)
+		u, grp, ok := g.requireAuth(sw, r, true)
 		if !ok {
-			writeAnthropicError(sw, http.StatusUnauthorized, "authentication_error", "invalid or missing API key")
 			return
 		}
 		g.handleMessages(sw, r, u, grp)
@@ -1552,10 +1548,8 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if r.Method == http.MethodPost && (r.URL.Path == imagesGenerationsPath || r.URL.Path == audioSpeechPath || r.URL.Path == audioTranscriptionsPath) {
-		u, grp, ok := g.auth.identify(r)
-		g.logAuthEvent(ok, authEventUserName(u), r)
+		u, grp, ok := g.requireAuth(sw, r, false)
 		if !ok {
-			writeOAIError(sw, http.StatusUnauthorized, "authentication_error", "invalid or missing API key")
 			return
 		}
 		switch r.URL.Path {
@@ -1588,10 +1582,8 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if r.Method == http.MethodGet && (r.URL.Path == "/v1/mcp/servers" || r.URL.Path == "/v1/agents") {
-		u, grp, ok := g.auth.identify(r)
-		g.logAuthEvent(ok, authEventUserName(u), r)
+		_, grp, ok := g.requireAuth(sw, r, false)
 		if !ok {
-			writeOAIError(sw, http.StatusUnauthorized, "authentication_error", "invalid or missing API key")
 			return
 		}
 		if r.URL.Path == "/v1/mcp/servers" {
@@ -1624,10 +1616,8 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			writeOAIError(sw, http.StatusMethodNotAllowed, "invalid_request_error", "method not allowed")
 			return
 		}
-		u, grp, ok := g.auth.identify(r)
-		g.logAuthEvent(ok, authEventUserName(u), r)
+		u, grp, ok := g.requireAuth(sw, r, false)
 		if !ok {
-			writeOAIError(sw, http.StatusUnauthorized, "authentication_error", "invalid or missing API key")
 			return
 		}
 		g.handleMCPFederated(sw, r, u, grp)
@@ -1635,20 +1625,16 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if name, rest, ok := targetRoute(r.URL.EscapedPath(), targetKindMCP); ok {
-		u, grp, authOK := g.auth.identify(r)
-		g.logAuthEvent(authOK, authEventUserName(u), r)
-		if !authOK {
-			writeOAIError(sw, http.StatusUnauthorized, "authentication_error", "invalid or missing API key")
+		u, grp, authed := g.requireAuth(sw, r, false)
+		if !authed {
 			return
 		}
 		g.handleTargetProxy(sw, r, u, grp, targetKindMCP, name, rest)
 		return
 	}
 	if name, rest, ok := targetRoute(r.URL.EscapedPath(), targetKindAgent); ok {
-		u, grp, authOK := g.auth.identify(r)
-		g.logAuthEvent(authOK, authEventUserName(u), r)
-		if !authOK {
-			writeOAIError(sw, http.StatusUnauthorized, "authentication_error", "invalid or missing API key")
+		u, grp, authed := g.requireAuth(sw, r, false)
+		if !authed {
 			return
 		}
 		g.handleTargetProxy(sw, r, u, grp, targetKindAgent, name, rest)
@@ -1662,10 +1648,8 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// request falls through to the same unknown-route 404 below,
 		// without even reaching auth.identify.
 		if _, known := g.adapters[providerName]; known && providerPassthroughEnabled(g.cfg, providerName) {
-			u, grp, ok := g.auth.identify(r)
-			g.logAuthEvent(ok, authEventUserName(u), r)
+			u, grp, ok := g.requireAuth(sw, r, false)
 			if !ok {
-				writeOAIError(sw, http.StatusUnauthorized, "authentication_error", "invalid or missing API key")
 				return
 			}
 			g.handlePassthrough(sw, r, u, grp, providerName, rest)
