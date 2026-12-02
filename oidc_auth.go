@@ -272,7 +272,7 @@ func (o *oidcAuthenticator) verify(ctx context.Context, token string, now time.T
 	if len(identity) > oidcMaxIdentityBytes {
 		return o.refuse(authUnauthorized, oidcReasonIdentityTooLong, now), true
 	}
-	groups := o.mapGroups(claimStrings(claims, o.settings.groupClaim))
+	groups := o.mapGroups(o.settings.groupValues(claims))
 	if len(groups) == 0 {
 		return o.refuse(authForbidden, oidcReasonNoGroup+" identity="+strconv.Quote(identity), now), true
 	}
@@ -402,6 +402,15 @@ func claimString(claims map[string]any, path []string) (string, bool) {
 	}
 	s, ok := v.(string)
 	return s, ok
+}
+
+// groupValues reads the group claim: the whole groupClaim as one top-level
+// key when present, else the dotted path.
+func (s *oidcSettings) groupValues(claims map[string]any) []string {
+	if _, ok := claims[s.groupClaimKey]; s.groupClaimKey != "" && ok {
+		return claimStrings(claims, []string{s.groupClaimKey})
+	}
+	return claimStrings(claims, s.groupClaim)
 }
 
 // claimStrings returns the string, or the strings of the array, at path.

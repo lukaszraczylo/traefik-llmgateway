@@ -51,14 +51,20 @@ const (
 	// oidcNamePrefix marks a virtual user's accounting name, so it can never
 	// collide with a configured user or the reserved anonymous principal.
 	oidcNamePrefix = "oidc:"
+	// oidcNamespacedClaimMark marks a groupClaim that is one namespaced claim
+	// name, not a dotted path.
+	oidcNamespacedClaimMark = "://"
 )
 
 // oidcSettings is OIDCConfig validated and defaulted.
 type oidcSettings struct {
-	audiences            map[string]bool
-	groupMap             map[string]string
-	issuer               string
-	identityClaim        string
+	audiences     map[string]bool
+	groupMap      map[string]string
+	issuer        string
+	identityClaim string
+	// groupClaimKey is the raw groupClaim, tried as one top-level key before
+	// the dotted groupClaim path.
+	groupClaimKey        string
 	groupClaim           []string
 	cacheTTL             time.Duration
 	jwksRefresh          time.Duration
@@ -116,6 +122,7 @@ func parseOIDCConfig(c *OIDCConfig, groups map[string]*group) (*oidcSettings, er
 	if s.groupClaim, err = parseClaimPath(c.GroupClaim); err != nil {
 		return nil, err
 	}
+	s.groupClaimKey = c.GroupClaim
 	if len(c.GroupMap) == 0 {
 		return nil, fmt.Errorf("llmgateway: oidc.groupMap must map at least one claim value to a group")
 	}
@@ -183,9 +190,17 @@ func isLoopbackHost(h string) bool {
 	return h == "localhost" || h == "127.0.0.1" || h == "::1"
 }
 
+// parseClaimPath splits a dotted claim path. A raw key with a URL scheme
+// separator is a namespaced claim name (Auth0), so it stays one segment.
 func parseClaimPath(raw string) ([]string, error) {
 	if raw == "" {
 		return nil, fmt.Errorf("llmgateway: oidc.groupClaim is required")
+	}
+	if strings.Contains(raw, oidcNamespacedClaimMark) {
+		if strings.TrimSpace(raw) != raw {
+			return nil, fmt.Errorf("llmgateway: oidc.groupClaim %q has padding", raw)
+		}
+		return []string{raw}, nil
 	}
 	path := strings.Split(raw, ".")
 	for _, seg := range path {

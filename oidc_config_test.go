@@ -246,3 +246,17 @@ func TestRedactConfig_OIDCIssuerSanitized(t *testing.T) {
 		t.Fatalf("issuer host lost: %q", got)
 	}
 }
+
+func TestParseOIDCConfig_NamespacedGroupClaim(t *testing.T) {
+	for _, key := range []string{"https://example.com/groups", "https://a..b/x"} {
+		c := validOIDCConfig()
+		c.GroupClaim = key
+		s, err := parseOIDCConfig(c, oidcTestGroups())
+		if err != nil {
+			t.Fatalf("%q: %v", key, err)
+		}
+		if s.groupClaimKey != key {
+			t.Fatalf("groupClaimKey = %q, want %q", s.groupClaimKey, key)
+		}
+	}
+}
