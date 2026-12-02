@@ -58,13 +58,10 @@ const (
 
 // oidcSettings is OIDCConfig validated and defaulted.
 type oidcSettings struct {
-	audiences     map[string]bool
-	groupMap      map[string]string
-	issuer        string
-	identityClaim string
-	// groupClaimKey is the raw groupClaim, tried as one top-level key before
-	// the dotted groupClaim path.
-	groupClaimKey        string
+	audiences            map[string]bool
+	groupMap             map[string]string
+	issuer               string
+	identityClaim        string
 	groupClaim           []string
 	cacheTTL             time.Duration
 	jwksRefresh          time.Duration
@@ -122,7 +119,6 @@ func parseOIDCConfig(c *OIDCConfig, groups map[string]*group) (*oidcSettings, er
 	if s.groupClaim, err = parseClaimPath(c.GroupClaim); err != nil {
 		return nil, err
 	}
-	s.groupClaimKey = c.GroupClaim
 	if len(c.GroupMap) == 0 {
 		return nil, fmt.Errorf("llmgateway: oidc.groupMap must map at least one claim value to a group")
 	}

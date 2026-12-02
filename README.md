@@ -975,7 +975,7 @@ byte-identically to before multi-group support existed.
 | `issuer` | `string` | — | Required. The IdP issuer URL. Must be `https`, or `http` on a loopback host only. |
 | `audiences` | `[]string` | — | Required, at least one. A JWT's `aud` must name one of them. |
 | `acceptAzp` | `bool` | `false` | Also accept a JWT whose `azp` names one of `audiences` when `aud` does not. A token the client obtained for another service then passes too. |
-| `groupClaim` | `string` | — | Required. The claim that holds the person's groups or roles, as a dotted path, for example `realm_access.roles`. The gateway first tries the whole value as one top-level claim name, so a namespaced claim such as `https://example.com/groups` works. A string or an array of strings. |
+| `groupClaim` | `string` | — | Required. The claim that holds the person's groups or roles, as a dotted path, for example `realm_access.roles`. A value that contains `://`, such as the namespaced claim `https://example.com/groups`, is one top-level claim name and is not split on dots. A string or an array of strings. |
 | `groupMap` | `map[string]string` | — | Required, at least one entry. Claim value to gateway group. Every target must be a configured group. |
 | `identityClaim` | `string` | `email` | The claim that names the person, for example `sub`. Use a claim the user cannot change. The value is case-folded only for `email`. |
 | `requireEmailVerified` | `*bool` | `true` when `identityClaim` is `email`, else `false` | Require `email_verified` to be true. |

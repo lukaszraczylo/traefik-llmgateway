@@ -407,12 +407,9 @@ func claimString(claims map[string]any, path []string) (string, bool) {
 	return s, ok
 }
 
-// groupValues reads the group claim: the whole groupClaim as one top-level
-// key when present, else the dotted path.
+// groupValues reads the group claim at its parsed path. A namespaced
+// groupClaim is one top-level key (parseClaimPath).
 func (s *oidcSettings) groupValues(claims map[string]any) []string {
-	if _, ok := claims[s.groupClaimKey]; s.groupClaimKey != "" && ok {
-		return claimStrings(claims, []string{s.groupClaimKey})
-	}
 	return claimStrings(claims, s.groupClaim)
 }
 

@@ -268,7 +268,7 @@ func TestAuthenticate_LRUBound(t *testing.T) {
 	}
 }
 
-func TestClaims_WholeKeyBeforeDottedPath(t *testing.T) {
+func TestClaims_NamespacedKeyAndDottedPath(t *testing.T) {
 	const ns = "https://example.com/groups"
 	tests := []struct {
 		mutate func(c map[string]any)
@@ -279,10 +279,10 @@ func TestClaims_WholeKeyBeforeDottedPath(t *testing.T) {
 			delete(c, "groups")
 			c[ns] = []string{"llm-users"}
 		}},
-		{name: "whole key wins over nested walk", key: "a.b", mutate: func(c map[string]any) {
+		{name: "flat key does not shadow the nested path", key: "realm_access.roles", mutate: func(c map[string]any) {
 			delete(c, "groups")
-			c["a.b"] = []string{"llm-users"}
-			c["a"] = map[string]any{"b": []string{"other"}}
+			c["realm_access.roles"] = []string{"unmapped"}
+			c["realm_access"] = map[string]any{"roles": []string{"llm-users"}}
 		}},
 		{name: "absent key walks the dotted path", key: "realm_access.roles", mutate: func(c map[string]any) {
 			delete(c, "groups")
@@ -296,7 +296,7 @@ func TestClaims_WholeKeyBeforeDottedPath(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
-				s.groupClaim, s.groupClaimKey = path, tc.key
+				s.groupClaim = path
 			})
 			entry, st, reason := fx.run(t, fx.token(t, tc.mutate), nil)
 			if st != authOK {
