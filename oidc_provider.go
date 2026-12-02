@@ -53,8 +53,12 @@ type oidcDiscovery struct {
 type oidcProvider struct {
 	fetchedAt time.Time
 	failedAt  time.Time
-	client    *http.Client
-	now       func() time.Time
+	// discAt is when disc was fetched; discFailedAt is the last failed
+	// refresh of an already cached disc.
+	discAt       time.Time
+	discFailedAt time.Time
+	client       *http.Client
+	now          func() time.Time
 	// userinfoSlots is a semaphore of oidcUserinfoMaxInFlight tokens.
 	userinfoSlots chan struct{}
 	settings      *oidcSettings
@@ -160,27 +164,45 @@ func (p *oidcProvider) fetchKeys(ctx context.Context) (*jwkSet, error) {
 	return parseJWKS(body)
 }
 
-// discovery returns the cached discovery document, fetching it once. A
-// failure is held for oidcFetchRetryAfter. The caller holds fetchMu.
+// discovery returns the discovery document. It re-fetches once the cached
+// copy is older than jwksRefresh; a failed refresh keeps the old copy and
+// retries after oidcFetchRetryAfter. A failure with no copy is held for
+// oidcFetchRetryAfter. The caller holds fetchMu.
 func (p *oidcProvider) discovery(ctx context.Context) (*oidcDiscovery, error) {
 	p.stateMu.RLock()
-	disc := p.disc
+	disc, at, failed := p.disc, p.discAt, p.discFailedAt
 	p.stateMu.RUnlock()
-	if disc != nil {
+	if disc != nil && !p.discoveryDue(at, failed) {
 		return disc, nil
 	}
-	if err := p.recentFailure(); err != nil {
-		return nil, err
+	if disc == nil {
+		if err := p.recentFailure(); err != nil {
+			return nil, err
+		}
 	}
 	doc, err := p.fetchDiscovery(ctx)
 	p.stateMu.Lock()
 	defer p.stateMu.Unlock()
 	if err != nil {
+		if disc != nil {
+			p.discFailedAt = p.now()
+			return disc, nil
+		}
 		p.failedAt, p.failErr = p.now(), err
 		return nil, err
 	}
-	p.disc = doc
+	p.disc, p.discAt, p.discFailedAt = doc, p.now(), time.Time{}
 	return doc, nil
+}
+
+// discoveryDue reports whether a cached document fetched at `at` needs a
+// refresh, given the last failed refresh at `failed`.
+func (p *oidcProvider) discoveryDue(at, failed time.Time) bool {
+	now := p.now()
+	if now.Sub(at) < p.settings.jwksRefresh {
+		return false
+	}
+	return failed.IsZero() || now.Sub(failed) >= oidcFetchRetryAfter
 }
 
 func (p *oidcProvider) fetchDiscovery(ctx context.Context) (*oidcDiscovery, error) {
@@ -247,16 +269,20 @@ func (p *oidcProvider) userinfo(ctx context.Context, token string) (map[string]a
 	return claims, nil
 }
 
-// cachedDiscovery returns the discovery document, taking fetchMu only when
-// it is not cached yet, so userinfo slots never wait behind a JWKS fetch.
+// cachedDiscovery returns the discovery document. It takes fetchMu only to
+// fetch a missing document, or to refresh a due one when the lock is free, so
+// userinfo slots never wait behind a JWKS fetch.
 func (p *oidcProvider) cachedDiscovery() (*oidcDiscovery, error) {
 	p.stateMu.RLock()
-	disc := p.disc
+	disc, at, failed := p.disc, p.discAt, p.discFailedAt
 	p.stateMu.RUnlock()
 	if disc != nil {
-		return disc, nil
+		if !p.discoveryDue(at, failed) || !p.fetchMu.TryLock() {
+			return disc, nil
+		}
+	} else {
+		p.fetchMu.Lock()
 	}
-	p.fetchMu.Lock()
 	defer p.fetchMu.Unlock()
 	ctx, cancel := context.WithTimeout(context.Background(), p.timeout)
 	defer cancel()

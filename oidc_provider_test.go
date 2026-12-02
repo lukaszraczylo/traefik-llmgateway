@@ -281,3 +281,69 @@ func TestProvider_ConcurrentFetchSingleFlight(t *testing.T) {
 		t.Fatalf("jwks hits = %d, want 1", j)
 	}
 }
+
+func TestProvider_DiscoveryRefreshesWithKeys(t *testing.T) {
+	f := newFakeIDP(t)
+	clock := newFakeClock()
+	p := newTestProvider(f, clock)
+	if _, err := p.keysFor("rsa"); err != nil {
+		t.Fatal(err)
+	}
+	f.jwksURI.Store(f.srv.URL + "/jwks-moved")
+	clock.Advance(time.Hour + time.Second)
+	if _, err := p.keysFor("rsa"); err != nil {
+		t.Fatal(err)
+	}
+	if d := f.discoveryHits.Load(); d != 2 {
+		t.Fatalf("discovery hits = %d, want 2 after jwksRefresh", d)
+	}
+	p.stateMu.RLock()
+	got := p.disc.JWKSURI
+	p.stateMu.RUnlock()
+	if got != f.srv.URL+"/jwks-moved" {
+		t.Fatalf("jwks_uri = %q, want the refreshed document's value", got)
+	}
+}
+
+func TestProvider_StaleDiscoverySurvivesFailedRefresh(t *testing.T) {
+	f := newFakeIDP(t)
+	clock := newFakeClock()
+	p := newTestProvider(f, clock)
+	if _, err := p.keysFor("rsa"); err != nil {
+		t.Fatal(err)
+	}
+	f.failDiscovery.Store(true)
+	clock.Advance(time.Hour + time.Second)
+	if _, err := p.keysFor("rsa"); err != nil {
+		t.Fatalf("a failed discovery refresh must keep the old document: %v", err)
+	}
+	if j := f.jwksHits.Load(); j != 2 {
+		t.Fatalf("jwks hits = %d, want 2: keys refresh uses the stale document", j)
+	}
+	hits := f.discoveryHits.Load()
+	clock.Advance(oidcFetchRetryAfter - time.Second)
+	if _, err := p.cachedDiscovery(); err != nil {
+		t.Fatal(err)
+	}
+	if got := f.discoveryHits.Load(); got != hits {
+		t.Fatalf("discovery retried inside oidcFetchRetryAfter: %d -> %d", hits, got)
+	}
+}
+
+func TestProvider_UserinfoPathRefreshesDiscovery(t *testing.T) {
+	f := newFakeIDP(t)
+	clock := newFakeClock()
+	p := newTestProvider(f, clock)
+	if _, err := p.cachedDiscovery(); err != nil {
+		t.Fatal(err)
+	}
+	f.userinfoURI.Store(f.srv.URL + "/userinfo-moved")
+	clock.Advance(time.Hour + time.Second)
+	disc, err := p.cachedDiscovery()
+	if err != nil {
+		t.Fatal(err)
+	}
+	if disc.UserinfoEndpoint != f.srv.URL+"/userinfo-moved" {
+		t.Fatalf("userinfo endpoint = %q, want the refreshed value", disc.UserinfoEndpoint)
+	}
+}
