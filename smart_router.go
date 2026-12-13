@@ -43,6 +43,7 @@ const (
 type SmartRouterConfig struct {
 	// ContextEscalation skips targets whose known context window is too small; nil means on.
 	ContextEscalation *bool               `json:"contextEscalation,omitempty"`
+	SizeBonus         *bool               `json:"sizeBonus,omitempty"`
 	Weights           *SmartRouterWeights `json:"weights,omitempty"`
 	// ShadowWeights scores each request a second time for comparison; it never changes routing.
 	ShadowWeights *SmartRouterWeights `json:"shadowWeights,omitempty"`
@@ -145,6 +146,7 @@ type smartRouter struct {
 	satDowngrade      bool
 	timeoutFallback   bool
 	contextEscalation bool
+	sizeBonus         bool
 	sessionEnabled    bool
 	tierless          bool
 }
@@ -344,6 +346,11 @@ func compileSmartRouter(name string, cfg *SmartRouterConfig, routers map[string]
 		contextEscalation = *cfg.ContextEscalation
 	}
 
+	sizeBonus := true
+	if cfg.SizeBonus != nil {
+		sizeBonus = *cfg.SizeBonus
+	}
+
 	rules, err := compileSmartKeywordRules(name, cfg.KeywordRules, tierRank)
 	if err != nil {
 		return nil, err
@@ -427,6 +434,7 @@ func compileSmartRouter(name string, cfg *SmartRouterConfig, routers map[string]
 		maxAttempts:       maxAttempts,
 		firstByte:         firstByte,
 		contextEscalation: contextEscalation,
+		sizeBonus:         sizeBonus,
 		rules:             rules,
 		weights:           buildSmartWeights(cfg.Weights),
 		shadow:            shadow,

@@ -1388,6 +1388,7 @@ All keys sit under `smartRouters.<name>`. The gateway refuses the config when a 
 | `weights` | see [Tiers, scoring and floors](#tiers-scoring-and-floors) | Override the v1 weights, each 0 to 1000. |
 | `classifier` | `v1` | `v1` or `v2`. |
 | `riskZ` | `128` | v2 uncertainty margin, 0 to 400. `0` turns the margin off. |
+| `sizeBonus` | `true` | v2 score points for a large prompt and a long history. See [Size bonus](#size-bonus). |
 | `intentTiers` | none | Pin a v2 intent to a tier by name. |
 | `shadowWeights` | none | Second v1 scoring for comparison. Never changes routing. |
 | `shadowClassifier` | none | `v2` scores each request with v2 for comparison. Cannot be set with `shadowWeights`. |
@@ -1446,6 +1447,28 @@ Set `classifier: v2` to score the newest real ask. The v1 output does not change
 - **Ladder positions**: a position runs from 0 (score 0) to 1000 (the first boundary above tier 0) to 2000 (the top boundary). The defaults are chit-chat 0, rewrite 400, edit 1000, debug 1500, design 1800, math 2000. Text the English markers cannot classify uses 1000.
 - **`intentTiers`**: map an intent to a tier name to pin it to that tier's `minScore`. The keys are `chitchat`, `rewrite`, `edit`, `debug`, `design`, `math`, and `foreign`. A key that is not an intent, or a name that is not a tier, fails validation.
 - **Uncertainty margin**: v2 computes a spread `sigma` and routes on `score + riskZ * sigma / 100`, scaled to the router's tier spacing. Doubt routes up. `sigma` grows for non-Latin text, long text with no recognised intent, a truncated history, a very short follow-up, and conflicting intents. The default `riskZ` of 128 means 1.28 sigma. Set `riskZ: 0` to turn the margin off.
+
+### Size bonus
+
+v2 adds points for the size of the conversation. A prompt above 32000 estimated tokens adds 60 points. More than 20 messages add 40 points, except on a routine tool step. Both values scale with the tier layout.
+
+An agent session passes both limits early and stays above them. Each later ask then gets 100 points that say nothing about the ask. On tiers at 0, 150 and 350, a `debug` ask has the base score 250, so it reaches the top tier on size alone.
+
+Set `sizeBonus: false` to remove these two bonuses:
+
+```yaml
+smartRouters:
+  auto:
+    classifier: v2
+    sizeBonus: false
+```
+
+- **Default**: `true`. A router without the key scores as before.
+- **Scope**: the key changes the v2 score only. It has no effect on a router that uses neither `classifier: v2` nor `shadowClassifier: v2`.
+- **Kept bonuses**: the points for the requested output, JSON mode, pasted code and logs stay.
+- **Direction**: the key never raises a score. It never raises a tier when `tiers[1].minScore / 150` is not above `(top minScore - tiers[1].minScore) / 200`. Tiers at 0, 150 and 350 meet this condition.
+- **Narrow top tier**: on other layouts, a point of the uncertainty margin is worth more below the first boundary than above it. A score that the bonus moved past that boundary can then route lower than the same score without the bonus. Tiers at 0, 300 and 400 show this for a score of 250 with the history bonus.
+- **Tool loops**: a tool-result turn keeps the tier of the ask that started the loop. The key changes where a loop starts, not this rule.
 
 ### Shadow comparison
 
@@ -1592,7 +1615,7 @@ The example shows both forms. `embed` balances every request across two provider
 - **Embeddings**: a router with `models` serves `POST /v1/embeddings`, `POST /v1/chat/completions` and `POST /v1/messages`. A router with `tiers` answers `400` on `/v1/embeddings`.
 - **Failover**: a retryable failure moves to the next model of the list, up to `maxAttempts`.
 - **Allowed keys**: `models`, `selection`, `adaptive`, `maxAttempts`, `firstByteTimeout` and `contextEscalation`.
-- **Refused keys**: every key that needs tiers or the classifier. The gateway refuses the config when one is set: `keywordRules`, `defaultTier`, `toolsMinTier`, `weights`, `shadowWeights`, `classifier`, `shadowClassifier`, `riskZ`, `intentTiers`, `session`, `decision`, `calibration`, `downgradeBand`, `saturationDowngrade` and `timeoutFallback`.
+- **Refused keys**: every key that needs tiers or the classifier. The gateway refuses the config when one is set: `keywordRules`, `defaultTier`, `toolsMinTier`, `weights`, `shadowWeights`, `classifier`, `shadowClassifier`, `riskZ`, `intentTiers`, `session`, `decision`, `calibration`, `downgradeBand`, `sizeBonus`, `saturationDowngrade` and `timeoutFallback`.
 - **Reporting**: the tier name is `pool` in `X-Llmgw-Router-Tier`, the metrics and the admin view. The routing reason is `default`.
 - **Context check**: the gateway does not estimate the size of an embeddings `input`, so `contextEscalation` skips no model for an embeddings request.
 
