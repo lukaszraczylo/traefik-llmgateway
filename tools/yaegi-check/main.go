@@ -797,6 +797,8 @@ func run() error {
 		// tier-1; routerProbeHashed exercises hash selection (hash/fnv).
 		`"smartRouters":{"` + routerProbeEscalating + `":{"tiers":[{"name":"` + routerProbeTier0 + `","minScore":0,"models":["` + routerProbeBadProvider + `/rp-bad"]},{"name":"` + routerProbeTier1 + `","minScore":300,"models":["` + routerProbeOKProvider + `/rp-ok-a"]}]},` +
 		`"` + routerProbeHashed + `":{"selection":"hash","tiers":[{"name":"rp-h0","minScore":0,"models":["` + routerProbeOKProvider + `/rp-ok-a","` + routerProbeOKProvider + `/rp-ok-b"]}]},` +
+		`"` + routerProbeBalanced + `":{"selection":"balanced","tiers":[{"name":"rp-b0","minScore":0,"models":["` + routerProbeOKProvider + `/rp-ok-a","` + routerProbeOKProvider + `/rp-ok-b"]}]},` +
+		`"` + routerProbePool + `":{"models":["` + routerProbeOKProvider + `/rp-ok-a","` + routerProbeOKProvider + `/rp-ok-b"]},` +
 		`"` + routerProbeSession + `":{"classifier":"v2","session":{"enabled":true},"tiers":[{"name":"` + routerProbeTier0 + `","minScore":0,"models":["` + routerProbeBadProvider + `/rp-bad"]},{"name":"` + routerProbeTier1 + `","minScore":300,"models":["` + routerProbeOKProvider + `/rp-ok-b"]}]}},` +
 		// modelMeta (feature v0.23): a config-override entry for
 		// testDataWantModel, so exerciseHandler's GET /v1/models
@@ -4147,6 +4149,8 @@ const (
 	routerProbeOKProvider  = "routerprobe-ok"
 	routerProbeEscalating  = "rp-auto"
 	routerProbeHashed      = "rp-hash"
+	routerProbeBalanced    = "rp-bal"
+	routerProbePool        = "rp-pool"
 	routerProbeSession     = "rp-sess"
 	routerProbeTier0       = "rp-t0"
 	routerProbeTier1       = "rp-t1"
@@ -4163,6 +4167,24 @@ func routerProbeChat(handler http.Handler, model, key string) *httptest.Response
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, req)
 	return rec
+}
+
+// exerciseRouterBalanced sends two idle requests to a balanced router and wants two leaders:
+// the rotation counter (sync/atomic) and the stable sort run under the interpreter.
+func exerciseRouterBalanced(handler http.Handler, router string) error {
+	seen := map[string]bool{}
+	for i := 0; i < 2; i++ {
+		rec := routerProbeChat(handler, router, testDataUserAPIKey)
+		if rec.Code != http.StatusOK {
+			return fmt.Errorf("POST /v1/chat/completions (router %q, balanced selection): status = %d, want 200, body=%s", router, rec.Code, rec.Body.String())
+		}
+		seen[rec.Header().Get("X-Llmgw-Routed-Model")] = true
+	}
+	if !seen[routerProbeOKProvider+"/rp-ok-a"] || !seen[routerProbeOKProvider+"/rp-ok-b"] {
+		return fmt.Errorf("router %q: two idle requests reached %v, want one each on %s/rp-ok-a and %s/rp-ok-b", router, seen, routerProbeOKProvider, routerProbeOKProvider)
+	}
+	fmt.Printf("yaegi-check: router %q rotated two idle requests across both candidates under the interpreter\n", router)
+	return nil
 }
 
 // exerciseSmartRouter drives the smart router under the interpreter: tier
@@ -4187,6 +4209,11 @@ func exerciseSmartRouter(handler http.Handler) error {
 
 	if err := exerciseRouterSession(handler); err != nil {
 		return err
+	}
+	for _, router := range []string{routerProbeBalanced, routerProbePool} {
+		if err := exerciseRouterBalanced(handler, router); err != nil {
+			return err
+		}
 	}
 
 	rec = routerProbeChat(handler, routerProbeEscalating, routerProbeDenyAPIKey)

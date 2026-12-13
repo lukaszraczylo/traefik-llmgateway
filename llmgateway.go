@@ -876,6 +876,7 @@ type Gateway struct {
 	fanoutGate                    chan struct{}
 	failoverHealth                *requestHealthTracker
 	concurrency                   *concurrencyLearner
+	inflight                      *inflightTracker
 	targetHealth                  *targetHealthTracker
 	limiter                       *limiter
 	registry                      *modelRegistry
@@ -1332,6 +1333,9 @@ func newGateway(ctx context.Context, next http.Handler, config *Config, name str
 	// is accepted.
 	registry.warmFill(ctx)
 	g.registry = registry
+	if routersUseBalancer(registry.routers) {
+		g.inflight = newInflightTracker()
+	}
 	g.wireSharedState(config)
 	g.warnRouterSessions()
 	g.warnRouterLearning()

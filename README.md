@@ -1377,7 +1377,8 @@ All keys sit under `smartRouters.<name>`. The gateway refuses the config when a 
 
 | Key | Default | Meaning |
 |---|---|---|
-| `tiers` | required | List of tiers, cheapest first. The position is the rank. |
+| `tiers` | required without `models` | List of tiers, cheapest first. The position is the rank. |
+| `models` | none | Models of a router with no tiers. Set `tiers` or `models`, not both. See [Routers with models](#routers-with-models). |
 | `tiers[].name` | required | Tier name. Must be unique in the router. |
 | `tiers[].models` | required | Models of the tier. A model appears in one tier only. A router cannot name another router. |
 | `tiers[].minScore` | required | Lowest score the tier serves, 0 to 1000. The first tier needs 0. Each later value must be higher. |
@@ -1404,7 +1405,7 @@ All keys sit under `smartRouters.<name>`. The gateway refuses the config when a 
 | `calibration.maxLower` | `150`, reduced to fit tier gaps | Largest drop of a threshold, 0 to 300. |
 | `calibration.maxRaise` | `0` | Largest rise of a threshold, 0 to 100. |
 | `calibration.freeze` | `false` | Set every offset to zero. |
-| `selection` | `ordered` | `ordered`, `hash`, or `adaptive`. |
+| `selection` | `ordered` with `tiers`, `balanced` with `models` | `ordered`, `hash`, `adaptive`, or `balanced`. |
 | `adaptive.explorePct` | `5` | Chance in percent that a random candidate goes first, 0 to 50. |
 | `adaptive.windowHours` | `6` | Hours of reward counters that count, 1 to 12. |
 | `adaptive.latencyWeightPct` | `30` | Share of the reward a slow first byte can remove, 0 to 100. |
@@ -1545,6 +1546,17 @@ Calibration lowers tier thresholds when a tier gives too many bad answers, so mo
 - **`ordered`** (default): try the models in the listed order.
 - **`hash`**: start at a model chosen from the request text. This spreads load and keeps the choice stable per prompt.
 - **`adaptive`**: order the models with a Thompson-sampling bandit. The bandit only permutes the candidates of one tier. It never adds a candidate, removes one, or moves one to another tier.
+- **`balanced`**: start at the model with the fewest requests in flight. This spreads load across the models of one tier.
+
+Balanced details:
+
+- **Count**: the gateway counts the upstream requests in flight for each provider and model. The count includes direct requests for the model, not only routed ones. A slow model holds its requests longer, so it gets fewer new requests.
+- **Ties**: models with the same count take turns. Each request that starts at the tier moves the turn by one.
+- **Saturation**: with `concurrencyAutodetect` on, a provider at its known limit goes last.
+- **Failover**: the other models of the tier stay in the plan in balanced order. The escalation rules do not change.
+- **Scope**: `balanced` only permutes the candidates of one tier. It never adds a candidate, removes one, or moves one to another tier.
+- **Instances**: each gateway instance keeps its own counts and its own turn. The counts are not shared through Redis.
+- **Cost**: the gateway keeps the counts only when a router uses `balanced`.
 
 Adaptive details:
 
@@ -1554,6 +1566,35 @@ Adaptive details:
 - **Explore**: with probability `explorePct` percent, a random unsaturated candidate goes first.
 - **Storage**: counters live at `llmgw:router:{router}:bd/{tier}/{candidateHash}/a` and `/n`, with `:hour:{yyyymmddhh}` appended, a 12 hour expiry, and rewards in thousandths. The window refreshes every 60 seconds with the calibration job. A router keeps at most 256 candidates. Each instance keeps its own counters without Redis.
 - **Warning**: the `adaptive` settings have no effect with another selection, and the gateway logs a warning.
+
+### Routers with models
+
+A router with `models` in place of `tiers` is a load balancer. It has no tiers and no classifier. Every request goes to one of the listed models.
+
+```yaml
+smartRouters:
+  embed:
+    models: ["uni/bge-m3", "gx10/bge-m3"]
+  smartrouter/general:
+    selection: balanced
+    tiers:
+      - name: mid
+        minScore: 0
+        models: ["uni/qwen", "gx10/qwen"]
+      - name: top
+        minScore: 600
+        models: ["uni/deepseek", "gx10/deepseek"]
+```
+
+The example shows both forms. `embed` balances every request across two providers. `smartrouter/general` classifies each request and balances inside the chosen tier.
+
+- **Selection**: the default is `balanced`. `ordered` and `adaptive` also work. The gateway refuses `hash`, because `hash` needs the classifier text.
+- **Embeddings**: a router with `models` serves `POST /v1/embeddings`, `POST /v1/chat/completions` and `POST /v1/messages`. A router with `tiers` answers `400` on `/v1/embeddings`.
+- **Failover**: a retryable failure moves to the next model of the list, up to `maxAttempts`.
+- **Allowed keys**: `models`, `selection`, `adaptive`, `maxAttempts`, `firstByteTimeout` and `contextEscalation`.
+- **Refused keys**: every key that needs tiers or the classifier. The gateway refuses the config when one is set: `keywordRules`, `defaultTier`, `toolsMinTier`, `weights`, `shadowWeights`, `classifier`, `shadowClassifier`, `riskZ`, `intentTiers`, `session`, `decision`, `calibration`, `downgradeBand`, `saturationDowngrade` and `timeoutFallback`.
+- **Reporting**: the tier name is `pool` in `X-Llmgw-Router-Tier`, the metrics and the admin view. The routing reason is `default`.
+- **Context check**: the gateway does not estimate the size of an embeddings `input`, so `contextEscalation` skips no model for an embeddings request.
 
 ### Saturation downgrade
 

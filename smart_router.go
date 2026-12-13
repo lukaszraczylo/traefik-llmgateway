@@ -72,10 +72,13 @@ type SmartRouterConfig struct {
 	DefaultTier string `json:"defaultTier,omitempty"`
 	// ToolsMinTier floors requests that carry tools or tool history; empty means no floor.
 	ToolsMinTier string `json:"toolsMinTier,omitempty"`
-	// Selection is "ordered" (default), "hash" or "adaptive".
+	// Selection is "ordered" (default with tiers), "hash", "adaptive" or "balanced" (default with models).
 	Selection string `json:"selection,omitempty"`
-	// Tiers is ordered cheapest first; list position is the rank.
-	Tiers        []SmartRouterTier        `json:"tiers"`
+	// Tiers is ordered cheapest first; list position is the rank. Set tiers or models, not both.
+	Tiers []SmartRouterTier `json:"tiers,omitempty"`
+	// Models declares a router with no tiers and no classifier: every request goes to these models,
+	// and the router also serves embeddings.
+	Models       []string                 `json:"models,omitempty"`
 	KeywordRules []SmartRouterKeywordRule `json:"keywordRules,omitempty"`
 	// MaxAttempts caps upstream attempts per request; 0 means 4.
 	MaxAttempts int `json:"maxAttempts,omitempty"`
@@ -119,6 +122,7 @@ type smartRouter struct {
 	shadow            *smartWeights
 	calibState        *smartCalibState
 	bandit            *smartBandit
+	balancer          *smartBalancer
 	calib             smartCalibCfg
 	decision          *smartDecisionCfg
 	name              string
@@ -142,6 +146,7 @@ type smartRouter struct {
 	timeoutFallback   bool
 	contextEscalation bool
 	sessionEnabled    bool
+	tierless          bool
 }
 
 type smartTier struct {
@@ -278,8 +283,15 @@ func validateSmartRouterName(name string, providerSet, explicitModels map[string
 }
 
 func compileSmartRouter(name string, cfg *SmartRouterConfig, routers map[string]*SmartRouterConfig) (*smartRouter, error) {
+	tierless := len(cfg.Models) > 0
+	if tierless {
+		var err error
+		if cfg, err = smartTierlessConfig(name, cfg); err != nil {
+			return nil, err
+		}
+	}
 	if len(cfg.Tiers) == 0 {
-		return nil, fmt.Errorf("llmgateway: smartRouters: router %q needs at least one tier", name)
+		return nil, fmt.Errorf("llmgateway: smartRouters: router %q needs at least one tier, or models", name)
 	}
 
 	tiers, tierRank, err := compileSmartTiers(name, cfg.Tiers, routers)
@@ -309,9 +321,9 @@ func compileSmartRouter(name string, cfg *SmartRouterConfig, routers map[string]
 	switch selection {
 	case "":
 		selection = smartSelectionOrdered
-	case smartSelectionOrdered, smartSelectionHash, smartSelectionAdaptive:
+	case smartSelectionOrdered, smartSelectionHash, smartSelectionAdaptive, smartSelectionBalanced:
 	default:
-		return nil, fmt.Errorf("llmgateway: smartRouters: router %q: selection %q must be %q, %q or %q", name, cfg.Selection, smartSelectionOrdered, smartSelectionHash, smartSelectionAdaptive)
+		return nil, fmt.Errorf("llmgateway: smartRouters: router %q: selection %q must be %q, %q, %q or %q", name, cfg.Selection, smartSelectionOrdered, smartSelectionHash, smartSelectionAdaptive, smartSelectionBalanced)
 	}
 
 	if cfg.MaxAttempts < 0 {
@@ -384,9 +396,15 @@ func compileSmartRouter(name string, cfg *SmartRouterConfig, routers map[string]
 	if selection == smartSelectionAdaptive {
 		bandit = newSmartBandit(adaptive)
 	}
+	var balancer *smartBalancer
+	if selection == smartSelectionBalanced {
+		balancer = newSmartBalancer(len(tiers))
+	}
 
 	return &smartRouter{
 		bandit:            bandit,
+		balancer:          balancer,
+		tierless:          tierless,
 		downgradeBand:     downgradeBand,
 		satDowngrade:      cfg.SaturationDowngrade,
 		timeoutFallback:   cfg.TimeoutFallback,

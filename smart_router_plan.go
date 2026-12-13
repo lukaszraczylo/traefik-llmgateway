@@ -118,13 +118,19 @@ func (g *Gateway) planSmartRouter(ctx context.Context, rt *smartRouter, req map[
 	if !grp.allowsModelName(rt.name) {
 		return nil, errModelDenied
 	}
-	if endpoint == cacheEndpointEmbeddings {
-		return nil, &routerTargetError{status: http.StatusBadRequest, message: fmt.Sprintf("smart router %q does not support embeddings; request an embedding model directly", rt.name)}
+	if endpoint == cacheEndpointEmbeddings && !rt.tierless {
+		return nil, &routerTargetError{status: http.StatusBadRequest, message: fmt.Sprintf("smart router %q does not support embeddings; request an embedding model directly, or a router declared with models", rt.name)}
 	}
 	g.registry.noteRouterShadow(rt.name, grp)
 	g.touchRouterLearning(rt)
 
-	cls, sess := g.classifyWithSession(ctx, rt, req, endpoint, hdr, scopes)
+	var cls smartClassification
+	var sess *smartSessionRun
+	if rt.tierless {
+		cls = smartTierlessClassification(req, endpoint)
+	} else {
+		cls, sess = g.classifyWithSession(ctx, rt, req, endpoint, hdr, scopes)
+	}
 	start, reason, scored, hasImage := cls.rank, cls.reason, cls.scoredText, cls.hasImage
 	promptBytes, imageTokens := smartPromptBytes(req, endpoint)
 	facts := routerRequestFacts{
@@ -178,6 +184,7 @@ func (g *Gateway) planSmartRouter(ctx context.Context, rt *smartRouter, req map[
 		if len(cands) == 0 {
 			continue
 		}
+		cands = g.balancedOrder(rt, rank, cands, len(plan.entries) == 0)
 		room := rt.maxAttempts - len(plan.entries)
 		take := len(cands)
 		if take > room {
@@ -213,7 +220,7 @@ func (g *Gateway) planSmartRouter(ctx context.Context, rt *smartRouter, req map[
 			if rank < 0 {
 				return routerPlanEntry{}, false
 			}
-			return routerPlanEntry{tier: rt.tiers[rank].name, cand: fresh(rank)[0]}, true
+			return routerPlanEntry{tier: rt.tiers[rank].name, cand: g.balancedOrder(rt, rank, fresh(rank), false)[0]}, true
 		}
 	}
 	g.storeSession(sess)
