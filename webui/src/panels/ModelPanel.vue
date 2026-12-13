@@ -151,7 +151,8 @@ function openRouter(name: string): void {
           <DescriptionList variant="inline" size="sm" density="compact">
             <DescriptionItem term="Requests"><span class="font-mono tabular-nums">{{ row.ranked === false ? '—' : formatCompactCount(row.requests) }}</span></DescriptionItem>
             <DescriptionItem term="Tokens in / out">
-              <span class="font-mono tabular-nums">{{ formatCompactCount(row.tokensIn) }} / {{ formatCompactCount(row.tokensOut) }}</span>
+              <span v-if="models.detailAvailable" class="font-mono tabular-nums">{{ formatCompactCount(row.tokensIn) }} / {{ formatCompactCount(row.tokensOut) }}</span>
+              <span v-else class="font-mono tabular-nums" title="Not available for this range">—</span>
             </DescriptionItem>
             <DescriptionItem term="Prompt cache hit rate">
               <span class="font-mono tabular-nums">{{ formatHitRate(promptCacheHitRate(row)) }}</span>

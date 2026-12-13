@@ -100,7 +100,11 @@ func scoreSmartV2(rt *smartRouter, f *smartFeatures, w smartWeights, sess smartS
 			score = s
 		}
 	}
-	score += smartScaled(rt, smartScoreBonuses(f, routine), score)
+	bonus := smartScoreBonuses(f, routine)
+	if !rt.sizeBonus {
+		bonus -= smartSizeBonus(f, routine)
+	}
+	score += smartScaled(rt, bonus, score)
 	score = smartHardFloor(rt, f, score)
 	// A long requested output is a generation-quality risk the wording does not show.
 	if f.outTokens >= smartBonusOutputTokens && score < rt.intentBase[smartIntentEdit] {
@@ -141,8 +145,9 @@ func scoreSmartV2(rt *smartRouter, f *smartFeatures, w smartWeights, sess smartS
 	return smartVerdict{score: score, sigma: sigma, rank: smartTierForScore(rt, score+smartScaled(rt, rt.riskZ*sigma/100, score)), reason: smartReasonScore}
 }
 
-// smartScoreBonuses adds the request-shape points that do not depend on the wording.
-func smartScoreBonuses(f *smartFeatures, routine bool) int {
+// smartSizeBonus is the part of the bonuses that grows with the conversation, not with the ask:
+// a large prompt and a long history. The sizeBonus key turns it off.
+func smartSizeBonus(f *smartFeatures, routine bool) int {
 	n := 0
 	if f.promptBytes/smartBytesPerToken > smartBonusPromptTokens {
 		n += smartBonusPrompt
@@ -150,6 +155,12 @@ func smartScoreBonuses(f *smartFeatures, routine bool) int {
 	if f.msgCount > smartLongHistory && !routine {
 		n += smartBonusHistory
 	}
+	return n
+}
+
+// smartScoreBonuses adds the request-shape points that do not depend on the wording.
+func smartScoreBonuses(f *smartFeatures, routine bool) int {
+	n := smartSizeBonus(f, routine)
 	if f.outTokens >= smartBonusOutputTokens {
 		n += smartBonusOutput
 	}

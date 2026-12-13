@@ -11,7 +11,7 @@ vi.mock('@/lib/api', async () => {
   return { ...actual, adminFetch: vi.fn() }
 })
 
-import { adminFetch } from '@/lib/api'
+import { AdminApiError, adminFetch } from '@/lib/api'
 import { useAuthStore } from '@/stores/auth'
 import { useCatalogStore } from '@/stores/catalog'
 import { useFiltersStore } from '@/stores/filters'
@@ -114,7 +114,77 @@ describe('useModelsStore.fetch', () => {
     const models = useModelsStore()
     await models.fetch()
 
-    expect(rankingUrl).toBe('/admin/api/usage/models?window=day&span=7&limit=100&detail=1&metric=req')
+    expect(rankingUrl).toBe('/admin/api/usage/models?metric=req&window=day&span=7&limit=100&detail=1')
+  })
+
+  const valueOnlyRanking: AdminUsageModelsResponse = { metric: 'req', window: 'hour', span: 48, offset: 0, detail: false, models: [{ id: 'openai/gpt-5', value: 9 }] }
+
+  it('asks for the ranking without detail on a range the server refuses detail for (48h), and still loads', async () => {
+    const rankingUrls: string[] = []
+    mockedAdminFetch.mockImplementation((async (path: string) => {
+      if (path === '/admin/api/catalog') return catalogResponse
+      if (path.startsWith('/admin/api/usage/models')) {
+        rankingUrls.push(path)
+        if (path.includes('detail=1')) throw new AdminApiError('range too large; narrow span or filter', 400)
+        return valueOnlyRanking
+      }
+      if (path.startsWith('/admin/api/performance')) return mockPerformance(path)
+      throw new Error(`unexpected path ${path}`)
+    }) as typeof adminFetch)
+    useFiltersStore().setFilters({ range: '48h' })
+
+    const models = useModelsStore()
+    await models.fetch()
+
+    expect(rankingUrls).toEqual(['/admin/api/usage/models?metric=req&window=hour&span=48&limit=100'])
+    expect(models.error).toBe('')
+    expect(models.detailAvailable).toBe(false)
+    expect(models.rows[0]).toMatchObject({ id: 'openai/gpt-5', ranked: true, requests: 9 })
+  })
+
+  it('retries without detail when the server answers 400 to a detail request, instead of failing the page', async () => {
+    const rankingUrls: string[] = []
+    mockedAdminFetch.mockImplementation((async (path: string) => {
+      if (path === '/admin/api/catalog') return catalogResponse
+      if (path.startsWith('/admin/api/usage/models')) {
+        rankingUrls.push(path)
+        if (path.includes('detail=1')) throw new AdminApiError('range too large; narrow span or filter', 400)
+        return { ...valueOnlyRanking, window: 'day', span: 7 }
+      }
+      if (path.startsWith('/admin/api/performance')) return mockPerformance(path)
+      throw new Error(`unexpected path ${path}`)
+    }) as typeof adminFetch)
+
+    const models = useModelsStore()
+    await models.fetch()
+
+    expect(rankingUrls).toEqual([
+      '/admin/api/usage/models?metric=req&window=day&span=7&limit=100&detail=1',
+      '/admin/api/usage/models?metric=req&window=day&span=7&limit=100',
+    ])
+    expect(models.error).toBe('')
+    expect(models.detailAvailable).toBe(false)
+    expect(models.rows[0].requests).toBe(9)
+  })
+
+  it('reports detail as available again after a range that supports it', async () => {
+    mockedAdminFetch.mockImplementation((async (path: string) => {
+      if (path === '/admin/api/catalog') return catalogResponse
+      if (path.startsWith('/admin/api/usage/models')) return path.includes('detail=1') ? rankingResponse : valueOnlyRanking
+      if (path.startsWith('/admin/api/performance')) return mockPerformance(path)
+      throw new Error(`unexpected path ${path}`)
+    }) as typeof adminFetch)
+    const filters = useFiltersStore()
+    const models = useModelsStore()
+
+    filters.setFilters({ range: '48h' })
+    await models.fetch()
+    expect(models.detailAvailable).toBe(false)
+
+    filters.setFilters({ range: '24h' })
+    await models.fetch()
+    expect(models.detailAvailable).toBe(true)
+    expect(models.rows[0]).toMatchObject({ requests: 5, tokensIn: 50 })
   })
 
   it('reuses an already-loaded, still-fresh catalog store without re-fetching /admin/api/catalog', async () => {
@@ -183,6 +253,8 @@ describe('useModelsStore.fetch', () => {
     await vi.waitFor(() => {
       if (!resolveFirstRanking) throw new Error('first ranking request not issued yet')
     })
+    // A new range: an identical in-flight ranking request is shared, not repeated.
+    useFiltersStore().setFilters({ range: '24h' })
     const second = models.fetch()
     await second
     expect(models.rows[0]?.id).toBe('openai/gpt-5')

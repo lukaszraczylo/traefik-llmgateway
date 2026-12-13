@@ -120,6 +120,7 @@ type adminRouterView struct {
 	DowngradeBand       int   `json:"downgradeBand"`
 	RiskZ               int   `json:"riskZ"`
 	ContextEscalation   bool  `json:"contextEscalation"`
+	SizeBonus           bool  `json:"sizeBonus"`
 	ShadowEnabled       bool  `json:"shadowEnabled"`
 	SaturationDowngrade bool  `json:"saturationDowngrade"`
 	TimeoutFallback     bool  `json:"timeoutFallback"`
@@ -137,6 +138,7 @@ func (g *Gateway) buildAdminRouterViews() []adminRouterView {
 			Selection:           rt.selection,
 			MaxAttempts:         rt.maxAttempts,
 			ContextEscalation:   rt.contextEscalation,
+			SizeBonus:           rt.sizeBonus,
 			ShadowEnabled:       rt.shadowEnabled(),
 			Classifier:          rt.classifier,
 			RiskZ:               rt.riskZ,

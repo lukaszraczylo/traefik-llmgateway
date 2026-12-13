@@ -199,18 +199,27 @@ func setConcurrencyHeader(h http.Header, n int) {
 }
 
 // trackUpstream wires per-provider accounting into ctx: the limiter's
-// attempt record and, when concurrencyAutodetect is on, in-flight tracking,
-// learning and the RateLimit-Policy header on w. The returned func must run
-// when the upstream exchange ends.
+// attempt record, the in-flight count that balanced routers read and, when
+// concurrencyAutodetect is on, in-flight tracking, learning and the
+// RateLimit-Policy header on w. The returned func must run when the upstream
+// exchange ends.
 func (g *Gateway) trackUpstream(ctx context.Context, w http.ResponseWriter, provider, model string) (context.Context, func()) {
 	ctx = withUpstreamModel(ctx, model)
+	endInflight := func() {}
+	if g.inflight != nil {
+		endInflight = g.inflight.begin(provider, model)
+	}
 	c := g.concurrency
 	if c == nil {
 		return withAttemptRecorder(ctx, func(resp *http.Response, attemptErr error) {
 			g.limiter.recordProviderAttempt(provider, model, resp, attemptErr)
-		}), func() {}
+		}), endInflight
 	}
-	end := c.begin(provider)
+	endLearner := c.begin(provider)
+	end := func() {
+		endLearner()
+		endInflight()
+	}
 	setConcurrencyHeader(w.Header(), c.limit(provider))
 	return withAttemptRecorder(ctx, func(resp *http.Response, attemptErr error) {
 		g.limiter.recordProviderAttempt(provider, model, resp, attemptErr)

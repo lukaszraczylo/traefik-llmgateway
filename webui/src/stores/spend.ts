@@ -650,7 +650,7 @@ function rerankDetail(got: ModelsRanking, metric: string): ModelsRanking | null 
 }
 
 /** fetchModelsRanking asks for `detail=1` except on ranges the server is known to refuse (48h, 30d); a 400 elsewhere retries once without detail. Reports which form it got. A concurrent call for the same range with another metric re-ranks the in-flight detail response instead of fetching again. */
-async function fetchModelsRanking(metric: string, window: HistoryWindow, span: number): Promise<ModelsRanking> {
+export async function fetchModelsRanking(metric: string, window: HistoryWindow, span: number): Promise<ModelsRanking> {
   if (!modelDetailSupported(window, span)) return fetchModelsRankingOnce(metric, window, span)
   const key = `${window}|${span}`
   const inflight = inflightDetailRankings.get(key)

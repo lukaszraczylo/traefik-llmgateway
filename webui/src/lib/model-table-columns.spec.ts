@@ -90,6 +90,17 @@ describe('buildModelCatalogRows', () => {
     const rows = buildModelCatalogRows(catalog(), ranking(), perf())
     expect(rows.find((r) => r.id === 'openai/gpt-5-mini')?.aliases).toEqual([])
   })
+  it('takes the request count from value when a req ranking has no detail', () => {
+    const noDetail: AdminUsageModelsResponse = { metric: 'req', window: 'hour', span: 48, offset: 0, detail: false, models: [{ id: 'openai/gpt-5', value: 7 }] }
+    const row = buildModelCatalogRows(catalog(), noDetail, perf()).find((r) => r.id === 'openai/gpt-5')
+    expect(row).toMatchObject({ ranked: true, requests: 7, tokensIn: 0, tokensOut: 0 })
+  })
+
+  it('does not read value as requests when the ranking is by another metric', () => {
+    const byCost: AdminUsageModelsResponse = { metric: 'cost', window: 'hour', span: 48, offset: 0, detail: false, models: [{ id: 'openai/gpt-5', value: 7 }] }
+    const row = buildModelCatalogRows(catalog(), byCost, perf()).find((r) => r.id === 'openai/gpt-5')
+    expect(row?.requests).toBe(0)
+  })
 })
 
 describe('buildModelCatalogRows: router targets', () => {
