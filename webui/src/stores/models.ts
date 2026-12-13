@@ -7,7 +7,8 @@ import { useCatalogStore } from '@/stores/catalog'
 import { useFiltersStore } from '@/stores/filters'
 import { seriesUrl } from '@/lib/range'
 import { hourOrDayWindow } from '@/stores/reliability'
-import type { AdminPerfResponse, AdminPerfRow, AdminRouterView, AdminSeriesResponse, AdminUsageModelsResponse, HistoryWindow } from '@/types/api'
+import { fetchModelsRanking } from '@/stores/spend'
+import type { AdminPerfResponse, AdminPerfRow, AdminRouterView, AdminSeriesResponse, HistoryWindow } from '@/types/api'
 
 /** The series endpoint accepts at most this many scopes per call. */
 const PROVIDER_SERIES_MAX = 100
@@ -41,6 +42,8 @@ export const useModelsStore = defineStore('models', {
     perfWindow: { window: 'day' as Extract<HistoryWindow, 'hour' | 'day'>, span: 0 },
     /** GET /admin/api/performance's own latencyEnabled (AdminPerfResponse) — shared by BOTH the model and provider performance requests below (the same admin.stats.latency toggle gates both), surfaced so ModelCatalogTable.vue/ProviderHealthPanel.vue can hint at it rather than silently showing every row's p50/p95 as "—". */
     latencyEnabled: false,
+    /** False when the server gave the ranking without per-model detail for this range (48h, 30d), so tokens and prompt-cache figures are absent. */
+    detailAvailable: true,
     /** Requests per provider over the range, from the provider series (not capped like the model ranking); null until loaded or when unavailable. */
     providerRequests: null as Record<string, number> | null,
     /** The hour/day window + span the provider series was actually requested with (provider series have no month bucket). */
@@ -88,16 +91,15 @@ export const useModelsStore = defineStore('models', {
         }
 
         const perfWindow = hourOrDayWindow(filters.window, filters.span)
-        const [rankingRes, perfRes, providerPerfRes] = await Promise.all([
-          adminFetch<AdminUsageModelsResponse>(
-            `/admin/api/usage/models?window=${filters.window}&span=${filters.span}&limit=100&detail=1&metric=req`,
-          ),
+        const [ranking, perfRes, providerPerfRes] = await Promise.all([
+          fetchModelsRanking('req', filters.window, filters.span),
           adminFetch<AdminPerfResponse>(`/admin/api/performance?kind=model&window=${perfWindow.window}&span=${perfWindow.span}`),
           adminFetch<AdminPerfResponse>(`/admin/api/performance?kind=provider&window=${perfWindow.window}&span=${perfWindow.span}`),
         ])
         if (requestId !== this.reqId) return
 
-        this.rows = buildModelCatalogRows(catalog.data, rankingRes, perfRes)
+        this.rows = buildModelCatalogRows(catalog.data, ranking.res, perfRes)
+        this.detailAvailable = ranking.detail
         this.routers = catalog.data.routers ?? []
         this.providerPerf = providerPerfRes.rows ?? []
         this.perfWindow = perfWindow

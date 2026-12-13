@@ -63,6 +63,8 @@ export function buildModelCatalogRows(
   perf: AdminPerfResponse,
 ): ModelCatalogRow[] {
   const rankingById = new Map(ranking.models.map((m) => [m.id, m]))
+  // A ranking without detail carries only `value`, which is the request count when ranked by req.
+  const valueIsRequests = ranking.metric === 'req'
   const perfById = new Map((perf.rows ?? []).map((r) => [r.id, r]))
 
   const rows: ModelCatalogRow[] = []
@@ -84,7 +86,7 @@ export function buildModelCatalogRows(
         aliases: m.aliases ?? [],
         routers: m.routers ?? [],
         ranked: usage !== undefined,
-        requests: usage?.requests ?? 0,
+        requests: usage?.requests ?? (valueIsRequests ? usage?.value : undefined) ?? 0,
         tokensIn: usage?.tokensIn ?? 0,
         tokensOut: usage?.tokensOut ?? 0,
         costMicroUsd: usage?.costMicroUsd ?? 0,
