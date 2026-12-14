@@ -10,7 +10,7 @@ import (
 // non-secret. A new key must be classified here or in the redaction sets.
 var nonSecretConfigKeys = map[string]bool{
 	"agents": true, "anonymousGroup": true, "promptCache": true, "inject": true, "key": true, "thinking": true, "offBelowMaxTokens": true, "allowedCIDRs": true, "backoff": true, "cacheTTL": true, "maxDelay": true,
-	"card": true, "discoveryInterval": true, "file": true, "group": true,
+	"card": true, "discoveryInterval": true, "embeddingsDialect": true, "file": true, "group": true,
 	"groups": true, "maxOpenDuration": true, "mcpServers": true,
 	"kinds": true, "limitExemptKinds": true, "metadataPath": true, "modelAliases": true, "modelBaseUrls": true, "models": true, "name": true,
 	"openDuration": true, "passthroughPaths": true, "path": true, "pathBaseUrls": true,

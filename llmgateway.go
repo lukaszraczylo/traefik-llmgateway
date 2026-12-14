@@ -276,9 +276,15 @@ type ProviderConfig struct {
 	// default) captures no metadata, preserving prior behavior exactly.
 	// A failed or absent fetch is always non-fatal to discovery itself:
 	// no metadata is captured, nothing else changes.
-	MetadataPath string   `json:"metadataPath,omitempty"`
-	Models       []string `json:"models,omitempty"`
-	Discovery    bool     `json:"discovery,omitempty"`
+	MetadataPath string `json:"metadataPath,omitempty"`
+	// EmbeddingsDialect selects the upstream embeddings API. Empty (the
+	// default) is OpenAI's POST /v1/embeddings. "workers-ai" calls the
+	// native Cloudflare Workers AI endpoint, POST {baseUrl}/run/{model},
+	// and unwraps its result envelope; use it for a Workers AI model that
+	// the OpenAI-compatible endpoint refuses. openai-type providers only.
+	EmbeddingsDialect string   `json:"embeddingsDialect,omitempty"`
+	Models            []string `json:"models,omitempty"`
+	Discovery         bool     `json:"discovery,omitempty"`
 }
 
 // GroupConfig describes a group's access and limits. Empty/omitted
