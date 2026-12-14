@@ -1102,6 +1102,9 @@ func run() error {
 	if err := exerciseConfiguredURLKey(i, pkgName); err != nil {
 		return err
 	}
+	if err := exerciseWorkersAIEmbeddings(i, pkgName); err != nil {
+		return err
+	}
 	// exerciseMessagesCacheUnrewritten runs after every shared-handler
 	// probe: it builds its own Gateway (own upstream, own fake Redis,
 	// cache enabled) and shares no counter or endpoint with any earlier

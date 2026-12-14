@@ -37,6 +37,8 @@ type openaiAdapter struct {
 	// newOpenAIAdapter call site (every test, and any caller that never
 	// sets this) keeps behaving exactly as before this feature existed.
 	metadataPath string
+	// embeddingsDialect is ProviderConfig.EmbeddingsDialect; empty is OpenAI's /v1/embeddings.
+	embeddingsDialect string
 	// upstreamErrs is the modelBaseUrls failures of the latest listModels call; guarded by upstreamMu.
 	upstreamErrs []upstreamFailure
 	// metaLast is the last good metadata per upstream base; metaErrs the metadata failures of the latest fetchModelMetadata. Guarded by upstreamMu.
@@ -305,6 +307,9 @@ func (a *openaiAdapter) chatCompletion(ctx context.Context, w http.ResponseWrite
 // non-streaming path.
 func (a *openaiAdapter) embeddings(ctx context.Context, w http.ResponseWriter, req map[string]any) (usage, error) {
 	delete(req, gatewayAliasKey) // see chatCompletion's identical delete for why
+	if a.embeddingsDialect == embeddingsDialectWorkersAI {
+		return a.workersAIEmbeddings(ctx, w, req)
+	}
 	resp, err := upstreamJSON(ctx, a.client, http.MethodPost, a.baseForCtx(ctx)+"/v1/embeddings", a.requestHeaders(true), req, a.retry, a.timeout, a.adapterName)
 	if err != nil {
 		return usage{}, err
@@ -349,13 +354,18 @@ func (a *openaiAdapter) forwardJSON(w http.ResponseWriter, resp *http.Response) 
 		return usage{}, fmt.Errorf("%w: read response body: %w", errUpstream, err)
 	}
 
+	return a.writeJSON(w, resp.StatusCode, resp.Header.Get("Content-Type"), body), nil
+}
+
+// writeJSON writes body to w verbatim and returns the usage it reports.
+func (a *openaiAdapter) writeJSON(w http.ResponseWriter, status int, contentType string, body []byte) usage {
 	var payload chatUsagePayload
 	_ = json.Unmarshal(body, &payload) // best-effort usage extraction; body still forwards verbatim below
 
-	if ct := resp.Header.Get("Content-Type"); ct != "" {
-		w.Header().Set("Content-Type", ct)
+	if contentType != "" {
+		w.Header().Set("Content-Type", contentType)
 	}
-	w.WriteHeader(resp.StatusCode)
+	w.WriteHeader(status)
 	_, _ = w.Write(body)
 
 	u := usage{prompt: payload.Usage.PromptTokens, completion: payload.Usage.CompletionTokens, cached: cachedPromptTokens(payload.Usage.PromptDetails.CachedTokens, payload.Usage.PromptCacheHitTokens)}
@@ -363,7 +373,7 @@ func (a *openaiAdapter) forwardJSON(w http.ResponseWriter, resp *http.Response) 
 		c := payload.Choices[0]
 		u = withAnswerFlags(u, c.FinishReason, !smartJSONEmpty(c.Message.Content) || !smartJSONEmpty(c.Message.ToolCalls))
 	}
-	return u, nil
+	return u
 }
 
 // sseDoneMarker is the exact data payload readSSE hands forwardStream for

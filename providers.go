@@ -694,6 +694,9 @@ func buildAdapters(cfg *Config) (map[string]providerAdapter, error) {
 		if err := validateThinking(name, pc.Type, pc.Thinking); err != nil {
 			return nil, err
 		}
+		if err := validateEmbeddingsDialect(name, pc.Type, pc.EmbeddingsDialect); err != nil {
+			return nil, err
+		}
 
 		switch pc.Type {
 		case providerTypeOpenAI:
@@ -702,6 +705,7 @@ func buildAdapters(cfg *Config) (map[string]providerAdapter, error) {
 			a.pathBases = pathBases
 			a.retry = policy
 			a.metadataPath = pc.MetadataPath
+			a.embeddingsDialect = pc.EmbeddingsDialect
 			// timeout/client are re-resolved here rather than left at the
 			// bare constructor's defaultRequestTimeout default (mirroring
 			// how a.retry/a.metadataPath are also only ever set to their
