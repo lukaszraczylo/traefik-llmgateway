@@ -243,6 +243,14 @@ func (a *anthropicAdapter) embeddings(_ context.Context, _ http.ResponseWriter, 
 	return usage{}, &translateError{msg: "embeddings not supported for anthropic models", notSupported: true}
 }
 
+// rerank implements providerAdapter. Anthropic's API has no rerank endpoint,
+// so this never makes an upstream request — it always returns a
+// *translateError with notSupported set, which the caller maps to HTTP 501
+// rather than 400, exactly like embeddings above.
+func (a *anthropicAdapter) rerank(_ context.Context, _ http.ResponseWriter, _ map[string]any) (usage, error) {
+	return usage{}, &translateError{msg: "rerank not supported for anthropic models", notSupported: true}
+}
+
 // imagesGeneration implements providerAdapter: Anthropic has no images API
 // (spec §3, v0.2), so this never makes an upstream request.
 func (a *anthropicAdapter) imagesGeneration(_ context.Context, _ http.ResponseWriter, _ map[string]any) (usage, error) {

@@ -118,8 +118,16 @@ func (g *Gateway) planSmartRouter(ctx context.Context, rt *smartRouter, req map[
 	if !grp.allowsModelName(rt.name) {
 		return nil, errModelDenied
 	}
-	if endpoint == cacheEndpointEmbeddings && !rt.tierless {
-		return nil, &routerTargetError{status: http.StatusBadRequest, message: fmt.Sprintf("smart router %q does not support embeddings; request an embedding model directly, or a router declared with models", rt.name)}
+	// A tiered router (tiers + classifier) ranks a prompt, which neither
+	// embeddings nor rerank has in the chat sense; only a router declared
+	// with models can serve them, by balancing across its own model list.
+	if !rt.tierless {
+		switch endpoint {
+		case cacheEndpointEmbeddings:
+			return nil, &routerTargetError{status: http.StatusBadRequest, message: fmt.Sprintf("smart router %q does not support embeddings; request an embedding model directly, or a router declared with models", rt.name)}
+		case cacheEndpointRerank:
+			return nil, &routerTargetError{status: http.StatusBadRequest, message: fmt.Sprintf("smart router %q does not support rerank; request a rerank model directly, or a router declared with models", rt.name)}
+		}
 	}
 	g.registry.noteRouterShadow(rt.name, grp)
 	g.touchRouterLearning(rt)

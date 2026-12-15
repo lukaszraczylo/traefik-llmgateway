@@ -115,10 +115,11 @@ func (g *Gateway) handleModels(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(g.registry.modelsJSON(grp)) // headers already committed; nothing useful to do on write failure
 }
 
-// adapterCall abstracts providerAdapter.chatCompletion and .embeddings:
-// handleChat and handleEmbeddings share every other step of the pipeline
-// below (decode, resolve, enforce limits, account usage, translate
-// errors) and differ only in which of these two methods they invoke.
+// adapterCall abstracts providerAdapter.chatCompletion, .embeddings and
+// .rerank: handleChat, handleEmbeddings and handleRerank share every other
+// step of the pipeline below (decode, resolve, enforce limits, account
+// usage, translate errors) and differ only in which of these methods they
+// invoke.
 // routes_messages.go's handleMessages reuses the identical contract for
 // its own anthropic-passthrough/translate branching (see its own doc
 // comment) — the shape is exactly what runMeteredCall, below, needs
@@ -144,28 +145,28 @@ type providerUpstreamErrorWriter func(w http.ResponseWriter, providerName string
 
 // handleChat implements POST /v1/chat/completions.
 func (g *Gateway) handleChat(w http.ResponseWriter, r *http.Request, u *user, grp *group) {
-	g.runUnified(w, r, u, grp, cacheEndpointChat, func(a providerAdapter, ctx context.Context, w http.ResponseWriter, req map[string]any) (usage, error) {
+	g.runUnified(w, r, u, grp, cacheEndpointChat, nil, func(a providerAdapter, ctx context.Context, w http.ResponseWriter, req map[string]any) (usage, error) {
 		return a.chatCompletion(ctx, w, req)
 	})
 }
 
 // handleEmbeddings implements POST /v1/embeddings.
 func (g *Gateway) handleEmbeddings(w http.ResponseWriter, r *http.Request, u *user, grp *group) {
-	g.runUnified(w, r, u, grp, cacheEndpointEmbeddings, func(a providerAdapter, ctx context.Context, w http.ResponseWriter, req map[string]any) (usage, error) {
+	g.runUnified(w, r, u, grp, cacheEndpointEmbeddings, nil, func(a providerAdapter, ctx context.Context, w http.ResponseWriter, req map[string]any) (usage, error) {
 		return a.embeddings(ctx, w, req)
 	})
 }
 
-// runUnified is the shared chat/embeddings pipeline: enforce per-user/
-// per-group/total REQUEST-RATE limits, claim a body-admission slot to
-// decode the request, then hand off to runMeteredCall (below) for
+// runUnified is the shared chat/embeddings/rerank pipeline: enforce
+// per-user/per-group/total REQUEST-RATE limits, claim a body-admission slot
+// to decode the request, then hand off to runMeteredCall (below) for
 // everything from model resolution through response caching, usage
 // accounting, and adapter-error handling. w is wrapped in its own
 // statusTrackingWriter so a mid-stream adapter error (headers already
 // sent) can be told apart from one that failed before any write.
-// endpoint is cacheEndpointChat or cacheEndpointEmbeddings — one of
-// cacheKey's key-material components (cache.go), so the two routes never
-// collide into one cache entry.
+// endpoint is cacheEndpointChat, cacheEndpointEmbeddings or
+// cacheEndpointRerank — one of cacheKey's key-material components (cache.go),
+// so the routes never collide into one cache entry.
 //
 // ORDERING (security review finding 1a, 2026-08-22): the rate-limit
 // check runs BEFORE the body is ever read, not after — the previous
@@ -217,7 +218,14 @@ func (g *Gateway) handleEmbeddings(w http.ResponseWriter, r *http.Request, u *us
 // directly rather than folding
 // them into runMeteredCall too — everything after both are done is
 // identical regardless of wire shape, and lives in runMeteredCall alone.
-func (g *Gateway) runUnified(w http.ResponseWriter, r *http.Request, u *user, grp *group, endpoint string, call adapterCall) {
+//
+// validate, when non-nil, runs on the decoded body right after "model" is
+// confirmed present and before model resolution: a route with its own
+// client-shape requirements (handleRerank) rejects a malformed request
+// there, so a client mistake costs no provider request. A returned error is
+// written as a 400 in this route's own envelope. The chat and embeddings
+// routes pass nil and are unaffected.
+func (g *Gateway) runUnified(w http.ResponseWriter, r *http.Request, u *user, grp *group, endpoint string, validate func(map[string]any) error, call adapterCall) {
 	sw := &statusTrackingWriter{ResponseWriter: w}
 
 	scopes, ok := g.admitRequestForRoute(r.Context(), sw, u, grp, writeOAIError, eventRouteForEndpoint(endpoint), r.ContentLength, endpointKind(endpoint))
@@ -236,6 +244,12 @@ func (g *Gateway) runUnified(w http.ResponseWriter, r *http.Request, u *user, gr
 		writeOAIError(sw, http.StatusBadRequest, "invalid_request_error", "model is required")
 		return
 	}
+	if validate != nil {
+		if err := validate(req); err != nil {
+			writeOAIError(sw, http.StatusBadRequest, "invalid_request_error", err.Error())
+			return
+		}
+	}
 
 	g.runMeteredCall(sw, r, scopes, body, req, requestedModel, grp, endpoint, "unified route", writeOAIError, writeProviderUpstreamError, call)
 }
@@ -252,7 +266,8 @@ func (g *Gateway) runUnified(w http.ResponseWriter, r *http.Request, u *user, gr
 // /v1/messages) — this function starts only once both are done.
 //
 // endpoint is cacheKey's endpoint argument (cacheEndpointChat/
-// cacheEndpointEmbeddings/routes_messages.go's cacheEndpointMessages).
+// cacheEndpointEmbeddings/cacheEndpointRerank/routes_messages.go's
+// cacheEndpointMessages).
 // envelope and writeUpstream pick the client-facing error shape. call is
 // adapterCall — how the wire-shape-specific request/response translation,
 // if any, actually happens; the routes differ ONLY here (call's own
@@ -325,8 +340,14 @@ func (g *Gateway) runMeteredCall(sw *statusTrackingWriter, r *http.Request, scop
 	// depends only on req["stream"]/grp, neither of which a failover
 	// attempt changes.
 	streaming, _ := req["stream"].(bool)
+	// cacheEmbeddings is the embeddings routes' own opt-in (both embeddings
+	// and rerank: neither is priced per token, and a vector or a score list
+	// repeats far more often than a completion). A rerank request reusing
+	// that flag adds no config key and leaves every existing deployment's
+	// caching behaviour unchanged.
+	vectorLike := endpoint == cacheEndpointEmbeddings || endpoint == cacheEndpointRerank
 	cacheable := !streaming && g.cache != nil && groupCacheEnabled(grp) &&
-		(endpoint != cacheEndpointEmbeddings || g.cache.embeddings)
+		(!vectorLike || g.cache.embeddings)
 
 	vary := ""
 	if cacheable && endpoint == cacheEndpointMessages && !g.cfg.StripClientAnthropicBeta {
@@ -1581,10 +1602,15 @@ func (w *cacheCaptureWriter) Write(b []byte) (int, error) {
 }
 
 // endpointKind is the request kind a unified endpoint serves, or "" for a
-// chat-style endpoint with no kind of its own.
+// chat-style endpoint with no kind of its own. Rerank is kindReranking, so a
+// limitExemptKinds entry for it exempts /v1/rerank exactly as "embedding"
+// exempts /v1/embeddings.
 func endpointKind(endpoint string) string {
-	if endpoint == cacheEndpointEmbeddings {
+	switch endpoint {
+	case cacheEndpointEmbeddings:
 		return kindEmbedding
+	case cacheEndpointRerank:
+		return kindReranking
 	}
 	return ""
 }

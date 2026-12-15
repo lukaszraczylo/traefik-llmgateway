@@ -282,9 +282,16 @@ type ProviderConfig struct {
 	// native Cloudflare Workers AI endpoint, POST {baseUrl}/run/{model},
 	// and unwraps its result envelope; use it for a Workers AI model that
 	// the OpenAI-compatible endpoint refuses. openai-type providers only.
-	EmbeddingsDialect string   `json:"embeddingsDialect,omitempty"`
-	Models            []string `json:"models,omitempty"`
-	Discovery         bool     `json:"discovery,omitempty"`
+	EmbeddingsDialect string `json:"embeddingsDialect,omitempty"`
+	// RerankDialect selects the upstream rerank API. Empty (the default) is
+	// OpenAI's POST /v1/rerank, forwarded verbatim. "workers-ai" calls the
+	// native Cloudflare Workers AI endpoint, POST {baseUrl}/run/{model},
+	// translating the request to its "query"/"contexts" shape and its
+	// scored envelope back to OpenAI's results list. openai-type providers
+	// only.
+	RerankDialect string   `json:"rerankDialect,omitempty"`
+	Models        []string `json:"models,omitempty"`
+	Discovery     bool     `json:"discovery,omitempty"`
 }
 
 // GroupConfig describes a group's access and limits. Empty/omitted
@@ -1532,15 +1539,18 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	if r.Method == http.MethodPost && (r.URL.Path == "/v1/chat/completions" || r.URL.Path == "/v1/embeddings") {
+	if r.Method == http.MethodPost && (r.URL.Path == "/v1/chat/completions" || r.URL.Path == "/v1/embeddings" || r.URL.Path == rerankPath) {
 		u, grp, ok := g.requireAuth(sw, r, false)
 		if !ok {
 			return
 		}
-		if r.URL.Path == "/v1/chat/completions" {
+		switch r.URL.Path {
+		case "/v1/chat/completions":
 			g.handleChat(sw, r, u, grp)
-		} else {
+		case "/v1/embeddings":
 			g.handleEmbeddings(sw, r, u, grp)
+		default:
+			g.handleRerank(sw, r, u, grp)
 		}
 		return
 	}

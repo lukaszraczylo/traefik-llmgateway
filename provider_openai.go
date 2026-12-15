@@ -39,6 +39,8 @@ type openaiAdapter struct {
 	metadataPath string
 	// embeddingsDialect is ProviderConfig.EmbeddingsDialect; empty is OpenAI's /v1/embeddings.
 	embeddingsDialect string
+	// rerankDialect is ProviderConfig.RerankDialect; empty is OpenAI's /v1/rerank.
+	rerankDialect string
 	// upstreamErrs is the modelBaseUrls failures of the latest listModels call; guarded by upstreamMu.
 	upstreamErrs []upstreamFailure
 	// metaLast is the last good metadata per upstream base; metaErrs the metadata failures of the latest fetchModelMetadata. Guarded by upstreamMu.
@@ -311,6 +313,30 @@ func (a *openaiAdapter) embeddings(ctx context.Context, w http.ResponseWriter, r
 		return a.workersAIEmbeddings(ctx, w, req)
 	}
 	resp, err := upstreamJSON(ctx, a.client, http.MethodPost, a.baseForCtx(ctx)+"/v1/embeddings", a.requestHeaders(true), req, a.retry, a.timeout, a.adapterName)
+	if err != nil {
+		return usage{}, err
+	}
+	defer resp.Body.Close() //nolint:errcheck
+
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return usage{}, newProviderHTTPError(resp)
+	}
+	return a.forwardJSON(w, resp)
+}
+
+// rerank implements providerAdapter. A rerank response never streams, so it
+// is forwardJSON end to end, same as embeddings.
+func (a *openaiAdapter) rerank(ctx context.Context, w http.ResponseWriter, req map[string]any) (usage, error) {
+	// The client's own model id, echoed back by the workers-ai dialect's
+	// rebuilt response (a verbatim forward cannot echo it at all). Read
+	// before the unconditional delete below, matching anthropic/gemini's
+	// ALIAS ECHO convention.
+	alias, _ := req[gatewayAliasKey].(string)
+	delete(req, gatewayAliasKey) // see chatCompletion's identical delete for why
+	if a.rerankDialect == rerankDialectWorkersAI {
+		return a.workersAIRerank(ctx, w, req, alias)
+	}
+	resp, err := upstreamJSON(ctx, a.client, http.MethodPost, a.baseForCtx(ctx)+"/v1/rerank", a.requestHeaders(true), req, a.retry, a.timeout, a.adapterName)
 	if err != nil {
 		return usage{}, err
 	}
