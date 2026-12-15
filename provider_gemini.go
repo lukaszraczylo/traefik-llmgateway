@@ -367,6 +367,14 @@ func (a *geminiAdapter) audioTranscription(_ context.Context, _ http.ResponseWri
 	return usage{}, &translateError{msg: "audio transcription not supported for gemini models", notSupported: true}
 }
 
+// rerank implements providerAdapter. Gemini has no rerank endpoint, so this
+// never makes an upstream request — it always returns a *translateError with
+// notSupported set, mapped to HTTP 501, the same as its other unsupported
+// operations below.
+func (a *geminiAdapter) rerank(_ context.Context, _ http.ResponseWriter, _ map[string]any) (usage, error) {
+	return usage{}, &translateError{msg: "rerank not supported for gemini models", notSupported: true}
+}
+
 // geminiModelsListPayload is the "models": [{"name": "models/..."}, ...]
 // shape Gemini's models.list endpoint returns (its "name" field is the
 // full "models/{model}" resource name, unlike OpenAI's bare "id"), plus

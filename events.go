@@ -50,6 +50,7 @@ const (
 const (
 	routeChatCompletions     = "chat/completions"
 	routeEmbeddings          = "embeddings"
+	routeRerank              = "rerank"
 	routeMessages            = "messages"
 	routeImages              = "images"
 	routeAudioSpeech         = "audio/speech"
@@ -68,11 +69,12 @@ const (
 )
 
 // eventRouteForEndpoint maps runMeteredCall's own endpoint argument
-// (cacheEndpointChat/cacheEndpointEmbeddings/cacheEndpointMessages,
-// cache.go/routes_messages.go) to the Route vocabulary above.
-// cacheEndpointEmbeddings/cacheEndpointMessages already equal
-// "embeddings"/"messages" verbatim; only cacheEndpointChat ("chat") needs
-// remapping to "chat/completions".
+// (cacheEndpointChat/cacheEndpointEmbeddings/cacheEndpointRerank/
+// cacheEndpointMessages, cache.go/routes_messages.go) to the Route
+// vocabulary above. cacheEndpointEmbeddings/cacheEndpointRerank/
+// cacheEndpointMessages already equal "embeddings"/"rerank"/"messages"
+// verbatim; only cacheEndpointChat ("chat") needs remapping to
+// "chat/completions".
 func eventRouteForEndpoint(endpoint string) string {
 	if endpoint == cacheEndpointChat {
 		return routeChatCompletions

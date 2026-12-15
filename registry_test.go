@@ -38,6 +38,9 @@ func (f *fakeAdapter) chatCompletion(context.Context, http.ResponseWriter, map[s
 func (f *fakeAdapter) embeddings(context.Context, http.ResponseWriter, map[string]any) (usage, error) {
 	return usage{}, nil
 }
+func (f *fakeAdapter) rerank(context.Context, http.ResponseWriter, map[string]any) (usage, error) {
+	return usage{}, nil
+}
 func (f *fakeAdapter) imagesGeneration(context.Context, http.ResponseWriter, map[string]any) (usage, error) {
 	return usage{}, nil
 }

@@ -387,14 +387,15 @@ func (g *Gateway) cachedHitUsage(body []byte) usage {
 	return cachedUsage(body)
 }
 
-// cacheEndpointChat and cacheEndpointEmbeddings are cacheKey's endpoint
-// argument, one per cacheable route (routes_unified.go's handleChat/
-// handleEmbeddings) — keeping /v1/chat/completions and /v1/embeddings
-// requests that happen to canonicalize identically (same provider,
-// upstream model, and stripped body) from colliding into one cache entry.
+// cacheEndpointChat, cacheEndpointEmbeddings and cacheEndpointRerank are
+// cacheKey's endpoint argument, one per cacheable route
+// (routes_unified.go's handleChat/handleEmbeddings/handleRerank) — keeping
+// requests that happen to canonicalize identically (same provider, upstream
+// model, and stripped body) from colliding into one cache entry.
 const (
 	cacheEndpointChat       = "chat"
 	cacheEndpointEmbeddings = "embeddings"
+	cacheEndpointRerank     = "rerank"
 )
 
 // cacheKey derives the response-cache key for one request: controller-

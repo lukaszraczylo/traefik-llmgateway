@@ -159,6 +159,13 @@ type providerAdapter interface {
 	// embeddings mirrors chatCompletion for the provider's embeddings
 	// endpoint. It never streams.
 	embeddings(ctx context.Context, w http.ResponseWriter, req map[string]any) (usage, error)
+	// rerank mirrors embeddings for the provider's rerank endpoint. It never
+	// streams. req has already had its "model" field rewritten to the
+	// provider's own model id by the caller. An adapter whose provider has no
+	// rerank API returns a *translateError with notSupported set, mapped to
+	// HTTP 501 by the same handleAdapterErrorEnvelope chatCompletion's errors
+	// go through.
+	rerank(ctx context.Context, w http.ResponseWriter, req map[string]any) (usage, error)
 	// listModels returns the provider's available model ids, for discovery.
 	listModels(ctx context.Context) ([]string, error)
 	// imagesGeneration proxies req to the provider's image-generation
@@ -697,6 +704,9 @@ func buildAdapters(cfg *Config) (map[string]providerAdapter, error) {
 		if err := validateEmbeddingsDialect(name, pc.Type, pc.EmbeddingsDialect); err != nil {
 			return nil, err
 		}
+		if err := validateRerankDialect(name, pc.Type, pc.RerankDialect); err != nil {
+			return nil, err
+		}
 
 		switch pc.Type {
 		case providerTypeOpenAI:
@@ -706,6 +716,7 @@ func buildAdapters(cfg *Config) (map[string]providerAdapter, error) {
 			a.retry = policy
 			a.metadataPath = pc.MetadataPath
 			a.embeddingsDialect = pc.EmbeddingsDialect
+			a.rerankDialect = pc.RerankDialect
 			// timeout/client are re-resolved here rather than left at the
 			// bare constructor's defaultRequestTimeout default (mirroring
 			// how a.retry/a.metadataPath are also only ever set to their

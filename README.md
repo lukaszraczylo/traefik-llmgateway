@@ -29,10 +29,10 @@ binary](#deployment-modes) instead fixes.
 ## What it is
 
 - A unified, OpenAI-compatible surface (`/v1/chat/completions`,
-  `/v1/embeddings`, `/v1/models`) that translates requests and responses to
-  and from Anthropic's and Google Gemini's own wire formats, so any
-  OpenAI-SDK-compatible client can talk to all three providers through one
-  API shape.
+  `/v1/embeddings`, `/v1/rerank`, `/v1/models`) that translates requests and
+  responses to and from Anthropic's and Google Gemini's own wire formats, so
+  any OpenAI-SDK-compatible client can talk to all three providers through
+  one API shape.
 - An Anthropic-compatible surface (`POST /v1/messages`) for Anthropic SDK
   clients — including Claude Code — to talk to any configured provider in
   Anthropic's own Messages API shape; see [Anthropic Messages API
@@ -53,12 +53,12 @@ binary](#deployment-modes) instead fixes.
 ```mermaid
 flowchart LR
     Req["incoming request"] --> Route{"route<br/>ServeHTTP: path+method dispatch"}
-    Route -->|"a recognized route:<br/>/v1/models, /v1/chat/completions,<br/>/v1/embeddings, /v1/mcp/servers,<br/>/v1/agents, /mcp (federated),<br/>/mcp/name/...,<br/>/a2a/name/..., or /providerName/...<br/>for a known provider"| Auth["auth (per branch)<br/>identify(): key digest lookup"]
+    Route -->|"a recognized route:<br/>/v1/models, /v1/chat/completions,<br/>/v1/embeddings, /v1/rerank,<br/>/v1/mcp/servers,<br/>/v1/agents, /mcp (federated),<br/>/mcp/name/...,<br/>/a2a/name/..., or /providerName/...<br/>for a known provider"| Auth["auth (per branch)<br/>identify(): key digest lookup"]
     Route -->|"no route matches"| Fallback["passthroughUnknown ? next : 404<br/>never calls identify()"]
     Auth -->|"no match"| E401["401 authentication_error"]
     Auth -->|"user, group"| Branch{"branch"}
     Branch --> Models["GET /v1/models"]
-    Branch --> Unified["POST /v1/chat/completions<br/>POST /v1/embeddings"]
+    Branch --> Unified["POST /v1/chat/completions<br/>POST /v1/embeddings<br/>POST /v1/rerank"]
     Branch --> Registry["GET /v1/mcp/servers, /v1/agents"]
     Branch --> MCP["MCP/A2A proxy"]
     Branch --> Federated["POST /mcp (federated JSON-RPC)"]
@@ -474,6 +474,7 @@ also a construction error, never a panic (`providers.go`, `mcp_a2a.go`,
 | `discovery` | `bool` | `false` | Pull the provider's own model-listing endpoint at startup, then no more often than `discoveryInterval` when requests arrive. A discovery failure is logged and non-fatal; construction still succeeds on `models` alone. |
 | `metadataPath` | `string` | `""` (no metadata capture) | Only read by `openai`-type providers. A second endpoint, fetched alongside `discovery`, that reports per-model context length — for example `/api/v0/models` on an LM Studio server. Must start with `/` when set (checked at construction). See [Model metadata](#model-metadata). |
 | `embeddingsDialect` | `string` | `""` (OpenAI `POST /v1/embeddings`) | Only for `openai`-type providers. `workers-ai` sends embeddings to the native Cloudflare Workers AI endpoint, `POST {baseUrl}/run/{model}`, and returns the `result` object of its envelope. Use it for a Workers AI model that the OpenAI-compatible endpoint refuses, with `baseUrl` `https://api.cloudflare.com/client/v4/accounts/<account id>/ai`. Chat requests still use `/v1/chat/completions`. Any other value is a construction error. |
+| `rerankDialect` | `string` | `""` (OpenAI `POST /v1/rerank`) | Only for `openai`-type providers. `workers-ai` sends rerank to the native Cloudflare Workers AI endpoint, `POST {baseUrl}/run/{model}`, translating `query`/`documents` to its `query`/`contexts`/`top_k` body and its scored envelope back to OpenAI's `results` list. Use it for a Workers AI reranker such as `@cf/baai/bge-reranker-base`, with the same `baseUrl` form as `embeddingsDialect`. Any other value is a construction error. |
 | `modelBaseUrls` | `map[string]string` | `{}` | Only for `openai`-type providers. Maps a bare model id (the id sent upstream) to the base URL that serves it, instead of `baseUrl`. Its keys are declared models of the provider, like `models`, and are never added or removed by `discovery`, though `discovery` and `metadataPath` also query each distinct URL. Each URL must be absolute `http(s)` with no userinfo, query or fragment (checked at construction). See [Several upstreams per provider](#several-upstreams-per-provider). |
 | `pathBaseUrls` | `map[string]string` | `{}` | Only for `openai`-type providers. Maps a native passthrough path prefix (such as `/v1/decide`) to a base URL, for requests whose body names no `modelBaseUrls` model. Longest prefix wins, matched on whole path segments. Same URL rules as `modelBaseUrls`. |
 | `passthrough` | `*bool` | `nil` (enabled) | `nil` or `true`: this provider's native passthrough route (`/{name}/...`) stays reachable, unchanged from before this field existed. `false`: the route is disabled — `ServeHTTP` treats it exactly like an unconfigured provider name, falling through to the ordinary unknown-route 404 without even reaching authentication. Does not affect the MCP/A2A target proxy, which has its own routing prefix. |
@@ -713,7 +714,8 @@ limited.
 
 The gateway classifies the kind before admission:
 
-1. `POST /v1/embeddings` is `embedding`.
+1. `POST /v1/embeddings` is `embedding`, and `POST /v1/rerank` is
+   `reranking`.
 2. A native passthrough path takes the kind the provider's `kinds` map gives
    that path (the exact key, else the longest key that is a path prefix).
 3. Otherwise a passthrough path ending in `/rerank` or `/reranking` is
@@ -1039,7 +1041,7 @@ How it works:
 | `ttl` | `string` (Go duration) | `5m` | How long a cached response stays valid. A malformed duration string is a construction error. Zero or negative is accepted, not refused — construction logs one warning, since the store floors it to a 1-second TTL rather than actually disabling the cache; set `enabled: false` to turn caching off. |
 | `maxBodyBytes` | `int` | `1048576` (1MiB) | Largest response body still eligible for caching; a larger one is skipped (never stored, never an error). Maximum accepted value is `8388608` (8MiB) — above that is a construction error. |
 | `accountHits` | `bool` | `false` | When `true`, a cache hit adds the usage stored with the cached response to the requesting user's and group's token and cost counters, so budgets also bind repeated identical prompts. `false` counts a hit as a request only. |
-| `cacheEmbeddings` | `bool` | `false` | When `true`, `/v1/embeddings` responses are cached too. `false`: embeddings always go upstream and are never stored, because vector bodies are large and rarely repeat. Chat caching is unaffected. |
+| `cacheEmbeddings` | `bool` | `false` | When `true`, `/v1/embeddings` and `/v1/rerank` responses are cached too. `false`: both always go upstream and are never stored, because vector bodies are large and rarely repeat. Chat caching is unaffected. |
 
 ### `BreakerConfig`
 
@@ -1204,7 +1206,7 @@ kept — a bad edit to the file never breaks already-authenticated traffic.
   bare id, and `GET /v1/models` lists both the bare (winner's) form and
   every `provider/model` form.
 - **On the unified routes** (`modelRegistry.resolve`, used by
-  `/v1/chat/completions`, `/v1/embeddings`, and the three media
+  `/v1/chat/completions`, `/v1/embeddings`, `/v1/rerank`, and the three media
   endpoints), authorization requires both `group.allowsProviderModel` and
   `group.allowsProvider` for the resolved provider — a model that exists
   but the caller's group cannot reach returns 403, distinct from a model no
@@ -1613,7 +1615,7 @@ smartRouters:
 The example shows both forms. `embed` balances every request across two providers. `smartrouter/general` classifies each request and balances inside the chosen tier.
 
 - **Selection**: the default is `balanced`. `ordered` and `adaptive` also work. The gateway refuses `hash`, because `hash` needs the classifier text.
-- **Embeddings**: a router with `models` serves `POST /v1/embeddings`, `POST /v1/chat/completions` and `POST /v1/messages`. A router with `tiers` answers `400` on `/v1/embeddings`.
+- **Embeddings and rerank**: a router with `models` serves `POST /v1/embeddings`, `POST /v1/rerank`, `POST /v1/chat/completions` and `POST /v1/messages`. A router with `tiers` answers `400` on `/v1/embeddings` and `/v1/rerank`.
 - **Failover**: a retryable failure moves to the next model of the list, up to `maxAttempts`.
 - **Allowed keys**: `models`, `selection`, `adaptive`, `maxAttempts`, `firstByteTimeout` and `contextEscalation`.
 - **Refused keys**: every key that needs tiers or the classifier. The gateway refuses the config when one is set: `keywordRules`, `defaultTier`, `toolsMinTier`, `weights`, `shadowWeights`, `classifier`, `shadowClassifier`, `riskZ`, `intentTiers`, `session`, `decision`, `calibration`, `downgradeBand`, `sizeBonus`, `saturationDowngrade` and `timeoutFallback`.
@@ -2192,8 +2194,8 @@ with no overlapping providers, or with a single provider, behaves
 exactly as before regardless of this setting either way, since there is
 never a second candidate to try.
 
-- **Scope**: `POST /v1/chat/completions`, `POST /v1/embeddings`, and
-  `POST /v1/messages` only. The image/audio endpoints
+- **Scope**: `POST /v1/chat/completions`, `POST /v1/embeddings`,
+  `POST /v1/rerank`, and `POST /v1/messages` only. The image/audio endpoints
   (`images/generations`, `audio/speech`, `audio/transcriptions`) are not
   wired into failover yet — each has its own request-shape handling
   (multipart rebuild, binary/streaming responses) that needs its own
@@ -2415,7 +2417,8 @@ stall there is bounded at whichever of those applies, not indefinite.
 ## Caching
 
 An opt-in, Redis-backed response cache for the unified, non-streaming
-`POST /v1/chat/completions`, `POST /v1/messages` and `POST /v1/embeddings` routes. Off by
+`POST /v1/chat/completions`, `POST /v1/messages`, `POST /v1/embeddings` and
+`POST /v1/rerank` routes. Off by
 default (`cache.enabled: false`); every config that predates this field
 keeps calling the upstream on every request. Caching also requires
 `redis` to be configured — without it, `cache.enabled: true` is silently
@@ -2653,6 +2656,7 @@ one.
 | Translation | `openai`-type: body forwarded verbatim (model id rewritten). `anthropic`/`gemini`: full bidirectional translation, including streaming, chunk by chunk. | None — a raw reverse proxy. |
 | Model alias in the response | Translated providers (`anthropic`, `gemini`) echo back the client's exact requested model string in the response's `model` field, even though the upstream call used the resolved provider model id. An `openai`-type response is a verbatim passthrough of the upstream body, so it carries whatever model id the upstream itself returned — this asymmetry is intentional, not a bug. | The upstream's own `model` field, verbatim — there is no alias to echo. |
 | Embeddings | `openai`-type: passthrough. `gemini`: mapped to `:embedContent`/`:batchEmbedContents`. `anthropic`: **501** — Anthropic's API has no embeddings endpoint. | Whatever the provider itself supports at that path, subject to the same `models`/`passthroughPaths` authorization as every other native passthrough request. |
+| Rerank | `openai`-type: passthrough to `/v1/rerank`, or translated to Workers AI's run endpoint when `rerankDialect: workers-ai`. `anthropic` and `gemini`: **501** — neither has a rerank API. | Whatever the provider itself supports at that path, subject to the same `models`/`passthroughPaths` authorization as every other native passthrough request. |
 | Unsupported parameters | A semantically meaningful field the target provider cannot express (e.g. `n > 1`, `logit_bias`, `logprobs` on Anthropic) is a **400**, never silently dropped. | Not applicable — the request reaches the provider exactly as sent. |
 | Non-2xx upstream response | Wrapped in the gateway's own error envelope, with the provider's own body embedded under `error.upstream`. | Forwarded to the client exactly as the upstream sent it — status, headers, and body. |
 
@@ -2845,6 +2849,25 @@ whole point of this route is for the gateway itself to answer
 currently proxying `/v1/messages` downstream through
 `passthroughUnknown`. Route that traffic elsewhere, or expect the
 gateway to answer it directly, before upgrading.
+
+## Rerank endpoint
+
+`POST /v1/rerank` follows the same pipeline as `/v1/chat/completions` —
+auth, model routing, group authorization, limits, adapter call, usage
+logging, failover and smart router pools declared with `models` — and takes
+the llama.cpp / vLLM / Jina / Cohere request shape:
+`{"model", "query", "documents", "top_n", "return_documents"}`, where each
+document is a string or an object with a `text` field. It answers
+`{"object": "list", "model", "results": [{"index", "relevance_score",
+"document"}]}`, sorted by score descending and cut to `top_n`. A malformed
+request (no `query`, empty `documents`, a document with no text, a bad
+`top_n`) is a **400** before any upstream call. An `openai`-type provider
+forwards the body to `{baseUrl}/v1/rerank` and relays the answer; the
+`workers-ai` dialect (above) translates to Cloudflare's native run endpoint.
+Anthropic and Gemini answer **501** — neither has a rerank API. The route is
+kind `reranking`, so `limitExemptKinds: ["reranking"]` exempts it exactly as
+`"embedding"` exempts `/v1/embeddings`, and `cache.embeddings` also caches
+its answers.
 
 ## Image and audio endpoints
 
