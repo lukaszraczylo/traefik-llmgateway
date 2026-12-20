@@ -1394,7 +1394,7 @@ All keys sit under `smartRouters.<name>`. The gateway refuses the config when a 
 | `sizeBonus` | `true` | v2 score points for a large prompt and a long history. See [Size bonus](#size-bonus). |
 | `reasoningHints` | `true` | `false` stops a client `reasoning_effort` of `medium` or `high`, or `thinking` of type `enabled`, from raising a request to the top tier. See [Reasoning hints and the marker floor](#reasoning-hints-and-the-marker-floor). |
 | `relaxMarkerFloor` | `false` | `true` lowers the floor for two or more reasoning words (for example "analyze" and "optimize") from the top tier to the tier below it. |
-| `askStripTags` | none | A list of tag names, for example `["system-reminder"]`. The router removes each complete `<tag>...</tag>` block from the newest user message before it scores the request. See [Text that a client injects into the ask](#text-that-a-client-injects-into-the-ask). |
+| `askStripTags` | none | A list of tag names, for example `["system-reminder"]`. The router skips matching `<tag>...</tag>` blocks when it reads the user text for routing. See [Text that a client injects into the ask](#text-that-a-client-injects-into-the-ask). |
 | `intentTiers` | none | Pin a v2 intent to a tier by name. |
 | `shadowWeights` | none | Second v1 scoring for comparison. Never changes routing. |
 | `shadowClassifier` | none | `v2` scores each request with v2 for comparison. Cannot be set with `shadowWeights`. |
@@ -1508,11 +1508,11 @@ smartRouters:
     askStripTags: ["system-reminder"]
 ```
 
-- **Default**: a router without the key scores the whole message, as before.
-- **Effect**: the router removes each complete block of a listed tag, and the line break after it, from the newest user text. It then scores the rest.
-- **Safe cases**: an opening tag with no closing tag stays in the text. A user message that holds only blocks is skipped, so the router scores the earlier ask. Tool results are not changed.
-- **Names**: each name starts with a letter and holds letters, digits, `-`, `_` or `:`. A router takes at most 16 names.
-- **Scope**: the key applies to the `v1` and `v2` classifiers. A router with `models` and no `tiers` refuses it.
+- **Default**: omitting the key or setting it to `[]` leaves scoring unchanged.
+- **Effect**: the router removes complete matching blocks and one immediately following line break from the text it uses for classification. Matching is case-sensitive, and opening tags can have attributes. The gateway still sends the blocks upstream.
+- **Earlier asks**: an opening tag without a matching closing tag stays in the text. If removing the blocks leaves only whitespace, the router looks for an earlier user ask. The router leaves tool results intact.
+- **Names**: set up to 16 names, each 1 to 64 ASCII characters. Start each name with a letter and use only letters, digits, `-`, `_` or `:`.
+- **Scope**: the key applies to the `v1` and `v2` classifiers. A router with `models` and no `tiers` refuses a nonempty list.
 - **Limit**: the key removes the listed tags only. It does not detect other injected text.
 
 ### Shadow comparison
@@ -1660,7 +1660,7 @@ The example shows both forms. `embed` balances every request across two provider
 - **Embeddings and rerank**: a router with `models` serves `POST /v1/embeddings`, `POST /v1/rerank`, `POST /v1/chat/completions` and `POST /v1/messages`. A router with `tiers` answers `400` on `/v1/embeddings` and `/v1/rerank`.
 - **Failover**: a retryable failure moves to the next model of the list, up to `maxAttempts`.
 - **Allowed keys**: `models`, `selection`, `adaptive`, `maxAttempts`, `firstByteTimeout` and `contextEscalation`.
-- **Refused keys**: every key that needs tiers or the classifier. The gateway refuses the config when one is set: `keywordRules`, `defaultTier`, `toolsMinTier`, `weights`, `shadowWeights`, `classifier`, `shadowClassifier`, `riskZ`, `intentTiers`, `session`, `decision`, `calibration`, `downgradeBand`, `sizeBonus`, `reasoningHints` (either value), `relaxMarkerFloor: true`, `askStripTags`, `saturationDowngrade` and `timeoutFallback`.
+- **Refused keys**: every key that needs tiers or the classifier. The gateway refuses the config when one is set: `keywordRules`, `defaultTier`, `toolsMinTier`, `weights`, `shadowWeights`, `classifier`, `shadowClassifier`, `riskZ`, `intentTiers`, `session`, `decision`, `calibration`, `downgradeBand`, `sizeBonus`, `reasoningHints` (either value), `relaxMarkerFloor: true`, nonempty `askStripTags`, `saturationDowngrade` and `timeoutFallback`.
 - **Reporting**: the tier name is `pool` in `X-Llmgw-Router-Tier`, the metrics and the admin view. The routing reason is `default`.
 - **Context check**: the gateway does not estimate the size of an embeddings `input`, so `contextEscalation` skips no model for an embeddings request.
 
