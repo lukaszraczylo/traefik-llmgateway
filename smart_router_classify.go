@@ -9,6 +9,15 @@ const (
 	smartReasonFloor   = "floor"
 	smartReasonDefault = "default"
 
+	// Floor causes label why a request landed above its score tier. The set is closed so metric cardinality stays bounded.
+	smartCauseNone      = "none"
+	smartCauseExplicit  = "explicit_reasoning"
+	smartCauseTools     = "tools"
+	smartCauseMarker    = "marker"
+	smartCauseKeyword   = "keyword"
+	smartCauseMargin    = "margin"
+	smartCauseSessionPn = "session_pin"
+
 	smartHistoryWindow = 32
 	smartTextCap       = 8192
 	smartSystemCap     = 1024
@@ -65,7 +74,9 @@ type smartClassification struct {
 	scoredText string
 	// decisionOutcome is the decision-model outcome; empty when no call was made.
 	decisionOutcome string
-	rank            int
+	// floorCause is the strongest reason the rank sits above the score tier; smartCauseNone when nothing raised it.
+	floorCause string
+	rank       int
 	// shadowRank is the rank the router's shadowWeights would have chosen, or -1 when unset.
 	shadowRank int
 	// score is the router's score before any risk margin, and hardRank the highest floor or keyword
@@ -166,12 +177,15 @@ func classifySmartV1(rt *smartRouter, req map[string]any, endpoint string) smart
 	top := len(rt.tiers) - 1
 	out := smartClassification{shadowRank: -1, hasImage: ex.hasImage, decisionTier: -1, heuristicRank: -1}
 
-	floorRank := 0
+	floorRank, floorCause := 0, smartCauseNone
 	if ex.hasTools || ex.toolHist {
 		floorRank = rt.toolsMinRank
+		if floorRank > 0 {
+			floorCause = smartCauseTools
+		}
 	}
-	if smartWantsReasoning(req) {
-		floorRank = top
+	if !rt.ignoreHints && smartWantsReasoning(req) {
+		floorRank, floorCause = top, smartCauseExplicit
 	}
 
 	if ex.userText == "" {
@@ -181,6 +195,7 @@ func classifySmartV1(rt *smartRouter, req map[string]any, endpoint string) smart
 			out.rank = floorRank
 			out.reason = smartReasonFloor
 		}
+		out.floorCause = smartCauseFor(rt, out, floorCause)
 		out.scoredText = boundSmartText(ex.systemText, smartTextCap)
 		if rt.shadow != nil {
 			out.shadowRank = out.rank
@@ -197,7 +212,7 @@ func classifySmartV1(rt *smartRouter, req map[string]any, endpoint string) smart
 
 	reasoningHits := countSmartMarkers(text, smartReasoningMarkers)
 	if reasoningHits >= smartReasoningFloor {
-		floorRank = top
+		floorRank, floorCause = smartRaiseMarkerFloor(rt, top, floorRank, floorCause)
 	}
 
 	sig := smartSignalsFor(text, userLen, reasoningHits, ex.hasTools || ex.toolHist)
@@ -221,6 +236,7 @@ func classifySmartV1(rt *smartRouter, req map[string]any, endpoint string) smart
 		out.rank = floorRank
 		out.reason = smartReasonFloor
 	}
+	out.floorCause = smartCauseFor(rt, out, floorCause)
 	if rt.shadow != nil {
 		shadow := smartTierForScore(rt, sig.score(*rt.shadow))
 		if kwRank > shadow {
@@ -512,12 +528,15 @@ func classifySmartV2With(rt *smartRouter, req map[string]any, endpoint string, f
 	top := len(rt.tiers) - 1
 	out := smartClassification{shadowRank: -1, hasImage: f.hasImage, decisionTier: -1, heuristicRank: -1}
 
-	floorRank := 0
+	floorRank, floorCause := 0, smartCauseNone
 	if f.hasTools || f.toolHist {
 		floorRank = rt.toolsMinRank
+		if floorRank > 0 {
+			floorCause = smartCauseTools
+		}
 	}
-	if smartWantsReasoning(req) {
-		floorRank = top
+	if !rt.ignoreHints && smartWantsReasoning(req) {
+		floorRank, floorCause = top, smartCauseExplicit
 	}
 
 	if !f.found && !f.truncated {
@@ -527,6 +546,7 @@ func classifySmartV2With(rt *smartRouter, req map[string]any, endpoint string, f
 			out.rank = floorRank
 			out.reason = smartReasonFloor
 		}
+		out.floorCause = smartCauseFor(rt, out, floorCause)
 		out.scoredText = f.system
 		if rt.shadow != nil {
 			out.shadowRank = out.rank
@@ -539,7 +559,7 @@ func classifySmartV2With(rt *smartRouter, req map[string]any, endpoint string, f
 		out.scoredText = f.lower + "\n" + f.system
 	}
 	if countSmartMarkers(f.lower, smartReasoningMarkers) >= smartReasoningFloor {
-		floorRank = top
+		floorRank, floorCause = smartRaiseMarkerFloor(rt, top, floorRank, floorCause)
 	}
 	kwRank := -1
 	for i := 0; i < len(rt.rules); i++ {
@@ -576,6 +596,7 @@ func classifySmartV2With(rt *smartRouter, req map[string]any, endpoint string, f
 		}
 	}
 	out.rank, out.reason = smartRaiseRank(rank, reason, kwRank, floorRank)
+	out.floorCause = smartCauseFor(rt, out, floorCause)
 	if sc != nil {
 		sc.finish(next, out.rank)
 	}
@@ -588,6 +609,39 @@ func classifySmartV2With(rt *smartRouter, req map[string]any, endpoint string, f
 		out.shadowRank, _ = smartRaiseRank(shadowRank, smartReasonScore, kwRank, floorRank)
 	}
 	return out
+}
+
+// smartRaiseMarkerFloor applies the two-reasoning-words floor: the top tier, or the one below it when relaxMarkerFloor is set.
+// An explicit cause keeps its label.
+func smartRaiseMarkerFloor(rt *smartRouter, top, floorRank int, floorCause string) (int, string) {
+	rank := top
+	if rt.relaxMarkerFloor && top > 0 {
+		rank = top - 1
+	}
+	if rank < floorRank {
+		return floorRank, floorCause
+	}
+	if floorCause != smartCauseExplicit {
+		floorCause = smartCauseMarker
+	}
+	return rank, floorCause
+}
+
+// smartCauseFor names what put the final rank above the score tier. floorCause is the strongest floor source seen.
+func smartCauseFor(rt *smartRouter, out smartClassification, floorCause string) string {
+	switch out.reason {
+	case smartReasonFloor:
+		return floorCause
+	case smartReasonKeyword:
+		return smartCauseKeyword
+	case smartReasonSession, smartReasonBump:
+		return smartCauseSessionPn
+	case smartReasonScore:
+		if out.rank > smartTierForScore(rt, out.score) {
+			return smartCauseMargin
+		}
+	}
+	return smartCauseNone
 }
 
 // smartRaiseRank applies the keyword and floor ranks to a score rank, keeping the reason of the winner.

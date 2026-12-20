@@ -139,6 +139,11 @@ func TestNewModelRegistry_SmartRouters_BalancedAndModels(t *testing.T) {
 		}, wantErr: "keywordRules needs tiers"},
 		{name: "models router with defaultTier", mut: func(rc *SmartRouterConfig) { rc.Tiers, rc.Models, rc.DefaultTier = nil, pool, "pool" }, wantErr: "defaultTier needs tiers"},
 		{name: "models router with toolsMinTier", mut: func(rc *SmartRouterConfig) { rc.Tiers, rc.Models, rc.ToolsMinTier = nil, pool, "pool" }, wantErr: "toolsMinTier needs tiers"},
+		{name: "models router with reasoningHints", mut: func(rc *SmartRouterConfig) {
+			off := false
+			rc.Tiers, rc.Models, rc.ReasoningHints = nil, pool, &off
+		}, wantErr: "reasoningHints needs tiers"},
+		{name: "models router with relaxMarkerFloor", mut: func(rc *SmartRouterConfig) { rc.Tiers, rc.Models, rc.RelaxMarkerFloor = nil, pool, true }, wantErr: "relaxMarkerFloor needs tiers"},
 		{name: "models router with classifier", mut: func(rc *SmartRouterConfig) { rc.Tiers, rc.Models, rc.Classifier = nil, pool, "v2" }, wantErr: "classifier needs tiers"},
 		{name: "models router with shadowClassifier", mut: func(rc *SmartRouterConfig) { rc.Tiers, rc.Models, rc.ShadowClassifier = nil, pool, "v2" }, wantErr: "shadowClassifier needs tiers"},
 		{name: "models router with weights", mut: func(rc *SmartRouterConfig) { rc.Tiers, rc.Models, rc.Weights = nil, pool, &SmartRouterWeights{} }, wantErr: "weights needs tiers"},

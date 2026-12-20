@@ -43,6 +43,8 @@ type routerPlan struct {
 	bandit    *smartBandit
 	reason    string
 	startTier string
+	// floorCause is the closed-set reason the request sits above its score tier; empty for tierless routers.
+	floorCause string
 	// shadowTier is the tier the router's shadowWeights chose; empty when unset.
 	shadowTier string
 	// heuristicTier, decisionTier and decisionOutcome describe the decision-model call; empty when none was made.
@@ -148,7 +150,7 @@ func (g *Gateway) planSmartRouter(ctx context.Context, rt *smartRouter, req map[
 		outputTokens: requestedOutputTokens(req, endpoint),
 		costBudget:   !g.cfg.AllowUnpricedWithCostBudget && scopesHaveCostBudget(scopes),
 	}
-	plan := &routerPlan{router: rt.name, reason: reason, startTier: rt.tiers[start].name, promptBytes: promptBytes, hasImage: hasImage, maxTokensSet: facts.outputTokens > 0, sess: sess, calibrate: rt.calibState != nil, bandit: rt.bandit, firstByte: rt.firstByte}
+	plan := &routerPlan{router: rt.name, reason: reason, floorCause: cls.floorCause, startTier: rt.tiers[start].name, promptBytes: promptBytes, hasImage: hasImage, maxTokensSet: facts.outputTokens > 0, sess: sess, calibrate: rt.calibState != nil, bandit: rt.bandit, firstByte: rt.firstByte}
 	if cls.shadowRank >= 0 {
 		plan.shadowTier = rt.tiers[cls.shadowRank].name
 	}

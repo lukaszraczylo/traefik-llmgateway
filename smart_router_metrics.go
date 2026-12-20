@@ -23,6 +23,11 @@ type routerRequestKey struct {
 	router, tier, reason string
 }
 
+// routerFloorCauseKey counts requests by first attempted tier and the cause that raised them above their score tier.
+type routerFloorCauseKey struct {
+	router, tier, cause string
+}
+
 type routerEscalationKey struct {
 	router, from, to string
 }
@@ -66,6 +71,7 @@ type routerStats struct {
 	escalations map[routerEscalationKey]int64
 	shadow      map[routerShadowKey]int64
 	outcomes    map[routerOutcomeKey]int64
+	floorCauses map[routerFloorCauseKey]int64
 	decisions   map[routerDecisionKey]int64
 	decisionMx  map[routerDecisionTierKey]int64
 	mu          sync.Mutex
@@ -77,6 +83,7 @@ func newRouterStats() *routerStats {
 		escalations: make(map[routerEscalationKey]int64),
 		shadow:      make(map[routerShadowKey]int64),
 		outcomes:    make(map[routerOutcomeKey]int64),
+		floorCauses: make(map[routerFloorCauseKey]int64),
 		decisions:   make(map[routerDecisionKey]int64),
 		decisionMx:  make(map[routerDecisionTierKey]int64),
 	}
@@ -154,6 +161,29 @@ func (s *routerStats) extraSnapshot() (map[routerShadowKey]int64, map[routerOutc
 	return shadow, outcomes
 }
 
+func (s *routerStats) addFloorCause(k routerFloorCauseKey) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.floorCauses[k]++
+	s.mu.Unlock()
+}
+
+// floorCauseSnapshot copies the floor-cause counters.
+func (s *routerStats) floorCauseSnapshot() map[routerFloorCauseKey]int64 {
+	out := make(map[routerFloorCauseKey]int64)
+	if s == nil {
+		return out
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for k, v := range s.floorCauses {
+		out[k] = v
+	}
+	return out
+}
+
 func (s *routerStats) addRequest(k routerRequestKey) {
 	if s == nil {
 		return
@@ -209,6 +239,9 @@ func (g *Gateway) recordRouterAttempt(plan *routerPlan, i int, endpoint string, 
 		k := routerRequestKey{router: plan.router, tier: plan.entries[0].tier, reason: routerRequestReason(plan)}
 		if metricsEnabled(g.cfg) {
 			g.routerStats.addRequest(k)
+			if plan.floorCause != "" && plan.floorCause != smartCauseNone {
+				g.routerStats.addFloorCause(routerFloorCauseKey{router: plan.router, tier: plan.entries[0].tier, cause: plan.floorCause})
+			}
 		}
 		g.countRouterShared(func(bucket string) string { return routerReqKeyFor(k, bucket) })
 		if plan.shadowTier != "" {
@@ -372,6 +405,7 @@ func (g *Gateway) writeRouterMetrics(m *metricWriter) {
 				[]metricLabel{{"router", k.router}, {"tier", k.tier}, {"reason", k.reason}}, reqs[k])
 		}
 	}
+	g.writeRouterFloorCauseMetrics(m)
 	g.writeRouterDecisionMetrics(m, src)
 	if len(escs) > 0 {
 		keys := make([]routerEscalationKey, 0, len(escs))
@@ -394,6 +428,34 @@ func (g *Gateway) writeRouterMetrics(m *metricWriter) {
 			m.sampleInt("llmgateway_router_escalations_total",
 				[]metricLabel{{"router", k.router}, {"from_tier", k.from}, {"to_tier", k.to}}, escs[k])
 		}
+	}
+}
+
+// writeRouterFloorCauseMetrics emits the per-process floor-cause counter; the store-backed aggregate does not carry it.
+func (g *Gateway) writeRouterFloorCauseMetrics(m *metricWriter) {
+	fc := g.routerStats.floorCauseSnapshot()
+	if len(fc) == 0 {
+		return
+	}
+	keys := make([]routerFloorCauseKey, 0, len(fc))
+	for k := range fc {
+		keys = append(keys, k)
+	}
+	sort.Slice(keys, func(a, b int) bool {
+		x, y := keys[a], keys[b]
+		if x.router != y.router {
+			return x.router < y.router
+		}
+		if x.tier != y.tier {
+			return x.tier < y.tier
+		}
+		return x.cause < y.cause
+	})
+	m.family("llmgateway_router_floor_cause_total", "counter",
+		"Smart router requests raised above their score tier, by router, first attempted tier and cause (explicit_reasoning, tools, marker, keyword, margin, session_pin)."+aggregationNotePerProcess)
+	for _, k := range keys {
+		m.sampleInt("llmgateway_router_floor_cause_total",
+			[]metricLabel{{"router", k.router}, {"tier", k.tier}, {"cause", k.cause}}, fc[k])
 	}
 }
 
