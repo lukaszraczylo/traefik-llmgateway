@@ -173,7 +173,7 @@ func classifySmartWith(rt *smartRouter, req map[string]any, endpoint string, f *
 }
 
 func classifySmartV1(rt *smartRouter, req map[string]any, endpoint string) smartClassification {
-	ex := extractSmartRequest(req, endpoint)
+	ex := extractSmartRequestStrip(req, endpoint, rt.askStrip)
 	top := len(rt.tiers) - 1
 	out := smartClassification{shadowRank: -1, hasImage: ex.hasImage, decisionTier: -1, heuristicRank: -1}
 
@@ -376,6 +376,11 @@ func smartWantsReasoning(req map[string]any) bool {
 // newest first. A user turn without text (tool results only, or images only)
 // is skipped so an agent loop keeps the tier of the original ask.
 func extractSmartRequest(req map[string]any, endpoint string) smartExtract {
+	return extractSmartRequestStrip(req, endpoint, nil)
+}
+
+// extractSmartRequestStrip is extractSmartRequest with the listed tag blocks removed from the user text.
+func extractSmartRequestStrip(req map[string]any, endpoint string, strip []string) smartExtract {
 	var ex smartExtract
 	if tools, ok := req["tools"].([]any); ok && len(tools) > 0 {
 		ex.hasTools = true
@@ -406,6 +411,9 @@ func extractSmartRequest(req map[string]any, endpoint string) smartExtract {
 		}
 		switch role {
 		case "user":
+			if len(strip) > 0 && !toolParts {
+				text = smartStripTags(text, strip)
+			}
 			if ex.userText == "" {
 				ex.userText = text
 			}
@@ -522,7 +530,7 @@ func smartContentSize(content any, depth int) (chars, images int) {
 // It takes optional pre-extracted features, session state and decision assist.
 func classifySmartV2With(rt *smartRouter, req map[string]any, endpoint string, f *smartFeatures, sc *smartSessionRun, assist smartAssist) smartClassification {
 	if f == nil {
-		ext := extractSmartV2(req, endpoint)
+		ext := extractSmartV2Strip(req, endpoint, rt.askStrip)
 		f = &ext
 	}
 	top := len(rt.tiers) - 1

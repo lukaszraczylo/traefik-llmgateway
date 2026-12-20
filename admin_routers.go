@@ -111,6 +111,7 @@ type adminRouterView struct {
 	FirstByteTimeout string                     `json:"firstByteTimeout,omitempty"`
 	Tiers            []adminRouterTierView      `json:"tiers"`
 	KeywordRules     []adminRouterRuleView      `json:"keywordRules"`
+	AskStripTags     []string                   `json:"askStripTags,omitempty"`
 	ContextTokens    *int                       `json:"contextTokens,omitempty"`
 	Stats            adminRouterStatsView       `json:"stats"`
 	Calibration      adminRouterCalibrationView `json:"calibration"`
@@ -143,6 +144,7 @@ func (g *Gateway) buildAdminRouterViews() []adminRouterView {
 			SizeBonus:           rt.sizeBonus,
 			ReasoningHints:      !rt.ignoreHints,
 			RelaxMarkerFloor:    rt.relaxMarkerFloor,
+			AskStripTags:        rt.askStrip,
 			ShadowEnabled:       rt.shadowEnabled(),
 			Classifier:          rt.classifier,
 			RiskZ:               rt.riskZ,
