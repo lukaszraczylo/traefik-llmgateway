@@ -1396,7 +1396,7 @@ All keys sit under `smartRouters.<name>`. The gateway refuses the config when a 
 | `relaxMarkerFloor` | `false` | `true` lowers the floor for two or more reasoning words (for example "analyze" and "optimize") from the top tier to the tier below it. |
 | `askStripTags` | none | A list of tag names, for example `["system-reminder"]`. The router skips matching `<tag>...</tag>` blocks when it reads the user text for routing. See [Text that a client injects into the ask](#text-that-a-client-injects-into-the-ask). |
 | `maxTokensHints` | `true` | `false` stops the client `max_tokens` and `max_completion_tokens` from adding score. See [The shape of the ask](#the-shape-of-the-ask). |
-| `askTextCap` | none | The number of bytes of ask prose the scorer reads, from `256` to `8192`. Without the key the scorer reads up to `8192` bytes. See [The shape of the ask](#the-shape-of-the-ask). |
+| `askTextCap` | `0` | Use `0` for the default text sampling, or set a byte limit from `256` to `8192`. See [The shape of the ask](#the-shape-of-the-ask). |
 | `intentTiers` | none | Pin a v2 intent to a tier by name. |
 | `shadowWeights` | none | Second v1 scoring for comparison. Never changes routing. |
 | `shadowClassifier` | none | `v2` scores each request with v2 for comparison. Cannot be set with `shadowWeights`. |
@@ -1529,11 +1529,11 @@ smartRouters:
     askTextCap: 1024
 ```
 
-- **Default**: both keys are off. A router without them scores as before.
-- **`maxTokensHints: false`**: the v2 scorer ignores the requested output size. That removes the output bonus, the edit floor for a large output and the top-tier floor for an edit that asks for 16000 tokens or more. The v1 classifier does not read `max_tokens`, so the key changes nothing there.
-- **`askTextCap`**: the scorer reads only the first `askTextCap` bytes of the ask prose, cut at a character boundary. Words after the cap add no intent or signal points. The key also caps the text that the v1 classifier reads.
-- **Limits**: the gateway refuses an `askTextCap` below `256` or above `8192`. A router with `models` and no `tiers` refuses both keys.
-- **Observe**: the counter `llmgateway_router_ask_total{router,tier,intent,size}` counts first attempts by the first attempted tier, the v2 intent and the size of the newest user ask after `askStripTags` removal. The `size` label is `lt200`, `lt1k`, `lt4k`, `lt16k` or `ge16k` bytes. The `intent` label is a v2 intent name, or `none` when the router scored no ask. The counter has no `reason` label, is per process and does not use the shared store.
+- **Default**: `maxTokensHints` is `true`. Omitting `askTextCap` or setting it to `0` keeps the default 8192-byte text sampling, which takes text from both ends of oversized input.
+- **`maxTokensHints: false`**: the v2 scorer drops the output bonus and both score floors tied to a large requested output. This setting applies to v2 scoring only.
+- **`askTextCap`**: with a positive cap, v2 takes up to that many bytes from the start of the extracted prose and cuts at a UTF-8 character boundary. Pasted code and logs can still contribute their own signals. The v1 classifier uses the cap to sample both ends of oversized user text.
+- **Limits**: the gateway accepts `0` or `256` through `8192` for `askTextCap`. A router with `models` and no `tiers` refuses either value of `maxTokensHints` and any nonzero `askTextCap`.
+- **Observe**: tiered routers emit `llmgateway_router_ask_total{router,tier,intent,size}` on the first attempt. The `tier` label is the first tier attempted. The `size` label buckets the newest user ask after `askStripTags` and before `askTextCap` into `lt200`, `lt1k`, `lt4k`, `lt16k` or `ge16k` bytes. The `intent` label gives the v2 intent, or `none` for v1 and requests without a scored ask. The counter is per process and does not use the shared store.
 
 ### Shadow comparison
 
@@ -1680,7 +1680,7 @@ The example shows both forms. `embed` balances every request across two provider
 - **Embeddings and rerank**: a router with `models` serves `POST /v1/embeddings`, `POST /v1/rerank`, `POST /v1/chat/completions` and `POST /v1/messages`. A router with `tiers` answers `400` on `/v1/embeddings` and `/v1/rerank`.
 - **Failover**: a retryable failure moves to the next model of the list, up to `maxAttempts`.
 - **Allowed keys**: `models`, `selection`, `adaptive`, `maxAttempts`, `firstByteTimeout` and `contextEscalation`.
-- **Refused keys**: every key that needs tiers or the classifier. The gateway refuses the config when one is set: `keywordRules`, `defaultTier`, `toolsMinTier`, `weights`, `shadowWeights`, `classifier`, `shadowClassifier`, `riskZ`, `intentTiers`, `session`, `decision`, `calibration`, `downgradeBand`, `sizeBonus`, `reasoningHints` (either value), `relaxMarkerFloor: true`, nonempty `askStripTags`, `maxTokensHints` (either value), `askTextCap`, `saturationDowngrade` and `timeoutFallback`.
+- **Refused keys**: every key that needs tiers or the classifier. The gateway refuses the config when one is set: `keywordRules`, `defaultTier`, `toolsMinTier`, `weights`, `shadowWeights`, `classifier`, `shadowClassifier`, `riskZ`, `intentTiers`, `session`, `decision`, `calibration`, `downgradeBand`, `sizeBonus`, `reasoningHints` (either value), `relaxMarkerFloor: true`, nonempty `askStripTags`, `maxTokensHints` (either value), nonzero `askTextCap`, `saturationDowngrade` and `timeoutFallback`.
 - **Reporting**: the tier name is `pool` in `X-Llmgw-Router-Tier`, the metrics and the admin view. The routing reason is `default`.
 - **Context check**: the gateway does not estimate the size of an embeddings `input`, so `contextEscalation` skips no model for an embeddings request.
 
@@ -1757,7 +1757,7 @@ The response body keeps the real model that served the request.
 
 - **Metrics**: `llmgateway_router_requests_total{router,tier,reason}` counts each request once. `llmgateway_router_escalations_total{router,from_tier,to_tier}` counts each move to a higher tier. Same-tier failover does not count. `llmgateway_router_calibration_delta{router,tier,mode}` is a gauge of the calibration offsets. Labels come only from configured names.
 - **Events**: the admin events feed records a `router_escalation` event on a cross-tier escalation or when a router exhausts its attempts. A rate gate allows one event per 30 seconds on each instance. The next event reports how many it suppressed. The event names the slow model after a first-byte miss.
-- **Admin API**: `GET /admin/api/overview` and `GET /admin/api/catalog` list routers. Each router row shows its tiers, keyword rules, `selection`, `classifier`, `shadowClassifier`, `riskZ`, `toolsMinTier`, `firstByteTimeout`, `maxAttempts`, `saturationDowngrade`, `downgradeBand`, `downgraded`, `timeoutFallback`, and `fellBack`. It also shows `calibration` (mode and offset per tier) and the `adaptive` settings.
+- **Admin API**: `GET /admin/api/overview` and `GET /admin/api/catalog` list routers. Each router row shows its tiers, keyword rules, `selection`, `classifier`, `shadowClassifier`, `riskZ`, `toolsMinTier`, `firstByteTimeout`, `maxAttempts`, `saturationDowngrade`, `downgradeBand`, `downgraded`, `timeoutFallback`, and `fellBack`. It also shows `calibration` (mode and offset per tier), the `adaptive` settings, the effective `maxTokensHints` value and `askTextCap` when nonzero.
 - **Admin stats**: each row has `stats` with request counts per tier and reason, escalations, the shadow matrix, and the outcome counts. `stats.scope` is `shared` when the counters come from Redis, summed over all instances this month. It is `instance` when they come from this process since start.
 - **Admin UI**: the Models page shows a Smart routers card with the tiers, the shadow agreement matrix, the outcome table, and `firstByteTimeout` when set. The Config page has a Smart router helper that builds a snippet.
 
