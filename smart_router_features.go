@@ -123,6 +123,11 @@ const (
 // extractSmartV2 finds the newest real user ask with a role-only backward scan and
 // splits it into prose and pasted material.
 func extractSmartV2(req map[string]any, endpoint string) smartFeatures {
+	return extractSmartV2Strip(req, endpoint, nil)
+}
+
+// extractSmartV2Strip is extractSmartV2 with the listed tag blocks removed from the ask.
+func extractSmartV2Strip(req map[string]any, endpoint string, strip []string) smartFeatures {
 	var f smartFeatures
 	if tools, ok := req["tools"].([]any); ok && len(tools) > 0 {
 		f.hasTools = true
@@ -148,7 +153,7 @@ func extractSmartV2(req map[string]any, endpoint string) smartFeatures {
 	f.sysHead = smartRuneHead(f.system, decisionSystemCap)
 	f.system = boundSmartText(f.system, smartSystemCap)
 
-	ask := f.findAsk(msgs)
+	ask := f.findAsk(msgs, strip)
 	if !f.found {
 		f.truncated = len(msgs) > smartAskScanMax
 		return f
@@ -173,7 +178,7 @@ func smartRuneHead(s string, limit int) string {
 // findAsk scans newest first for the user message that carries text and no tool
 // parts, and records tool-loop state on the way. It avoids `continue` inside the
 // switch: yaegi v0.16.1 ends the whole loop there.
-func (f *smartFeatures) findAsk(msgs []any) string {
+func (f *smartFeatures) findAsk(msgs []any, strip []string) string {
 	stop := len(msgs) - smartAskScanMax
 	if stop < 0 {
 		stop = 0
@@ -194,6 +199,9 @@ func (f *smartFeatures) findAsk(msgs []any) string {
 			f.noteToolResult(msg["content"], newest)
 		case "user":
 			text, _, toolParts := smartContentText(msg["content"])
+			if len(strip) > 0 && !toolParts {
+				text = smartStripTags(text, strip)
+			}
 			if toolParts {
 				f.toolHist = true
 				f.noteToolResult(msg["content"], newest)

@@ -1394,6 +1394,7 @@ All keys sit under `smartRouters.<name>`. The gateway refuses the config when a 
 | `sizeBonus` | `true` | v2 score points for a large prompt and a long history. See [Size bonus](#size-bonus). |
 | `reasoningHints` | `true` | `false` stops a client `reasoning_effort` of `medium` or `high`, or `thinking` of type `enabled`, from raising a request to the top tier. See [Reasoning hints and the marker floor](#reasoning-hints-and-the-marker-floor). |
 | `relaxMarkerFloor` | `false` | `true` lowers the floor for two or more reasoning words (for example "analyze" and "optimize") from the top tier to the tier below it. |
+| `askStripTags` | none | A list of tag names, for example `["system-reminder"]`. The router removes each complete `<tag>...</tag>` block from the newest user message before it scores the request. See [Text that a client injects into the ask](#text-that-a-client-injects-into-the-ask). |
 | `intentTiers` | none | Pin a v2 intent to a tier by name. |
 | `shadowWeights` | none | Second v1 scoring for comparison. Never changes routing. |
 | `shadowClassifier` | none | `v2` scores each request with v2 for comparison. Cannot be set with `shadowWeights`. |
@@ -1496,6 +1497,23 @@ smartRouters:
 - **`relaxMarkerFloor: true`**: lowers the reasoning-marker floor by one tier when the router has at least two tiers. The score or another routing rule can still take the request to the top tier.
 - **Observe**: the counter `llmgateway_router_floor_cause_total{router,tier,cause}` shows why requests sit above their score tier. The `tier` label is the first tier the gateway attempts. The causes are `explicit_reasoning`, `tools`, `marker`, `keyword`, `margin` and `session_pin`. The counter is per process and does not use the shared store.
 - **Score bands**: the counter `llmgateway_router_score_total{router,reason,band}` counts first attempts by routing reason and by the score before the risk margin. The `band` label is the four-digit lower bound of a 50-point step. For example, scores from 50 to 99 use `band="0050"`, and scores of 1000 or higher use `band="1000"`. Routers configured with `models` emit `reason="default",band="0000"` because they do not score requests. For routers with `tiers`, compare the band ranges with the tier `minScore` values. The counter is per process and does not use the shared store.
+
+### Text that a client injects into the ask
+
+Agent clients add blocks to the user message, for example project rules and skill lists inside `<system-reminder>` tags. The scorer reads the whole message, so that text counts as part of the ask. Its length, code and technical words raise the score of a one-line request above the top tier threshold. On the project fixtures, wrapping each ask in one such block raised the top tier share from about 42% to about 94% on the main fixture set.
+
+```yaml
+smartRouters:
+  auto:
+    askStripTags: ["system-reminder"]
+```
+
+- **Default**: a router without the key scores the whole message, as before.
+- **Effect**: the router removes each complete block of a listed tag, and the line break after it, from the newest user text. It then scores the rest.
+- **Safe cases**: an opening tag with no closing tag stays in the text. A user message that holds only blocks is skipped, so the router scores the earlier ask. Tool results are not changed.
+- **Names**: each name starts with a letter and holds letters, digits, `-`, `_` or `:`. A router takes at most 16 names.
+- **Scope**: the key applies to the `v1` and `v2` classifiers. A router with `models` and no `tiers` refuses it.
+- **Limit**: the key removes the listed tags only. It does not detect other injected text.
 
 ### Shadow comparison
 
@@ -1642,7 +1660,7 @@ The example shows both forms. `embed` balances every request across two provider
 - **Embeddings and rerank**: a router with `models` serves `POST /v1/embeddings`, `POST /v1/rerank`, `POST /v1/chat/completions` and `POST /v1/messages`. A router with `tiers` answers `400` on `/v1/embeddings` and `/v1/rerank`.
 - **Failover**: a retryable failure moves to the next model of the list, up to `maxAttempts`.
 - **Allowed keys**: `models`, `selection`, `adaptive`, `maxAttempts`, `firstByteTimeout` and `contextEscalation`.
-- **Refused keys**: every key that needs tiers or the classifier. The gateway refuses the config when one is set: `keywordRules`, `defaultTier`, `toolsMinTier`, `weights`, `shadowWeights`, `classifier`, `shadowClassifier`, `riskZ`, `intentTiers`, `session`, `decision`, `calibration`, `downgradeBand`, `sizeBonus`, `reasoningHints` (either value), `relaxMarkerFloor: true`, `saturationDowngrade` and `timeoutFallback`.
+- **Refused keys**: every key that needs tiers or the classifier. The gateway refuses the config when one is set: `keywordRules`, `defaultTier`, `toolsMinTier`, `weights`, `shadowWeights`, `classifier`, `shadowClassifier`, `riskZ`, `intentTiers`, `session`, `decision`, `calibration`, `downgradeBand`, `sizeBonus`, `reasoningHints` (either value), `relaxMarkerFloor: true`, `askStripTags`, `saturationDowngrade` and `timeoutFallback`.
 - **Reporting**: the tier name is `pool` in `X-Llmgw-Router-Tier`, the metrics and the admin view. The routing reason is `default`.
 - **Context check**: the gateway does not estimate the size of an embeddings `input`, so `contextEscalation` skips no model for an embeddings request.
 

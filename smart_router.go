@@ -83,6 +83,9 @@ type SmartRouterConfig struct {
 	// and the router also serves embeddings.
 	Models       []string                 `json:"models,omitempty"`
 	KeywordRules []SmartRouterKeywordRule `json:"keywordRules,omitempty"`
+	// AskStripTags lists tag names (for example system-reminder) whose complete blocks are removed from the newest
+	// user message before scoring. Clients inject such blocks into the message, and they are not the user's ask.
+	AskStripTags []string `json:"askStripTags,omitempty"`
 	// MaxAttempts caps upstream attempts per request; 0 means 4.
 	MaxAttempts int `json:"maxAttempts,omitempty"`
 	// SaturationDowngrade starts a score-routed request one tier lower when its tier has no free capacity.
@@ -135,6 +138,7 @@ type smartRouter struct {
 	classifier        string
 	tiers             []smartTier
 	rules             []smartKeywordRule
+	askStrip          []string
 	session           smartSessionCfg
 	weights           smartWeights
 	intentBase        [smartIntentCount]int
@@ -357,6 +361,10 @@ func compileSmartRouter(name string, cfg *SmartRouterConfig, routers map[string]
 		sizeBonus = *cfg.SizeBonus
 	}
 	ignoreHints := cfg.ReasoningHints != nil && !*cfg.ReasoningHints
+	askStrip, err := compileAskStripTags(name, cfg.AskStripTags)
+	if err != nil {
+		return nil, err
+	}
 
 	rules, err := compileSmartKeywordRules(name, cfg.KeywordRules, tierRank)
 	if err != nil {
@@ -444,6 +452,7 @@ func compileSmartRouter(name string, cfg *SmartRouterConfig, routers map[string]
 		sizeBonus:         sizeBonus,
 		ignoreHints:       ignoreHints,
 		relaxMarkerFloor:  cfg.RelaxMarkerFloor,
+		askStrip:          askStrip,
 		rules:             rules,
 		weights:           buildSmartWeights(cfg.Weights),
 		shadow:            shadow,
