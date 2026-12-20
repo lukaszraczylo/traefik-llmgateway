@@ -98,6 +98,8 @@ func TestAdminRouters_ContextTokensAndStats(t *testing.T) {
 	views := gw.buildAdminRouterViews()
 	require.Len(t, views, 2)
 	auto, zauto := views[0], views[1]
+	assert.True(t, auto.ReasoningHints, "hints floor the tier by default")
+	assert.False(t, auto.RelaxMarkerFloor)
 	require.NotNil(t, auto.ContextTokens)
 	assert.Equal(t, 262144, *auto.ContextTokens)
 	assert.Nil(t, zauto.ContextTokens, "unknown window is omitted")
