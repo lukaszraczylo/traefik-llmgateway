@@ -1495,7 +1495,7 @@ smartRouters:
 - **`reasoningHints: false`**: disables the top-tier floor from the client fields. Scoring and other routing rules, including keyword rules and the tools floor, still apply.
 - **`relaxMarkerFloor: true`**: lowers the reasoning-marker floor by one tier when the router has at least two tiers. The score or another routing rule can still take the request to the top tier.
 - **Observe**: the counter `llmgateway_router_floor_cause_total{router,tier,cause}` shows why requests sit above their score tier. The `tier` label is the first tier the gateway attempts. The causes are `explicit_reasoning`, `tools`, `marker`, `keyword`, `margin` and `session_pin`. The counter is per process and does not use the shared store.
-- **Score bands**: the counter `llmgateway_router_score_total{router,reason,band}` counts first attempts by routing reason and by the score before the risk margin. The `band` label is the lower bound of a 50-point step, capped at 1000. Compare the bands with the tier `minScore` values to see how far requests sit above each threshold. The counter is per process and does not use the shared store.
+- **Score bands**: the counter `llmgateway_router_score_total{router,reason,band}` counts first attempts by routing reason and by the score before the risk margin. The `band` label is the four-digit lower bound of a 50-point step. For example, scores from 50 to 99 use `band="0050"`, and scores of 1000 or higher use `band="1000"`. Routers configured with `models` emit `reason="default",band="0000"` because they do not score requests. For routers with `tiers`, compare the band ranges with the tier `minScore` values. The counter is per process and does not use the shared store.
 
 ### Shadow comparison
 
