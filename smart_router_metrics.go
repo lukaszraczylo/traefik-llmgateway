@@ -28,6 +28,11 @@ type routerFloorCauseKey struct {
 	router, tier, cause string
 }
 
+// routerScoreKey counts first attempts by routing reason and score band.
+type routerScoreKey struct {
+	router, reason, band string
+}
+
 type routerEscalationKey struct {
 	router, from, to string
 }
@@ -72,6 +77,7 @@ type routerStats struct {
 	shadow      map[routerShadowKey]int64
 	outcomes    map[routerOutcomeKey]int64
 	floorCauses map[routerFloorCauseKey]int64
+	scores      map[routerScoreKey]int64
 	decisions   map[routerDecisionKey]int64
 	decisionMx  map[routerDecisionTierKey]int64
 	mu          sync.Mutex
@@ -84,6 +90,7 @@ func newRouterStats() *routerStats {
 		shadow:      make(map[routerShadowKey]int64),
 		outcomes:    make(map[routerOutcomeKey]int64),
 		floorCauses: make(map[routerFloorCauseKey]int64),
+		scores:      make(map[routerScoreKey]int64),
 		decisions:   make(map[routerDecisionKey]int64),
 		decisionMx:  make(map[routerDecisionTierKey]int64),
 	}
@@ -170,6 +177,29 @@ func (s *routerStats) addFloorCause(k routerFloorCauseKey) {
 	s.mu.Unlock()
 }
 
+func (s *routerStats) addScore(k routerScoreKey) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.scores[k]++
+	s.mu.Unlock()
+}
+
+// scoreSnapshot copies the score-band counters.
+func (s *routerStats) scoreSnapshot() map[routerScoreKey]int64 {
+	out := make(map[routerScoreKey]int64)
+	if s == nil {
+		return out
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for k, v := range s.scores {
+		out[k] = v
+	}
+	return out
+}
+
 // floorCauseSnapshot copies the floor-cause counters.
 func (s *routerStats) floorCauseSnapshot() map[routerFloorCauseKey]int64 {
 	out := make(map[routerFloorCauseKey]int64)
@@ -241,6 +271,9 @@ func (g *Gateway) recordRouterAttempt(plan *routerPlan, i int, endpoint string, 
 			g.routerStats.addRequest(k)
 			if plan.floorCause != "" && plan.floorCause != smartCauseNone {
 				g.routerStats.addFloorCause(routerFloorCauseKey{router: plan.router, tier: plan.entries[0].tier, cause: plan.floorCause})
+			}
+			if plan.scoreBand != "" {
+				g.routerStats.addScore(routerScoreKey{router: plan.router, reason: plan.reason, band: plan.scoreBand})
 			}
 		}
 		g.countRouterShared(func(bucket string) string { return routerReqKeyFor(k, bucket) })
@@ -406,6 +439,7 @@ func (g *Gateway) writeRouterMetrics(m *metricWriter) {
 		}
 	}
 	g.writeRouterFloorCauseMetrics(m)
+	g.writeRouterScoreMetrics(m)
 	g.writeRouterDecisionMetrics(m, src)
 	if len(escs) > 0 {
 		keys := make([]routerEscalationKey, 0, len(escs))
@@ -459,6 +493,34 @@ func (g *Gateway) writeRouterFloorCauseMetrics(m *metricWriter) {
 	}
 }
 
+// writeRouterScoreMetrics emits the per-process score-band counter.
+func (g *Gateway) writeRouterScoreMetrics(m *metricWriter) {
+	sc := g.routerStats.scoreSnapshot()
+	if len(sc) == 0 {
+		return
+	}
+	keys := make([]routerScoreKey, 0, len(sc))
+	for k := range sc {
+		keys = append(keys, k)
+	}
+	sort.Slice(keys, func(a, b int) bool {
+		x, y := keys[a], keys[b]
+		if x.router != y.router {
+			return x.router < y.router
+		}
+		if x.reason != y.reason {
+			return x.reason < y.reason
+		}
+		return x.band < y.band
+	})
+	m.family("llmgateway_router_score_total", "counter",
+		"Smart router first attempts by routing reason and score band. The band is the lower bound of a 50-point score step, capped at 1000."+aggregationNotePerProcess)
+	for _, k := range keys {
+		m.sampleInt("llmgateway_router_score_total",
+			[]metricLabel{{"router", k.router}, {"reason", k.reason}, {"band", k.band}}, sc[k])
+	}
+}
+
 func (g *Gateway) writeRouterDecisionMetrics(m *metricWriter, src routerMetricSet) {
 	dec, mx, note := src.decs, src.decMx, src.note
 	if len(dec) > 0 {
@@ -501,4 +563,15 @@ func (g *Gateway) writeRouterDecisionMetrics(m *metricWriter, src routerMetricSe
 				[]metricLabel{{"router", k.router}, {"heuristic", k.heuristic}, {"model", k.model}}, mx[k])
 		}
 	}
+}
+
+const (
+	scoreBandStep = 50
+	scoreBandCap  = 1000
+)
+
+// smartScoreBand returns the lower bound of the score step as a four-digit label, so labels sort in score order.
+func smartScoreBand(score int) string {
+	score = smartMaxInt(0, smartMinInt(score, scoreBandCap))
+	return fmt.Sprintf("%04d", score-score%scoreBandStep)
 }

@@ -180,3 +180,38 @@ func TestRouterV2DefaultsUnchanged(t *testing.T) {
 	}
 	assert.Positive(t, seen)
 }
+
+func TestSmartScoreBand(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		name  string
+		want  string
+		score int
+	}{
+		{"zero", "0000", 0},
+		{"negative", "0000", -40},
+		{"below step", "0000", 49},
+		{"on step", "0050", 50},
+		{"mid tier edge", "0100", 149},
+		{"top tier edge", "0350", 350},
+		{"at cap", "1000", 1000},
+		{"above cap", "1000", 5000},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			assert.Equal(t, tc.want, smartScoreBand(tc.score))
+		})
+	}
+}
+
+func TestRouterScoreMetric(t *testing.T) {
+	t.Parallel()
+	s := newRouterStats()
+	k := routerScoreKey{router: "auto", reason: smartReasonScore, band: "0350"}
+	s.addScore(k)
+	s.addScore(k)
+	assert.Equal(t, int64(2), s.scoreSnapshot()[k])
+	var nilStats *routerStats
+	nilStats.addScore(routerScoreKey{})
+	assert.Empty(t, nilStats.scoreSnapshot())
+}
