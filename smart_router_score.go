@@ -87,6 +87,11 @@ func smartScaled(rt *smartRouter, points, at int) int {
 // scoreSmartV2 scores the extracted features. The v1 signal score is a lower bound:
 // the intent base can only raise it. Doubt routes up through the sigma margin.
 func scoreSmartV2(rt *smartRouter, f *smartFeatures, w smartWeights, sess smartSessionHint) smartVerdict {
+	if rt.ignoreMaxTokens && f.outTokens != 0 {
+		hidden := *f
+		hidden.outTokens = 0
+		f = &hidden
+	}
 	base := rt.intentBase[f.intent]
 	if (f.foreign || (f.truncated && !f.found)) && rt.foreignBase > base {
 		base = rt.foreignBase

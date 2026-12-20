@@ -88,6 +88,7 @@ type smartFeatures struct {
 	lists        int
 	promptBytes  int
 	outTokens    int64
+	askBytes     int
 	jsonMode     int
 	nonLatin     bool
 	// foreign marks prose the English markers cannot classify.
@@ -128,6 +129,11 @@ func extractSmartV2(req map[string]any, endpoint string) smartFeatures {
 
 // extractSmartV2Strip is extractSmartV2 with the listed tag blocks removed from the ask.
 func extractSmartV2Strip(req map[string]any, endpoint string, strip []string) smartFeatures {
+	return extractSmartV2Cap(req, endpoint, strip, 0)
+}
+
+// extractSmartV2Cap is extractSmartV2Strip with the ask prose cut to proseCap bytes; 0 keeps the default cap.
+func extractSmartV2Cap(req map[string]any, endpoint string, strip []string, proseCap int) smartFeatures {
 	var f smartFeatures
 	if tools, ok := req["tools"].([]any); ok && len(tools) > 0 {
 		f.hasTools = true
@@ -159,7 +165,8 @@ func extractSmartV2Strip(req map[string]any, endpoint string, strip []string) sm
 		return f
 	}
 	f.ask = smartRuneHead(ask, decisionAskCap)
-	f.splitAsk(ask)
+	f.askBytes = len(ask)
+	f.splitAsk(ask, proseCap)
 	f.classifyIntent()
 	return f
 }
@@ -296,8 +303,8 @@ func smartEdgeHasLog(s string) bool {
 }
 
 // splitAsk separates prose from fenced code and paste paragraphs and records the
-// structural sizes. Odd fence segments are code.
-func (f *smartFeatures) splitAsk(text string) {
+// structural sizes. Odd fence segments are code. A positive proseCap keeps only the head of the prose.
+func (f *smartFeatures) splitAsk(text string, proseCap int) {
 	text = boundSmartText(text, smartAskTextCap)
 	f.mathStruct = containsAnySmart(text, smartMathStructure)
 	segs := strings.Split(text, smartFenceMarker)
@@ -332,7 +339,12 @@ func (f *smartFeatures) splitAsk(text string) {
 			}
 		}
 	}
-	f.prose = boundSmartText(strings.Join(parts, smartParagraphBreak), smartTextCap)
+	joined := strings.Join(parts, smartParagraphBreak)
+	if proseCap > 0 {
+		f.prose = smartRuneHead(joined, proseCap)
+	} else {
+		f.prose = boundSmartText(joined, smartTextCap)
+	}
 	f.lower = strings.ToLower(f.prose)
 }
 

@@ -601,10 +601,10 @@ func (g *Gateway) classifyWithSession(ctx context.Context, rt *smartRouter, req 
 		if assist == nil {
 			return classifySmart(rt, req, endpoint), nil
 		}
-		f := extractSmartV2Strip(req, endpoint, rt.askStrip)
+		f := rt.extractV2(req, endpoint)
 		return classifySmartWith(rt, req, endpoint, &f, nil, assist), nil
 	}
-	f := extractSmartV2Strip(req, endpoint, rt.askStrip)
+	f := rt.extractV2(req, endpoint)
 	sc := g.routerSessions.open(rt, req, &f, hdr, scopes)
 	cls := classifySmartWith(rt, req, endpoint, &f, sc, assist)
 	return cls, sc

@@ -20,6 +20,8 @@ const (
 
 	smartHistoryWindow = 32
 	smartTextCap       = 8192
+	// minSmartAskTextCap is the smallest askTextCap; below it the scorer sees too little prose to rank.
+	minSmartAskTextCap = 256
 	smartSystemCap     = 1024
 
 	smartLengthMinTokens = 15
@@ -72,6 +74,8 @@ type smartExtract struct {
 type smartClassification struct {
 	reason     string
 	scoredText string
+	// intent is the v2 intent name of the scored ask; empty when no ask was scored.
+	intent string
 	// decisionOutcome is the decision-model outcome; empty when no call was made.
 	decisionOutcome string
 	// floorCause is the strongest reason the rank sits above the score tier; smartCauseNone when nothing raised it.
@@ -87,7 +91,9 @@ type smartClassification struct {
 	decisionTier int
 	// heuristicRank is the rank before the decision model; meaningful only when decisionOutcome is set.
 	heuristicRank int
-	hasImage      bool
+	// askBytes is the byte length of the newest user ask after tag stripping.
+	askBytes int
+	hasImage bool
 }
 
 // smartAssist returns the model's view for a near-boundary request; nil means no assist.
@@ -204,7 +210,8 @@ func classifySmartV1(rt *smartRouter, req map[string]any, endpoint string) smart
 	}
 
 	userLen := len(ex.userText)
-	text := strings.ToLower(boundSmartText(ex.userText, smartTextCap))
+	out.askBytes = userLen
+	text := strings.ToLower(boundSmartText(ex.userText, rt.textCap()))
 	out.scoredText = text
 	if ex.systemText != "" {
 		out.scoredText = text + "\n" + boundSmartText(ex.systemText, smartSystemCap)
@@ -530,7 +537,7 @@ func smartContentSize(content any, depth int) (chars, images int) {
 // It takes optional pre-extracted features, session state and decision assist.
 func classifySmartV2With(rt *smartRouter, req map[string]any, endpoint string, f *smartFeatures, sc *smartSessionRun, assist smartAssist) smartClassification {
 	if f == nil {
-		ext := extractSmartV2Strip(req, endpoint, rt.askStrip)
+		ext := rt.extractV2(req, endpoint)
 		f = &ext
 	}
 	top := len(rt.tiers) - 1
@@ -562,6 +569,8 @@ func classifySmartV2With(rt *smartRouter, req map[string]any, endpoint string, f
 		return out
 	}
 
+	out.askBytes = f.askBytes
+	out.intent = smartIntentNames[f.intent]
 	out.scoredText = f.lower
 	if f.system != "" {
 		out.scoredText = f.lower + "\n" + f.system
@@ -617,6 +626,19 @@ func classifySmartV2With(rt *smartRouter, req map[string]any, endpoint string, f
 		out.shadowRank, _ = smartRaiseRank(shadowRank, smartReasonScore, kwRank, floorRank)
 	}
 	return out
+}
+
+// extractV2 extracts the v2 features with the router's strip tags and ask text cap.
+func (rt *smartRouter) extractV2(req map[string]any, endpoint string) smartFeatures {
+	return extractSmartV2Cap(req, endpoint, rt.askStrip, rt.askTextCap)
+}
+
+// textCap is the byte cap on the text the v1 scorer reads.
+func (rt *smartRouter) textCap() int {
+	if rt.askTextCap > 0 {
+		return rt.askTextCap
+	}
+	return smartTextCap
 }
 
 // smartRaiseMarkerFloor applies the two-reasoning-words floor: the top tier, or the one below it when relaxMarkerFloor is set.

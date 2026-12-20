@@ -116,6 +116,7 @@ type adminRouterView struct {
 	Stats            adminRouterStatsView       `json:"stats"`
 	Calibration      adminRouterCalibrationView `json:"calibration"`
 	MaxAttempts      int                        `json:"maxAttempts"`
+	AskTextCap       int                        `json:"askTextCap,omitempty"`
 	// Downgraded counts requests a saturated tier sent one tier lower.
 	Downgraded          int64 `json:"downgraded"`
 	DowngradeBand       int   `json:"downgradeBand"`
@@ -123,6 +124,7 @@ type adminRouterView struct {
 	ContextEscalation   bool  `json:"contextEscalation"`
 	SizeBonus           bool  `json:"sizeBonus"`
 	ReasoningHints      bool  `json:"reasoningHints"`
+	MaxTokensHints      bool  `json:"maxTokensHints"`
 	RelaxMarkerFloor    bool  `json:"relaxMarkerFloor"`
 	ShadowEnabled       bool  `json:"shadowEnabled"`
 	SaturationDowngrade bool  `json:"saturationDowngrade"`
@@ -143,6 +145,8 @@ func (g *Gateway) buildAdminRouterViews() []adminRouterView {
 			ContextEscalation:   rt.contextEscalation,
 			SizeBonus:           rt.sizeBonus,
 			ReasoningHints:      !rt.ignoreHints,
+			MaxTokensHints:      !rt.ignoreMaxTokens,
+			AskTextCap:          rt.askTextCap,
 			RelaxMarkerFloor:    rt.relaxMarkerFloor,
 			AskStripTags:        rt.askStrip,
 			ShadowEnabled:       rt.shadowEnabled(),
