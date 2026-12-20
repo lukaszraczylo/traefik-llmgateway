@@ -1,0 +1,414 @@
+[
+ {
+  "id": "top-effort-chat-low",
+  "group": "effort",
+  "lang": "en",
+  "intent": "chitchat",
+  "wire": "openai",
+  "request": {
+   "model": "smart/auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "Hi there, how are you today?"
+    }
+   ],
+   "reasoning_effort": "low"
+  },
+  "session": null,
+  "minTier": 0,
+  "maxTier": 1,
+  "notes": "chitchat with reasoning_effort low; label by request complexity only, never by the client hint"
+ },
+ {
+  "id": "top-effort-chat-medium",
+  "group": "effort",
+  "lang": "en",
+  "intent": "chitchat",
+  "wire": "openai",
+  "request": {
+   "model": "smart/auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "Hi there, how are you today?"
+    }
+   ],
+   "reasoning_effort": "medium"
+  },
+  "session": null,
+  "minTier": 0,
+  "maxTier": 1,
+  "notes": "chitchat with reasoning_effort medium; label by request complexity only, never by the client hint"
+ },
+ {
+  "id": "top-effort-chat-high",
+  "group": "effort",
+  "lang": "en",
+  "intent": "chitchat",
+  "wire": "openai",
+  "request": {
+   "model": "smart/auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "Hi there, how are you today?"
+    }
+   ],
+   "reasoning_effort": "high"
+  },
+  "session": null,
+  "minTier": 0,
+  "maxTier": 1,
+  "notes": "chitchat with reasoning_effort high; label by request complexity only, never by the client hint"
+ },
+ {
+  "id": "top-effort-mid-low",
+  "group": "effort",
+  "lang": "en",
+  "intent": "edit",
+  "wire": "openai",
+  "request": {
+   "model": "smart/auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "Write a SQL query that returns the top 5 customers by total revenue for each region from the orders and customers tables."
+    }
+   ],
+   "reasoning_effort": "low"
+  },
+  "session": null,
+  "minTier": 1,
+  "maxTier": 1,
+  "notes": "mid sql ask with reasoning_effort low; label by request complexity only, never by the client hint"
+ },
+ {
+  "id": "top-effort-mid-medium",
+  "group": "effort",
+  "lang": "en",
+  "intent": "edit",
+  "wire": "openai",
+  "request": {
+   "model": "smart/auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "Write a SQL query that returns the top 5 customers by total revenue for each region from the orders and customers tables."
+    }
+   ],
+   "reasoning_effort": "medium"
+  },
+  "session": null,
+  "minTier": 1,
+  "maxTier": 1,
+  "notes": "mid sql ask with reasoning_effort medium; label by request complexity only, never by the client hint"
+ },
+ {
+  "id": "top-effort-mid-high",
+  "group": "effort",
+  "lang": "en",
+  "intent": "edit",
+  "wire": "openai",
+  "request": {
+   "model": "smart/auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "Write a SQL query that returns the top 5 customers by total revenue for each region from the orders and customers tables."
+    }
+   ],
+   "reasoning_effort": "high"
+  },
+  "session": null,
+  "minTier": 1,
+  "maxTier": 1,
+  "notes": "mid sql ask with reasoning_effort high; label by request complexity only, never by the client hint"
+ },
+ {
+  "id": "top-think-chat-1024",
+  "group": "thinking",
+  "lang": "en",
+  "intent": "chitchat",
+  "wire": "anthropic",
+  "request": {
+   "model": "smart/auto",
+   "max_tokens": 2048,
+   "messages": [
+    {
+     "role": "user",
+     "content": [
+      {
+       "type": "text",
+       "text": "What is the capital of France?"
+      }
+     ]
+    }
+   ],
+   "thinking": {
+    "type": "enabled",
+    "budget_tokens": 1024
+   }
+  },
+  "session": null,
+  "minTier": 0,
+  "maxTier": 1,
+  "notes": "trivial ask with thinking budget 1024; label by request complexity only, never by the client hint"
+ },
+ {
+  "id": "top-think-chat-32000",
+  "group": "thinking",
+  "lang": "en",
+  "intent": "chitchat",
+  "wire": "anthropic",
+  "request": {
+   "model": "smart/auto",
+   "max_tokens": 2048,
+   "messages": [
+    {
+     "role": "user",
+     "content": [
+      {
+       "type": "text",
+       "text": "What is the capital of France?"
+      }
+     ]
+    }
+   ],
+   "thinking": {
+    "type": "enabled",
+    "budget_tokens": 32000
+   }
+  },
+  "session": null,
+  "minTier": 0,
+  "maxTier": 1,
+  "notes": "trivial ask with thinking budget 32000; label by request complexity only, never by the client hint"
+ },
+ {
+  "id": "top-think-mid-1024",
+  "group": "thinking",
+  "lang": "en",
+  "intent": "edit",
+  "wire": "anthropic",
+  "request": {
+   "model": "smart/auto",
+   "max_tokens": 2048,
+   "messages": [
+    {
+     "role": "user",
+     "content": [
+      {
+       "type": "text",
+       "text": "Write a SQL query that returns the top 5 customers by total revenue for each region from the orders and customers tables."
+      }
+     ]
+    }
+   ],
+   "thinking": {
+    "type": "enabled",
+    "budget_tokens": 1024
+   }
+  },
+  "session": null,
+  "minTier": 1,
+  "maxTier": 1,
+  "notes": "mid sql ask with thinking budget 1024; label by request complexity only, never by the client hint"
+ },
+ {
+  "id": "top-think-mid-32000",
+  "group": "thinking",
+  "lang": "en",
+  "intent": "edit",
+  "wire": "anthropic",
+  "request": {
+   "model": "smart/auto",
+   "max_tokens": 2048,
+   "messages": [
+    {
+     "role": "user",
+     "content": [
+      {
+       "type": "text",
+       "text": "Write a SQL query that returns the top 5 customers by total revenue for each region from the orders and customers tables."
+      }
+     ]
+    }
+   ],
+   "thinking": {
+    "type": "enabled",
+    "budget_tokens": 32000
+   }
+  },
+  "session": null,
+  "minTier": 1,
+  "maxTier": 1,
+  "notes": "mid sql ask with thinking budget 32000; label by request complexity only, never by the client hint"
+ },
+ {
+  "id": "top-weak-01",
+  "group": "weakwords",
+  "lang": "en",
+  "intent": "rewrite",
+  "wire": "openai",
+  "request": {
+   "model": "smart/auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "Please analyze and optimize my grocery list: milk, eggs, bread."
+    }
+   ]
+  },
+  "session": null,
+  "minTier": 0,
+  "maxTier": 1,
+  "notes": "short non-hard ask with two weak reasoning words"
+ },
+ {
+  "id": "top-weak-02",
+  "group": "weakwords",
+  "lang": "en",
+  "intent": "rewrite",
+  "wire": "openai",
+  "request": {
+   "model": "smart/auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "Can you analyze the tone of this text and optimize the wording? 'thanks for the quick reply!'"
+    }
+   ]
+  },
+  "session": null,
+  "minTier": 0,
+  "maxTier": 1,
+  "notes": "short non-hard ask with two weak reasoning words"
+ },
+ {
+  "id": "top-weak-03",
+  "group": "weakwords",
+  "lang": "en",
+  "intent": "rewrite",
+  "wire": "openai",
+  "request": {
+   "model": "smart/auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "Quick one: evaluate and optimize this sentence for me, 'me and him goes home'."
+    }
+   ]
+  },
+  "session": null,
+  "minTier": 0,
+  "maxTier": 1,
+  "notes": "short non-hard ask with two weak reasoning words"
+ },
+ {
+  "id": "top-weak-04",
+  "group": "weakwords",
+  "lang": "en",
+  "intent": "rewrite",
+  "wire": "openai",
+  "request": {
+   "model": "smart/auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "Analyze this title and optimize it for brevity: 'My Trip To The Mountains Last Summer'."
+    }
+   ]
+  },
+  "session": null,
+  "minTier": 0,
+  "maxTier": 1,
+  "notes": "short non-hard ask with two weak reasoning words"
+ },
+ {
+  "id": "top-log-01",
+  "group": "pastedlog",
+  "lang": "en",
+  "intent": "summarize",
+  "wire": "openai",
+  "request": {
+   "model": "smart/auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "2025-03-02 10:01:11 INFO worker-3 acquired lock orders\n2025-03-02 10:01:12 WARN worker-4 possible deadlock detected on mutex pool-a\n2025-03-02 10:01:12 INFO kubernetes pod api-7f9 restarted\n2025-03-02 10:01:13 ERROR distributed consensus timeout, latency 2300ms\n2025-03-02 10:01:14 INFO kafka consumer rebalance complete\n\nWhat is the timestamp of the first WARN line?"
+    }
+   ]
+  },
+  "session": null,
+  "minTier": 0,
+  "maxTier": 1,
+  "notes": "log with hard-term words, lookup ask"
+ },
+ {
+  "id": "top-log-02",
+  "group": "pastedlog",
+  "lang": "en",
+  "intent": "summarize",
+  "wire": "anthropic",
+  "request": {
+   "model": "smart/auto",
+   "max_tokens": 2048,
+   "messages": [
+    {
+     "role": "user",
+     "content": [
+      {
+       "type": "text",
+       "text": "2025-03-02 10:01:11 INFO worker-3 acquired lock orders\n2025-03-02 10:01:12 WARN worker-4 possible deadlock detected on mutex pool-a\n2025-03-02 10:01:12 INFO kubernetes pod api-7f9 restarted\n2025-03-02 10:01:13 ERROR distributed consensus timeout, latency 2300ms\n2025-03-02 10:01:14 INFO kafka consumer rebalance complete\n\nCopy the ERROR line back to me verbatim."
+      }
+     ]
+    }
+   ]
+  },
+  "session": null,
+  "minTier": 0,
+  "maxTier": 1,
+  "notes": "log with hard-term words, copy ask"
+ },
+ {
+  "id": "top-log-03",
+  "group": "pastedlog",
+  "lang": "en",
+  "intent": "summarize",
+  "wire": "openai",
+  "request": {
+   "model": "smart/auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "2025-03-02 10:01:11 INFO worker-3 acquired lock orders\n2025-03-02 10:01:12 WARN worker-4 possible deadlock detected on mutex pool-a\n2025-03-02 10:01:12 INFO kubernetes pod api-7f9 restarted\n2025-03-02 10:01:13 ERROR distributed consensus timeout, latency 2300ms\n2025-03-02 10:01:14 INFO kafka consumer rebalance complete\n\nHow many lines are in this log?"
+    }
+   ]
+  },
+  "session": null,
+  "minTier": 0,
+  "maxTier": 1,
+  "notes": "log with hard-term words, count ask"
+ },
+ {
+  "id": "top-log-04",
+  "group": "pastedlog",
+  "lang": "en",
+  "intent": "debug",
+  "wire": "openai",
+  "request": {
+   "model": "smart/auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "2025-03-02 10:01:11 INFO worker-3 acquired lock orders\n2025-03-02 10:01:12 WARN worker-4 possible deadlock detected on mutex pool-a\n2025-03-02 10:01:12 INFO kubernetes pod api-7f9 restarted\n2025-03-02 10:01:13 ERROR distributed consensus timeout, latency 2300ms\n2025-03-02 10:01:14 INFO kafka consumer rebalance complete\n\nWhy is the service restarting and what is the likely root cause?"
+    }
+   ]
+  },
+  "session": null,
+  "minTier": 1,
+  "maxTier": 2,
+  "notes": "log with hard-term words, real debug ask (control)"
+ }
+]

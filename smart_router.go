@@ -42,9 +42,11 @@ const (
 // real model chosen by the request's estimated complexity.
 type SmartRouterConfig struct {
 	// ContextEscalation skips targets whose known context window is too small; nil means on.
-	ContextEscalation *bool               `json:"contextEscalation,omitempty"`
-	SizeBonus         *bool               `json:"sizeBonus,omitempty"`
-	Weights           *SmartRouterWeights `json:"weights,omitempty"`
+	ContextEscalation *bool `json:"contextEscalation,omitempty"`
+	SizeBonus         *bool `json:"sizeBonus,omitempty"`
+	// ReasoningHints lets a client reasoning_effort or thinking field floor the tier; nil means on. Off routes on request complexity only.
+	ReasoningHints *bool               `json:"reasoningHints,omitempty"`
+	Weights        *SmartRouterWeights `json:"weights,omitempty"`
 	// ShadowWeights scores each request a second time for comparison; it never changes routing.
 	ShadowWeights *SmartRouterWeights `json:"shadowWeights,omitempty"`
 	// Classifier is "v1" (default) or "v2", which scores the prose of the newest ask with an uncertainty margin.
@@ -88,6 +90,8 @@ type SmartRouterConfig struct {
 	// TimeoutFallback adds one attempt on the highest usable tier below the first attempted tier when every
 	// attempt missed firstByteTimeout. It needs firstByteTimeout and two tiers.
 	TimeoutFallback bool `json:"timeoutFallback,omitempty"`
+	// RelaxMarkerFloor lowers the two-reasoning-words floor from the top tier to the one below it.
+	RelaxMarkerFloor bool `json:"relaxMarkerFloor,omitempty"`
 }
 
 // SmartRouterTier is one rung of a router. Models must be disjoint across tiers.
@@ -147,6 +151,8 @@ type smartRouter struct {
 	timeoutFallback   bool
 	contextEscalation bool
 	sizeBonus         bool
+	ignoreHints       bool
+	relaxMarkerFloor  bool
 	sessionEnabled    bool
 	tierless          bool
 }
@@ -350,6 +356,7 @@ func compileSmartRouter(name string, cfg *SmartRouterConfig, routers map[string]
 	if cfg.SizeBonus != nil {
 		sizeBonus = *cfg.SizeBonus
 	}
+	ignoreHints := cfg.ReasoningHints != nil && !*cfg.ReasoningHints
 
 	rules, err := compileSmartKeywordRules(name, cfg.KeywordRules, tierRank)
 	if err != nil {
@@ -435,6 +442,8 @@ func compileSmartRouter(name string, cfg *SmartRouterConfig, routers map[string]
 		firstByte:         firstByte,
 		contextEscalation: contextEscalation,
 		sizeBonus:         sizeBonus,
+		ignoreHints:       ignoreHints,
+		relaxMarkerFloor:  cfg.RelaxMarkerFloor,
 		rules:             rules,
 		weights:           buildSmartWeights(cfg.Weights),
 		shadow:            shadow,

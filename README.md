@@ -1392,6 +1392,8 @@ All keys sit under `smartRouters.<name>`. The gateway refuses the config when a 
 | `classifier` | `v1` | `v1` or `v2`. |
 | `riskZ` | `128` | v2 uncertainty margin, 0 to 400. `0` turns the margin off. |
 | `sizeBonus` | `true` | v2 score points for a large prompt and a long history. See [Size bonus](#size-bonus). |
+| `reasoningHints` | `true` | `false` stops a client `reasoning_effort` of `medium` or `high`, or `thinking` of type `enabled`, from raising a request to the top tier. The tier then follows request complexity only. See [Reasoning hints and the marker floor](#reasoning-hints-and-the-marker-floor). |
+| `relaxMarkerFloor` | `false` | `true` lowers the floor for two or more reasoning words (for example "analyze" and "optimize") from the top tier to the tier below it. |
 | `intentTiers` | none | Pin a v2 intent to a tier by name. |
 | `shadowWeights` | none | Second v1 scoring for comparison. Never changes routing. |
 | `shadowClassifier` | none | `v2` scores each request with v2 for comparison. Cannot be set with `shadowWeights`. |
@@ -1468,6 +1470,28 @@ smartRouters:
 
 - **Default**: `true`. A router without the key scores as before.
 - **Scope**: the key changes the v2 score only. It has no effect on a router that uses neither `classifier: v2` nor `shadowClassifier: v2`.
+
+### Reasoning hints and the marker floor
+
+By default two things send a request to the top tier whatever its content:
+
+- A client field `reasoning_effort` of `medium` or `high`, or `thinking` with `type: enabled`.
+- Two or more reasoning words in the prompt, such as "analyze", "optimize" or "what if".
+
+Clients differ in what their effort levels mean, and common words are a weak sign of difficulty. Both rules can therefore send a trivial request to the top tier.
+
+```yaml
+smartRouters:
+  auto:
+    classifier: v2
+    reasoningHints: false
+    relaxMarkerFloor: true
+```
+
+- **Default**: a router without the keys behaves as before.
+- **`reasoningHints: false`**: the client fields no longer affect the tier. Request complexity decides.
+- **`relaxMarkerFloor: true`**: the reasoning-word floor is the tier below the top tier. A request that scores higher still reaches the top tier.
+- **Observe**: the counter `llmgateway_router_floor_cause_total{router,tier,cause}` shows why requests sit above their score tier. The causes are `explicit_reasoning`, `tools`, `marker`, `keyword`, `margin` and `session_pin`. The counter is per process and does not use the shared store.
 - **Kept bonuses**: the points for the requested output, JSON mode, pasted code and logs stay.
 - **Direction**: the key never raises a score. It never raises a tier when `tiers[1].minScore / 150` is not above `(top minScore - tiers[1].minScore) / 200`. Tiers at 0, 150 and 350 meet this condition.
 - **Narrow top tier**: on other layouts, a point of the uncertainty margin is worth more below the first boundary than above it. A score that the bonus moved past that boundary can then route lower than the same score without the bonus. Tiers at 0, 300 and 400 show this for a score of 250 with the history bonus.
@@ -1618,7 +1642,7 @@ The example shows both forms. `embed` balances every request across two provider
 - **Embeddings and rerank**: a router with `models` serves `POST /v1/embeddings`, `POST /v1/rerank`, `POST /v1/chat/completions` and `POST /v1/messages`. A router with `tiers` answers `400` on `/v1/embeddings` and `/v1/rerank`.
 - **Failover**: a retryable failure moves to the next model of the list, up to `maxAttempts`.
 - **Allowed keys**: `models`, `selection`, `adaptive`, `maxAttempts`, `firstByteTimeout` and `contextEscalation`.
-- **Refused keys**: every key that needs tiers or the classifier. The gateway refuses the config when one is set: `keywordRules`, `defaultTier`, `toolsMinTier`, `weights`, `shadowWeights`, `classifier`, `shadowClassifier`, `riskZ`, `intentTiers`, `session`, `decision`, `calibration`, `downgradeBand`, `sizeBonus`, `saturationDowngrade` and `timeoutFallback`.
+- **Refused keys**: every key that needs tiers or the classifier. The gateway refuses the config when one is set: `keywordRules`, `defaultTier`, `toolsMinTier`, `weights`, `shadowWeights`, `classifier`, `shadowClassifier`, `riskZ`, `intentTiers`, `session`, `decision`, `calibration`, `downgradeBand`, `sizeBonus`, `reasoningHints`, `relaxMarkerFloor`, `saturationDowngrade` and `timeoutFallback`.
 - **Reporting**: the tier name is `pool` in `X-Llmgw-Router-Tier`, the metrics and the admin view. The routing reason is `default`.
 - **Context check**: the gateway does not estimate the size of an embeddings `input`, so `contextEscalation` skips no model for an embeddings request.
 

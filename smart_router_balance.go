@@ -160,6 +160,8 @@ func smartTierlessConfig(router string, cfg *SmartRouterConfig) (*SmartRouterCon
 		{"calibration", cfg.Calibration != nil},
 		{"downgradeBand", cfg.DowngradeBand != nil},
 		{"sizeBonus", cfg.SizeBonus != nil},
+		{"reasoningHints", cfg.ReasoningHints != nil},
+		{"relaxMarkerFloor", cfg.RelaxMarkerFloor},
 		{"saturationDowngrade", cfg.SaturationDowngrade},
 		{"timeoutFallback", cfg.TimeoutFallback},
 		{fmt.Sprintf("selection %q", smartSelectionHash), cfg.Selection == smartSelectionHash},
