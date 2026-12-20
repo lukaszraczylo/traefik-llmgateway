@@ -161,6 +161,8 @@ func smartTierlessConfig(router string, cfg *SmartRouterConfig) (*SmartRouterCon
 		{"downgradeBand", cfg.DowngradeBand != nil},
 		{"sizeBonus", cfg.SizeBonus != nil},
 		{"reasoningHints", cfg.ReasoningHints != nil},
+		{"maxTokensHints", cfg.MaxTokensHints != nil},
+		{"askTextCap", cfg.AskTextCap != 0},
 		{"relaxMarkerFloor", cfg.RelaxMarkerFloor},
 		{"askStripTags", len(cfg.AskStripTags) > 0},
 		{"saturationDowngrade", cfg.SaturationDowngrade},

@@ -33,6 +33,11 @@ type routerScoreKey struct {
 	router, reason, band string
 }
 
+// routerAskKey counts first attempts by first attempted tier, ask intent and ask size bucket.
+type routerAskKey struct {
+	router, tier, intent, size string
+}
+
 type routerEscalationKey struct {
 	router, from, to string
 }
@@ -78,6 +83,7 @@ type routerStats struct {
 	outcomes    map[routerOutcomeKey]int64
 	floorCauses map[routerFloorCauseKey]int64
 	scores      map[routerScoreKey]int64
+	asks        map[routerAskKey]int64
 	decisions   map[routerDecisionKey]int64
 	decisionMx  map[routerDecisionTierKey]int64
 	mu          sync.Mutex
@@ -91,6 +97,7 @@ func newRouterStats() *routerStats {
 		outcomes:    make(map[routerOutcomeKey]int64),
 		floorCauses: make(map[routerFloorCauseKey]int64),
 		scores:      make(map[routerScoreKey]int64),
+		asks:        make(map[routerAskKey]int64),
 		decisions:   make(map[routerDecisionKey]int64),
 		decisionMx:  make(map[routerDecisionTierKey]int64),
 	}
@@ -186,6 +193,29 @@ func (s *routerStats) addScore(k routerScoreKey) {
 	s.mu.Unlock()
 }
 
+func (s *routerStats) addAsk(k routerAskKey) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.asks[k]++
+	s.mu.Unlock()
+}
+
+// askSnapshot copies the ask counters.
+func (s *routerStats) askSnapshot() map[routerAskKey]int64 {
+	out := make(map[routerAskKey]int64)
+	if s == nil {
+		return out
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for k, v := range s.asks {
+		out[k] = v
+	}
+	return out
+}
+
 // scoreSnapshot copies the score-band counters.
 func (s *routerStats) scoreSnapshot() map[routerScoreKey]int64 {
 	out := make(map[routerScoreKey]int64)
@@ -274,6 +304,9 @@ func (g *Gateway) recordRouterAttempt(plan *routerPlan, i int, endpoint string, 
 			}
 			if plan.scoreBand != "" {
 				g.routerStats.addScore(routerScoreKey{router: plan.router, reason: plan.reason, band: plan.scoreBand})
+			}
+			if plan.askSize != "" {
+				g.routerStats.addAsk(routerAskKey{router: plan.router, tier: plan.entries[0].tier, intent: plan.askIntent, size: plan.askSize})
 			}
 		}
 		g.countRouterShared(func(bucket string) string { return routerReqKeyFor(k, bucket) })
@@ -440,6 +473,7 @@ func (g *Gateway) writeRouterMetrics(m *metricWriter) {
 	}
 	g.writeRouterFloorCauseMetrics(m)
 	g.writeRouterScoreMetrics(m)
+	g.writeRouterAskMetrics(m)
 	g.writeRouterDecisionMetrics(m, src)
 	if len(escs) > 0 {
 		keys := make([]routerEscalationKey, 0, len(escs))
@@ -521,6 +555,37 @@ func (g *Gateway) writeRouterScoreMetrics(m *metricWriter) {
 	}
 }
 
+// writeRouterAskMetrics emits the per-process ask-shape counter.
+func (g *Gateway) writeRouterAskMetrics(m *metricWriter) {
+	asks := g.routerStats.askSnapshot()
+	if len(asks) == 0 {
+		return
+	}
+	keys := make([]routerAskKey, 0, len(asks))
+	for k := range asks {
+		keys = append(keys, k)
+	}
+	sort.Slice(keys, func(a, b int) bool {
+		x, y := keys[a], keys[b]
+		if x.router != y.router {
+			return x.router < y.router
+		}
+		if x.tier != y.tier {
+			return x.tier < y.tier
+		}
+		if x.intent != y.intent {
+			return x.intent < y.intent
+		}
+		return x.size < y.size
+	})
+	m.family("llmgateway_router_ask_total", "counter",
+		"Smart router first attempts by router, first attempted tier, ask intent (the v2 intent names, or none when no ask was scored) and the size bucket of the newest user ask after tag stripping (lt200, lt1k, lt4k, lt16k, ge16k bytes)."+aggregationNotePerProcess)
+	for _, k := range keys {
+		m.sampleInt("llmgateway_router_ask_total",
+			[]metricLabel{{"router", k.router}, {"tier", k.tier}, {"intent", k.intent}, {"size", k.size}}, asks[k])
+	}
+}
+
 func (g *Gateway) writeRouterDecisionMetrics(m *metricWriter, src routerMetricSet) {
 	dec, mx, note := src.decs, src.decMx, src.note
 	if len(dec) > 0 {
@@ -574,4 +639,35 @@ const (
 func smartScoreBand(score int) string {
 	score = smartMaxInt(0, smartMinInt(score, scoreBandCap))
 	return fmt.Sprintf("%04d", score-score%scoreBandStep)
+}
+
+const (
+	askSizeSmall  = 200
+	askSizeMedium = 1000
+	askSizeLarge  = 4000
+	askSizeHuge   = 16000
+	askIntentNone = "none"
+)
+
+// smartAskSize buckets the ask byte length into a bounded label.
+func smartAskSize(n int) string {
+	switch {
+	case n < askSizeSmall:
+		return "lt200"
+	case n < askSizeMedium:
+		return "lt1k"
+	case n < askSizeLarge:
+		return "lt4k"
+	case n < askSizeHuge:
+		return "lt16k"
+	}
+	return "ge16k"
+}
+
+// smartAskIntent labels the ask counter; a request with no scored ask is none.
+func smartAskIntent(intent string) string {
+	if intent == "" {
+		return askIntentNone
+	}
+	return intent
 }

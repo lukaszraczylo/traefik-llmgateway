@@ -45,7 +45,9 @@ type SmartRouterConfig struct {
 	ContextEscalation *bool `json:"contextEscalation,omitempty"`
 	SizeBonus         *bool `json:"sizeBonus,omitempty"`
 	// ReasoningHints lets a client reasoning_effort or thinking field floor the tier; nil means on. Off routes on request complexity only.
-	ReasoningHints *bool               `json:"reasoningHints,omitempty"`
+	ReasoningHints *bool `json:"reasoningHints,omitempty"`
+	// MaxTokensHints lets the client max_tokens raise the score; nil means on. Off scores the ask alone.
+	MaxTokensHints *bool               `json:"maxTokensHints,omitempty"`
 	Weights        *SmartRouterWeights `json:"weights,omitempty"`
 	// ShadowWeights scores each request a second time for comparison; it never changes routing.
 	ShadowWeights *SmartRouterWeights `json:"shadowWeights,omitempty"`
@@ -88,6 +90,8 @@ type SmartRouterConfig struct {
 	AskStripTags []string `json:"askStripTags,omitempty"`
 	// MaxAttempts caps upstream attempts per request; 0 means 4.
 	MaxAttempts int `json:"maxAttempts,omitempty"`
+	// AskTextCap caps the bytes of ask prose the scorer reads, between 256 and 8192; 0 means 8192.
+	AskTextCap int `json:"askTextCap,omitempty"`
 	// SaturationDowngrade starts a score-routed request one tier lower when its tier has no free capacity.
 	SaturationDowngrade bool `json:"saturationDowngrade,omitempty"`
 	// TimeoutFallback adds one attempt on the highest usable tier below the first attempted tier when every
@@ -149,6 +153,7 @@ type smartRouter struct {
 	toolsMinRank      int
 	firstByte         time.Duration
 	maxAttempts       int
+	askTextCap        int
 	shadowV2          bool
 	adaptiveSet       bool
 	satDowngrade      bool
@@ -156,6 +161,7 @@ type smartRouter struct {
 	contextEscalation bool
 	sizeBonus         bool
 	ignoreHints       bool
+	ignoreMaxTokens   bool
 	relaxMarkerFloor  bool
 	sessionEnabled    bool
 	tierless          bool
@@ -361,9 +367,13 @@ func compileSmartRouter(name string, cfg *SmartRouterConfig, routers map[string]
 		sizeBonus = *cfg.SizeBonus
 	}
 	ignoreHints := cfg.ReasoningHints != nil && !*cfg.ReasoningHints
+	ignoreMaxTokens := cfg.MaxTokensHints != nil && !*cfg.MaxTokensHints
 	askStrip, err := compileAskStripTags(name, cfg.AskStripTags)
 	if err != nil {
 		return nil, err
+	}
+	if cfg.AskTextCap != 0 && (cfg.AskTextCap < minSmartAskTextCap || cfg.AskTextCap > smartTextCap) {
+		return nil, fmt.Errorf("llmgateway: smartRouters: router %q: askTextCap must be 0 or between %d and %d, got %d", name, minSmartAskTextCap, smartTextCap, cfg.AskTextCap)
 	}
 
 	rules, err := compileSmartKeywordRules(name, cfg.KeywordRules, tierRank)
@@ -451,6 +461,8 @@ func compileSmartRouter(name string, cfg *SmartRouterConfig, routers map[string]
 		contextEscalation: contextEscalation,
 		sizeBonus:         sizeBonus,
 		ignoreHints:       ignoreHints,
+		ignoreMaxTokens:   ignoreMaxTokens,
+		askTextCap:        cfg.AskTextCap,
 		relaxMarkerFloor:  cfg.RelaxMarkerFloor,
 		askStrip:          askStrip,
 		rules:             rules,
