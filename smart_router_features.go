@@ -78,19 +78,21 @@ type smartFeatures struct {
 	system       string
 	// sysHead and ask are raw heads of the system text and newest ask, for the decision model.
 	sysHead, ask string
-	intent       int
-	hard         int
-	codeBytes    int
-	logBytes     int
-	msgCount     int
-	questions    int
-	toolSeen     int
-	lists        int
-	promptBytes  int
-	outTokens    int64
-	askBytes     int
-	jsonMode     int
-	nonLatin     bool
+	// mathHits lists the math markers in the ask; set only when the math intent was noted.
+	mathHits    []string
+	intent      int
+	hard        int
+	codeBytes   int
+	logBytes    int
+	msgCount    int
+	questions   int
+	toolSeen    int
+	lists       int
+	promptBytes int
+	outTokens   int64
+	askBytes    int
+	jsonMode    int
+	nonLatin    bool
 	// foreign marks prose the English markers cannot classify.
 	foreign      bool
 	truncated    bool
@@ -442,6 +444,7 @@ func (f *smartFeatures) classifyIntent() {
 	}
 	if containsAnySmart(padded, smartMathMarkers) || f.mathStruct {
 		note(smartIntentMath)
+		f.mathHits = smartMathHits(padded, f.mathStruct)
 	}
 	f.scanHard()
 	if (f.easy || f.native) && f.hard == 0 && best <= smartIntentDebug && (!pasted || f.easy) {

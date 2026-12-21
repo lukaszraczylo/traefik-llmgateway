@@ -3,6 +3,7 @@ package traefikllmgateway
 import (
 	"fmt"
 	"sort"
+	"strings"
 	"sync"
 )
 
@@ -36,6 +37,11 @@ type routerScoreKey struct {
 // routerAskKey counts first attempts by first attempted tier, ask intent and ask size bucket.
 type routerAskKey struct {
 	router, tier, intent, size string
+}
+
+// routerMathKey counts first attempts by the math marker that the ask matched.
+type routerMathKey struct {
+	router, marker string
 }
 
 type routerEscalationKey struct {
@@ -84,6 +90,7 @@ type routerStats struct {
 	floorCauses map[routerFloorCauseKey]int64
 	scores      map[routerScoreKey]int64
 	asks        map[routerAskKey]int64
+	mathHits    map[routerMathKey]int64
 	decisions   map[routerDecisionKey]int64
 	decisionMx  map[routerDecisionTierKey]int64
 	mu          sync.Mutex
@@ -98,6 +105,7 @@ func newRouterStats() *routerStats {
 		floorCauses: make(map[routerFloorCauseKey]int64),
 		scores:      make(map[routerScoreKey]int64),
 		asks:        make(map[routerAskKey]int64),
+		mathHits:    make(map[routerMathKey]int64),
 		decisions:   make(map[routerDecisionKey]int64),
 		decisionMx:  make(map[routerDecisionTierKey]int64),
 	}
@@ -200,6 +208,29 @@ func (s *routerStats) addAsk(k routerAskKey) {
 	s.mu.Lock()
 	s.asks[k]++
 	s.mu.Unlock()
+}
+
+func (s *routerStats) addMathHit(k routerMathKey) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.mathHits[k]++
+	s.mu.Unlock()
+}
+
+// mathHitSnapshot copies the math marker counters.
+func (s *routerStats) mathHitSnapshot() map[routerMathKey]int64 {
+	out := make(map[routerMathKey]int64)
+	if s == nil {
+		return out
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for k, v := range s.mathHits {
+		out[k] = v
+	}
+	return out
 }
 
 // askSnapshot copies the ask counters.
@@ -307,6 +338,9 @@ func (g *Gateway) recordRouterAttempt(plan *routerPlan, i int, endpoint string, 
 			}
 			if plan.askSize != "" {
 				g.routerStats.addAsk(routerAskKey{router: plan.router, tier: plan.entries[0].tier, intent: plan.askIntent, size: plan.askSize})
+			}
+			for _, marker := range plan.mathHits {
+				g.routerStats.addMathHit(routerMathKey{router: plan.router, marker: marker})
 			}
 		}
 		g.countRouterShared(func(bucket string) string { return routerReqKeyFor(k, bucket) })
@@ -474,6 +508,7 @@ func (g *Gateway) writeRouterMetrics(m *metricWriter) {
 	g.writeRouterFloorCauseMetrics(m)
 	g.writeRouterScoreMetrics(m)
 	g.writeRouterAskMetrics(m)
+	g.writeRouterMathMetrics(m)
 	g.writeRouterDecisionMetrics(m, src)
 	if len(escs) > 0 {
 		keys := make([]routerEscalationKey, 0, len(escs))
@@ -586,6 +621,30 @@ func (g *Gateway) writeRouterAskMetrics(m *metricWriter) {
 	}
 }
 
+// writeRouterMathMetrics emits the per-process math marker counter.
+func (g *Gateway) writeRouterMathMetrics(m *metricWriter) {
+	hits := g.routerStats.mathHitSnapshot()
+	if len(hits) == 0 {
+		return
+	}
+	keys := make([]routerMathKey, 0, len(hits))
+	for k := range hits {
+		keys = append(keys, k)
+	}
+	sort.Slice(keys, func(a, b int) bool {
+		if keys[a].router != keys[b].router {
+			return keys[a].router < keys[b].router
+		}
+		return keys[a].marker < keys[b].marker
+	})
+	m.family("llmgateway_router_math_marker_total", "counter",
+		"Smart router first attempts with the math intent, by router and math marker in the ask (the marker words, or struct for a formula symbol). A request that matches several markers counts once for each."+aggregationNotePerProcess)
+	for _, k := range keys {
+		m.sampleInt("llmgateway_router_math_marker_total",
+			[]metricLabel{{"router", k.router}, {"marker", k.marker}}, hits[k])
+	}
+}
+
 func (g *Gateway) writeRouterDecisionMetrics(m *metricWriter, src routerMetricSet) {
 	dec, mx, note := src.decs, src.decMx, src.note
 	if len(dec) > 0 {
@@ -662,6 +721,23 @@ func smartAskSize(n int) string {
 		return "lt16k"
 	}
 	return "ge16k"
+}
+
+// mathMarkerStruct labels a formula symbol match in the math marker counter.
+const mathMarkerStruct = "struct"
+
+// smartMathHits lists the math markers in padded, which is the lowercased ask with a leading space.
+func smartMathHits(padded string, structHit bool) []string {
+	var hits []string
+	for _, marker := range smartMathMarkers {
+		if strings.Contains(padded, marker) {
+			hits = append(hits, strings.TrimSpace(marker))
+		}
+	}
+	if structHit {
+		hits = append(hits, mathMarkerStruct)
+	}
+	return hits
 }
 
 // smartAskIntent labels the ask counter; a request with no scored ask is none.
