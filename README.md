@@ -1397,6 +1397,7 @@ All keys sit under `smartRouters.<name>`. The gateway refuses the config when a 
 | `askStripTags` | none | A list of tag names, for example `["system-reminder"]`. The router skips matching `<tag>...</tag>` blocks when it reads the user text for routing. See [Text that a client injects into the ask](#text-that-a-client-injects-into-the-ask). |
 | `maxTokensHints` | `true` | `false` stops the client `max_tokens` and `max_completion_tokens` from adding score. See [The shape of the ask](#the-shape-of-the-ask). |
 | `askTextCap` | `0` | Use `0` for the default text sampling, or set a byte limit from `256` to `8192`. See [The shape of the ask](#the-shape-of-the-ask). |
+| `mathStrict` | `false` | Read formula symbols at a word start, and treat a single `derive`, `converge` or `complexity of` as no math intent. See [Strict math intent](#strict-math-intent). |
 | `intentTiers` | none | Pin a v2 intent to a tier by name. |
 | `shadowWeights` | none | Second v1 scoring for comparison. Never changes routing. |
 | `shadowClassifier` | none | `v2` scores each request with v2 for comparison. Cannot be set with `shadowWeights`. |
@@ -1500,7 +1501,7 @@ smartRouters:
 - **Observe**: the counter `llmgateway_router_floor_cause_total{router,tier,cause}` shows why requests sit above their score tier. The `tier` label is the first tier the gateway attempts. The causes are `explicit_reasoning`, `tools`, `marker`, `keyword`, `margin` and `session_pin`. The counter is per process and does not use the shared store.
 - **Score bands**: the counter `llmgateway_router_score_total{router,reason,band}` counts first attempts by routing reason and by the score before the risk margin. The `band` label is the four-digit lower bound of a 50-point step. For example, scores from 50 to 99 use `band="0050"`, and scores of 1000 or higher use `band="1000"`. Routers configured with `models` emit `reason="default",band="0000"` because they do not score requests. For routers with `tiers`, compare the band ranges with the tier `minScore` values. The counter is per process and does not use the shared store.
 - **Ask shape**: the counter `llmgateway_router_ask_total{router,tier,intent,size}` counts first attempts by the size and intent of the ask. See [The shape of the ask](#the-shape-of-the-ask).
-- **Math markers**: for routers using `classifier: v2`, the counter `llmgateway_router_math_marker_total{router,marker}` counts first attempts classified as math, once for each matched marker. The `struct` label value means a formula symbol. By default, the math intent uses the top tier’s `minScore` as its base score. Set `intentTiers` to override it. The counter is per process and does not use the shared store.
+- **Math markers**: for routers using `classifier: v2`, the counter `llmgateway_router_math_marker_total{router,marker}` counts first attempts classified as math, once for each matched marker. A label that starts with `sym_` means a formula symbol. By default, the math intent uses the top tier’s `minScore` as its base score. Set `intentTiers` to override it. The counter is per process and does not use the shared store.
 
 ### Text that a client injects into the ask
 
@@ -1535,6 +1536,24 @@ smartRouters:
 - **`askTextCap`**: with a positive cap, v2 takes up to that many bytes from the start of the extracted prose and cuts at a UTF-8 character boundary. Pasted code and logs can still contribute their own signals. The v1 classifier uses the cap to sample both ends of oversized user text.
 - **Limits**: the gateway accepts `0` or `256` through `8192` for `askTextCap`. A router with `models` and no `tiers` refuses either value of `maxTokensHints` and any nonzero `askTextCap`.
 - **Observe**: tiered routers emit `llmgateway_router_ask_total{router,tier,intent,size}` on the first attempt. The `tier` label is the first tier attempted. The `size` label buckets the newest user ask after `askStripTags` and before `askTextCap` into `lt200`, `lt1k`, `lt4k`, `lt16k` or `ge16k` bytes. The `intent` label gives the v2 intent, or `none` for v1 and requests without a scored ask. The counter is per process and does not use the shared store.
+
+### Strict math intent
+
+The math intent has a base score at the top tier threshold. The default matching is loose, so ordinary code and prose can set it. The symbol `f(x` matches `if(x` and `buf(x`. A single `derive` matches a request to derive a name.
+
+Set `mathStrict: true` to tighten it. The default is `false`, which keeps the loose matching.
+
+```yaml
+smartRouters:
+  auto:
+    mathStrict: true
+```
+
+- **Symbols**: `f(x` and `f(f(` count only at a word start. A letter, a digit, `_` or `.` before the symbol stops the match. The other symbols (`$$`, `\frac`, `\sum`, `∀`, `∃`, `≤`) match as before.
+- **Weak markers**: `derive`, `converge` and `complexity of` give the math intent only with a second marker or symbol. Every other marker, such as `prove`, still gives it alone.
+- **Eval**: with the key on, the fixture sets show 0 extra under-routes. Adding `invariant` or `show that` to the weak list under-routes one fixture on each of two sets, so they stay strong.
+- **Refused**: a router with `models` and no `tiers` refuses the key.
+- **Observe**: `llmgateway_router_math_marker_total{router,marker}` shows the markers that set the intent. A formula symbol has the label `sym_dollar`, `sym_frac`, `sym_sum`, `sym_forall`, `sym_exists`, `sym_leq`, `sym_fx` or `sym_ffx`.
 
 ### Shadow comparison
 
@@ -1681,7 +1700,7 @@ The example shows both forms. `embed` balances every request across two provider
 - **Embeddings and rerank**: a router with `models` serves `POST /v1/embeddings`, `POST /v1/rerank`, `POST /v1/chat/completions` and `POST /v1/messages`. A router with `tiers` answers `400` on `/v1/embeddings` and `/v1/rerank`.
 - **Failover**: a retryable failure moves to the next model of the list, up to `maxAttempts`.
 - **Allowed keys**: `models`, `selection`, `adaptive`, `maxAttempts`, `firstByteTimeout` and `contextEscalation`.
-- **Refused keys**: every key that needs tiers or the classifier. The gateway refuses the config when one is set: `keywordRules`, `defaultTier`, `toolsMinTier`, `weights`, `shadowWeights`, `classifier`, `shadowClassifier`, `riskZ`, `intentTiers`, `session`, `decision`, `calibration`, `downgradeBand`, `sizeBonus`, `reasoningHints` (either value), `relaxMarkerFloor: true`, nonempty `askStripTags`, `maxTokensHints` (either value), nonzero `askTextCap`, `saturationDowngrade` and `timeoutFallback`.
+- **Refused keys**: every key that needs tiers or the classifier. The gateway refuses the config when one is set: `keywordRules`, `defaultTier`, `toolsMinTier`, `weights`, `shadowWeights`, `classifier`, `shadowClassifier`, `riskZ`, `intentTiers`, `session`, `decision`, `calibration`, `downgradeBand`, `sizeBonus`, `reasoningHints` (either value), `relaxMarkerFloor: true`, nonempty `askStripTags`, `maxTokensHints` (either value), nonzero `askTextCap`, `mathStrict: true`, `saturationDowngrade` and `timeoutFallback`.
 - **Reporting**: the tier name is `pool` in `X-Llmgw-Router-Tier`, the metrics and the admin view. The routing reason is `default`.
 - **Context check**: the gateway does not estimate the size of an embeddings `input`, so `contextEscalation` skips no model for an embeddings request.
 

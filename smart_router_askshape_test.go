@@ -311,6 +311,7 @@ func TestAdminRouterAskShapeView(t *testing.T) {
 	cfg := adminRouterTestConfig()
 	cfg.SmartRouters["auto"].MaxTokensHints = &off
 	cfg.SmartRouters["auto"].AskTextCap = 1024
+	cfg.SmartRouters["auto"].MathStrict = true
 	_, gw := newAdminGatewayHandle(t, cfg)
 	views := gw.buildAdminRouterViews()
 	require.Len(t, views, 2)
@@ -319,10 +320,12 @@ func TestAdminRouterAskShapeView(t *testing.T) {
 		if !v.MaxTokensHints {
 			changed++
 			assert.Equal(t, 1024, v.AskTextCap)
+			assert.True(t, v.MathStrict)
 			continue
 		}
 		plain++
 		assert.Zero(t, v.AskTextCap)
+		assert.False(t, v.MathStrict)
 	}
 	assert.Equal(t, 1, changed)
 	assert.Equal(t, 1, plain)
