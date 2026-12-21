@@ -3,6 +3,7 @@ package traefikllmgateway
 import (
 	"encoding/json"
 	"fmt"
+	"math/rand"
 	"strconv"
 	"strings"
 )
@@ -140,7 +141,11 @@ func geminiFunctionCallPartFromOpenAI(tc any) (part map[string]any, id, name str
 			return nil, "", "", &translateError{msg: "assistant tool_calls[].function.arguments is not valid JSON"}
 		}
 	}
-	return map[string]any{"functionCall": map[string]any{"name": name, "args": args}}, id, name, nil
+	part = map[string]any{"functionCall": map[string]any{"name": name, "args": args}}
+	if _, signature := decodeToolCallID(id); signature != "" {
+		part["thoughtSignature"] = signature
+	}
+	return part, id, name, nil
 }
 
 // geminiMessageFromOpenAI maps one OpenAI user/assistant message to a
@@ -210,6 +215,46 @@ func geminiFunctionResponsePart(msg map[string]any, toolNameByID map[string]stri
 			"response": map[string]any{"content": msg["content"]},
 		},
 	}, nil
+}
+
+// geminiSkipSignature is Google's documented value for a function call that has no signature.
+const geminiSkipSignature = "skip_thought_signature_validator"
+
+// skipMissingSignatures marks unsigned calls of the current turn. Gemini validates the first call of each step only.
+func skipMissingSignatures(contents []any) {
+	for i := len(contents) - 1; i >= 0; i-- {
+		content, _ := contents[i].(map[string]any)
+		parts, _ := content["parts"].([]any)
+		if content["role"] == "user" {
+			if !isFunctionResponseContent(parts) {
+				return
+			}
+			continue
+		}
+		signFirstCall(parts)
+	}
+}
+
+func isFunctionResponseContent(parts []any) bool {
+	if len(parts) == 0 {
+		return false
+	}
+	first, _ := parts[0].(map[string]any)
+	_, ok := first["functionResponse"]
+	return ok
+}
+
+func signFirstCall(parts []any) {
+	for i := 0; i < len(parts); i++ {
+		part, _ := parts[i].(map[string]any)
+		if _, ok := part["functionCall"]; !ok {
+			continue
+		}
+		if _, signed := part["thoughtSignature"]; !signed {
+			part["thoughtSignature"] = geminiSkipSignature
+		}
+		return
+	}
 }
 
 // geminiToolsFromOpenAI maps OpenAI's tools[].function{name, description,
@@ -358,6 +403,7 @@ func geminiRequestFromOpenAI(req map[string]any) (map[string]any, error) {
 	}
 	flushPending()
 
+	skipMissingSignatures(contents)
 	if len(systemParts) > 0 {
 		out["systemInstruction"] = map[string]any{"parts": []any{map[string]any{"text": strings.Join(systemParts, "\n\n")}}}
 	}
@@ -436,8 +482,9 @@ type geminiFunctionCall struct {
 // translator reads: a text part carries Text, a function-call part carries
 // FunctionCall.
 type geminiPart struct {
-	FunctionCall *geminiFunctionCall `json:"functionCall,omitempty"`
-	Text         string              `json:"text,omitempty"`
+	FunctionCall     *geminiFunctionCall `json:"functionCall,omitempty"`
+	Text             string              `json:"text,omitempty"`
+	ThoughtSignature string              `json:"thoughtSignature,omitempty"`
 }
 
 // geminiContent is a Gemini response candidate's "content" object.
@@ -514,14 +561,22 @@ func geminiFinishReason(reason string, hasFunctionCall bool) string {
 	}
 }
 
-// geminiToolCallID returns a synthesized OpenAI tool_calls[].id for a
-// Gemini functionCall part that did not carry its own optional "id" field:
-// "call_" followed by ordinal, the part's 0-based position among tool
-// calls seen so far in this response or stream (per lesson (a), a
-// contiguous per-response/per-stream counter, never a raw content-part
-// index).
-func geminiToolCallID(ordinal int) string {
-	return "call_" + strconv.Itoa(ordinal)
+// geminiToolCallID returns a synthesized tool_calls[].id: tag is random per response, so ids never repeat across turns.
+func geminiToolCallID(tag string, ordinal int) string {
+	return "call_" + tag + "_" + strconv.Itoa(ordinal)
+}
+
+func newToolCallTag() string {
+	return strconv.FormatUint(rand.Uint64(), 36) // #nosec G404 -- uniqueness only, not a secret
+}
+
+// geminiClientToolCallID is the id the client receives, carrying the part's thoughtSignature.
+func geminiClientToolCallID(p geminiPart, tag string, ordinal int) string {
+	id := p.FunctionCall.ID
+	if !usableToolCallBaseID(id) {
+		id = geminiToolCallID(tag, ordinal)
+	}
+	return encodeToolCallID(id, p.ThoughtSignature)
 }
 
 // geminiResponseIDOrFallback returns responseID when non-empty, or else a
@@ -564,6 +619,7 @@ func openAIResponseFromGemini(body []byte, model string, created int64) (map[str
 		c := resp.Candidates[0]
 		finishReasonRaw = c.FinishReason
 		ordinal := 0
+		tag := newToolCallTag()
 		for _, p := range c.Content.Parts {
 			switch {
 			case p.FunctionCall != nil:
@@ -571,10 +627,7 @@ func openAIResponseFromGemini(body []byte, model string, created int64) (map[str
 				if err != nil {
 					return nil, usage{}, err
 				}
-				id := p.FunctionCall.ID
-				if id == "" {
-					id = geminiToolCallID(ordinal)
-				}
+				id := geminiClientToolCallID(p, tag, ordinal)
 				toolCalls = append(toolCalls, map[string]any{
 					"id":   id,
 					"type": "function",
@@ -666,7 +719,9 @@ type geminiStreamState struct {
 	id    string
 	model string
 	// finish is the mapped finish reason once a chunk carried one; hasOutput latches on the first text or tool call.
-	finish  string
+	finish string
+	// toolTag makes this stream's synthesized call ids unique.
+	toolTag string
 	content contentChunker
 	u       usage
 	created int64
@@ -695,7 +750,7 @@ type geminiStreamState struct {
 // shares one stable, non-empty id instead of drifting between an empty
 // string and whatever a later chunk happens to report.
 func newGeminiStreamState(model string, created int64) *geminiStreamState {
-	st := &geminiStreamState{model: model, created: created, id: geminiResponseIDOrFallback("", created)}
+	st := &geminiStreamState{model: model, created: created, id: geminiResponseIDOrFallback("", created), toolTag: newToolCallTag()}
 	st.content.set(chatCompletionIDPrefix+st.id, model, created)
 	return st
 }
@@ -834,10 +889,7 @@ func (st *geminiStreamState) translate(ev sseEvent) ([][]byte, error) {
 			if err != nil {
 				return chunks, err
 			}
-			id := p.FunctionCall.ID
-			if id == "" {
-				id = geminiToolCallID(st.nextToolOrdinal)
-			}
+			id := geminiClientToolCallID(p, st.toolTag, st.nextToolOrdinal)
 			delta := map[string]any{"tool_calls": []any{map[string]any{
 				"index": st.nextToolOrdinal,
 				"id":    id,

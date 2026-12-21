@@ -284,7 +284,7 @@ func (a *openaiAdapter) chatCompletion(ctx context.Context, w http.ResponseWrite
 		hdr.Set("Accept", "text/event-stream")
 	}
 
-	resp, err := upstreamJSON(ctx, a.client, http.MethodPost, a.baseForCtx(ctx)+"/v1/chat/completions", hdr, req, a.retry, a.timeout, a.adapterName)
+	resp, err := upstreamJSON(ctx, a.client, http.MethodPost, a.baseForCtx(ctx)+"/v1/chat/completions", hdr, withStrippedMessages(req, stripOpenAIMessageSignatures), a.retry, a.timeout, a.adapterName)
 	if err != nil {
 		return usage{}, err
 	}

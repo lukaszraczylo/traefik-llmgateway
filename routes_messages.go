@@ -207,9 +207,9 @@ func (g *Gateway) callAnthropicMessagesPassthrough(ctx context.Context, w http.R
 	// documented, not incidental.
 	adapter.injectAuth(&http.Request{Header: hdr})
 
-	upstreamBody := req
+	upstreamBody := withStrippedMessages(req, stripAnthropicMessageSignatures)
 	if g.providerPromptCache(adapter.name()).Inject {
-		injected, _ := injectCacheControl(req)
+		injected, _ := injectCacheControl(upstreamBody)
 		upstreamBody = injected
 	}
 

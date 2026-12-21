@@ -407,7 +407,7 @@ func anthropicRequestFromOpenAI(req map[string]any) (map[string]any, error) {
 		out["model"] = model
 	}
 
-	msgsRaw, _ := req["messages"].([]any)
+	msgsRaw, _ := withStrippedMessages(req, stripOpenAIMessageSignatures)["messages"].([]any)
 	var systemParts []string
 	var systemBlocks []any
 	systemMarked := false
