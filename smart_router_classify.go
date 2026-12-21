@@ -80,7 +80,9 @@ type smartClassification struct {
 	decisionOutcome string
 	// floorCause is the strongest reason the rank sits above the score tier; smartCauseNone when nothing raised it.
 	floorCause string
-	rank       int
+	// mathHits lists the math markers that the ask matched when the ask has the math intent.
+	mathHits []string
+	rank     int
 	// shadowRank is the rank the router's shadowWeights would have chosen, or -1 when unset.
 	shadowRank int
 	// score is the router's score before any risk margin, and hardRank the highest floor or keyword
@@ -571,6 +573,9 @@ func classifySmartV2With(rt *smartRouter, req map[string]any, endpoint string, f
 
 	out.askBytes = f.askBytes
 	out.intent = smartIntentNames[f.intent]
+	if f.intent == smartIntentMath {
+		out.mathHits = f.mathHits
+	}
 	out.scoredText = f.lower
 	if f.system != "" {
 		out.scoredText = f.lower + "\n" + f.system

@@ -50,6 +50,8 @@ type routerPlan struct {
 	// askSize and askIntent label the ask counter; askSize is empty for tierless routers.
 	askSize   string
 	askIntent string
+	// mathHits labels the math marker counter; empty unless the ask has the math intent.
+	mathHits []string
 	// shadowTier is the tier the router's shadowWeights chose; empty when unset.
 	shadowTier string
 	// heuristicTier, decisionTier and decisionOutcome describe the decision-model call; empty when none was made.
@@ -157,7 +159,7 @@ func (g *Gateway) planSmartRouter(ctx context.Context, rt *smartRouter, req map[
 	}
 	plan := &routerPlan{router: rt.name, reason: reason, floorCause: cls.floorCause, scoreBand: smartScoreBand(cls.score), startTier: rt.tiers[start].name, promptBytes: promptBytes, hasImage: hasImage, maxTokensSet: facts.outputTokens > 0, sess: sess, calibrate: rt.calibState != nil, bandit: rt.bandit, firstByte: rt.firstByte}
 	if !rt.tierless {
-		plan.askSize, plan.askIntent = smartAskSize(cls.askBytes), smartAskIntent(cls.intent)
+		plan.askSize, plan.askIntent, plan.mathHits = smartAskSize(cls.askBytes), smartAskIntent(cls.intent), cls.mathHits
 	}
 	if cls.shadowRank >= 0 {
 		plan.shadowTier = rt.tiers[cls.shadowRank].name
