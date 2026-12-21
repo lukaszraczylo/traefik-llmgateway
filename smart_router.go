@@ -92,6 +92,8 @@ type SmartRouterConfig struct {
 	MaxAttempts int `json:"maxAttempts,omitempty"`
 	// AskTextCap caps the bytes of ask prose the scorer reads, between 256 and 8192; 0 means 8192.
 	AskTextCap int `json:"askTextCap,omitempty"`
+	// MathStrict reads formula symbols from the ask prose at a word start and needs two weak math markers.
+	MathStrict bool `json:"mathStrict,omitempty"`
 	// SaturationDowngrade starts a score-routed request one tier lower when its tier has no free capacity.
 	SaturationDowngrade bool `json:"saturationDowngrade,omitempty"`
 	// TimeoutFallback adds one attempt on the highest usable tier below the first attempted tier when every
@@ -161,6 +163,7 @@ type smartRouter struct {
 	contextEscalation bool
 	sizeBonus         bool
 	ignoreHints       bool
+	mathStrict        bool
 	ignoreMaxTokens   bool
 	relaxMarkerFloor  bool
 	sessionEnabled    bool
@@ -463,6 +466,7 @@ func compileSmartRouter(name string, cfg *SmartRouterConfig, routers map[string]
 		ignoreHints:       ignoreHints,
 		ignoreMaxTokens:   ignoreMaxTokens,
 		askTextCap:        cfg.AskTextCap,
+		mathStrict:        cfg.MathStrict,
 		relaxMarkerFloor:  cfg.RelaxMarkerFloor,
 		askStrip:          askStrip,
 		rules:             rules,

@@ -20,7 +20,7 @@ const (
 )
 
 // topAskShapeVariants are the combined ask-shape variants a gated set must route without extra under-routes.
-var topAskShapeVariants = map[string]bool{"maxTok+cap": true, "maxTok+cap+t0": true}
+var topAskShapeVariants = map[string]bool{"maxTok+cap": true, "maxTok+cap+t0": true, "mathStrict": true, "mathStrict+shape": true}
 
 func topAskShape(rt *smartRouter) {
 	rt.ignoreMaxTokens = true
@@ -97,6 +97,11 @@ func topVariants(tb testing.TB) []topVariant {
 		{name: "reasoningHints=off", router: func(rt *smartRouter) { rt.ignoreHints = true }},
 		{name: "relaxMarkerFloor", router: func(rt *smartRouter) { rt.relaxMarkerFloor = true }},
 		{name: "hints-off+relax", router: func(rt *smartRouter) { rt.ignoreHints, rt.relaxMarkerFloor = true, true }},
+		{name: "mathStrict", router: func(rt *smartRouter) { rt.mathStrict = true }},
+		{name: "mathStrict+shape", router: func(rt *smartRouter) {
+			topAskShape(rt)
+			rt.mathStrict = true
+		}},
 		{name: "maxTokens=off", router: func(rt *smartRouter) { rt.ignoreMaxTokens = true }},
 		{name: "askCap=1024", router: func(rt *smartRouter) { rt.askTextCap = topAskCap }},
 		{name: "maxTok+cap", router: topAskShape},

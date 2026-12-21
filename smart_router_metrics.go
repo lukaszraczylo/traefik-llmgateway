@@ -3,7 +3,6 @@ package traefikllmgateway
 import (
 	"fmt"
 	"sort"
-	"strings"
 	"sync"
 )
 
@@ -638,7 +637,7 @@ func (g *Gateway) writeRouterMathMetrics(m *metricWriter) {
 		return keys[a].marker < keys[b].marker
 	})
 	m.family("llmgateway_router_math_marker_total", "counter",
-		"Smart router first attempts with the math intent, by router and math marker in the ask (the marker words, or struct for a formula symbol). A request that matches several markers counts once for each."+aggregationNotePerProcess)
+		"Smart router first attempts with the math intent, by router and math marker in the ask (the marker words, or a sym_ label for a formula symbol). A request that matches several markers counts once for each."+aggregationNotePerProcess)
 	for _, k := range keys {
 		m.sampleInt("llmgateway_router_math_marker_total",
 			[]metricLabel{{"router", k.router}, {"marker", k.marker}}, hits[k])
@@ -721,23 +720,6 @@ func smartAskSize(n int) string {
 		return "lt16k"
 	}
 	return "ge16k"
-}
-
-// mathMarkerStruct labels a formula symbol match in the math marker counter.
-const mathMarkerStruct = "struct"
-
-// smartMathHits lists the math markers in padded, which is the lowercased ask with a leading space.
-func smartMathHits(padded string, structHit bool) []string {
-	var hits []string
-	for _, marker := range smartMathMarkers {
-		if strings.Contains(padded, marker) {
-			hits = append(hits, strings.TrimSpace(marker))
-		}
-	}
-	if structHit {
-		hits = append(hits, mathMarkerStruct)
-	}
-	return hits
 }
 
 // smartAskIntent labels the ask counter; a request with no scored ask is none.

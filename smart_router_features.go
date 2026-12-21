@@ -54,7 +54,6 @@ var (
 	// Math markers carry a leading space so "improve" and "approve" do not match "prove".
 	smartMathMarkers = []string{" prove", " theorem", " lemma", " derive", " invariant", " show that", " induction", " undecidab",
 		" recurrence", " closed form", " critical point", " injective", " bijective", " converge", "complexity of", " proof ", " proofs", " functional equation", " continuous on"}
-	smartMathStructure = []string{"$$", "\\frac", "\\sum", "∀", "∃", "≤", "f(x", "f(f("}
 	// smartEnglishWords are padded with spaces so they only match whole words; short words
 	// that are common in other Latin-script languages (a, i, to, do, in) are left out.
 	smartEnglishWords = []string{" the ", " and ", " of ", " is ", " it ", " you ", " me ", " my ", " how ", " what ", " why ", " can ", " this ", " that ", " with ", " for ", " are "}
@@ -79,7 +78,9 @@ type smartFeatures struct {
 	// sysHead and ask are raw heads of the system text and newest ask, for the decision model.
 	sysHead, ask string
 	// mathHits lists the math markers in the ask; set only when the math intent was noted.
-	mathHits    []string
+	mathHits []string
+	// mathSyms holds the formula symbols of the ask when it has any.
+	mathSyms    []string
 	intent      int
 	hard        int
 	codeBytes   int
@@ -131,11 +132,12 @@ func extractSmartV2(req map[string]any, endpoint string) smartFeatures {
 
 // extractSmartV2Strip is extractSmartV2 with the listed tag blocks removed from the ask.
 func extractSmartV2Strip(req map[string]any, endpoint string, strip []string) smartFeatures {
-	return extractSmartV2Cap(req, endpoint, strip, 0)
+	return extractSmartV2Cap(req, endpoint, strip, 0, false)
 }
 
 // extractSmartV2Cap is extractSmartV2Strip with the ask prose cut to proseCap bytes; 0 keeps the default cap.
-func extractSmartV2Cap(req map[string]any, endpoint string, strip []string, proseCap int) smartFeatures {
+// mathStrict reads formula symbols from the prose only and needs two weak math markers.
+func extractSmartV2Cap(req map[string]any, endpoint string, strip []string, proseCap int, mathStrict bool) smartFeatures {
 	var f smartFeatures
 	if tools, ok := req["tools"].([]any); ok && len(tools) > 0 {
 		f.hasTools = true
@@ -168,8 +170,8 @@ func extractSmartV2Cap(req map[string]any, endpoint string, strip []string, pros
 	}
 	f.ask = smartRuneHead(ask, decisionAskCap)
 	f.askBytes = len(ask)
-	f.splitAsk(ask, proseCap)
-	f.classifyIntent()
+	f.splitAsk(ask, proseCap, mathStrict)
+	f.classifyIntent(mathStrict)
 	return f
 }
 
@@ -306,9 +308,16 @@ func smartEdgeHasLog(s string) bool {
 
 // splitAsk separates prose from fenced code and paste paragraphs and records the
 // structural sizes. Odd fence segments are code. A positive proseCap keeps only the head of the prose.
-func (f *smartFeatures) splitAsk(text string, proseCap int) {
+func (f *smartFeatures) splitAsk(text string, proseCap int, mathStrict bool) {
 	text = boundSmartText(text, smartAskTextCap)
-	f.mathStruct = containsAnySmart(text, smartMathStructure)
+	if mathStrict {
+		f.mathSyms = smartMathSymbolHits(text, true)
+	} else {
+		f.mathStruct = containsSmartMathSymbol(text)
+		if f.mathStruct {
+			f.mathSyms = smartMathSymbolHits(text, false)
+		}
+	}
 	segs := strings.Split(text, smartFenceMarker)
 	var parts []string
 	paragraphs := 0
@@ -409,7 +418,7 @@ func smartTrailingAsk(p string) string {
 
 // classifyIntent picks the highest-ranked intent whose evidence the prose shows and
 // derives the language-agnostic signals.
-func (f *smartFeatures) classifyIntent() {
+func (f *smartFeatures) classifyIntent(mathStrict bool) {
 	text := f.lower
 	padded := " " + text + " "
 	pasted := f.codeBytes > 0 || f.logBytes > 0
@@ -442,9 +451,14 @@ func (f *smartFeatures) classifyIntent() {
 	if containsAnySmart(text, smartDesignMarkers) {
 		note(smartIntentDesign)
 	}
-	if containsAnySmart(padded, smartMathMarkers) || f.mathStruct {
+	if mathStrict {
+		if hits := smartMathHits(padded, f.mathSyms); len(hits) > 0 && !smartWeakMathHit(hits) {
+			note(smartIntentMath)
+			f.mathHits = hits
+		}
+	} else if containsAnySmart(padded, smartMathMarkers) || f.mathStruct {
 		note(smartIntentMath)
-		f.mathHits = smartMathHits(padded, f.mathStruct)
+		f.mathHits = smartMathHits(padded, f.mathSyms)
 	}
 	f.scanHard()
 	if (f.easy || f.native) && f.hard == 0 && best <= smartIntentDebug && (!pasted || f.easy) {

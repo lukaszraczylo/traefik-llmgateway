@@ -150,6 +150,7 @@ func TestNewModelRegistry_SmartRouters_BalancedAndModels(t *testing.T) {
 			off := false
 			rc.Tiers, rc.Models, rc.MaxTokensHints = nil, pool, &off
 		}, wantErr: "maxTokensHints needs tiers"},
+		{name: "models router with mathStrict", mut: func(rc *SmartRouterConfig) { rc.Tiers, rc.Models, rc.MathStrict = nil, pool, true }, wantErr: "mathStrict needs tiers"},
 		{name: "models router with askTextCap", mut: func(rc *SmartRouterConfig) { rc.Tiers, rc.Models, rc.AskTextCap = nil, pool, 1024 }, wantErr: "askTextCap needs tiers"},
 		{name: "models router with relaxMarkerFloor", mut: func(rc *SmartRouterConfig) { rc.Tiers, rc.Models, rc.RelaxMarkerFloor = nil, pool, true }, wantErr: "relaxMarkerFloor needs tiers"},
 		{name: "models router with classifier", mut: func(rc *SmartRouterConfig) { rc.Tiers, rc.Models, rc.Classifier = nil, pool, "v2" }, wantErr: "classifier needs tiers"},

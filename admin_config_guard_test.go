@@ -16,6 +16,7 @@ var nonSecretConfigKeys = map[string]bool{
 	"openDuration": true, "passthroughPaths": true, "path": true, "pathBaseUrls": true,
 	"probeInterval": true, "providers": true, "requestTimeout": true,
 	"ttl": true, "type": true, "askStripTags": true,
+	"mathStrict":      true,
 	"cachedInputPerM": true, "cacheWritePerM": true, "defaultTier": true, "toolsMinTier": true, "classifier": true, "shadowClassifier": true, "intentTiers": true, "keywords": true, "selection": true, "tier": true, "header": true, "mode": true, "firstByteTimeout": true, "provider": true, "timeout": true, "sharedState": true,
 	"identityClaim": true, "jwksRefresh": true, "oidcIdentity": true, "groupMap": true, "groupClaim": true, "audiences": true,
 }
