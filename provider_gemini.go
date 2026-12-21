@@ -225,6 +225,9 @@ func (a *geminiAdapter) forwardStream(w http.ResponseWriter, body io.Reader, gat
 		}
 		return terr
 	})
+	if err == nil && st.finish == "" {
+		err = errStreamTruncated
+	}
 	if err != nil {
 		return st.usage(), fmt.Errorf("%w: stream: %w", errUpstream, err)
 	}

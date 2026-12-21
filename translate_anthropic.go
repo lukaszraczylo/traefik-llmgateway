@@ -745,6 +745,8 @@ type anthropicStreamState struct {
 	created         int64
 	nextToolOrdinal int
 	hasOutput       bool
+	// complete latches once the upstream reported a stop reason or message_stop.
+	complete bool
 	// outBytes counts forwarded delta text, for the estimate when the stream aborts before message_delta.
 	outBytes int64
 }
@@ -1084,7 +1086,14 @@ func (st *anthropicStreamState) translate(ev sseEvent) ([][]byte, error) {
 		st.u.completion = p.Usage.OutputTokens
 		reason := anthropicFinishReason(p.Delta.StopReason)
 		st.finish = reason
+		if p.Delta.StopReason != "" {
+			st.complete = true
+		}
 		return [][]byte{st.chunk(map[string]any{}, &reason)}, nil
+
+	case "message_stop":
+		st.complete = true
+		return nil, nil
 
 	case "error":
 		var p anthropicErrorEventPayload
@@ -1100,7 +1109,7 @@ func (st *anthropicStreamState) translate(ev sseEvent) ([][]byte, error) {
 		return [][]byte{chunk}, fmt.Errorf("llmgateway: anthropic stream error: %s", p.Error.Message)
 
 	default:
-		// message_stop, ping, content_block_stop, and anything unrecognized.
+		// ping, content_block_stop, and anything unrecognized.
 		return nil, nil
 	}
 }

@@ -214,6 +214,7 @@ func (a *anthropicAdapter) forwardStream(w http.ResponseWriter, body io.Reader, 
 	st := newAnthropicStreamState(gatewayModel, time.Now().Unix())
 	sw := newSSEWriter(w)
 
+	relayed := false
 	err := readSSE(body, func(ev sseEvent) error {
 		chunks, terr := st.translate(ev)
 		for _, c := range chunks {
@@ -221,10 +222,18 @@ func (a *anthropicAdapter) forwardStream(w http.ResponseWriter, body io.Reader, 
 				return werr
 			}
 		}
+		relayed = ev.event == "error" && len(chunks) > 0
 		return terr
 	})
+	if err == nil && !st.complete {
+		err = errStreamTruncated
+	}
 	if err != nil {
-		return st.usageOnAbort(), fmt.Errorf("%w: stream: %w", errUpstream, err)
+		wrapped := fmt.Errorf("%w: stream: %w", errUpstream, err)
+		if relayed {
+			wrapped = fmt.Errorf("%w: %w", errStreamErrorRelayed, wrapped)
+		}
+		return st.usageOnAbort(), wrapped
 	}
 	if clientAskedUsage {
 		if werr := sw.writeData(st.usageChunk()); werr != nil {

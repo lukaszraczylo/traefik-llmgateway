@@ -522,7 +522,9 @@ type geminiUsageMetadata struct {
 // zero fields) — the stream mapping table's "last usageMetadata wins" rule
 // depends on that distinction.
 type geminiGenerateContentResponse struct {
-	ResponseID     string               `json:"responseId"`
+	ResponseID string `json:"responseId"`
+	// Error is set when a stream fails after it started.
+	Error          json.RawMessage      `json:"error"`
 	UsageMetadata  *geminiUsageMetadata `json:"usageMetadata"`
 	PromptFeedback geminiPromptFeedback `json:"promptFeedback"`
 	Candidates     []geminiCandidate    `json:"candidates"`
@@ -843,6 +845,10 @@ func (st *geminiStreamState) translate(ev sseEvent) ([][]byte, error) {
 	var resp geminiGenerateContentResponse
 	if err := json.Unmarshal(ev.data, &resp); err != nil {
 		return nil, fmt.Errorf("%w: decode gemini stream chunk: %w", errUpstream, err)
+	}
+
+	if len(resp.Error) > 0 && string(resp.Error) != "null" {
+		return nil, fmt.Errorf("%w: gemini stream error: %s", errUpstream, resp.Error)
 	}
 
 	// isFirstChunk gates both the role-delta chunk below and the id

@@ -502,13 +502,17 @@ func relayAnthropicMessagesStream(w http.ResponseWriter, body io.Reader, model s
 		_, terr := st.translate(ev)
 		return terr
 	})
+	if err == nil && !st.complete {
+		err = errStreamTruncated
+	}
 	if err == nil {
 		return st.usage(), nil
 	}
+	wrapped := fmt.Errorf("%w: stream: %w", errUpstream, err)
 	if relayed {
-		return st.usageOnAbort(), fmt.Errorf("%w: %w", errStreamErrorRelayed, err)
+		wrapped = fmt.Errorf("%w: %w", errStreamErrorRelayed, wrapped)
 	}
-	return st.usageOnAbort(), fmt.Errorf("%w: stream: %w", errUpstream, err)
+	return st.usageOnAbort(), wrapped
 }
 
 // writeEvent writes one frame with an "event:" line ahead of the data, the
