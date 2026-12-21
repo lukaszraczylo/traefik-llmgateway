@@ -1397,7 +1397,7 @@ All keys sit under `smartRouters.<name>`. The gateway refuses the config when a 
 | `askStripTags` | none | A list of tag names, for example `["system-reminder"]`. The router skips matching `<tag>...</tag>` blocks when it reads the user text for routing. See [Text that a client injects into the ask](#text-that-a-client-injects-into-the-ask). |
 | `maxTokensHints` | `true` | `false` stops the client `max_tokens` and `max_completion_tokens` from adding score. See [The shape of the ask](#the-shape-of-the-ask). |
 | `askTextCap` | `0` | Use `0` for the default text sampling, or set a byte limit from `256` to `8192`. See [The shape of the ask](#the-shape-of-the-ask). |
-| `mathStrict` | `false` | Read formula symbols at a word start, and treat a single `derive`, `converge` or `complexity of` as no math intent. See [Strict math intent](#strict-math-intent). |
+| `mathStrict` | `false` | Tighten math matching in classifier v2. See [Strict math intent](#strict-math-intent). |
 | `intentTiers` | none | Pin a v2 intent to a tier by name. |
 | `shadowWeights` | none | Second v1 scoring for comparison. Never changes routing. |
 | `shadowClassifier` | none | `v2` scores each request with v2 for comparison. Cannot be set with `shadowWeights`. |
@@ -1501,7 +1501,7 @@ smartRouters:
 - **Observe**: the counter `llmgateway_router_floor_cause_total{router,tier,cause}` shows why requests sit above their score tier. The `tier` label is the first tier the gateway attempts. The causes are `explicit_reasoning`, `tools`, `marker`, `keyword`, `margin` and `session_pin`. The counter is per process and does not use the shared store.
 - **Score bands**: the counter `llmgateway_router_score_total{router,reason,band}` counts first attempts by routing reason and by the score before the risk margin. The `band` label is the four-digit lower bound of a 50-point step. For example, scores from 50 to 99 use `band="0050"`, and scores of 1000 or higher use `band="1000"`. Routers configured with `models` emit `reason="default",band="0000"` because they do not score requests. For routers with `tiers`, compare the band ranges with the tier `minScore` values. The counter is per process and does not use the shared store.
 - **Ask shape**: the counter `llmgateway_router_ask_total{router,tier,intent,size}` counts first attempts by the size and intent of the ask. See [The shape of the ask](#the-shape-of-the-ask).
-- **Math markers**: for routers using `classifier: v2`, the counter `llmgateway_router_math_marker_total{router,marker}` counts first attempts classified as math, once for each matched marker. A label that starts with `sym_` means a formula symbol. By default, the math intent uses the top tier’s `minScore` as its base score. Set `intentTiers` to override it. The counter is per process and does not use the shared store.
+- **Math markers**: for routers using `classifier: v2`, the counter `llmgateway_router_math_marker_total{router,marker}` counts first attempts classified as math, once for each matched marker. The former `struct` label value was replaced by the `sym_*` values listed under [Strict math intent](#strict-math-intent), even when `mathStrict` is `false`. Update dashboard and alert filters that select `marker="struct"`. By default, the math intent uses the top tier’s `minScore` as its base score. Set `intentTiers` to override it. The counter is per process and does not use the shared store.
 
 ### Text that a client injects into the ask
 
@@ -1539,20 +1539,21 @@ smartRouters:
 
 ### Strict math intent
 
-The math intent has a base score at the top tier threshold. The default matching is loose, so ordinary code and prose can set it. The symbol `f(x` matches `if(x` and `buf(x`. A single `derive` matches a request to derive a name.
+With the default loose matching, ordinary code and prose can trigger the math intent. The symbol `f(x` matches `if(x` and `buf(x`. A single `derive` matches a request to derive a name.
 
-Set `mathStrict: true` to tighten it. The default is `false`, which keeps the loose matching.
+Set `mathStrict: true` on a tiered router with `classifier: v2` to tighten live matching. On a v1 router with `shadowClassifier: v2`, the setting affects only the shadow score.
 
 ```yaml
 smartRouters:
   auto:
+    classifier: v2
     mathStrict: true
 ```
 
-- **Symbols**: `f(x` and `f(f(` count only at a word start. A letter, a digit, `_` or `.` before the symbol stops the match. The other symbols (`$$`, `\frac`, `\sum`, `∀`, `∃`, `≤`) match as before.
-- **Weak markers**: `derive`, `converge` and `complexity of` give the math intent only with a second marker or symbol. Every other marker, such as `prove`, still gives it alone.
+- **Symbols**: `f(x` and `f(f(` count only at a word start. An ASCII letter, a digit from `0` to `9`, `_` or `.` immediately before the symbol stops the match. The other symbols (`$$`, `\frac`, `\sum`, `∀`, `∃`, `≤`) match as before.
+- **Weak markers**: `derive`, `converge` and `complexity of` give the math intent only with a different marker or a formula symbol. Every other marker, such as `prove`, still gives it alone.
 - **Eval**: with the key on, the fixture sets show 0 extra under-routes. Adding `invariant` or `show that` to the weak list under-routes one fixture on each of two sets, so they stay strong.
-- **Refused**: a router with `models` and no `tiers` refuses the key.
+- **Refused**: a router with `models` and no `tiers` rejects `mathStrict: true`.
 - **Observe**: `llmgateway_router_math_marker_total{router,marker}` shows the markers that set the intent. A formula symbol has the label `sym_dollar`, `sym_frac`, `sym_sum`, `sym_forall`, `sym_exists`, `sym_leq`, `sym_fx` or `sym_ffx`.
 
 ### Shadow comparison
@@ -1777,7 +1778,7 @@ The response body keeps the real model that served the request.
 
 - **Metrics**: `llmgateway_router_requests_total{router,tier,reason}` counts each request once. `llmgateway_router_escalations_total{router,from_tier,to_tier}` counts each move to a higher tier. Same-tier failover does not count. `llmgateway_router_calibration_delta{router,tier,mode}` is a gauge of the calibration offsets. Labels come only from configured names.
 - **Events**: the admin events feed records a `router_escalation` event on a cross-tier escalation or when a router exhausts its attempts. A rate gate allows one event per 30 seconds on each instance. The next event reports how many it suppressed. The event names the slow model after a first-byte miss.
-- **Admin API**: `GET /admin/api/overview` and `GET /admin/api/catalog` list routers. Each router row shows its tiers, keyword rules, `selection`, `classifier`, `shadowClassifier`, `riskZ`, `toolsMinTier`, `firstByteTimeout`, `maxAttempts`, `saturationDowngrade`, `downgradeBand`, `downgraded`, `timeoutFallback`, and `fellBack`. It also shows `calibration` (mode and offset per tier), the `adaptive` settings, the effective `maxTokensHints` value and `askTextCap` when nonzero.
+- **Admin API**: `GET /admin/api/overview` and `GET /admin/api/catalog` list routers. Each router row shows its tiers, keyword rules, `selection`, `classifier`, `shadowClassifier`, `riskZ`, `toolsMinTier`, `firstByteTimeout`, `maxAttempts`, `saturationDowngrade`, `downgradeBand`, `downgraded`, `timeoutFallback`, and `fellBack`. It also shows `calibration` (mode and offset per tier), the `adaptive` settings, the effective `maxTokensHints` value, `askTextCap` when nonzero, and `mathStrict` when enabled.
 - **Admin stats**: each row has `stats` with request counts per tier and reason, escalations, the shadow matrix, and the outcome counts. `stats.scope` is `shared` when the counters come from Redis, summed over all instances this month. It is `instance` when they come from this process since start.
 - **Admin UI**: the Models page shows a Smart routers card with the tiers, the shadow agreement matrix, the outcome table, and `firstByteTimeout` when set. The Config page has a Smart router helper that builds a snippet.
 
