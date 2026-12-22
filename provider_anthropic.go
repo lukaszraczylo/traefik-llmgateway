@@ -27,12 +27,12 @@ type anthropicAdapter struct {
 	// nil-safe, per retryPolicy.do's own contract, so leaving it unset is
 	// exactly v0.1's one-attempt behavior. buildAdapters (providers.go)
 	// sets it from cfg.Retry for production use.
-	retry       *retryPolicy
+	retry *retryPolicy
+	// warn logs a request field that translation left out; nil logs nothing.
+	warn        func(msg string)
 	adapterName string
 	baseURL     string
 	apiKey      string
-	// warn logs a request field that translation left out; nil logs nothing.
-	warn func(msg string)
 	// timeout is this adapter's resolved per-request timeout —
 	// resolveProviderTimeout, timeout.go; see openaiAdapter.timeout's own
 	// doc comment (provider_openai.go) for why this is set to
