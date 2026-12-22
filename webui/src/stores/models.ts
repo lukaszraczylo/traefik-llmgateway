@@ -105,6 +105,9 @@ export const useModelsStore = defineStore('models', {
           this.error = catalog.error || 'catalog unavailable'
           return
         }
+        // Set before the other reads, so their failure does not hide the routers.
+        this.routers = catalog.data.routers ?? []
+        this.routersUpdatedAt = catalog.fetchedAt
 
         const perfWindow = hourOrDayWindow(filters.window, filters.span)
         const [ranking, perfRes, providerPerfRes] = await Promise.all([
@@ -116,8 +119,6 @@ export const useModelsStore = defineStore('models', {
 
         this.rows = buildModelCatalogRows(catalog.data, ranking.res, perfRes)
         this.detailAvailable = ranking.detail
-        this.routers = catalog.data.routers ?? []
-        this.routersUpdatedAt = catalog.fetchedAt
         this.providerPerf = providerPerfRes.rows ?? []
         this.perfWindow = perfWindow
         this.latencyEnabled = perfRes.latencyEnabled

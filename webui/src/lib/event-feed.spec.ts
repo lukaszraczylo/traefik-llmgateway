@@ -68,3 +68,11 @@ describe('eventDetails', () => {
     expect(eventDetails(base).find((r) => r.label === 'User')?.value).toBe('—')
   })
 })
+
+describe('collapseEvents row key', () => {
+  it('stays when the same event repeats', () => {
+    const before = collapseEvents([event({ time: 'b' })])
+    const after = collapseEvents([event({ time: 'c' }), event({ time: 'b' })])
+    expect(after[0].key).toBe(before[0].key)
+  })
+})

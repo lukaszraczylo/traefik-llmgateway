@@ -33,6 +33,7 @@ watch(
   (name) => (target.value = retargetRouterForm(target.value, entry(name))),
 )
 
+const hasTopShare = computed(() => ['v2', 'v3'].includes(String(form.value.base.classifier)))
 const nameValid = computed(() => existing.value || isValidName(routerName.value.trim()))
 
 const router = computed(() => routerFormInput(form.value))
@@ -136,7 +137,7 @@ function addRule(): void {
           <option value="v3">v3</option>
         </select>
       </div>
-      <div class="flex flex-col gap-1">
+      <div v-if="hasTopShare" class="flex flex-col gap-1">
         <label for="router-top-share" class="text-xs font-medium text-muted-foreground">Target top share (%, blank = off)</label>
         <NumberField id="router-top-share" v-model="form.targetTopShare" min="0" max="99" step="1" />
       </div>

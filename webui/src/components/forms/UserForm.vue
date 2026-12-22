@@ -17,7 +17,7 @@ import { useToastsStore } from '@/stores/toasts'
  * personal grant (validated the same way GrantForm.vue's user-target path
  * is), and an admin checkbox.
  */
-const props = defineProps<{ groupNames: string[] }>()
+const props = defineProps<{ groupNames: string[]; userNames: string[] }>()
 
 const groupOptions = computed(() => props.groupNames.map((g) => ({ value: g, label: g })))
 
@@ -59,9 +59,10 @@ const nameValid = computed(() => isValidUserName(name.value))
 const groupValid = computed(() => primaryGroup.value !== '')
 const apiKeyValid = computed(() => apiKey.value.trim() !== '' && apiKey.value !== API_KEY_PLACEHOLDER)
 const grantError = computed(() => validatePersonalGrant(providers.value, models.value))
+const nameTaken = computed(() => props.userNames.includes(name.value.trim()))
 
 const snippet = computed<string | null>(() => {
-  if (!nameValid.value || !groupValid.value || !apiKeyValid.value || grantError.value) return null
+  if (!nameValid.value || nameTaken.value || !groupValid.value || !apiKeyValid.value || grantError.value) return null
   const allGroups = extraGroups.value.length > 0 ? [primaryGroup.value, ...extraGroups.value] : null
   return userJsonLine({
     name: name.value.trim(),
@@ -121,6 +122,7 @@ const snippet = computed<string | null>(() => {
       Admin (full access to /admin/api/*)
     </label>
 
+    <Callout v-if="nameTaken" type="danger" role="alert" size="sm">A user with this name exists. A second line would replace or clash with it.</Callout>
     <Callout v-if="grantError" type="danger" role="alert" size="sm">{{ grantError }}</Callout>
 
     <SnippetBlock v-if="snippet" label="Add as a new line in users.json" :text="snippet" />

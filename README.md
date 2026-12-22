@@ -4053,7 +4053,15 @@ Page details:
   For a tiered router, the form also edits `shadowClassifier`,
   `targetTopShare`, `askTextTail` and, when sessions are on,
   `session.pinIgnoresMargin`. The router panel shows these settings.
-  Both forms build no snippet when the form cannot read the running config.
+  `targetTopShare` shows only for a router with classifier `v2` or `v3`.
+  The limits, access grant, pricing and model metadata forms also start from
+  the running entry. A key that you do not edit keeps its value. A limit or
+  a field that you clear goes out of the snippet. An empty access list allows
+  everything, so the form shows a warning when a new or emptied group list
+  is empty. The admin API does not send a users file. When the form cannot
+  know the present values of a user, it says which block the snippet
+  replaces. The new user form refuses a name that exists. All forms that read
+  the running config build no snippet when the form cannot read it.
 - **Still true from the earlier dashboard**: usage-vs-limit bars (amber
   at 80% of a configured limit, red at 100%+), the cost forecast card
   (`lib/forecast.ts`, nothing shown for the first 2% of the UTC calendar

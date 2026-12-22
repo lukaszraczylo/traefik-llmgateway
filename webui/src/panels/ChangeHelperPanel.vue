@@ -47,7 +47,7 @@ function onOpen(open: boolean): void {
           <ModelMetaForm v-else-if="form === 'model'" />
           <ProviderForm v-else-if="form === 'provider'" />
           <RouterForm v-else-if="form === 'router'" />
-          <UserForm v-else :group-names="groupNames" />
+          <UserForm v-else :group-names="groupNames" :user-names="userNames" />
         </div>
       </div>
     </SheetContent>

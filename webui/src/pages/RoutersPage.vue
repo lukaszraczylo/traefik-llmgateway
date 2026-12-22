@@ -77,7 +77,8 @@ function onSort(next: SortSpec | null): void {
 const paged = computed(() => sortThenSlice(rows.value, sort.value, PAGE_SIZE, pageWindow(rows.value.length, PAGE_SIZE, page.value - 1).index))
 
 const state = computed<ViewState>(() => {
-  const s = loadState({ loading: models.lastUpdated === null, hasData: models.lastUpdated !== null, error: models.error })
+  const loaded = models.routersUpdatedAt !== null
+  const s = loadState({ loading: !loaded, hasData: loaded, error: models.routersError || models.error })
   if (s === 'skeleton') return 'loading'
   if (s === 'error') return 'error'
   return rows.value.length === 0 ? 'empty' : 'ready'
@@ -94,14 +95,14 @@ function exists(kind: string, id: string): boolean {
   return kind === 'router' && models.routers.some((r) => r.name === id)
 }
 watch(
-  [selection, () => models.lastUpdated],
+  [selection, () => models.routersUpdatedAt],
   ([sel, loaded]) => {
     if (!sel || loaded === null) return
     if (resolveSel(sel, exists) === null) nav.closePanel()
   },
   { immediate: true },
 )
-const openSel = computed(() => (models.lastUpdated !== null ? resolveSel(selection.value, exists) : null))
+const openSel = computed(() => (models.routersUpdatedAt !== null ? resolveSel(selection.value, exists) : null))
 </script>
 
 <template>
@@ -117,7 +118,7 @@ const openSel = computed(() => (models.lastUpdated !== null ? resolveSel(selecti
         </CardAction>
       </CardHeader>
       <CardContent class="flex flex-col gap-2">
-        <StateView :state="state" empty-title="No smart routers configured" :error-message="models.error" :updated-at="models.lastUpdated ?? undefined" @retry="models.fetch()">
+        <StateView :state="state" empty-title="No smart routers configured" :error-message="models.routersError || models.error" :updated-at="models.routersUpdatedAt ?? undefined" @retry="models.fetch()">
           <WbTable
             class="wb-clip"
             :columns="columns"

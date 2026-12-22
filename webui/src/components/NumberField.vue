@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { inputVariants } from '@perfect-design/ui'
 
-// pd's Input emits a Number for type="number", which rewrites what the user typed ("0.50" -> "0.5"); the helper forms validate the raw string, so this keeps a native number input.
+// Not type="number": it reports text that is not a number as '', which the helper forms read as blank.
 defineProps<{ modelValue: string }>()
 const emit = defineEmits<{ 'update:modelValue': [value: string] }>()
 const classes = inputVariants()
@@ -12,5 +12,5 @@ function onInput(event: Event): void {
 </script>
 
 <template>
-  <input type="number" :value="modelValue" :class="classes" @input="onInput" />
+  <input type="text" inputmode="decimal" :value="modelValue" :class="classes" @input="onInput" />
 </template>
