@@ -9,7 +9,7 @@ const requestBreakerProbeLease = requestBreakerOpenDuration
 // gateProbes moves a half-open provider that another request is probing behind the other candidates.
 // It drops nothing and takes no lease: a candidate list can hold providers that are never tried.
 func (t *requestHealthTracker) gateProbes(list []resolveCandidate) []resolveCandidate {
-	if t == nil || t.probeLease <= 0 {
+	if t == nil || t.probeLease <= 0 || len(list) < 2 {
 		return list
 	}
 	ready := make([]resolveCandidate, 0, len(list))

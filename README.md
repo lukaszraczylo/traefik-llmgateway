@@ -1089,6 +1089,7 @@ A Redis that answers slowly, but answers, adds its delay to each request. The ga
 - With `failOpen: true`, three slow answers one after another, with no fast answer between them, count as a store failure. Calls that wait on the same stall count as one slow answer.
 - After this failure, the gateway uses the in-process counters for 5 seconds.
 - After that, one call at a time tests Redis, until one answer is fast.
+- A single pause longer than about three times 500 ms can cause this failure, because calls that start during the pause count again. The in-process counters then work for 5 seconds.
 
 The bound does not apply to the response cache, the shared state or the admin reads.
 
@@ -2582,7 +2583,9 @@ never a second candidate to try.
   the other providers first, and this provider last. Requests that arrive
   together can probe together. A success lets every request in. This applies
   also when the shared breaker was open (see [Shared state across
-  replicas](#shared-state-across-replicas)). The lease ends when the probe
+  replicas](#shared-state-across-replicas)). A smart router applies this inside
+  one tier, after the cost guard and the attempt limit, so the probe never
+  removes a provider from the plan. The lease ends when the probe
   has a result, when the client cancels it, or after 30 seconds. A model with
   one provider behaves as before. This limit is on by default and has no
   configuration key in this release.

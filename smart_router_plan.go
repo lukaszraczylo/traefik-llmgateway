@@ -225,7 +225,12 @@ func (g *Gateway) planSmartRouter(ctx context.Context, rt *smartRouter, req map[
 		if take < 1 {
 			take = 1
 		}
-		for _, cand := range cands[:take] {
+		// Gated last: the probe changes the order, never which candidates the plan holds.
+		chosen := cands[:take]
+		if g.failover.enabled {
+			chosen = g.failoverHealth.gateProbes(chosen)
+		}
+		for _, cand := range chosen {
 			seen[routerCandidateKey(cand)] = true
 			plan.entries = append(plan.entries, routerPlanEntry{tier: rt.tiers[rank].name, cand: cand})
 		}
@@ -360,7 +365,7 @@ func (g *Gateway) routerTargetCandidates(rt *smartRouter, tier, target string, f
 		return nil
 	}
 
-	ordered := g.orderedFailoverCandidates(primary, extra)
+	ordered := g.healthOrderedCandidates(primary, extra)
 	usable := make([]resolveCandidate, 0, len(ordered))
 	for _, cand := range ordered {
 		if g.routerCandidateSkipped(cand, target, tier, rt, facts, skips) {
