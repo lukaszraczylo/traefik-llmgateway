@@ -324,6 +324,7 @@ export interface AdminRouterAdaptiveView {
   explorePct: number
   windowHours: number
   latencyWeightPct: number
+  loopAffinity: boolean
 }
 
 /** One configured smart router, read-only (admin_routers.go: adminRouterView). */

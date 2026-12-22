@@ -358,10 +358,10 @@ func TestBanditConfigValidation(t *testing.T) {
 	}
 	c, err := compileSmartAdaptive("r", nil)
 	require.NoError(t, err)
-	assert.Equal(t, smartAdaptiveCfg{explorePct: 5, windowHours: 6, latencyPct: 30}, c)
+	assert.Equal(t, smartAdaptiveCfg{explorePct: 5, windowHours: 6, latencyPct: 30, loopAffinity: true}, c)
 	c, err = compileSmartAdaptive("r", &SmartRouterAdaptiveConfig{ExplorePct: zeroPct(), LatencyWeightPct: zeroPct(), WindowHours: 12})
 	require.NoError(t, err)
-	assert.Equal(t, smartAdaptiveCfg{explorePct: 0, windowHours: 12, latencyPct: 0}, c)
+	assert.Equal(t, smartAdaptiveCfg{explorePct: 0, windowHours: 12, latencyPct: 0, loopAffinity: true}, c)
 }
 
 func TestBanditSelectionValidationAndAdminView(t *testing.T) {
@@ -370,7 +370,7 @@ func TestBanditSelectionValidationAndAdminView(t *testing.T) {
 	v := gw.buildAdminRouterViews()[0]
 	assert.Equal(t, smartSelectionAdaptive, v.Selection)
 	require.NotNil(t, v.Adaptive)
-	assert.Equal(t, adminRouterAdaptiveView{ExplorePct: 10, WindowHours: 6, LatencyWeightPct: 30}, *v.Adaptive)
+	assert.Equal(t, adminRouterAdaptiveView{ExplorePct: 10, WindowHours: 6, LatencyWeightPct: 30, LoopAffinity: true}, *v.Adaptive)
 
 	offGw, _ := banditGateway(t, smartSelectionOrdered, nil)
 	assert.Nil(t, offGw.buildAdminRouterViews()[0].Adaptive)

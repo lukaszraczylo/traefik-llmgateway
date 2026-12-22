@@ -1592,6 +1592,7 @@ All keys sit under `smartRouters.<name>`. The gateway refuses the config when a 
 | `calibration.freeze` | `false` | Set every offset to zero. |
 | `selection` | `ordered` with `tiers`, `balanced` with `models` | `ordered`, `hash`, `adaptive`, or `balanced`. |
 | `adaptive.explorePct` | `5` | Chance in percent that a random candidate goes first, 0 to 50. |
+| `adaptive.loopAffinity` | `true` | A conversation stays on the model that answered it last. See [Loop affinity](#loop-affinity). |
 | `adaptive.windowHours` | `6` | Hours of reward counters that count, 1 to 12. |
 | `adaptive.latencyWeightPct` | `30` | Share of the reward a slow first byte can remove, 0 to 100. Only streaming answers take this penalty and feed the first-byte average. |
 | `maxAttempts` | `4` | Upstream attempts per request. |
@@ -1886,6 +1887,18 @@ Adaptive details:
 - **Explore**: with probability `explorePct` percent, a random unsaturated candidate goes first.
 - **Storage**: counters live at `llmgw:router:{router}:bd/{tier}/{candidateHash}/a` and `/n`, with `:hour:{yyyymmddhh}` appended, a 12 hour expiry, and rewards in thousandths. The window refreshes every 60 seconds with the calibration job. A router keeps at most 256 candidates. Each instance keeps its own counters without Redis.
 - **Warning**: the `adaptive` settings have no effect with another selection, and the gateway logs a warning.
+
+#### Loop affinity
+
+A provider keeps a prompt cache for each conversation. A new draw on each request can move a tool loop to another provider, which has no cache. With `adaptive.loopAffinity: true` (the default), the model that answered last goes first. The other candidates keep the bandit order behind it, so failover works as before.
+
+- **Scope**: affinity covers each request that continues a conversation in the same tier. This includes tool steps and new asks.
+- **Exploration**: the bandit chooses freely on the first request of a conversation in a tier. It also chooses freely after a failure or an idle reset. An `explorePct` pick does not move a conversation with affinity.
+- **Release**: the gateway does not keep a model whose provider is saturated or has an open breaker. A failed model loses the affinity to the model that answered. A client cancel does not change it.
+- **Requirements**: the router needs a live session, which is classifier `v2` or `v3` with `session.enabled: true`. A router with `models` keeps no session, so affinity has no effect there.
+- **Storage**: the session record holds a hash of the tier and the model. Redis shares it between instances. Two instances that write in the same second can each keep their own value for one request.
+- **Upgrade**: older releases ignore the hash. A request that an older instance serves can remove it.
+- **Off**: `adaptive.loopAffinity: false` draws a new order on each request.
 
 ### Routers with models
 

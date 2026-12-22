@@ -82,6 +82,8 @@ type routerPlan struct {
 	slowSeen bool
 	// newAsk is true when the request brings a new ask, not a tool-loop step.
 	newAsk bool
+	// clientEnded is set when the last attempt ended for a reason that says nothing about its model.
+	clientEnded bool
 	// cacheHit is set when the response cache answered, so no model gave a sample.
 	cacheHit bool
 	hasImage bool
@@ -214,6 +216,7 @@ func (g *Gateway) planSmartRouter(ctx context.Context, rt *smartRouter, req map[
 			continue
 		}
 		cands = g.balancedOrder(rt, rank, cands, len(plan.entries) == 0)
+		cands = g.affinityOrder(rt, rt.tiers[rank].name, cands, sess)
 		room := rt.maxAttempts - len(plan.entries)
 		take := len(cands)
 		if take > room {

@@ -30,6 +30,7 @@ const (
 	rv2Calib = "rv2-calib"
 	rv2Adapt = "rv2-adapt"
 	rv2Sat   = "rv2-sat"
+	rv2Aff   = "rv2-aff"
 
 	// rv2Ask scores 151 under the default v1 weights: below the rv2-calib t1 minScore (200)
 	// until calibration lowers that threshold by 100, and 51 points above the rv2-sat t1 minScore.
@@ -38,6 +39,8 @@ const (
 	rv2Seeds        = 60
 	rv2CalibDelta   = 100
 	rv2AdaptChecks  = 25
+	rv2AffLoops     = 30
+	rv2AffSteps     = 6
 	rv2LearnWait    = 100 * time.Second
 	rv2PollEvery    = time.Second
 	rv2HoldArrival  = 5 * time.Second
@@ -166,6 +169,7 @@ func rv2Config(urls map[string]string) string {
 		`"smartRouters":{` +
 		`"` + rv2Calib + `":{"calibration":{"mode":"live","step":` + strconv.Itoa(rv2CalibDelta) + `,"minSamples":50},"tiers":[{"name":"t0","minScore":0,"models":["rv2-low/m"]},{"name":"t1","minScore":200,"models":["rv2-hi/m"]}]},` +
 		`"` + rv2Adapt + `":{"selection":"adaptive","adaptive":{"explorePct":0},"tiers":[{"name":"t0","minScore":0,"models":["rv2-good/m","rv2-flaky/m"]}]},` +
+		`"` + rv2Aff + `":{"selection":"adaptive","adaptive":{"explorePct":0},"classifier":"v2","session":{"enabled":true},"tiers":[{"name":"t0","minScore":0,"models":["rv2-fast/m","rv2-hi/m"]}]},` +
 		`"` + rv2Sat + `":{"saturationDowngrade":true,"tiers":[{"name":"t0","minScore":0,"models":["rv2-fast/m"]},{"name":"t1","minScore":100,"models":["` + rv2HoldProvider + `/m"]}]}}}`
 }
 
@@ -188,7 +192,40 @@ func exerciseRouterV2(i *interp.Interpreter, pkgName string) error {
 	if err := exerciseRouterSaturation(handler, hold); err != nil {
 		return err
 	}
+	if err := exerciseRouterAffinity(handler); err != nil {
+		return err
+	}
 	return exerciseRouterLearning(handler)
+}
+
+// exerciseRouterAffinity runs tool loops over two equal candidates: each loop stays on one of them, and
+// the first requests reach both.
+func exerciseRouterAffinity(handler http.Handler) error {
+	first := make(map[string]int)
+	for loop := 0; loop < rv2AffLoops; loop++ {
+		msgs := `{"role":"user","content":"list the files"}`
+		served := ""
+		for step := 0; step < rv2AffSteps; step++ {
+			body := `{"model":"` + rv2Aff + `","metadata":{"user_id":"loop-` + strconv.Itoa(loop) + `"},"messages":[` + msgs + `]}`
+			req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(body))
+			req.Header.Set("Authorization", "Bearer "+rv2UserKey)
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, req)
+			got := rec.Header().Get("X-Llmgw-Routed-Model")
+			if rec.Code != http.StatusOK || (step > 0 && got != served) {
+				return fmt.Errorf("router %q loop %d step %d: status=%d routed=%q, want 200 %q", rv2Aff, loop, step, rec.Code, got, served)
+			}
+			served = got
+			id := "c" + strconv.Itoa(step)
+			msgs += `,{"role":"assistant","content":null,"tool_calls":[{"id":"` + id + `","type":"function","function":{"name":"ls","arguments":"{}"}}]},{"role":"tool","tool_call_id":"` + id + `","content":"a.go"}`
+		}
+		first[served]++
+	}
+	if len(first) != 2 {
+		return fmt.Errorf("router %q: first requests reached %v, want both candidates", rv2Aff, first)
+	}
+	fmt.Printf("yaegi-check: loop affinity kept %d tool loops of %d steps on one candidate each, over both candidates, under the interpreter\n", rv2AffLoops, rv2AffSteps)
+	return nil
 }
 
 // exerciseRouterSaturation parks one request on rv2-hold's only slot, so tier t1 of rv2-sat is saturated:

@@ -43,6 +43,8 @@ type SmartRouterAdaptiveConfig struct {
 	ExplorePct *int `json:"explorePct,omitempty"`
 	// LatencyWeightPct is the share of the reward a slow first byte can take away; nil means 30.
 	LatencyWeightPct *int `json:"latencyWeightPct,omitempty"`
+	// LoopAffinity keeps a conversation on the candidate that served it last; nil means true.
+	LoopAffinity *bool `json:"loopAffinity,omitempty"`
 	// WindowHours is how many hourly buckets of reward counters count; 0 means 6.
 	WindowHours int `json:"windowHours,omitempty"`
 }
@@ -50,10 +52,11 @@ type SmartRouterAdaptiveConfig struct {
 // smartAdaptiveCfg is the validated adaptive config with defaults applied.
 type smartAdaptiveCfg struct {
 	explorePct, windowHours, latencyPct int
+	loopAffinity                        bool
 }
 
 func compileSmartAdaptive(router string, cfg *SmartRouterAdaptiveConfig) (smartAdaptiveCfg, error) {
-	c := smartAdaptiveCfg{explorePct: defaultAdaptiveExplorePct, windowHours: defaultAdaptiveWindow, latencyPct: defaultAdaptiveLatencyPct}
+	c := smartAdaptiveCfg{explorePct: defaultAdaptiveExplorePct, windowHours: defaultAdaptiveWindow, latencyPct: defaultAdaptiveLatencyPct, loopAffinity: true}
 	if cfg == nil {
 		return c, nil
 	}
@@ -63,6 +66,7 @@ func compileSmartAdaptive(router string, cfg *SmartRouterAdaptiveConfig) (smartA
 	if cfg.LatencyWeightPct != nil {
 		c.latencyPct = *cfg.LatencyWeightPct
 	}
+	c.loopAffinity = cfg.LoopAffinity == nil || *cfg.LoopAffinity
 	c.windowHours = sessionOrDefault(cfg.WindowHours, defaultAdaptiveWindow)
 	ranges := []struct {
 		name      string
