@@ -98,3 +98,19 @@ describe('deriveAttention', () => {
     expect(items.map((i) => i.severity)).toEqual(['danger', 'warning', 'info'])
   })
 })
+
+describe('a provider that fails its requests', () => {
+  it('is listed with its counts, though the breaker is closed', () => {
+    const items = deriveAttention(overview({ providers: [provider({ attemptsDay: 40, failuresDay: 30 })] }), usage, events(), [])
+    expect(items.map((i) => [i.severity, i.text])).toEqual([['danger', 'uni failing requests: 30 of 40 attempts failed today']])
+  })
+
+  it('is not listed below the minimum sample', () => {
+    expect(deriveAttention(overview({ providers: [provider({ attemptsDay: 19, failuresDay: 19 })] }), usage, events(), [])).toEqual([])
+  })
+
+  it('keeps the breaker text and adds the counts', () => {
+    const items = deriveAttention(overview({ providers: [provider({ healthState: 'open', attemptsDay: 20, failuresDay: 20 })] }), usage, events(), [])
+    expect(items[0].text).toBe('uni breaker open (20 of 20 attempts failed today)')
+  })
+})

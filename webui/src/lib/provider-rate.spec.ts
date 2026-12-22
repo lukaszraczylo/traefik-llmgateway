@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 
 import {
-  breakerRows,
+  breakerRows, isProviderFailing,
   ratePercentSeries,
   dayRateTitle,
   formatErrorRatePercent,
@@ -190,7 +190,7 @@ describe('breakerRows', () => {
     name,
     healthState,
     openUntil: extra.openUntil ?? '0001-01-01T00:00:00Z',
-    lastErr: extra.lastErr,
+    lastErr: extra.lastErr, attemptsDay: 0, failuresDay: 0,
   })
 
   it('open and half-open sorted first', () => {
@@ -257,5 +257,18 @@ describe('ratePercentSeries', () => {
   })
   it('treats a missing part as zero', () => {
     expect(ratePercentSeries([], [10])).toEqual([0])
+  })
+})
+
+describe('isProviderFailing', () => {
+  it('needs the minimum sample and more than 1 failure in 10', () => {
+    expect(isProviderFailing(19, 19)).toBe(false)
+    expect(isProviderFailing(20, 2)).toBe(false)
+    expect(isProviderFailing(20, 3)).toBe(true)
+  })
+
+  it('marks a closed breaker row degraded', () => {
+    const [row] = breakerRows({ providers: [{ name: 'a', healthState: 'closed', openUntil: '', attemptsDay: 50, failuresDay: 50 }] })
+    expect(row.degraded).toBe(true)
   })
 })

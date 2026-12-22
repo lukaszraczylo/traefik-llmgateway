@@ -3,6 +3,7 @@ import { StatusDot } from '@perfect-design/ui'
 import { computed } from 'vue'
 
 import { openBreakerCount } from '@/lib/kpi'
+import { isProviderFailing } from '@/lib/provider-rate'
 import { useNavStore } from '@/stores/nav'
 import type { AdminProviderView, AdminRedisView } from '@/types/api'
 
@@ -18,7 +19,7 @@ interface Chip {
 const props = defineProps<{ providers: AdminProviderView[]; redis: AdminRedisView; eventsSource: 'redis' | 'replica' | null }>()
 const nav = useNavStore()
 
-const failing = computed(() => props.providers.filter((p) => p.healthState !== 'closed' || !!p.lastErr))
+const failing = computed(() => props.providers.filter((p) => p.healthState !== 'closed' || !!p.lastErr || isProviderFailing(p.attemptsDay, p.failuresDay)))
 const healthy = computed(() => props.providers.length - failing.value.length)
 const breakers = computed(() => openBreakerCount(props.providers))
 
@@ -35,7 +36,7 @@ const chips = computed<Chip[]>(() => {
   out.push({
     key: 'breakers',
     tone: breakers.value > 0 ? 'danger' : 'success',
-    text: breakers.value > 0 ? `${breakers.value} open breaker${breakers.value === 1 ? '' : 's'}` : 'No open breakers',
+    text: breakers.value > 0 ? `${breakers.value} open discovery breaker${breakers.value === 1 ? '' : 's'}` : 'No open discovery breakers',
   })
   return out
 })
