@@ -477,8 +477,8 @@ func TestHandleMessages_RateLimited_RecordsRateLimitEvent(t *testing.T) {
 // openai-type provider's response can succeed (200, real usage the
 // provider already charged for) yet still fail THIS route's own
 // translation into Anthropic's shape — here, a tool-call arguments
-// string truncated mid-JSON by the provider's own max_tokens cutoff
-// (finish_reason "length"). The previous version of callTranslatedMessages
+// string that is not valid JSON although the finish_reason claims a complete
+// call (a "length" stop instead answers max_tokens). The previous version of callTranslatedMessages
 // returned usage{} on that path, discarding tokens the provider had
 // already billed — a client who could reliably induce a truncated
 // tool-call response got unlimited free tokens against any budget. This
@@ -489,10 +489,10 @@ func TestHandleMessages_RateLimited_RecordsRateLimitEvent(t *testing.T) {
 // connection error", which would misdirect an operator toward a network
 // problem that never happened.
 func TestHandleMessages_TranslationFailureAfterBilledUsage_PreservesUsage(t *testing.T) {
-	// Exact verified repro from the review: usage prompt=5000/
-	// completion=900, finish_reason "length", and a tool_calls[].function.
+	// From the review's repro: usage prompt=5000/
+	// completion=900 and a tool_calls[].function.
 	// arguments string truncated mid-object.
-	const oaiResp = `{"id":"chatcmpl-trunc","object":"chat.completion","model":"gpt-real","choices":[{"index":0,"message":{"role":"assistant","content":null,"tool_calls":[{"id":"call_1","type":"function","function":{"name":"get_weather","arguments":"{\"city\": \"Lond"}}]},"finish_reason":"length"}],"usage":{"prompt_tokens":5000,"completion_tokens":900}}`
+	const oaiResp = `{"id":"chatcmpl-trunc","object":"chat.completion","model":"gpt-real","choices":[{"index":0,"message":{"role":"assistant","content":null,"tool_calls":[{"id":"call_1","type":"function","function":{"name":"get_weather","arguments":"{\"city\": \"Lond"}}]},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":5000,"completion_tokens":900}}`
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")

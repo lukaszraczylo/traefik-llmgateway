@@ -195,6 +195,9 @@ func anthropicContentBlockFromOpenAI(pm map[string]any) (map[string]any, error) 
 	case "text":
 		text, _ := pm["text"].(string)
 		return map[string]any{"type": "text", "text": text}, nil
+	case "refusal":
+		text, _ := pm["refusal"].(string)
+		return map[string]any{"type": "text", "text": text}, nil
 	case "image_url":
 		iu, _ := pm["image_url"].(map[string]any)
 		url, _ := iu["url"].(string)
@@ -246,7 +249,7 @@ func anthropicMessageFromOpenAI(msg map[string]any, role string) (map[string]any
 		toolCalls, _ = msg["tool_calls"].([]any)
 	}
 
-	if s, ok := contentVal.(string); ok && len(toolCalls) == 0 {
+	if s, ok := contentVal.(string); ok && len(toolCalls) == 0 && (s != "" || role != "assistant") {
 		return map[string]any{"role": role, "content": s}, nil
 	}
 
@@ -280,6 +283,14 @@ func anthropicMessageFromOpenAI(msg map[string]any, role string) (map[string]any
 		blocks = append(blocks, block)
 	}
 
+	if blocks == nil && role == "assistant" {
+		refusal, _ := msg["refusal"].(string)
+		if refusal == "" {
+			// The API rejects an empty turn, so it is left out.
+			return nil, nil
+		}
+		blocks = []any{map[string]any{"type": "text", "text": refusal}}
+	}
 	if blocks == nil {
 		blocks = []any{}
 	}
@@ -530,7 +541,9 @@ func anthropicRequestFromOpenAI(req map[string]any) (map[string]any, error) {
 			if err != nil {
 				return nil, err
 			}
-			anthMsgs = append(anthMsgs, am)
+			if am != nil {
+				anthMsgs = append(anthMsgs, am)
+			}
 		case "tool":
 			historyHasToolBlocks = true
 			pendingToolResults = append(pendingToolResults, anthropicToolResultBlock(msg))
@@ -676,7 +689,7 @@ type anthropicResponseBody struct {
 // OpenAI-safe default for a completed turn.
 func anthropicFinishReason(stopReason string) string {
 	switch stopReason {
-	case "max_tokens":
+	case "max_tokens", "model_context_window_exceeded":
 		return "length"
 	case "tool_use":
 		return "tool_calls"
@@ -1315,6 +1328,49 @@ func openAIToolResultContentString(content any) string {
 	}
 }
 
+// openAIImagesFromToolResult returns a tool_result's images, which an OpenAI tool message cannot carry.
+func openAIImagesFromToolResult(content any) ([]any, error) {
+	blocks, _ := content.([]any)
+	var images []any
+	for _, block := range blocks {
+		bm, _ := block.(map[string]any)
+		if bm["type"] != "image" {
+			continue
+		}
+		part, err := openAIContentPartFromAnthropicImage(bm)
+		if err != nil {
+			return nil, err
+		}
+		images = append(images, part)
+	}
+	return images, nil
+}
+
+// insertToolResultImages puts images in one user message after the last tool message,
+// joining the user message that already follows it.
+func insertToolResultImages(msgs, images []any) []any {
+	if len(images) == 0 {
+		return msgs
+	}
+	at := len(msgs)
+	for at > 0 {
+		if m, _ := msgs[at-1].(map[string]any); m["role"] == "tool" {
+			break
+		}
+		at--
+	}
+	if at < len(msgs) {
+		next, _ := msgs[at].(map[string]any)
+		if parts, ok := next["content"].([]any); ok && next["role"] == "user" {
+			next["content"] = append(images, parts...)
+			return msgs
+		}
+	}
+	out := append([]any{}, msgs[:at]...)
+	out = append(out, map[string]any{"role": "user", "content": images})
+	return append(out, msgs[at:]...)
+}
+
 // openAIMessagesFromAnthropic maps one Anthropic message ({"role",
 // "content"}, content either a plain string or a content-block array) to
 // one or more OpenAI messages, preserving the ORIGINAL block order (item
@@ -1363,6 +1419,7 @@ func openAIMessagesFromAnthropic(role string, content any) ([]any, []string, err
 	var dropped []string
 	var pendingContent []any
 	var pendingToolCalls []any
+	var resultImages []any
 	flushPending := func() {
 		if len(pendingContent) == 0 && len(pendingToolCalls) == 0 {
 			return
@@ -1405,6 +1462,11 @@ func openAIMessagesFromAnthropic(role string, content any) ([]any, []string, err
 		case "tool_result":
 			flushPending()
 			out = append(out, openAIToolMessageFromAnthropic(bm))
+			images, err := openAIImagesFromToolResult(bm["content"])
+			if err != nil {
+				return nil, nil, err
+			}
+			resultImages = append(resultImages, images...)
 		default:
 			// L9 fix: "document", "thinking", "redacted_thinking", and any
 			// other block type this translator does not recognize — dropped
@@ -1418,7 +1480,7 @@ func openAIMessagesFromAnthropic(role string, content any) ([]any, []string, err
 		}
 	}
 	flushPending()
-	return out, dropped, nil
+	return insertToolResultImages(out, resultImages), dropped, nil
 }
 
 // openAIToolsFromAnthropic maps Anthropic's tools[]{name, description,
@@ -1697,7 +1759,8 @@ func anthropicToolInputFromOpenAI(argsStr string) (any, error) {
 
 // anthropicStopReasonFromOpenAI maps an OpenAI finish_reason to an
 // Anthropic stop_reason, the mirror of anthropicFinishReason above:
-// length -> max_tokens, tool_calls -> tool_use, everything else
+// length -> max_tokens, tool_calls -> tool_use, content_filter ->
+// refusal, everything else
 // (including "stop") -> end_turn. OpenAI's finish_reason carries no
 // equivalent of Anthropic's "stop_sequence" (which stop string matched),
 // so this translator can never populate the response's stop_sequence
@@ -1709,6 +1772,8 @@ func anthropicStopReasonFromOpenAI(finishReason string) string {
 		return "max_tokens"
 	case "tool_calls":
 		return "tool_use"
+	case "content_filter":
+		return "refusal"
 	default:
 		return "end_turn"
 	}
@@ -1747,6 +1812,10 @@ func anthropicResponseFromOpenAI(body []byte, model string) (map[string]any, err
 		for _, tc := range choice.Message.ToolCalls {
 			input, err := anthropicToolInputFromOpenAI(tc.Function.Arguments)
 			if err != nil {
+				// A length stop cuts the arguments short. stop_reason max_tokens reports it.
+				if choice.FinishReason == "length" {
+					continue
+				}
 				return nil, err
 			}
 			content = append(content, map[string]any{

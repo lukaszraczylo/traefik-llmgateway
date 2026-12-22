@@ -103,6 +103,9 @@ func geminiPartFromOpenAI(pm map[string]any) (map[string]any, error) {
 	case "text":
 		text, _ := pm["text"].(string)
 		return map[string]any{"text": text}, nil
+	case "refusal":
+		text, _ := pm["refusal"].(string)
+		return map[string]any{"text": text}, nil
 	case "image_url":
 		iu, _ := pm["image_url"].(map[string]any)
 		url, _ := iu["url"].(string)
@@ -191,6 +194,14 @@ func geminiMessageFromOpenAI(msg map[string]any, geminiRole string, toolNameByID
 		}
 	}
 
+	if parts == nil && geminiRole == "model" {
+		refusal, _ := msg["refusal"].(string)
+		if refusal == "" {
+			// The API rejects an empty turn, so it is left out.
+			return nil, nil
+		}
+		parts = []any{map[string]any{"text": refusal}}
+	}
 	if parts == nil {
 		parts = []any{}
 	}
@@ -393,7 +404,9 @@ func geminiRequestFromOpenAI(req map[string]any) (map[string]any, error) {
 			if err != nil {
 				return nil, err
 			}
-			contents = append(contents, gm)
+			if gm != nil {
+				contents = append(contents, gm)
+			}
 		case "tool":
 			part, err := geminiFunctionResponsePart(msg, toolNameByID)
 			if err != nil {
@@ -576,6 +589,13 @@ func geminiFinishReason(reason string, hasFunctionCall bool) string {
 	}
 }
 
+// geminiMalformedFunctionCall is a failed generation that OpenAI's finish reasons cannot express.
+const geminiMalformedFunctionCall = "MALFORMED_FUNCTION_CALL"
+
+func errGeminiMalformedFunctionCall() error {
+	return fmt.Errorf("%w: gemini stopped with %s", errUpstream, geminiMalformedFunctionCall)
+}
+
 // geminiToolCallID returns a synthesized tool_calls[].id: tag is random per response, so ids never repeat across turns.
 func geminiToolCallID(tag string, ordinal int) string {
 	return "call_" + tag + "_" + strconv.Itoa(ordinal)
@@ -676,6 +696,10 @@ func openAIResponseFromGemini(body []byte, model string, created int64) (map[str
 	}
 
 	u := withAnswerFlags(usage{prompt: resp.UsageMetadata.safePrompt(), completion: resp.UsageMetadata.safeCompletion(), cached: resp.UsageMetadata.safeCached()}, finishReason, len(textParts) > 0 || len(toolCalls) > 0)
+
+	if finishReasonRaw == geminiMalformedFunctionCall {
+		return nil, u, errGeminiMalformedFunctionCall()
+	}
 
 	out := map[string]any{
 		"id":      chatCompletionIDPrefix + geminiResponseIDOrFallback(resp.ResponseID, created),
@@ -927,6 +951,9 @@ func (st *geminiStreamState) translate(ev sseEvent) ([][]byte, error) {
 		}
 	}
 
+	if c.FinishReason == geminiMalformedFunctionCall {
+		return chunks, errGeminiMalformedFunctionCall()
+	}
 	if c.FinishReason != "" {
 		reason := geminiFinishReason(c.FinishReason, st.sawFunctionCall)
 		st.finish = reason

@@ -180,7 +180,7 @@ func (a *geminiAdapter) forwardJSON(w http.ResponseWriter, resp *http.Response, 
 
 	out, u, err := openAIResponseFromGemini(raw, gatewayModel, time.Now().Unix())
 	if err != nil {
-		return usage{}, err
+		return u, err
 	}
 
 	b, err := json.Marshal(out)
