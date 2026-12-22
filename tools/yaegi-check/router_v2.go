@@ -32,6 +32,7 @@ const (
 	rv2Adapt = "rv2-adapt"
 	rv2Sat   = "rv2-sat"
 	rv2Aff   = "rv2-aff"
+	rv2Fail  = "rv2-toolfail"
 
 	// rv2Ask scores 151 under the default v1 weights: below the rv2-calib t1 minScore (200)
 	// until calibration lowers that threshold by 100, and 51 points above the rv2-sat t1 minScore.
@@ -171,6 +172,7 @@ func rv2Config(urls map[string]string) string {
 		`"` + rv2Calib + `":{"calibration":{"mode":"live","step":` + strconv.Itoa(rv2CalibDelta) + `,"minSamples":50},"tiers":[{"name":"t0","minScore":0,"models":["rv2-low/m"]},{"name":"t1","minScore":200,"models":["rv2-hi/m"]}]},` +
 		`"` + rv2Adapt + `":{"selection":"adaptive","adaptive":{"explorePct":0},"tiers":[{"name":"t0","minScore":0,"models":["rv2-good/m","rv2-flaky/m"]}]},` +
 		`"` + rv2Aff + `":{"selection":"adaptive","adaptive":{"explorePct":0},"classifier":"v2","session":{"enabled":true},"tiers":[{"name":"t0","minScore":0,"models":["rv2-fast/m","rv2-hi/m"]}]},` +
+		`"` + rv2Fail + `":{"classifier":"v2","session":{"enabled":true},"tiers":[{"name":"t0","minScore":0,"models":["rv2-fast/m"]},{"name":"t1","minScore":900,"models":["rv2-hi/m"]}]},` +
 		`"` + rv2Sat + `":{"saturationDowngrade":true,"tiers":[{"name":"t0","minScore":0,"models":["rv2-fast/m"]},{"name":"t1","minScore":100,"models":["` + rv2HoldProvider + `/m"]}]}}}`
 }
 
@@ -235,6 +237,9 @@ func exerciseRouterAffinity(i *interp.Interpreter, handler http.Handler) error {
 		}
 	}
 	fmt.Println("yaegi-check: requestLog.router added the routing facts to the log line under the interpreter")
+	if err := exerciseRouterToolFail(handler); err != nil {
+		return err
+	}
 	fmt.Printf("yaegi-check: loop affinity kept %d tool loops of %d steps on one candidate each, over both candidates, under the interpreter\n", rv2AffLoops, rv2AffSteps)
 	return nil
 }
@@ -279,6 +284,36 @@ func exerciseRouterSaturation(handler http.Handler, hold *rv2Hold) error {
 		return fmt.Errorf("router %q after the slot freed: tier=%q downgraded=%q, want t1 and no downgrade header", rv2Sat, rec.Header().Get("X-Llmgw-Router-Tier"), rec.Header().Get("X-Llmgw-Router-Downgraded"))
 	}
 	fmt.Println("yaegi-check: saturated tier t1 downgraded a score-routed request to t0 with the downgrade header and counter, and routed back to t1 once the slot freed under the interpreter")
+	return nil
+}
+
+// exerciseRouterToolFail repeats a tool result in one session: a search hit stays on t0, and a shell
+// failure climbs to t1.
+func exerciseRouterToolFail(handler http.Handler) error {
+	for _, c := range []struct{ user, result, tier string }{
+		{"tf-hit", `errors.go:42: return fmt.Errorf(\"error: %w\", err)`, "t0"},
+		{"tf-bad", `bash: line 1: foo: command not found`, "t1"},
+	} {
+		msgs := `{"role":"user","content":"list the files"}`
+		tier := ""
+		for step := 0; step < rv2AffSteps; step++ {
+			id := "c" + strconv.Itoa(step)
+			msgs += `,{"role":"assistant","content":null,"tool_calls":[{"id":"` + id + `","type":"function","function":{"name":"g","arguments":"{}"}}]},{"role":"tool","tool_call_id":"` + id + `","content":"` + c.result + `"}`
+			body := `{"model":"` + rv2Fail + `","metadata":{"user_id":"` + c.user + `"},"messages":[` + msgs + `]}`
+			req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(body))
+			req.Header.Set("Authorization", "Bearer "+rv2UserKey)
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, req)
+			if rec.Code != http.StatusOK {
+				return fmt.Errorf("router %q %s step %d: status=%d body=%s", rv2Fail, c.user, step, rec.Code, rec.Body.String())
+			}
+			tier = rec.Header().Get("X-Llmgw-Router-Tier")
+		}
+		if tier != c.tier {
+			return fmt.Errorf("router %q %s: tier=%q after %d steps, want %q", rv2Fail, c.user, tier, rv2AffSteps, c.tier)
+		}
+	}
+	fmt.Println("yaegi-check: a repeated search hit stayed on t0 and a repeated shell failure climbed to t1 under the interpreter")
 	return nil
 }
 

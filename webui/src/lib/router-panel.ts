@@ -89,6 +89,7 @@ function settings(v: AdminRouterView): RouterSetting[] {
     s('shadowClassifier', 'Shadow classifier', v.shadowClassifier),
     s('riskZ', 'Risk margin (σ/100)', v.riskZ),
     s('askTextTail', 'Score the end of a long ask', onOff(v.askTextTail)),
+    s('toolFailAnchored', 'Anchored tool failure rule', onOff(v.toolFailAnchored)),
     s('pinIgnoresMargin', 'Pin ignores risk margin', v.pinIgnoresMargin === undefined ? undefined : onOff(v.pinIgnoresMargin)),
     s('targetTopShare', 'Target top share', v.targetTopShare ? `${v.targetTopShare}%` : 'off'),
     s('selection', 'Selection', v.selection),

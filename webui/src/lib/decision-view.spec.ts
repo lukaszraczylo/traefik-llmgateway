@@ -11,6 +11,7 @@ function view(over: Partial<AdminRouterView> = {}): AdminRouterView {
     classifier: 'v2',
     riskZ: 128,
     askTextTail: true,
+    toolFailAnchored: true,
     selection: 'ordered',
     calibration: { mode: 'off', delta: [], maxLower: 0, maxRaise: 0, freeze: false },
     saturationDowngrade: false,

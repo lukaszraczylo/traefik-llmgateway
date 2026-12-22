@@ -50,6 +50,8 @@ type SmartRouterConfig struct {
 	ReasoningHints *bool `json:"reasoningHints,omitempty"`
 	// MaxTokensHints lets the client max_tokens raise the score; nil means on. Off scores the ask alone.
 	MaxTokensHints *bool `json:"maxTokensHints,omitempty"`
+	// ToolFailAnchored reads is_error and line-start failure forms in tool results; nil means on.
+	ToolFailAnchored *bool `json:"toolFailAnchored,omitempty"`
 	// AskTextTail makes v2 score the head and the end of an ask longer than askTextCap; nil means on, false the head alone.
 	AskTextTail *bool               `json:"askTextTail,omitempty"`
 	Weights     *SmartRouterWeights `json:"weights,omitempty"`
@@ -182,6 +184,7 @@ type smartRouter struct {
 	relaxMarkerFloor  bool
 	sessionEnabled    bool
 	askTextTail       bool
+	toolFailAnchored  bool
 	tierless          bool
 }
 
@@ -499,6 +502,7 @@ func compileSmartRouter(name string, cfg *SmartRouterConfig, routers map[string]
 		ignoreMaxTokens:   ignoreMaxTokens,
 		askTextCap:        cfg.AskTextCap,
 		askTextTail:       cfg.AskTextTail == nil || *cfg.AskTextTail,
+		toolFailAnchored:  cfg.ToolFailAnchored == nil || *cfg.ToolFailAnchored,
 		mathStrict:        cfg.MathStrict,
 		relaxMarkerFloor:  cfg.RelaxMarkerFloor,
 		askStrip:          askStrip,

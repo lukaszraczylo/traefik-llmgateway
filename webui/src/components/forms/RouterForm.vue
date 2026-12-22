@@ -146,6 +146,10 @@ function addRule(): void {
           <input id="router-ask-tail" v-model="form.askTextTail" type="checkbox" class="size-4 rounded border-input" />
           <label for="router-ask-tail" class="text-xs font-medium text-muted-foreground">Score the end of a long ask</label>
         </div>
+        <div class="flex items-center gap-2">
+          <input id="router-tool-fail" v-model="form.toolFailAnchored" type="checkbox" class="size-4 rounded border-input" />
+          <label for="router-tool-fail" class="text-xs font-medium text-muted-foreground">Judge tool failures by line shape</label>
+        </div>
         <div v-if="keepsSession(form)" class="flex items-center gap-2">
           <input id="router-pin-margin" v-model="form.pinIgnoresMargin" type="checkbox" class="size-4 rounded border-input" />
           <label for="router-pin-margin" class="text-xs font-medium text-muted-foreground">Session pin ignores the risk margin</label>

@@ -2,6 +2,7 @@ package traefikllmgateway
 
 import (
 	"encoding/json"
+	"fmt"
 	"os"
 	"strings"
 	"testing"
@@ -155,7 +156,8 @@ func TestSmartRouterNewKeysDefaultLegacy(t *testing.T) {
 	assert.True(t, got.relaxMarkerFloor)
 }
 
-// TestRouterV2DefaultsUnchanged pins v2 output with every new key unset against a golden taken from the code before the keys existed.
+// TestRouterV2DefaultsUnchanged pins v2 output against a golden taken from the code before the new keys existed.
+// toolFailAnchored is on by default and changes decisions, so the golden runs with it off and the changes are listed.
 func TestRouterV2DefaultsUnchanged(t *testing.T) {
 	t.Parallel()
 	raw, err := os.ReadFile("testdata/router_v2_golden.json")
@@ -163,6 +165,7 @@ func TestRouterV2DefaultsUnchanged(t *testing.T) {
 	golden := map[string]map[string][]any{}
 	require.NoError(t, json.Unmarshal(raw, &golden))
 	seen := 0
+	var changed []string
 	for _, glob := range []string{evalFixtureGlob, evalDevGlob, evalHoldout2Glob, evalHoldout3Glob, evalTopGlob} {
 		for _, fx := range loadRouterFixturesGlob(t, glob) {
 			if strings.Contains(fx.Notes, evalSessionNote) {
@@ -178,13 +181,21 @@ func TestRouterV2DefaultsUnchanged(t *testing.T) {
 				on := classifySmart(evalRouter(t, l.mins, smartClassifierV2), fx.Request, fx.endpoint())
 				on.shadowRank = c.shadowRank
 				assert.Equal(t, c, on, "%s %s: the default shadow changed the live result", fx.ID, l.name)
-				got := []any{float64(c.rank), c.reason, float64(c.score), float64(c.hardRank), float64(c.shadowRank)}
+				legacy := evalRouter(t, l.mins, smartClassifierV2)
+				legacy.shadowV3, legacy.toolFailAnchored = false, false
+				old := classifySmart(legacy, fx.Request, fx.endpoint())
+				got := []any{float64(old.rank), old.reason, float64(old.score), float64(old.hardRank), float64(old.shadowRank)}
 				assert.Equal(t, want, got, "%s %s", fx.ID, l.name)
+				if c.rank != old.rank || c.reason != old.reason || c.score != old.score || c.hardRank != old.hardRank {
+					changed = append(changed, fmt.Sprintf("%s %s: t%d score %d to t%d score %d", fx.ID, l.name, old.rank, old.score, c.rank, c.score))
+				}
 				seen++
 			}
 		}
 	}
 	assert.Positive(t, seen)
+	// A go vet message two results back, which the old words missed, is now a failure.
+	assert.Equal(t, []string{"h2-tl12 deployed: t0 score 0 to t1 score 250", "h2-tl12 wide: t0 score 0 to t1 score 300"}, changed)
 }
 
 func TestSmartScoreBand(t *testing.T) {

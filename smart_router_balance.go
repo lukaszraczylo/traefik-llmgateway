@@ -165,6 +165,7 @@ func smartTierlessConfig(router string, cfg *SmartRouterConfig) (*SmartRouterCon
 		{"maxTokensHints", cfg.MaxTokensHints != nil},
 		{"askTextCap", cfg.AskTextCap != 0},
 		{"askTextTail", cfg.AskTextTail != nil},
+		{"toolFailAnchored", cfg.ToolFailAnchored != nil},
 		{"mathStrict", cfg.MathStrict},
 		{"relaxMarkerFloor", cfg.RelaxMarkerFloor},
 		{"askStripTags", len(cfg.AskStripTags) > 0},

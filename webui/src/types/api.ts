@@ -341,6 +341,8 @@ export interface AdminRouterView {
   shadowClassifier?: string
   /** True when v2 also scores the end of an ask longer than askTextCap. */
   askTextTail: boolean
+  /** True when a tool result counts as failed by is_error or by the shape of its lines. */
+  toolFailAnchored: boolean
   /** True when the session pin leaves out the risk margin; absent when the router keeps no session. */
   pinIgnoresMargin?: boolean
   /** Highest percent of asks that reach the top tier by score; absent when off. */

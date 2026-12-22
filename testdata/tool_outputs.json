@@ -1,0 +1,2036 @@
+[
+ {
+  "family": "grep",
+  "part": "dev",
+  "command": "grep -rn 'error:' src docs",
+  "exit": 0,
+  "failed": false,
+  "piped": false,
+  "output": "src/good.go:6:var ErrX = errors.New(\"error: bad input, FAIL fast\")\nsrc/app.py:2:    \"\"\"Raised on error: a bad config.\"\"\"\nsrc/app.py:9:        raise ConfigException(f\"error: {err}\")\ndocs/errors.md:4:error: failed to push some refs\ndocs/trouble.md:4:If the log says error: permission denied, check the file mode.\n"
+ },
+ {
+  "family": "grep",
+  "part": "dev",
+  "command": "grep -rn 'Exception' src docs",
+  "exit": 0,
+  "failed": false,
+  "piped": false,
+  "output": "src/app.py:1:class ConfigException(Exception):\nsrc/app.py:9:        raise ConfigException(f\"error: {err}\")\ndocs/status.md:3:Values: PASS, FAIL, SKIP. An Exception is logged with its Traceback.\n"
+ },
+ {
+  "family": "grep",
+  "part": "dev",
+  "command": "grep -rn 'FAIL' src docs",
+  "exit": 0,
+  "failed": false,
+  "piped": false,
+  "output": "src/good.go:6:var ErrX = errors.New(\"error: bad input, FAIL fast\")\nsrc/http.js:5:  console.error(\"FAIL: not ok\");\ndocs/notes.txt:3:- fix: tests FAIL on a slow disk\ndocs/status.md:3:Values: PASS, FAIL, SKIP. An Exception is logged with its Traceback.\n"
+ },
+ {
+  "family": "grep",
+  "part": "dev",
+  "command": "grep -rn 'panic:' src docs",
+  "exit": 0,
+  "failed": false,
+  "piped": false,
+  "output": "docs/trouble.md:5:A panic: message means a bug.\n"
+ },
+ {
+  "family": "grep",
+  "part": "dev",
+  "command": "grep -n 'error:' src/app.py",
+  "exit": 0,
+  "failed": false,
+  "piped": false,
+  "output": "2:    \"\"\"Raised on error: a bad config.\"\"\"\n9:        raise ConfigException(f\"error: {err}\")\n"
+ },
+ {
+  "family": "grep",
+  "part": "dev",
+  "command": "grep -n 'fmt.Errorf' '/src/app/failover.go' | head -20",
+  "exit": 0,
+  "failed": false,
+  "piped": false,
+  "output": "128:\t\treturn failoverConfig{}, fmt.Errorf(\"llmgateway: failover.maxAttempts must be between 1 and %d, got %d\", maxFailoverMaxAttempts, maxAttempts)\n"
+ },
+ {
+  "family": "grep",
+  "part": "dev",
+  "command": "grep -rn 'zzz_nothing' src",
+  "exit": 1,
+  "failed": false,
+  "piped": false,
+  "output": ""
+ },
+ {
+  "family": "grep",
+  "part": "dev",
+  "command": "grep 'zzz_nothing' docs/status.md",
+  "exit": 1,
+  "failed": false,
+  "piped": false,
+  "output": ""
+ },
+ {
+  "family": "grep",
+  "part": "dev",
+  "command": "grep -c 'zzz_nothing' src/app.py",
+  "exit": 1,
+  "failed": false,
+  "piped": false,
+  "output": "0\n"
+ },
+ {
+  "family": "grep",
+  "part": "dev",
+  "command": "grep foo no_such_file.txt",
+  "exit": 2,
+  "failed": true,
+  "piped": false,
+  "output": "grep: no_such_file.txt: No such file or directory\n"
+ },
+ {
+  "family": "grep",
+  "part": "dev",
+  "command": "grep '[' src/app.py",
+  "exit": 2,
+  "failed": true,
+  "piped": false,
+  "output": "grep: brackets ([ ]) not balanced\n"
+ },
+ {
+  "family": "grep",
+  "part": "dev",
+  "command": "grep -r foo perm/closed",
+  "exit": 2,
+  "failed": true,
+  "piped": false,
+  "output": "grep: perm/closed: Permission denied\n"
+ },
+ {
+  "family": "rg",
+  "part": "dev",
+  "command": "rg -n 'error' src docs",
+  "exit": 0,
+  "failed": false,
+  "piped": false,
+  "output": "src/http.js:5:  console.error(\"FAIL: not ok\");\ndocs/trouble.md:4:If the log says error: permission denied, check the file mode.\nsrc/app.py:2:    \"\"\"Raised on error: a bad config.\"\"\"\nsrc/app.py:9:        raise ConfigException(f\"error: {err}\")\ndocs/errors.md:1:# Common errors\ndocs/errors.md:4:error: failed to push some refs\nsrc/good.go:3:import \"errors\"\nsrc/good.go:6:var ErrX = errors.New(\"error: bad input, FAIL fast\")\n"
+ },
+ {
+  "family": "rg",
+  "part": "dev",
+  "command": "rg -n 'Exception' src docs",
+  "exit": 0,
+  "failed": false,
+  "piped": false,
+  "output": "src/app.py:1:class ConfigException(Exception):\nsrc/app.py:9:        raise ConfigException(f\"error: {err}\")\ndocs/status.md:3:Values: PASS, FAIL, SKIP. An Exception is logged with its Traceback.\n"
+ },
+ {
+  "family": "rg",
+  "part": "dev",
+  "command": "rg -n 'FAIL' src docs",
+  "exit": 0,
+  "failed": false,
+  "piped": false,
+  "output": "src/http.js:5:  console.error(\"FAIL: not ok\");\ndocs/status.md:3:Values: PASS, FAIL, SKIP. An Exception is logged with its Traceback.\nsrc/good.go:6:var ErrX = errors.New(\"error: bad input, FAIL fast\")\ndocs/notes.txt:3:- fix: tests FAIL on a slow disk\n"
+ },
+ {
+  "family": "rg",
+  "part": "dev",
+  "command": "rg -n 'not found' src docs",
+  "exit": 0,
+  "failed": false,
+  "piped": false,
+  "output": "docs/trouble.md:3:If you see `command not found`, add the tool to PATH.\n"
+ },
+ {
+  "family": "rg",
+  "part": "dev",
+  "command": "rg -n 'fatal:' src docs",
+  "exit": 0,
+  "failed": false,
+  "piped": false,
+  "output": "docs/errors.md:5:fatal: not a git repository\n"
+ },
+ {
+  "family": "rg",
+  "part": "dev",
+  "command": "rg -n 'errModelDenied' '/src/app' -g '*.go' | head -30",
+  "exit": 0,
+  "failed": false,
+  "piped": false,
+  "output": "/src/app/routes_unified.go:1335:// configured provider knows this model), errModelDenied is a 403 (a real\n/src/app/routes_unified.go:1356:\tcase errors.Is(err, errModelDenied):\n/src/app/registry_test.go:292:\tif _, _, _, err := reg.resolve(\"anthropic/claude-x\", grp); err != errModelDenied {\n/src/app/registry_test.go:293:\t\tt.Errorf(\"err = %v, want errModelDenied\", err)\n/src/app/registry_test.go:307:\tif _, _, _, err := reg.resolve(\"openai/gpt-test\", grp); err != errModelDenied {\n/src/app/registry_test.go:308:\t\tt.Errorf(\"err = %v, want errModelDenied\", err)\n/src/app/registry_test.go:350:\tif _, _, _, err := reg.resolve(id, grp); err != errModelDenied {\n/src/app/registry_test.go:351:\t\tt.Errorf(\"err = %v, want errModelDenied (deepseek-* must not spuriously match via a bare-suffix strip)\", err)\n/src/app/registry_test.go:443:\tif _, _, _, err := reg.resolve(\"gx10/other\", grp); err != errModelDenied {\n/src/app/registry_test.go:444:\t\tt.Errorf(\"resolve gx10/other: err = %v, want errModelDenied (no cross-grant leak from A's unrestricted models)\", err)\n/src/app/registry_test.go:480:\tif _, _, _, err := reg.resolve(\"other/o1\", grp); err != errModelDenied {\n/src/app/registry_test.go:481:\t\tt.Errorf(\"resolve other/o1: err = %v, want errModelDenied (personal grant only adds gx10)\", err)\n/src/app/registry_test.go:506:\tif _, _, _, err := reg.resolve(\"gx10/other\", grp); err != errModelDenied {\n/src/app/registry_test.go:507:\t\tt.Errorf(\"resolve gx10/other: err = %v, want errModelDenied\", err)\n/src/app/registry_test.go:659:// errModelDenied for a model it was actually entitled to use, purely\n/src/app/registry_test.go:668:// false, and this returns errModelDenied instead of serving zeta. Verified:\n/src/app/registry_test.go:669:// applying that exact revert turns this failure red (errModelDenied, want\n/src/app/registry_test.go:744:// NEITHER colliding provider must still get errModelDenied \u2014 the same\n/src/app/registry_test.go:750:// errModelUnknown }` branch then fires, and this test's errModelDenied\n/src/app/registry_test.go:752:// this failure red (err = errModelUnknown, want errModelDenied) before\n/src/app/registry_test.go:770:\tif _, _, _, err := reg.resolve(\"shared\", grp); err != errModelDenied {\n/src/app/registry_test.go:771:\t\tt.Errorf(\"err = %v, want errModelDenied\", err)\n/src/app/registry_test.go:2271:// red (adapter = alpha, want zeta; also errModelDenied surfaces once\n/src/app/registry_test.go:2336:\tif _, _, _, err := reg.resolve(\"aliased/coding\", grp); err != errModelDenied {\n/src/app/registry_test.go:2337:\t\tt.Errorf(\"err = %v, want errModelDenied\", err)\n/src/app/registry_test.go:2350:\tif _, _, _, err := reg.resolve(\"aliased/coding\", grp); err != errModelDenied {\n/src/app/registry_test.go:2351:\t\tt.Errorf(\"err = %v, want errModelDenied (provider gate must still apply)\", err)\n/src/app/smart_router_plan.go:142:\t\treturn nil, errModelDenied\n/src/app/smart_router_plan.go:367:\t\tif err == errModelDenied {\n/src/app/registry_requireprefix_test.go:94:\tif _, _, _, err := reg.resolve(\"alpha/solo\", grp); !errors.Is(err, errModelDenied) {\n"
+ },
+ {
+  "family": "rg",
+  "part": "dev",
+  "command": "rg -n 'zzz_nothing' src",
+  "exit": 1,
+  "failed": false,
+  "piped": false,
+  "output": ""
+ },
+ {
+  "family": "rg",
+  "part": "dev",
+  "command": "rg -n '(' src",
+  "exit": 2,
+  "failed": true,
+  "piped": false,
+  "output": "rg: regex parse error:\n    (?:()\n    ^\nerror: unclosed group\n"
+ },
+ {
+  "family": "rg",
+  "part": "dev",
+  "command": "rg foo no_such_dir",
+  "exit": 2,
+  "failed": true,
+  "piped": false,
+  "output": "rg: no_such_dir: IO error for operation on no_such_dir: No such file or directory (os error 2)\n"
+ },
+ {
+  "family": "rg",
+  "part": "dev",
+  "command": "rg --no-such-flag x src",
+  "exit": 2,
+  "failed": true,
+  "piped": false,
+  "output": "rg: unrecognized flag --no-such-flag\n"
+ },
+ {
+  "family": "gitlog",
+  "part": "dev",
+  "command": "git log --oneline",
+  "exit": 0,
+  "failed": false,
+  "piped": false,
+  "output": "b778880 main change\n9e96ae8 fix: command not found in CI\n217d844 docs: explain fatal: errors\n22ea5cd test: FAIL fast on Exception\n5b277b0 fix: handle error: nil map\ncfadd86 feat: add a\n"
+ },
+ {
+  "family": "gitlog",
+  "part": "dev",
+  "command": "git log --oneline --all",
+  "exit": 0,
+  "failed": false,
+  "piped": false,
+  "output": "f98218a clean change\nb778880 main change\ne9c4b89 side change\n9e96ae8 fix: command not found in CI\n217d844 docs: explain fatal: errors\n22ea5cd test: FAIL fast on Exception\n5b277b0 fix: handle error: nil map\ncfadd86 feat: add a\n"
+ },
+ {
+  "family": "gitlog",
+  "part": "dev",
+  "command": "git log -3",
+  "exit": 0,
+  "failed": false,
+  "piped": false,
+  "output": "commit b7788800cc8b5bd4971ada4967998bf888b6d561\nAuthor: dev <dev@example.invalid>\nDate:   Fri Jan 2 03:04:05 2026 +0000\n\n    main change\n\ncommit 9e96ae8f36b7e2014bca6a43beb8b46875c55325\nAuthor: dev <dev@example.invalid>\nDate:   Fri Jan 2 03:04:05 2026 +0000\n\n    fix: command not found in CI\n\ncommit 217d8447a0393dac7daa69d75252947e43afab9a\nAuthor: dev <dev@example.invalid>\nDate:   Fri Jan 2 03:04:05 2026 +0000\n\n    docs: explain fatal: errors\n"
+ },
+ {
+  "family": "gitlog",
+  "part": "dev",
+  "command": "git log --stat -2",
+  "exit": 0,
+  "failed": false,
+  "piped": false,
+  "output": "commit b7788800cc8b5bd4971ada4967998bf888b6d561\nAuthor: dev <dev@example.invalid>\nDate:   Fri Jan 2 03:04:05 2026 +0000\n\n    main change\n\n a.txt | 2 +-\n 1 file changed, 1 insertion(+), 1 deletion(-)\n\ncommit 9e96ae8f36b7e2014bca6a43beb8b46875c55325\nAuthor: dev <dev@example.invalid>\nDate:   Fri Jan 2 03:04:05 2026 +0000\n\n    fix: command not found in CI\n\n f3.go | 8 ++++++++\n 1 file changed, 8 insertions(+)\n"
+ },
+ {
+  "family": "gitlog",
+  "part": "dev",
+  "command": "git log --grep=error --oneline",
+  "exit": 0,
+  "failed": false,
+  "piped": false,
+  "output": "217d844 docs: explain fatal: errors\n5b277b0 fix: handle error: nil map\n"
+ },
+ {
+  "family": "gitlog",
+  "part": "dev",
+  "command": "git log -p -1 --format=%s HEAD~1",
+  "exit": 0,
+  "failed": false,
+  "piped": false,
+  "output": "fix: command not found in CI\n\ndiff --git a/f3.go b/f3.go\nnew file mode 100644\nindex 0000000..92d3a12\n--- /dev/null\n+++ b/f3.go\n@@ -0,0 +1,8 @@\n+package m\n+\n+import \"errors\"\n+\n+// ErrX is returned on a bad input.\n+var ErrX = errors.New(\"error: bad input, FAIL fast\")\n+\n+func Add(a, b int) int { return a + b }\n"
+ },
+ {
+  "family": "gitlog",
+  "part": "dev",
+  "command": "git log no-such-branch",
+  "exit": 128,
+  "failed": true,
+  "piped": false,
+  "output": "fatal: ambiguous argument 'no-such-branch': unknown revision or path not in the working tree.\nUse '--' to separate paths from revisions, like this:\n'git <command> [<revision>...] -- [<file>...]'\n"
+ },
+ {
+  "family": "gitlog",
+  "part": "dev",
+  "command": "git log HEAD~99",
+  "exit": 128,
+  "failed": true,
+  "piped": false,
+  "output": "fatal: ambiguous argument 'HEAD~99': unknown revision or path not in the working tree.\nUse '--' to separate paths from revisions, like this:\n'git <command> [<revision>...] -- [<file>...]'\n"
+ },
+ {
+  "family": "gitlog",
+  "part": "dev",
+  "command": "git log --no-such-flag",
+  "exit": 128,
+  "failed": true,
+  "piped": false,
+  "output": "fatal: unrecognized argument: --no-such-flag\n"
+ },
+ {
+  "family": "gitshow",
+  "part": "dev",
+  "command": "git show HEAD",
+  "exit": 0,
+  "failed": false,
+  "piped": false,
+  "output": "commit b7788800cc8b5bd4971ada4967998bf888b6d561\nAuthor: dev <dev@example.invalid>\nDate:   Fri Jan 2 03:04:05 2026 +0000\n\n    main change\n\ndiff --git a/a.txt b/a.txt\nindex 5626abf..ba2906d 100644\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-one\n+main\n"
+ },
+ {
+  "family": "gitshow",
+  "part": "dev",
+  "command": "git show HEAD~1",
+  "exit": 0,
+  "failed": false,
+  "piped": false,
+  "output": "commit 9e96ae8f36b7e2014bca6a43beb8b46875c55325\nAuthor: dev <dev@example.invalid>\nDate:   Fri Jan 2 03:04:05 2026 +0000\n\n    fix: command not found in CI\n\ndiff --git a/f3.go b/f3.go\nnew file mode 100644\nindex 0000000..92d3a12\n--- /dev/null\n+++ b/f3.go\n@@ -0,0 +1,8 @@\n+package m\n+\n+import \"errors\"\n+\n+// ErrX is returned on a bad input.\n+var ErrX = errors.New(\"error: bad input, FAIL fast\")\n+\n+func Add(a, b int) int { return a + b }\n"
+ },
+ {
+  "family": "gitshow",
+  "part": "dev",
+  "command": "git show HEAD~2 --stat",
+  "exit": 0,
+  "failed": false,
+  "piped": false,
+  "output": "commit 217d8447a0393dac7daa69d75252947e43afab9a\nAuthor: dev <dev@example.invalid>\nDate:   Fri Jan 2 03:04:05 2026 +0000\n\n    docs: explain fatal: errors\n\n f2.go | 8 ++++++++\n 1 file changed, 8 insertions(+)\n"
+ },
+ {
+  "family": "gitshow",
+  "part": "dev",
+  "command": "git show HEAD~3",
+  "exit": 0,
+  "failed": false,
+  "piped": false,
+  "output": "commit 22ea5cd1795bda92552b7be17d44a6888faee881\nAuthor: dev <dev@example.invalid>\nDate:   Fri Jan 2 03:04:05 2026 +0000\n\n    test: FAIL fast on Exception\n\ndiff --git a/f1.go b/f1.go\nnew file mode 100644\nindex 0000000..92d3a12\n--- /dev/null\n+++ b/f1.go\n@@ -0,0 +1,8 @@\n+package m\n+\n+import \"errors\"\n+\n+// ErrX is returned on a bad input.\n+var ErrX = errors.New(\"error: bad input, FAIL fast\")\n+\n+func Add(a, b int) int { return a + b }\n"
+ },
+ {
+  "family": "gitshow",
+  "part": "dev",
+  "command": "git show side",
+  "exit": 0,
+  "failed": false,
+  "piped": false,
+  "output": "commit e9c4b893f5848bc96fe817ff1582a3160ce61956\nAuthor: dev <dev@example.invalid>\nDate:   Fri Jan 2 03:04:05 2026 +0000\n\n    side change\n\ndiff --git a/a.txt b/a.txt\nindex 5626abf..2299c37 100644\n--- a/a.txt\n+++ b/a.txt\n@@ -1 +1 @@\n-one\n+side\n"
+ },
+ {
+  "family": "gitshow",
+  "part": "dev",
+  "command": "git show deadbeef",
+  "exit": 128,
+  "failed": true,
+  "piped": false,
+  "output": "fatal: ambiguous argument 'deadbeef': unknown revision or path not in the working tree.\nUse '--' to separate paths from revisions, like this:\n'git <command> [<revision>...] -- [<file>...]'\n"
+ },
+ {
+  "family": "gitshow",
+  "part": "dev",
+  "command": "git show HEAD:no/such/file",
+  "exit": 128,
+  "failed": true,
+  "piped": false,
+  "output": "fatal: path 'no/such/file' does not exist in 'HEAD'\n"
+ },
+ {
+  "family": "gitshow",
+  "part": "dev",
+  "command": "git show no-such-ref",
+  "exit": 128,
+  "failed": true,
+  "piped": false,
+  "output": "fatal: ambiguous argument 'no-such-ref': unknown revision or path not in the working tree.\nUse '--' to separate paths from revisions, like this:\n'git <command> [<revision>...] -- [<file>...]'\n"
+ },
+ {
+  "family": "gitops",
+  "part": "held",
+  "command": "git status",
+  "exit": 0,
+  "failed": false,
+  "piped": false,
+  "output": "On branch main\nnothing to commit, working tree clean\n"
+ },
+ {
+  "family": "gitops",
+  "part": "held",
+  "command": "git branch -a",
+  "exit": 0,
+  "failed": false,
+  "piped": false,
+  "output": "  clean\n* main\n  side\n"
+ },
+ {
+  "family": "gitops",
+  "part": "held",
+  "command": "git diff HEAD~2 --stat",
+  "exit": 0,
+  "failed": false,
+  "piped": false,
+  "output": " a.txt | 2 +-\n f3.go | 8 ++++++++\n 2 files changed, 9 insertions(+), 1 deletion(-)\n"
+ },
+ {
+  "family": "gitops",
+  "part": "held",
+  "command": "git checkout no-such-branch",
+  "exit": 1,
+  "failed": true,
+  "piped": false,
+  "output": "error: pathspec 'no-such-branch' did not match any file(s) known to git\n"
+ },
+ {
+  "family": "gitops",
+  "part": "held",
+  "command": "git push",
+  "exit": 128,
+  "failed": true,
+  "piped": false,
+  "output": "fatal: No configured push destination.\nEither specify the URL from the command-line or configure a remote repository using\n\n    git remote add <name> <url>\n\nand then push using the remote name\n\n    git push <name>\n\nTo push to multiple remotes at once, configure a remote group using\n\n    git config remotes.<groupname> \"<remote1> <remote2>\"\n\nand then push using the group name\n\n    git push <groupname>\n\n"
+ },
+ {
+  "family": "gitops",
+  "part": "held",
+  "command": "git commit -m nothing",
+  "exit": 1,
+  "failed": true,
+  "piped": false,
+  "output": "On branch main\nnothing to commit, working tree clean\n"
+ },
+ {
+  "family": "gitops",
+  "part": "held",
+  "command": "git add no-such-file",
+  "exit": 128,
+  "failed": true,
+  "piped": false,
+  "output": "fatal: pathspec 'no-such-file' did not match any files\n"
+ },
+ {
+  "family": "gitops",
+  "part": "held",
+  "command": "git status",
+  "exit": 128,
+  "failed": true,
+  "piped": false,
+  "output": "fatal: not a git repository (or any of the parent directories): .git\n"
+ },
+ {
+  "family": "gitops",
+  "part": "held",
+  "command": "git branch -d side",
+  "exit": 1,
+  "failed": true,
+  "piped": false,
+  "output": "error: the branch 'side' is not fully merged\nhint: If you are sure you want to delete it, run 'git branch -D side'\nhint: Disable this message with \"git config set advice.forceDeleteBranch false\"\n"
+ },
+ {
+  "family": "gitops",
+  "part": "held",
+  "command": "git frobnicate",
+  "exit": 1,
+  "failed": true,
+  "piped": false,
+  "output": "git: 'frobnicate' is not a git command. See 'git --help'.\n"
+ },
+ {
+  "family": "gitmerge",
+  "part": "dev",
+  "command": "git merge side",
+  "exit": 1,
+  "failed": true,
+  "piped": false,
+  "output": "Auto-merging a.txt\nCONFLICT (content): Merge conflict in a.txt\nAutomatic merge failed; fix conflicts and then commit the result.\n"
+ },
+ {
+  "family": "gitmerge",
+  "part": "dev",
+  "command": "git status",
+  "exit": 0,
+  "failed": false,
+  "piped": false,
+  "output": "On branch main\nYou have unmerged paths.\n  (fix conflicts and run \"git commit\")\n  (use \"git merge --abort\" to abort the merge)\n\nUnmerged paths:\n  (use \"git add <file>...\" to mark resolution)\n\tboth modified:   a.txt\n\nno changes added to commit (use \"git add\" and/or \"git commit -a\")\n"
+ },
+ {
+  "family": "gitmerge",
+  "part": "dev",
+  "command": "git merge side",
+  "exit": 128,
+  "failed": true,
+  "piped": false,
+  "output": "error: Merging is not possible because you have unmerged files.\nhint: Fix them up in the work tree, and then use 'git add/rm <file>'\nhint: as appropriate to mark resolution and make a commit.\nfatal: Exiting because of an unresolved conflict.\n"
+ },
+ {
+  "family": "gitmerge",
+  "part": "dev",
+  "command": "git merge --abort && git merge --no-edit clean",
+  "exit": 0,
+  "failed": false,
+  "piped": false,
+  "output": "Merge made by the 'ort' strategy.\n c.txt | 1 +\n 1 file changed, 1 insertion(+)\n create mode 100644 c.txt\n"
+ },
+ {
+  "family": "gitmerge",
+  "part": "dev",
+  "command": "git cherry-pick side",
+  "exit": 1,
+  "failed": true,
+  "piped": false,
+  "output": "Auto-merging a.txt\nCONFLICT (content): Merge conflict in a.txt\nerror: could not apply e9c4b89... side change\nhint: After resolving the conflicts, mark them with\nhint: \"git add/rm <pathspec>\", then run\nhint: \"git cherry-pick --continue\".\nhint: You can instead skip this commit with \"git cherry-pick --skip\".\nhint: To abort and get back to the state before \"git cherry-pick\",\nhint: run \"git cherry-pick --abort\".\nhint: Disable this message with \"git config set advice.mergeConflict false\"\n"
+ },
+ {
+  "family": "gitmerge",
+  "part": "dev",
+  "command": "git cherry-pick --abort && git rebase main side",
+  "exit": 1,
+  "failed": true,
+  "piped": false,
+  "output": "Rebasing (1/1)\rAuto-merging a.txt\nCONFLICT (content): Merge conflict in a.txt\nerror: could not apply e9c4b89... side change\nhint: Resolve all conflicts manually, mark them as resolved with\nhint: \"git add/rm <conflicted_files>\", then run \"git rebase --continue\".\nhint: You can instead skip this commit: run \"git rebase --skip\".\nhint: To abort and get back to the state before \"git rebase\", run \"git rebase --abort\".\nhint: Disable this message with \"git config set advice.mergeConflict false\"\nCould not apply e9c4b89... # side change\n"
+ },
+ {
+  "family": "gitmerge",
+  "part": "dev",
+  "command": "git rebase --abort && git checkout -q main && git merge --no-edit clean",
+  "exit": 0,
+  "failed": false,
+  "piped": false,
+  "output": "Already up to date.\n"
+ },
+ {
+  "family": "gitmerge",
+  "part": "dev",
+  "command": "printf 'junk\\n' | git apply",
+  "exit": 128,
+  "failed": true,
+  "piped": false,
+  "output": "error: No valid patches in input (allow with \"--allow-empty\")\n"
+ },
+ {
+  "family": "catsource",
+  "part": "held",
+  "command": "cat src/good.go",
+  "exit": 0,
+  "failed": false,
+  "piped": false,
+  "output": "package m\n\nimport \"errors\"\n\n// ErrX is returned on a bad input.\nvar ErrX = errors.New(\"error: bad input, FAIL fast\")\n\nfunc Add(a, b int) int { return a + b }\n"
+ },
+ {
+  "family": "catsource",
+  "part": "held",
+  "command": "cat src/app.py",
+  "exit": 0,
+  "failed": false,
+  "piped": false,
+  "output": "class ConfigException(Exception):\n    \"\"\"Raised on error: a bad config.\"\"\"\n\n\ndef load(path):\n    try:\n        return open(path).read()\n    except OSError as err:\n        raise ConfigException(f\"error: {err}\")\n"
+ },
+ {
+  "family": "catsource",
+  "part": "held",
+  "command": "cat src/http.js",
+  "exit": 0,
+  "failed": false,
+  "piped": false,
+  "output": "export class HttpError extends Error {}\n\nexport function check(res) {\n  if (!res.ok) throw new HttpError(\"request failed: \" + res.status);\n  console.error(\"FAIL: not ok\");\n}\n"
+ },
+ {
+  "family": "catsource",
+  "part": "held",
+  "command": "cat '/src/app/errors.go'",
+  "exit": 0,
+  "failed": false,
+  "piped": false,
+  "output": "package traefikllmgateway\n\nimport (\n\t\"context\"\n\t\"encoding/json\"\n\t\"fmt\"\n\t\"net/http\"\n\t\"runtime/debug\"\n\t\"strconv\"\n)\n\n// statusTrackingWriter wraps an http.ResponseWriter to record whether a\n// response has already been committed (header written, or body bytes\n// written under the net/http implicit-200 rule). recoverPanic uses this to\n// avoid writing a second, conflicting response after a handler panics\n// mid-stream. Flush delegates to the underlying http.Flusher when present \u2014\n// later tasks' SSE streaming depends on Flush passing through.\ntype statusTrackingWriter struct {\n\thttp.ResponseWriter\n\t// sseError, when set, writes a mid-stream failure in the route's own SSE\n\t// error shape instead of the OpenAI one.\n\tsseError func(msg string)\n\t// writeErr is the first failed write to the client.\n\twriteErr    error\n\twroteHeader bool\n}\n\n// WriteHeader records that the response was committed, then delegates.\nfunc (w *statusTrackingWriter) WriteHeader(status int) {\n\tw.wroteHeader = true\n\tw.ResponseWriter.WriteHeader(status)\n}\n\n// Write records an implicit header commit if none happened yet, then\n// delegates.\nfunc (w *statusTrackingWriter) Write(b []byte) (int, error) {\n\tw.wroteHeader = true\n\tn, err := w.ResponseWriter.Write(b)\n\tif err != nil && w.writeErr == nil {\n\t\tw.writeErr = err\n\t}\n\treturn n, err\n}\n\n// clientError returns err, or a client cancel when a write to the client\n// failed: the attempt then says nothing about the provider.\nfunc (w *statusTrackingWriter) clientError(err error) error {\n\tif w.writeErr == nil {\n\t\treturn err\n\t}\n\treturn fmt.Errorf(\"%w: client write: %w\", context.Canceled, w.writeErr)\n}\n\n// Flush delegates to the underlying ResponseWriter's Flush when it\n// implements http.Flusher, and is a no-op otherwise.\nfunc (w *statusTrackingWriter) Flush() {\n\tif f, ok := w.ResponseWriter.(http.Flusher); ok {\n\t\tf.Flush()\n\t}\n}\n\n// writeOAIError writes an OpenAI-compatible error envelope:\n// {\"error\":{\"message\":...,\"type\":...,\"code\":...}}. code is a JSON string \u2014\n// OpenAI-compatible SDKs expect string-or-null, not an integer.\nfunc writeOAIError(w http.ResponseWriter, status int, errType, msg string) {\n\tw.Header().Set(\"Content-Type\", \"application/json\")\n\tw.WriteHeader(status)\n\t_ = json.NewEncoder(w).Encode(map[string]any{\n\t\t\"error\": map[string]any{\"message\": msg, \"type\": errType, \"code\": strconv.Itoa(status)},\n\t})\n}\n\n// recoverPanic recovers a panic from a handler and logs it. It writes a 500\n// error envelope only if the response has not already been committed \u2014 a\n// handler that panics after writing headers or body bytes (mid-stream) must\n// not get a second, conflicting response appended.\nfunc recoverPanic(w *statusTrackingWriter, g *Gateway) {\n\tif rec := recover(); rec != nil {\n\t\tg.errorf(\"panic recovered: %v\\n%s\", rec, debug.Stack())\n\t\tif w.wroteHeader {\n\t\t\treturn\n\t\t}\n\t\twriteOAIError(w, http.StatusInternalServerError, \"server_error\", \"internal error\")\n\t}\n}\n"
+ },
+ {
+  "family": "catsource",
+  "part": "held",
+  "command": "cat '/src/app/failover.go'",
+  "exit": 0,
+  "failed": false,
+  "piped": false,
+  "output": "package traefikllmgateway\n\nimport (\n\t\"context\"\n\t\"errors\"\n\t\"fmt\"\n\t\"net/http\"\n\t\"strings\"\n\t\"sync\"\n\t\"time\"\n)\n\n// This file implements feat/failover: cross-provider failover for a bare\n// model id more than one configured provider serves (registry.go's\n// bareWinner collision case \u2014 production logs show whisper-1, tts-1,\n// tts-1-hd, text-embedding-3-small, text-embedding-3-large, and\n// text-embedding-ada-002 served by two or more of openai/openai-audio/\n// copilot today). Before this feature, registry.go's resolve returns\n// exactly one provider adapter and retry.go's retryPolicy only ever\n// retries the SAME provider \u2014 so a down provider fails every request for\n// its models even when another configured provider serves the identical\n// model. This file turns that already-existing redundancy into a hot\n// standby, hooked into routes_unified.go's runMeteredCall, the ONE shared\n// metered-call path both /v1/chat/completions and /v1/messages already go\n// through.\n//\n// Off by default (FailoverConfig.Enabled defaults to false \u2014 coordinator\n// ruling, overriding this feature's original brief: new behavior that can\n// change which provider serves a request goes behind a flag defaulting\n// off). An operator who opts in also gets a non-optional cost guard\n// (candidateCostAllowed, below): failover never routes to a candidate\n// priced higher than the provider it is failing over from, on either\n// input or output cost per token \u2014 there is no config knob to disable\n// just that part.\n//\n// SCOPE: routes_media.go's three media routes (images/generations,\n// audio/speech, audio/transcriptions) are deliberately NOT wired into\n// failover in this change, even though two of the brief's own named\n// overlapping models (whisper-1, tts-1/tts-1-hd) are media-route\n// traffic. Each of those three handlers has its own request-shape\n// preprocessing (multipart rebuild for transcriptions, a JSON\n// re-marshal for speech, a binary/streaming response for speech) that\n// would need its own careful \"nothing written yet\" analysis and \n reports\n// true after the cooldown, while the breaker is still open. known is false until\n// the request path recorded or asked about provider and no fleet trip exists.\nfunc (t *requestHealthTracker) breakerState(provider string) (open, known bool) {\n\tif t == nil || provider == \"\" {\n\t\treturn false, false\n\t}\n\tt.mu.Lock()\n\tst := t.states[provider]\n\tt.mu.Unlock()\n\tif st != nil {\n\t\tst.mu.Lock()\n\t\topen, known = st.open, true\n\t\tst.mu.Unlock()\n\t}\n\tif t.shared != nil && t.shared.sharedOpen(provider) {\n\t\treturn true, true\n\t}\n\treturn open, known\n}\n\n// contextOverflowScanBytes bounds how much of an upstream 400 body is scanned.\nconst contextOverflowScanBytes = 4096\n\n// contextOverflowSignatures are lowercase fragments providers put in a 400\n// when the prompt does not fit: OpenAI code and message, Anthropic, vLLM.\nvar contextOverflowSignatures = []string{\n\t\"context_length_exceeded\",\n\t\"maximum context length\",\n\t\"prompt is too long\",\n\t\"context window\",\n\t\"is longer than the model's\",\n\t\"too many tokens\",\n\t\"exceed_context_size\",\n}\n\n// isContextOverflowBody reports whether an upstream error body names a\n// context-window overflow, scanning only a bounded prefix.\nfunc isContextOverflowBody(body []byte) bool {\n\tif len(body) > contextOverflowScanBytes {\n\t\tbody = body[:contextOverflowScanBytes]\n\t}\n\tlower := strings.ToLower(string(body))\n\tfor i := 0; i < len(contextOverflowSignatures); i++ {\n\t\tif strings.Contains(lower, contextOverflowSignatures[i]) {\n\t\t\treturn true\n\t\t}\n\t}\n\treturn false\n}\n\n// routerEscalatable extends failoverEligible for smart-router plans: a 400\n// that names a context overflow moves to the next candidate, because a\n// higher tier can have a larger window. Callers reach it only while\n// sw.wroteHeader is false, so no byte has reached the client.\nfunc routerEscalatable(callErr error, isRouter bool) bool {\n\tif failoverEligible(callErr) {\n\t\treturn true\n\t}\n\tif !isRouter {\n\t\treturn false\n\t}\n\tperr, ok := callErr.(*providerHTTPError)\n\treturn ok && perr.status == http.StatusBadRequest && isContextOverflowBody(perr.body)\n}\n"
+ },
+ {
+  "family": "catsource",
+  "part": "held",
+  "command": "cat '/src/app/resp.go'",
+  "exit": 0,
+  "failed": false,
+  "piped": false,
+  "output": "package traefikllmgateway\n\nimport (\n\t\"bufio\"\n\t\"crypto/tls\"\n\t\"errors\"\n\t\"fmt\"\n\t\"io\"\n\t\"net\"\n\t\"runtime\"\n\t\"strconv\"\n\t\"strings\"\n\t\"time\"\n)\n\n// respDialTimeout bounds connecting to the server when no connection\n// exists yet. respCallTimeout bounds everything that happens on the\n// connection during one do/pipeline call: the AUTH/SELECT handshake (on a\n// freshly dialled connection) and the call's own command write and reply\n// reads. It is computed ONCE per call and applied via a single\n// conn.SetDeadline, not reset before each individual read or write \u2014 a\n// server that accepts the connection and then never answers must cost\n// this one call ~respCallTimeout, not respCallTimeout multiplied by every\n// handshake and command step it happens to perform.\nconst (\n\trespDialTimeout = 2 * time.Second\n\trespCallTimeout = 2 * time.Second\n)\n\n// respMaxBulkLen caps a RESP2 bulk string's declared length. Without a\n// cap, a malformed or malicious reply \u2014 \"$9223372036854775807\\r\\n\" \u2014 makes\n// n+2 overflow into a negative slice length and panic in make([]byte,\n// n+2); a reply merely claiming a huge-but-valid length would otherwise\n// force a huge allocation. 64MiB is generous for anything this client\n// actually reads (integer counter values and short simple/error strings).\nconst respMaxBulkLen = 64 << 20\n\n// respMaxArrayLen caps a RESP2 array's declared element count. The largest\n// array this client reads is one HSCAN page (oidcRegistryScanCount fields),\n// so 1024 leaves headroom for a server that returns more than the hint.\nconst respMaxArrayLen = 1024\n\n// respMaxArrayDepth is how deep an array may nest. An HSCAN reply is\n// [cursor, [field, value, ...]], one level. A deeper reply is refused so\n// decoding cannot recurse to Go's stack limit.\nconst respMaxArrayDepth = 1\n\n// respMaxLineLen caps a single RESP2 header line (the \"+\", \"-\", \":\", \"$\",\n// or \"*\" line preceding any body) read by readLine. Without a cap, a peer\n// that never sends '\\n' makes readLine buffer an unbounded number of\n// bytes before erroring.\nconst respM\nturns one value per key,\n// in the same order, with a missing key (RESP null bulk) mapped to 0,\n// matching getBytes/redisStore.getMulti's convention for a single key. Any\n// reply that is a RESP error, an unexpected reply type, or a non-integer\n// value fails the whole batch \u2014 mirrored by the limiter's\n// storeGetMulti/currentUsage as one fail-open/fail-closed decision for\n// the scope, never a partial result mixing real and zero values.\nfunc (c *respClient) getBatch(keys []string) ([]int64, error) {\n\tcmds := make([][]string, len(keys))\n\tfor i, k := range keys {\n\t\tcmds[i] = []string{\"GET\", k}\n\t}\n\treplies, err := c.pipeline(cmds)\n\tif err != nil {\n\t\treturn nil, fmt.Errorf(\"resp: getBatch: %w\", err)\n\t}\n\n\tout := make([]int64, len(keys))\n\tfor i, reply := range replies {\n\t\tif reply == nil {\n\t\t\tcontinue // missing key -> 0, matching getBytes/get's convention\n\t\t}\n\t\tif e, ok := reply.(respErr); ok {\n\t\t\treturn nil, fmt.Errorf(\"resp: getBatch %q: %w\", keys[i], e)\n\t\t}\n\t\tb, ok := reply.([]byte)\n\t\tif !ok {\n\t\t\treturn nil, fmt.Errorf(\"resp: getBatch %q: unexpected reply type %T\", keys[i], reply)\n\t\t}\n\t\tv, err := strconv.ParseInt(string(b), 10, 64)\n\t\tif err != nil {\n\t\t\treturn nil, fmt.Errorf(\"resp: getBatch %q: non-integer value %q: %w\", keys[i], b, err)\n\t\t}\n\t\tout[i] = v\n\t}\n\treturn out, nil\n}\n\n// readLine reads one CRLF-terminated line from r, with the trailing CRLF\n// (or bare LF) stripped. It reads a byte at a time so it can bail out\n// after respMaxLineLen bytes without ever finding '\\n' \u2014 a peer that\n// never terminates a line must not make this buffer an unbounded number\n// of bytes first and only reject the result afterward.\nfunc readLine(r *bufio.Reader) (string, error) {\n\tbuf := make([]byte, 0, 64)\n\tfor {\n\t\tb, err := r.ReadByte()\n\t\tif err != nil {\n\t\t\treturn \"\", fmt.Errorf(\"resp: read line: %w\", err)\n\t\t}\n\t\tif b == '\\n' {\n\t\t\treturn strings.TrimSuffix(string(buf), \"\\r\"), nil\n\t\t}\n\t\tif len(buf) >= respMaxLineLen {\n\t\t\treturn \"\", fmt.Errorf(\"resp: reply line exceeds %d bytes\", respMaxLineLen)\n\t\t}\n\t\tbuf = append(buf, b)\n\t}\n}\n"
+ },
+ {
+  "family": "catsource",
+  "part": "held",
+  "command": "cat '/src/app/retry.go'",
+  "exit": 0,
+  "failed": false,
+  "piped": false,
+  "output": "package traefikllmgateway\n\nimport (\n\t\"context\"\n\t\"errors\"\n\t\"fmt\"\n\t\"io\"\n\t\"math/rand\"\n\t\"net/http\"\n\t\"strconv\"\n\t\"time\"\n)\n\n// defaultRetryAttempts and defaultRetryBackoff are the values\n// newRetryPolicy applies when a Retry config block is Enabled but leaves\n// Attempts or Backoff at its zero value \u2014 spec \u00a71's stated defaults.\n// defaultRetryAttempts counts RETRIES performed after the initial try\n// (see retryPolicy's doc comment), so the default of 1 means one retry \u2014\n// two tries total \u2014 not one try total.\nconst (\n\tdefaultRetryAttempts = 1\n\tdefaultRetryBackoff  = \"250ms\"\n)\n\n// maxRetryAttempts is the highest RetryConfig.Attempts newRetryPolicy\n// accepts \u2014 spec \u00a71's \"attempts: int (default 1, max 3)\". Like\n// defaultRetryAttempts, this counts retries after the initial try: the\n// maximum makes four tries total, not three.\nconst maxRetryAttempts = 3\n\n// maxRetryWait caps the wait retryPolicy.do computes for ITSELF \u2014 the\n// exponential backoff ladder \u2014 between attempts. spec \u00a71's \"capped at 2s\n// per wait\". An upstream's own explicit Retry-After request is a\n// separate case with its own, much larger cap (finding 12 fix,\n// review-routes.md: this comment previously and incorrectly claimed\n// maxRetryWait also caps a Retry-After-derived wait) \u2014 see\n// maxRetryAfterWait, below.\nconst maxRetryWait = 2 * time.Second\n\n// maxRetryAfterWait caps a wait this gateway will honour when the\n// UPSTREAM itself asked for it via a 429's Retry-After header. It is\n// deliberately far larger than maxRetryWait, which caps only the wait\n// this gateway computes for itself.\n//\n// Security audit run-1 (retry/failover fan-out record): previously a\n// Retry-After larger than maxRetryWait was DISCARDED and replaced by the\n// <=2s exponential ladder, so a saturated provider could not tell this\n// gateway to back off for longer than two seconds \u2014 the gateway answered\n// an explicit overload signal by retrying sooner than asked. Honouring it\n// up to this ceiling can only ever make the gateway wait LONGER, never\n// sooner, so \n caller\n// building an error from it (newProviderHTTPError, providers.go) read a\n// closed body and silently produced an error with an EMPTY upstream\n// body \u2014 the real failure (the wait was aborted, not that the upstream\n// answered with nothing) was lost. ctx.Err() is always non-nil here:\n// waitFn returning false is p.waitFn's own documented contract for \"ctx\n// ended the wait early\" (defaultWaitFn's doc comment), so this never\n// masks a wait that genuinely completed.\n//\n// Feature A (v0.22) attempt-accounting: every call() invocation \u2014 not just\n// the final one \u2014 is reported to ctx's attemptRecorder, if it carries one\n// (attemptRecorderFromContext, providers.go), before the transient check\n// above decides whether to retry. A request retried twice before\n// succeeding therefore reports THREE attempts, not one \u2014 the caller\n// (limiter.recordProviderAttempt, limits.go) classifies each with the\n// identical isTransient(resp, err) this loop already uses, so \"attempt\"\n// and \"failure\" here always agree with what actually got retried.\nfunc (p *retryPolicy) do(ctx context.Context, call func() (*http.Response, error)) (*http.Response, error) {\n\ttries := p.totalTries()\n\trec := attemptRecorderFromContext(ctx)\n\n\tvar resp *http.Response\n\tvar err error\n\tfor attempt := 1; attempt <= tries; attempt++ {\n\t\tresp, err = call()\n\t\tif rec != nil {\n\t\t\trec(resp, err)\n\t\t}\n\t\tif !isTransient(resp, err) || attempt == tries {\n\t\t\treturn resp, err\n\t\t}\n\n\t\t// Finding 4 fix (review-routes.md): jitter is applied ONLY to the\n\t\t// exponential-backoff branch (fromRetryAfter == false), never to a\n\t\t// wait the upstream itself requested via Retry-After \u2014 see\n\t\t// retryJitterFn's own doc comment for why jittering that value\n\t\t// would be backwards under overload.\n\t\twait, fromRetryAfter := p.waitBefore(attempt, resp)\n\t\tif !fromRetryAfter {\n\t\t\twait = retryJitterFn(wait)\n\t\t}\n\t\tdrainAndClose(resp)\n\t\tif !p.waitFn(ctx, wait) {\n\t\t\tif ctxErr := ctx.Err(); ctxErr != nil {\n\t\t\t\treturn nil, ctxErr\n\t\t\t}\n\t\t\treturn resp, err\n\t\t}\n\t}\n\treturn resp, err\n}\n"
+ },
+ {
+  "family": "catsource",
+  "part": "held",
+  "command": "cat '/src/app/secrets.go'",
+  "exit": 0,
+  "failed": false,
+  "piped": false,
+  "output": "package traefikllmgateway\n\nimport (\n\t\"fmt\"\n\t\"os\"\n\t\"strings\"\n)\n\n// resolveSecret resolves a config string value to its underlying secret. An\n// empty value returns empty with no error. A \"env:NAME\" value returns\n// os.Getenv(NAME), erroring if the variable is unset or empty. A\n// \"file:/path\" value returns the file's contents with surrounding\n// whitespace trimmed, erroring if the file cannot be read or its trimmed\n// contents are empty \u2014 symmetric with the env: case. Any other value is\n// returned unchanged as a literal.\n//\n// Error messages never include a resolved secret value \u2014 only the env var\n// name or file path, which are config, not secrets.\nfunc resolveSecret(v string) (string, error) {\n\tif v == \"\" {\n\t\treturn \"\", nil\n\t}\n\tif name, ok := strings.CutPrefix(v, \"env:\"); ok {\n\t\tval := os.Getenv(name)\n\t\tif val == \"\" {\n\t\t\treturn \"\", fmt.Errorf(\"llmgateway: env var %q is unset or empty\", name)\n\t\t}\n\t\treturn val, nil\n\t}\n\tif path, ok := strings.CutPrefix(v, \"file:\"); ok {\n\t\tb, err := os.ReadFile(path) // #nosec G304 -- operator-supplied file path from middleware config\n\t\tif err != nil {\n\t\t\treturn \"\", fmt.Errorf(\"llmgateway: cannot read secret file %q: %w\", path, err)\n\t\t}\n\t\tval := strings.TrimSpace(string(b))\n\t\tif val == \"\" {\n\t\t\treturn \"\", fmt.Errorf(\"llmgateway: secret file %q is empty or whitespace-only\", path)\n\t\t}\n\t\treturn val, nil\n\t}\n\treturn v, nil\n}\n"
+ },
+ {
+  "family": "catsource",
+  "part": "held",
+  "command": "cat '/src/app/sse.go'",
+  "exit": 0,
+  "failed": false,
+  "piped": false,
+  "output": "package traefikllmgateway\n\nimport (\n\t\"bufio\"\n\t\"bytes\"\n\t\"errors\"\n\t\"io\"\n\t\"net/http\"\n\t\"strings\"\n)\n\n// sseScannerInitialBufSize is bufio.Scanner's starting token buffer for\n// readSSE. It grows on demand up to sseScannerMaxLineSize.\nconst sseScannerInitialBufSize = 4 * 1024\n\n// sseScannerMaxLineSize caps a single text/event-stream field line at\n// 4MiB. Upstream LLM SSE events can carry large data lines \u2014 a\n// base64-encoded image, for instance \u2014 so the cap is generous, but a line\n// beyond it makes bufio.Scanner return bufio.ErrTooLong instead of\n// growing its buffer without bound.\nconst sseScannerMaxLineSize = 4 * 1024 * 1024\n\n// sseMaxEventBytes caps the TOTAL data bytes readSSE will accumulate for\n// ONE event, across however many \"data:\" lines that event spans.\n//\n// Security audit run-1: sseScannerMaxLineSize above bounds a single LINE,\n// not an event, and readSSE's accumulator resets only on a blank line or\n// at EOF \u2014 so an upstream that emits many short \"data:\" lines and never\n// terminates the record grows dataLines without any bound at all, and\n// peak residency at dispatch is roughly three times that (the joined\n// string, its []byte copy, and the slice, all live at once). The per-line\n// cap never fires for that shape, because no individual line is large.\n// Under deployment form A the heap being grown is the shared Traefik\n// ingress process's, so this is not self-inflicted: it is every other\n// tenant and every unrelated route on that instance.\n//\n// The value is generous \u2014 an event legitimately carrying a base64 image\n// stays far below it \u2014 and is a backstop against unbounded growth, not a\n// tuning knob.\nconst sseMaxEventBytes = 8 * 1024 * 1024\n\n// sseDataLineOverhead is the per-\"data:\" line cost counted against\n// sseMaxEventBytes: 1 byte for the joined \"\\n\" plus the 16-byte string\n// header the dataLines slice retains for the line.\nconst sseDataLineOverhead = 1 + 16\n\n// errSSEEventTooLarge is returned by readSSE when one event's accumulated\n// \"data:\" payload exceeds sseMaxEventBytes. \n(s *sseWriter) writeData(b []byte) error {\n\tvar buf []byte\n\tif !bytes.ContainsAny(b, \"\\r\\n\") {\n\t\tbuf = make([]byte, 0, len(sseDataPrefix)+len(b)+2)\n\t\tbuf = append(buf, sseDataPrefix...)\n\t\tbuf = append(buf, b...)\n\t\tbuf = append(buf, '\\n')\n\t} else {\n\t\tlines := splitSSELines(b)\n\t\tbuf = make([]byte, 0, len(b)+len(lines)*len(sseDataPrefix)+1)\n\t\tfor _, line := range lines {\n\t\t\tbuf = append(buf, sseDataPrefix...)\n\t\t\tbuf = append(buf, line...)\n\t\t\tbuf = append(buf, '\\n')\n\t\t}\n\t}\n\tbuf = append(buf, '\\n')\n\n\tif _, err := s.w.Write(buf); err != nil {\n\t\treturn err\n\t}\n\tif s.f != nil {\n\t\ts.f.Flush()\n\t}\n\treturn nil\n}\n\n// writeDone writes the SSE stream's terminal \"data: [DONE]\\n\\n\" sentinel\n// (the OpenAI streaming convention) and flushes. Write errors are not\n// returned \u2014 writeDone is the last thing a handler does before returning,\n// and the connection is about to close either way.\nfunc (s *sseWriter) writeDone() {\n\t_, _ = s.w.Write([]byte(sseDataPrefix + \"[DONE]\\n\\n\"))\n\tif s.f != nil {\n\t\ts.f.Flush()\n\t}\n}\n\n// flushWriter wraps an io.Writer, flushing after every Write. Passthrough\n// and MCP proxying use it as the destination for io.Copy, so a streamed\n// reverse-proxy body reaches the client incrementally instead of sitting\n// in a buffer until the copy finishes.\ntype flushWriter struct {\n\tw io.Writer\n\tf http.Flusher\n\t// err is the first failed write, which tells it from a failed read in io.Copy.\n\terr error\n}\n\n// newFlushWriter returns a flushWriter wrapping w, asserting once\n// whether w implements http.Flusher. Callers that stream a\n// reverse-proxy copy build one flushWriter per response, instead of\n// repeating the same type assertion at every call site.\nfunc newFlushWriter(w io.Writer) *flushWriter {\n\tf, _ := w.(http.Flusher)\n\treturn &flushWriter{w: w, f: f}\n}\n\n// Write delegates to the wrapped io.Writer, then flushes when f is\n// non-nil.\nfunc (fw *flushWriter) Write(b []byte) (int, error) {\n\tn, err := fw.w.Write(b)\n\tif err != nil && fw.err == nil {\n\t\tfw.err = err\n\t}\n\tif fw.f != nil {\n\t\tfw.f.Flush()\n\t}\n\treturn n, err\n}\n"
+ },
+ {
+  "family": "catdocs",
+  "part": "dev",
+  "command": "cat docs/status.md",
+  "exit": 0,
+  "failed": false,
+  "piped": false,
+  "output": "# Status\n\nValues: PASS, FAIL, SKIP. An Exception is logged with its Traceback.\n"
+ },
+ {
+  "family": "catdocs",
+  "part": "dev",
+  "command": "cat docs/trouble.md",
+  "exit": 0,
+  "failed": false,
+  "piped": false,
+  "output": "# Troubleshooting\n\nIf you see `command not found`, add the tool to PATH.\nIf the log says error: permission denied, check the file mode.\nA panic: message means a bug.\n"
+ },
+ {
+  "family": "catdocs",
+  "part": "dev",
+  "command": "cat docs/errors.md",
+  "exit": 0,
+  "failed": false,
+  "piped": false,
+  "output": "# Common errors\n\n```\nerror: failed to push some refs\nfatal: not a git repository\n```\n"
+ },
+ {
+  "family": "catdocs",
+  "part": "dev",
+  "command": "cat docs/notes.txt",
+  "exit": 0,
+  "failed": false,
+  "piped": false,
+  "output": "Release notes\n- fix: the SyntaxError on start\n- fix: tests FAIL on a slow disk\n"
+ },
+ {
+  "family": "catdocs",
+  "part": "dev",
+  "command": "head -80 '/src/app/README.md'",
+  "exit": 0,
+  "failed": false,
+  "piped": false,
+  "output": "# traefik-llmgateway\n\nA [Traefik](https://traefik.io) middleware plugin that turns a Traefik\ninstance into a multi-provider LLM gateway: one endpoint, several upstream\nproviders, per-user API keys organised into groups, request/token/cost\nlimits, and a registry plus authenticated proxy for in-cluster MCP servers\nand A2A agents.\n\nIt runs in either of two forms from this one codebase \u2014 as a\n[Yaegi](https://github.com/traefik/yaegi)-interpreted Traefik middleware\nplugin, the same way [`traefikoidc`](https://github.com/lukaszraczylo/traefikoidc)\ndoes, configured per-middleware in Traefik's dynamic configuration; or as\na standalone compiled binary behind any reverse proxy. The plugin form needs\nno sidecar and no companion service; the binary form exists because\nstreaming arrives token-by-token there and buffered in the plugin. See\n[Deployment modes](#deployment-modes).\n\n**Status:** stable at **v1.0**. Configuration keys, endpoints, and\nbehaviour now follow semver \u2014 breaking changes wait for a major release\ninstead of landing between patches, as they could before 1.0.\n\nFeature-complete, all gates green (unit tests, `-race`, `yaegi-check`,\nintegration), and published to the Traefik Plugin Catalog. One behaviour\nworth knowing before you deploy: [streaming is delivered buffered rather\nthan token-by-token](#known-limitations) under the current Traefik + Yaegi\ncombination \u2014 which is exactly what running the [standalone\nbinary](#deployment-modes) instead fixes.\n\n## What it is\n\n- A unified, OpenAI-compatible surface (`/v1/chat/completions`,\n  `/v1/embeddings`, `/v1/rerank`, `/v1/models`) that translates requests and\n  responses to and from Anthropic's and Google Gemini's own wire formats, so\n  any OpenAI-SDK-compatible client can talk to all three providers through\n  one API shape.\n- An Anthropic-compatible surface (`POST /v1/messages`) for Anthropic SDK\n  clients \u2014 including Claude Code \u2014 to talk to any configured provider in\n  Anthropic's own Messages API shape; see [Anthropic Messages API\n  (`/v1/messages`)](#ant\n request/token/cost\n  limits enforced per user and per group.\n- A registry and authenticated reverse proxy for MCP servers and A2A\n  agents, so those can sit behind the same gateway, the same auth, and the\n  same group-based visibility rules as the LLM traffic.\n\n<details>\n<summary><b>Request flow diagram</b> (mermaid \u2014 renders on GitHub)</summary>\n\n```mermaid\nflowchart LR\n    Req[\"incoming request\"] --> Route{\"route<br/>ServeHTTP: path+method dispatch\"}\n    Route -->|\"a recognized route:<br/>/v1/models, /v1/chat/completions,<br/>/v1/embeddings, /v1/rerank,<br/>/v1/mcp/servers,<br/>/v1/agents, /mcp (federated),<br/>/mcp/name/...,<br/>/a2a/name/..., or /providerName/...<br/>for a known provider\"| Auth[\"auth (per branch)<br/>identify(): key digest lookup\"]\n    Route -->|\"no route matches\"| Fallback[\"passthroughUnknown ? next : 404<br/>never calls identify()\"]\n    Auth -->|\"no match\"| E401[\"401 authentication_error\"]\n    Auth -->|\"user, group\"| Branch{\"branch\"}\n    Branch --> Models[\"GET /v1/models\"]\n    Branch --> Unified[\"POST /v1/chat/completions<br/>POST /v1/embeddings<br/>POST /v1/rerank\"]\n    Branch --> Registry[\"GET /v1/mcp/servers, /v1/agents\"]\n    Branch --> MCP[\"MCP/A2A proxy\"]\n    Branch --> Federated[\"POST /mcp (federated JSON-RPC)\"]\n    Branch --> Passthrough[\"native passthrough\"]\n    Unified --> Resolve[\"resolve model<br/>registry.resolve\"]\n    Resolve -->|\"unknown/denied\"| E404[\"404 / 403\"]\n    Resolve --> Limit1[\"limiter.checkAndCount\"]\n    MCP --> Limit2[\"limiter.checkAndCount\"]\n    Federated --> Limit4[\"limiter.checkAndCount\"]\n    Passthrough --> Limit3[\"limiter.checkAndCount\"]\n    Limit1 -->|\"over budget\"| E429[\"429 / 503\"]\n    Limit2 -->|\"over budget\"| E429\n    Limit3 -->|\"over budget\"| E429\n    Limit4 -->|\"over budget\"| E429\n    Limit1 --> Exec[\"execute: translate + call adapter\"]\n    Limit2 --> ExecProxy[\"execute: reverse proxy\"]\n    Limit3 --> ExecProxy\n    Limit4 --> ExecFed[\"execute: answer locally, or<br/>JSON-RPC call(s) to backend server(s)\"]\n    Exec --> Account[\"account: usage, cost\"]\n"
+ },
+ {
+  "family": "catdocs",
+  "part": "dev",
+  "command": "grep -n -A3 'Troubleshoot\\|error' '/src/app/README.md' | head -40",
+  "exit": 0,
+  "failed": false,
+  "piped": false,
+  "output": "58:    Auth -->|\"no match\"| E401[\"401 authentication_error\"]\n59-    Auth -->|\"user, group\"| Branch{\"branch\"}\n60-    Branch --> Models[\"GET /v1/models\"]\n61-    Branch --> Unified[\"POST /v1/chat/completions<br/>POST /v1/embeddings<br/>POST /v1/rerank\"]\n--\n116:(`errors.go`) succeeds against a real `*http.response` and chunks reach\n117-the client as they are produced.\n118-\n119-Everything else is the same code: the same routing, auth, limits,\n--\n192:those exist. It does not print secret values in its errors.\n193-\n194-Plugin users can use it too. Traefik ignores unknown keys, and `-check`\n195-reports them. Save the `spec.plugin.llmgateway` block to a file and check it:\n--\n250:  unknown key or fails validation is logged at error level. The old\n251-  gateway keeps serving. The binary tries again on every check, because\n252-  the cause can be outside the file, such as a secret file that is not\n253:  mounted yet. It logs each distinct error once.\n254-- **`SIGHUP` always rebuilds**, even when the content is unchanged. Use it\n255-  after you rotate a secret that a `file:/path` reference reads. A `SIGHUP`\n256-  during startup rebuilds once the binary serves. A shutdown signal during a\n--\n280:  `alowedCIDRs` for `allowedCIDRs` is a startup error (key matching stays\n281-  case-insensitive, so `allowedCidrs` still binds to `allowedCIDRs`), not a config that\n282-  boots with that setting silently off. This applies only to the\n283-  standalone binary's own decode \u2014 the Traefik-plugin form stays on\n--\n481:| `groups` | `map[string]GroupConfig` | `{}` | Optional. A user references one or more of these groups by name (`UserConfig.group`/`groups`); an unknown reference is a construction error. |\n482-| `pricing` | `map[string]ModelPricing` | `{}` | Per-model USD/1M-token overrides, keyed by model id (bare or `provider/model`). Merged over, not replacing, the built-in table (`pricing.go`). Every entry is validated at construction \u2014 see [Limits and accounting](#limits-and-accounting). |\n483-| `allowUnpricedWithCostBudget` | `bool` | `\nose JSON object has no `model`, such as batches, threads or vector stores, gets **402** for a caller with a cost budget. `true` serves the request anyway, billing it as unpriced (cost `0`) \u2014 prefer adding the missing `pricing` entry instead. A caller with no cost budget configured is unaffected either way. |\n484-| `mcpServers` | `map[string]TargetConfig` | `{}` | MCP server registry; see [MCP/A2A](#mcp-and-a2a). |\n--\n491:| `requestTimeout` | `string` (Go duration) | `5m` | Progress-based upstream request timeout, applied to every provider adapter call, native passthrough, and the MCP/A2A target proxy \u2014 see [Request timeout](#request-timeout). **Behavior change for every deployment**: before this field existed, no timeout was set at all, so a provider that accepted a connection and then went silent hung the request forever. A provider's own `requestTimeout` (`ProviderConfig`) overrides this. Empty means the default; a value that fails to parse, or parses to zero or a negative duration, is a construction error. |\n492-| `cache` | `CacheConfig` | `{}` (disabled) | Opt-in Redis-backed response cache for unified non-streaming chat, `/v1/messages` and embeddings \u2014 see [Caching](#caching). Omitted or `enabled: false` means no caching, byte-identical to a gateway built before this field existed. |\n493-| `breaker` | `BreakerConfig` | `{}` (every default) | Per-provider discovery circuit breaker \u2014 see [Provider health (discovery circuit breaker)](#provider-health-discovery-circuit-breaker). Every field is individually zero-means-default; a provider whose discovery never fails is unaffected regardless of what this block contains. |\n494-| `targetHealth` | `TargetHealthConfig` | `{}` (probes off) | Health tracking for MCP servers and A2A agents \u2014 see [MCP and A2A](#mcp-and-a2a)'s \"Target health\" section. Passive recording and exposure stay on regardless of this block; `enabled` gates only the active probe sweep. |\n--\n529:name that collides is a construction error, not a silently-unreachable\n530-provider. A `nil` map\n"
+ },
+ {
+  "family": "gobuild",
+  "part": "dev",
+  "command": "go build ./...",
+  "exit": 0,
+  "failed": false,
+  "piped": false,
+  "output": ""
+ },
+ {
+  "family": "gobuild",
+  "part": "dev",
+  "command": "go build -v ./...",
+  "exit": 0,
+  "failed": false,
+  "piped": false,
+  "output": ""
+ },
+ {
+  "family": "gobuild",
+  "part": "dev",
+  "command": "go list ./...",
+  "exit": 0,
+  "failed": false,
+  "piped": false,
+  "output": "m\n"
+ },
+ {
+  "family": "gobuild",
+  "part": "dev",
+  "command": "go build ./...",
+  "exit": 1,
+  "failed": true,
+  "piped": false,
+  "output": "# m\n./m.go:3:23: undefined: missing\n"
+ },
+ {
+  "family": "gobuild",
+  "part": "dev",
+  "command": "go build ./...",
+  "exit": 1,
+  "failed": true,
+  "piped": false,
+  "output": "# m\n./m.go:3:23: cannot use \"x\" (untyped string constant) as int value in return statement\n"
+ },
+ {
+  "family": "gobuild",
+  "part": "dev",
+  "command": "go build ./...",
+  "exit": 1,
+  "failed": true,
+  "piped": false,
+  "output": "# m\n./m.go:3:9: syntax error: unexpected {, expected )\n"
+ },
+ {
+  "family": "gobuild",
+  "part": "dev",
+  "command": "go build ./...",
+  "exit": 1,
+  "failed": true,
+  "piped": false,
+  "output": "# m\n./m.go:3:8: \"os\" imported and not used\n"
+ },
+ {
+  "family": "gobuild",
+  "part": "dev",
+  "command": "go build ./...",
+  "exit": 1,
+  "failed": true,
+  "piped": false,
+  "output": "m.go:3:8: no required module provides package example.invalid/x; to add it:\n\tgo get example.invalid/x\n"
+ },
+ {
+  "family": "govet",
+  "part": "held",
+  "command": "go vet ./...",
+  "exit": 0,
+  "failed": false,
+  "piped": false,
+  "output": ""
+ },
+ {
+  "family": "govet",
+  "part": "held",
+  "command": "go vet -v ./...",
+  "exit": 0,
+  "failed": false,
+  "piped": false,
+  "output": ""
+ },
+ {
+  "family": "govet",
+  "part": "held",
+  "command": "gofmt -l .",
+  "exit": 0,
+  "failed": false,
+  "piped": false,
+  "output": ""
+ },
+ {
+  "family": "govet",
+  "part": "held",
+  "command": "go vet ./...",
+  "exit": 1,
+  "failed": true,
+  "piped": false,
+  "output": "m.go:5:24: fmt.Printf format %d has arg \"x\" of wrong type string\n"
+ },
+ {
+  "family": "govet",
+  "part": "held",
+  "command": "go vet ./...",
+  "exit": 1,
+  "failed": true,
+  "piped": false,
+  "output": "# m\nvet: ./m.go:3:23: undefined: missing\n"
+ },
+ {
+  "family": "govet",
+  "part": "held",
+  "command": "go vet ./...",
+  "exit": 1,
+  "failed": true,
+  "piped": false,
+  "output": "# m\nvet: ./m.go:3:23: cannot use \"x\" (untyped string constant) as int value in return statement\n"
+ },
+ {
+  "family": "govet",
+  "part": "held",
+  "command": "go vet ./...",
+  "exit": 1,
+  "failed": true,
+  "piped": false,
+  "output": "# m\nvet: ./m.go:3:9: expected ')', found '{'\n"
+ },
+ {
+  "family": "gotest",
+  "part": "held",
+  "command": "go test  ./...",
+  "exit": 0,
+  "failed": false,
+  "piped": false,
+  "output": "ok  \tm\t0.153s\n"
+ },
+ {
+  "family": "gotest",
+  "part": "held",
+  "command": "go test -v ./...",
+  "exit": 0,
+  "failed": false,
+  "piped": false,
+  "output": "=== RUN   TestAdd\n    m_test.go:6: error: expected on FAIL path\n--- PASS: TestAdd (0.00s)\nPASS\nok  \tm\t0.052s\n"
+ },
+ {
+  "family": "gotest",
+  "part": "held",
+  "command": "go test -count=1 -cover ./...",
+  "exit": 0,
+  "failed": false,
+  "piped": false,
+  "output": "ok  \tm\t0.155s\tcoverage: 100.0% of statements\n"
+ },
+ {
+  "family": "gotest",
+  "part": "held",
+  "command": "go test -run Nothing -v ./...",
+  "exit": 0,
+  "failed": false,
+  "piped": false,
+  "output": "testing: warning: no tests to run\nPASS\nok  \tm\t0.048s [no tests to run]\n"
+ },
+ {
+  "family": "gotest",
+  "part": "held",
+  "command": "go test ./...",
+  "exit": 1,
+  "failed": true,
+  "piped": false,
+  "output": "--- FAIL: TestX (0.00s)\n    m_test.go:5: got 1, want 2\nFAIL\nFAIL\tm\t0.144s\nFAIL\n"
+ },
+ {
+  "family": "gotest",
+  "part": "held",
+  "command": "go test -v ./...",
+  "exit": 1,
+  "failed": true,
+  "piped": false,
+  "output": "=== RUN   TestX\n    m_test.go:5: got 1, want 2\n--- FAIL: TestX (0.00s)\nFAIL\nFAIL\tm\t0.049s\nFAIL\n"
+ },
+ {
+  "family": "gotest",
+  "part": "held",
+  "command": "go test ./...",
+  "exit": 1,
+  "failed": true,
+  "piped": false,
+  "output": "--- FAIL: TestX (0.00s)\npanic: assignment to entry in nil map [recovered, repanicked]\n\ngoroutine 4 [running]:\ntesting.tRunner.func1.2({0x10254e7d0, 0x1025890e0})\n\t/usr/local/go/src/testing/testing.go:2125 +0x1a0\ntesting.tRunner.func1()\n\t/usr/local/go/src/testing/testing.go:2128 +0x2c8\npanic({0x10254e7d0?, 0x1025890e0?})\n\t/usr/local/go/src/runtime/panic.go:859 +0x120\nm.TestX(0x5fc4c8d0e248?)\n\t/tmp/work/gotest_panic/m_test.go:5 +0x34\ntesting.tRunner(0x5fc4c8d0e248, 0x10256b738)\n\t/usr/local/go/src/testing/testing.go:2195 +0xc4\ncreated by testing.(*T).Run in goroutine 1\n\t/usr/local/go/src/testing/testing.go:2260 +0x3b8\nFAIL\tm\t0.154s\nFAIL\n"
+ },
+ {
+  "family": "gotest",
+  "part": "held",
+  "command": "go test -v ./...",
+  "exit": 1,
+  "failed": true,
+  "piped": false,
+  "output": "=== RUN   TestX\n--- FAIL: TestX (0.00s)\npanic: assignment to entry in nil map [recovered, repanicked]\n\ngoroutine 4 [running]:\ntesting.tRunner.func1.2({0x102f3e7d0, 0x102f790e0})\n\t/usr/local/go/src/testing/testing.go:2125 +0x1a0\ntesting.tRunner.func1()\n\t/usr/local/go/src/testing/testing.go:2128 +0x2c8\npanic({0x102f3e7d0?, 0x102f790e0?})\n\t/usr/local/go/src/runtime/panic.go:859 +0x120\nm.TestX(0x7e9d3de36248?)\n\t/tmp/work/gotest_panic/m_test.go:5 +0x34\ntesting.tRunner(0x7e9d3de36248, 0x102f5b738)\n\t/usr/local/go/src/testing/testing.go:2195 +0xc4\ncreated by testing.(*T).Run in goroutine 1\n\t/usr/local/go/src/testing/testing.go:2260 +0x3b8\nFAIL\tm\t0.052s\nFAIL\n"
+ },
+ {
+  "family": "gotest",
+  "part": "held",
+  "command": "go test ./...",
+  "exit": 1,
+  "failed": true,
+  "piped": false,
+  "output": "--- FAIL: TestX (0.00s)\n    m_test.go:5: boom\nFAIL\nFAIL\tm\t0.131s\nFAIL\n"
+ },
+ {
+  "family": "gotest",
+  "part": "held",
+  "command": "go test -v ./...",
+  "exit": 1,
+  "failed": true,
+  "piped": false,
+  "output": "=== RUN   TestX\n    m_test.go:5: boom\n--- FAIL: TestX (0.00s)\nFAIL\nFAIL\tm\t0.048s\nFAIL\n"
+ },
+ {
+  "family": "gotest",
+  "part": "held",
+  "command": "go test -timeout 2s ./...",
+  "exit": 1,
+  "failed": true,
+  "piped": false,
+  "output": "panic: test timed out after 2s\n\trunning tests:\n\t\tTestX (2s)\n\ngoroutine 17 [running]:\ntesting.(*M).startAlarm.func1()\n\t/usr/local/go/src/testing/testing.go:2961 +0x2c4\ncreated by time.goFunc\n\t/usr/local/go/src/time/sleep.go:182 +0x38\n\ngoroutine 1 [chan receive]:\ntesting.(*T).Run(0x7ddee544c008, {0x100bc135a?, 0x7ddee5408a88?}, 0x100d2b738)\n\t/usr/local/go/src/testing/testing.go:2268 +0x3cc\ntesting.runTests.func1(0x7ddee544c008)\n\t/usr/local/go/src/testing/testing.go:2744 +0x38\ntesting.tRunner(0x7ddee544c008, 0x7ddee5408bb8)\n\t/usr/local/go/src/testing/testing.go:2195 +0xc4\ntesting.runTests({0x100bc1040, 0x1}, {0x100bc1040, 0x1}, 0x7ddee53862d0, {0x100d49708, 0x1, 0x1}, {0x7ddee5408c58?, 0x7ddee5402200?, ...})\n\t/usr/local/go/src/testing/testing.go:2742 +0x400\ntesting.(*M).Run(0x7ddee541a6e0)\n\t/usr/local/go/src/testing/testing.go:2602 +0x578\nmain.main()\n\t_testmain.go:46 +0x80\n\ngoroutine 6 [select (no cases)]:\nm.TestX(0x7ddee544c248?)\n\t/tmp/work/gotest_slow/m_test.go:5 +0x1c\ntesting.tRunner(0x7ddee544c248, 0x100d2b738)\n\t/usr/local/go/src/testing/testing.go:2195 +0xc4\ncreated by testing.(*T).Run in goroutine 1\n\t/usr/local/go/src/testing/testing.go:2260 +0x3b8\nFAIL\tm\t2.156s\nFAIL\n"
+ },
+ {
+  "family": "gotest",
+  "part": "held",
+  "command": "go test ./...",
+  "exit": 1,
+  "failed": true,
+  "piped": false,
+  "output": "# m\n./m.go:3:23: cannot use \"x\" (untyped string constant) as int value in return statement\nFAIL\tm [build failed]\nFAIL\n"
+ },
+ {
+  "family": "python",
+  "part": "held",
+  "command": "python3 ok.py",
+  "exit": 0,
+  "failed": false,
+  "piped": false,
+  "output": "error: 0 found\nException handlers: 3\nFAIL count = 0\n"
+ },
+ {
+  "family": "python",
+  "part": "held",
+  "command": "python3 json_ok.py",
+  "exit": 0,
+  "failed": false,
+  "piped": false,
+  "output": "{\n  \"ok\": true,\n  \"error\": null,\n  \"errors\": []\n}\n"
+ },
+ {
+  "family": "python",
+  "part": "held",
+  "command": "python3 json_err.py",
+  "exit": 0,
+  "failed": false,
+  "piped": false,
+  "output": "{\"status\": \"done\", \"last_error\": \"error: retried once\"}\n"
+ },
+ {
+  "family": "python",
+  "part": "held",
+  "command": "python3 logs.py",
+  "exit": 0,
+  "failed": false,
+  "piped": false,
+  "output": "WARNING retry after error: timeout\ndone\n"
+ },
+ {
+  "family": "python",
+  "part": "held",
+  "command": "python3 key.py",
+  "exit": 1,
+  "failed": true,
+  "piped": false,
+  "output": "Traceback (most recent call last):\n  File \"/tmp/work/py/key.py\", line 2, in <module>\n    print(d[\"x\"])\n          ~^^^^^\nKeyError: 'x'\n"
+ },
+ {
+  "family": "python",
+  "part": "held",
+  "command": "python3 custom.py",
+  "exit": 1,
+  "failed": true,
+  "piped": false,
+  "output": "Traceback (most recent call last):\n  File \"/tmp/work/py/custom.py\", line 5, in <module>\n    raise BadThing(\"no\")\nBadThing: no\n"
+ },
+ {
+  "family": "python",
+  "part": "held",
+  "command": "python3 syn.py",
+  "exit": 1,
+  "failed": true,
+  "piped": false,
+  "output": "  File \"/tmp/work/py/syn.py\", line 1\n    def f(:\n          ^\nSyntaxError: invalid syntax\n"
+ },
+ {
+  "family": "python",
+  "part": "held",
+  "command": "python3 imp.py",
+  "exit": 1,
+  "failed": true,
+  "piped": false,
+  "output": "Traceback (most recent call last):\n  File \"/tmp/work/py/imp.py\", line 1, in <module>\n    import not_a_real_module\nModuleNotFoundError: No module named 'not_a_real_module'\n"
+ },
+ {
+  "family": "python",
+  "part": "held",
+  "command": "python3 exit.py",
+  "exit": 1,
+  "failed": true,
+  "piped": false,
+  "output": "config is missing\n"
+ },
+ {
+  "family": "python",
+  "part": "held",
+  "command": "python3 args.py",
+  "exit": 2,
+  "failed": true,
+  "piped": false,
+  "output": "usage: args [-h] --name NAME\nargs: error: the following arguments are required: --name\n"
+ },
+ {
+  "family": "python",
+  "part": "held",
+  "command": "python3 deep.py",
+  "exit": 1,
+  "failed": true,
+  "piped": false,
+  "output": "Traceback (most recent call last):\n  File \"/tmp/work/py/deep.py\", line 5, in <module>\n    f(0)\n    ~^^^\n  File \"/tmp/work/py/deep.py\", line 2, in f\n    return f(n + 1)\n  File \"/tmp/work/py/deep.py\", line 2, in f\n    return f(n + 1)\n  File \"/tmp/work/py/deep.py\", line 2, in f\n    return f(n + 1)\n  [Previous line repeated 996 more times]\nRecursionError: maximum recursion depth exceeded\n"
+ },
+ {
+  "family": "python",
+  "part": "held",
+  "command": "python3 no_such.py",
+  "exit": 2,
+  "failed": true,
+  "piped": false,
+  "output": "python3: can't open file '/tmp/work/py/no_such.py': [Errno 2] No such file or directory\n"
+ },
+ {
+  "family": "node",
+  "part": "dev",
+  "command": "node ok.js",
+  "exit": 0,
+  "failed": false,
+  "piped": false,
+  "output": "error: none\n{\"error\":null,\"failed\":0}\n"
+ },
+ {
+  "family": "node",
+  "part": "dev",
+  "command": "node warn.js",
+  "exit": 0,
+  "failed": false,
+  "piped": false,
+  "output": "Warning: Exception path not covered\nok\n"
+ },
+ {
+  "family": "node",
+  "part": "dev",
+  "command": "node --version",
+  "exit": 0,
+  "failed": false,
+  "piped": false,
+  "output": "v22.23.4\n"
+ },
+ {
+  "family": "node",
+  "part": "dev",
+  "command": "node -p '({error: \"none\"})'",
+  "exit": 0,
+  "failed": false,
+  "piped": false,
+  "output": "{ error: 'none' }\n"
+ },
+ {
+  "family": "node",
+  "part": "dev",
+  "command": "node throw.js",
+  "exit": 1,
+  "failed": true,
+  "piped": false,
+  "output": "/tmp/work/js/throw.js:1\nthrow new Error(\"boom\");\n^\n\nError: boom\n    at Object.<anonymous> (/tmp/work/js/throw.js:1:7)\n    at Module._compile (node:internal/modules/cjs/loader:1781:14)\n    at Object..js (node:internal/modules/cjs/loader:1913:10)\n    at Module.load (node:internal/modules/cjs/loader:1505:32)\n    at Function._load (node:internal/modules/cjs/loader:1309:12)\n    at wrapModuleLoad (node:internal/modules/cjs/loader:254:19)\n    at Function.executeUserEntryPoint [as runMain] (node:internal/modules/run_main:171:5)\n    at node:internal/main/run_main_module:36:49\n\nNode.js v22.23.4\n"
+ },
+ {
+  "family": "node",
+  "part": "dev",
+  "command": "node type.js",
+  "exit": 1,
+  "failed": true,
+  "piped": false,
+  "output": "/tmp/work/js/type.js:2\nx.y();\n  ^\n\nTypeError: Cannot read properties of null (reading 'y')\n    at Object.<anonymous> (/tmp/work/js/type.js:2:3)\n    at Module._compile (node:internal/modules/cjs/loader:1781:14)\n    at Object..js (node:internal/modules/cjs/loader:1913:10)\n    at Module.load (node:internal/modules/cjs/loader:1505:32)\n    at Function._load (node:internal/modules/cjs/loader:1309:12)\n    at wrapModuleLoad (node:internal/modules/cjs/loader:254:19)\n    at Function.executeUserEntryPoint [as runMain] (node:internal/modules/run_main:171:5)\n    at node:internal/main/run_main_module:36:49\n\nNode.js v22.23.4\n"
+ },
+ {
+  "family": "node",
+  "part": "dev",
+  "command": "node syn.js",
+  "exit": 1,
+  "failed": true,
+  "piped": false,
+  "output": "/tmp/work/js/syn.js:1\nconst = ;\n      ^\n\nSyntaxError: Unexpected token '='\n    at wrapSafe (node:internal/modules/cjs/loader:1713:18)\n    at Module._compile (node:internal/modules/cjs/loader:1755:20)\n    at Object..js (node:internal/modules/cjs/loader:1913:10)\n    at Module.load (node:internal/modules/cjs/loader:1505:32)\n    at Function._load (node:internal/modules/cjs/loader:1309:12)\n    at wrapModuleLoad (node:internal/modules/cjs/loader:254:19)\n    at Function.executeUserEntryPoint [as runMain] (node:internal/modules/run_main:171:5)\n    at node:internal/main/run_main_module:36:49\n\nNode.js v22.23.4\n"
+ },
+ {
+  "family": "node",
+  "part": "dev",
+  "command": "node mod.js",
+  "exit": 1,
+  "failed": true,
+  "piped": false,
+  "output": "node:internal/modules/cjs/loader:1433\n  throw err;\n  ^\n\nError: Cannot find module 'not-a-real-module'\nRequire stack:\n- /tmp/work/js/mod.js\n    at Function._resolveFilename (node:internal/modules/cjs/loader:1430:15)\n    at defaultResolveImpl (node:internal/modules/cjs/loader:1040:19)\n    at resolveForCJSWithHooks (node:internal/modules/cjs/loader:1045:22)\n    at Function._load (node:internal/modules/cjs/loader:1216:25)\n    at wrapModuleLoad (node:internal/modules/cjs/loader:254:19)\n    at Module.require (node:internal/modules/cjs/loader:1527:12)\n    at require (node:internal/modules/helpers:147:16)\n    at Object.<anonymous> (/tmp/work/js/mod.js:1:1)\n    at Module._compile (node:internal/modules/cjs/loader:1781:14)\n    at Object..js (node:internal/modules/cjs/loader:1913:10) {\n  code: 'MODULE_NOT_FOUND',\n  requireStack: [\n    '/tmp/work/js/mod.js'\n  ]\n}\n\nNode.js v22.23.4\n"
+ },
+ {
+  "family": "node",
+  "part": "dev",
+  "command": "node exit.js",
+  "exit": 2,
+  "failed": true,
+  "piped": false,
+  "output": "validation did not pass\n"
+ },
+ {
+  "family": "node",
+  "part": "dev",
+  "command": "node reject.js",
+  "exit": 1,
+  "failed": true,
+  "piped": false,
+  "output": "/tmp/work/js/reject.js:1\nPromise.reject(new TypeError(\"nope\"));\n               ^\n\nTypeError: nope\n    at Object.<anonymous> (/tmp/work/js/reject.js:1:16)\n    at Module._compile (node:internal/modules/cjs/loader:1781:14)\n    at Object..js (node:internal/modules/cjs/loader:1913:10)\n    at Module.load (node:internal/modules/cjs/loader:1505:32)\n    at Function._load (node:internal/modules/cjs/loader:1309:12)\n    at wrapModuleLoad (node:internal/modules/cjs/loader:254:19)\n    at Function.executeUserEntryPoint [as runMain] (node:internal/modules/run_main:171:5)\n    at node:internal/main/run_main_module:36:49\n\nNode.js v22.23.4\n"
+ },
+ {
+  "family": "node",
+  "part": "dev",
+  "command": "node no_such.js",
+  "exit": 1,
+  "failed": true,
+  "piped": false,
+  "output": "node:internal/modules/cjs/loader:1433\n  throw err;\n  ^\n\nError: Cannot find module '/tmp/work/js/no_such.js'\n    at Function._resolveFilename (node:internal/modules/cjs/loader:1430:15)\n    at defaultResolveImpl (node:internal/modules/cjs/loader:1040:19)\n    at resolveForCJSWithHooks (node:internal/modules/cjs/loader:1045:22)\n    at Function._load (node:internal/modules/cjs/loader:1216:25)\n    at wrapModuleLoad (node:internal/modules/cjs/loader:254:19)\n    at Function.executeUserEntryPoint [as runMain] (node:internal/modules/run_main:171:5)\n    at node:internal/main/run_main_module:36:49 {\n  code: 'MODULE_NOT_FOUND',\n  requireStack: []\n}\n\nNode.js v22.23.4\n"
+ },
+ {
+  "family": "pytest",
+  "part": "held",
+  "command": "pytest -p no:cacheprovider ",
+  "exit": 0,
+  "failed": false,
+  "piped": false,
+  "output": "============================= test session starts ==============================\nplatform darwin -- Python 3.13.9, pytest-9.0.2, pluggy-1.5.0\nrootdir: /tmp/work/pytok\nplugins: anyio-4.12.0, cov-7.0.0\ncollected 2 items\n\ntest_ok.py ..                                                            [100%]\n\n============================== 2 passed in 0.01s ===============================\n"
+ },
+ {
+  "family": "pytest",
+  "part": "held",
+  "command": "pytest -p no:cacheprovider -q",
+  "exit": 0,
+  "failed": false,
+  "piped": false,
+  "output": "..                                                                       [100%]\n2 passed in 0.00s\n"
+ },
+ {
+  "family": "pytest",
+  "part": "held",
+  "command": "pytest -p no:cacheprovider -v",
+  "exit": 0,
+  "failed": false,
+  "piped": false,
+  "output": "============================= test session starts ==============================\nplatform darwin -- Python 3.13.9, pytest-9.0.2, pluggy-1.5.0 -- /usr/bin/python3.13\nrootdir: /tmp/work/pytok\nplugins: anyio-4.12.0, cov-7.0.0\ncollecting ... collected 2 items\n\ntest_ok.py::test_a PASSED                                                [ 50%]\ntest_ok.py::test_error_path PASSED                                       [100%]\n\n============================== 2 passed in 0.01s ===============================\n"
+ },
+ {
+  "family": "pytest",
+  "part": "held",
+  "command": "pytest -p no:cacheprovider ",
+  "exit": 1,
+  "failed": true,
+  "piped": false,
+  "output": "============================= test session starts ==============================\nplatform darwin -- Python 3.13.9, pytest-9.0.2, pluggy-1.5.0\nrootdir: /tmp/work/pytbad\nplugins: anyio-4.12.0, cov-7.0.0\ncollected 2 items\n\ntest_bad.py F.                                                           [100%]\n\n=================================== FAILURES ===================================\n____________________________________ test_a ____________________________________\n\n    def test_a():\n>       assert 1 + 1 == 3\nE       assert (1 + 1) == 3\n\ntest_bad.py:2: AssertionError\n=========================== short test summary info ============================\nFAILED test_bad.py::test_a - assert (1 + 1) == 3\n========================= 1 failed, 1 passed in 0.01s ==========================\n"
+ },
+ {
+  "family": "pytest",
+  "part": "held",
+  "command": "pytest -p no:cacheprovider -q",
+  "exit": 1,
+  "failed": true,
+  "piped": false,
+  "output": "F.                                                                       [100%]\n=================================== FAILURES ===================================\n____________________________________ test_a ____________________________________\n\n    def test_a():\n>       assert 1 + 1 == 3\nE       assert (1 + 1) == 3\n\ntest_bad.py:2: AssertionError\n=========================== short test summary info ============================\nFAILED test_bad.py::test_a - assert (1 + 1) == 3\n1 failed, 1 passed in 0.01s\n"
+ },
+ {
+  "family": "pytest",
+  "part": "held",
+  "command": "pytest -p no:cacheprovider -v",
+  "exit": 1,
+  "failed": true,
+  "piped": false,
+  "output": "============================= test session starts ==============================\nplatform darwin -- Python 3.13.9, pytest-9.0.2, pluggy-1.5.0 -- /usr/bin/python3.13\nrootdir: /tmp/work/pytbad\nplugins: anyio-4.12.0, cov-7.0.0\ncollecting ... collected 2 items\n\ntest_bad.py::test_a FAILED                                               [ 50%]\ntest_bad.py::test_b PASSED                                               [100%]\n\n=================================== FAILURES ===================================\n____________________________________ test_a ____________________________________\n\n    def test_a():\n>       assert 1 + 1 == 3\nE       assert (1 + 1) == 3\n\ntest_bad.py:2: AssertionError\n=========================== short test summary info ============================\nFAILED test_bad.py::test_a - assert (1 + 1) == 3\n========================= 1 failed, 1 passed in 0.01s ==========================\n"
+ },
+ {
+  "family": "pytest",
+  "part": "held",
+  "command": "pytest -p no:cacheprovider ",
+  "exit": 2,
+  "failed": true,
+  "piped": false,
+  "output": "============================= test session starts ==============================\nplatform darwin -- Python 3.13.9, pytest-9.0.2, pluggy-1.5.0\nrootdir: /tmp/work/pyterr\nplugins: anyio-4.12.0, cov-7.0.0\ncollected 0 items / 1 error\n\n==================================== ERRORS ====================================\n_________________________ ERROR collecting test_imp.py _________________________\nImportError while importing test module '/tmp/work/pyterr/test_imp.py'.\nHint: make sure your test modules/packages have valid Python names.\nTraceback:\n/usr/lib/python3.13/importlib/__init__.py:88: in import_module\n    return _bootstrap._gcd_import(name[level:], package, level)\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\ntest_imp.py:1: in <module>\n    import not_a_real_module\nE   ModuleNotFoundError: No module named 'not_a_real_module'\n=========================== short test summary info ============================\nERROR test_imp.py\n!!!!!!!!!!!!!!!!!!!! Interrupted: 1 error during collection !!!!!!!!!!!!!!!!!!!!\n=============================== 1 error in 0.06s ===============================\n"
+ },
+ {
+  "family": "pytest",
+  "part": "held",
+  "command": "pytest -p no:cacheprovider -q",
+  "exit": 2,
+  "failed": true,
+  "piped": false,
+  "output": "\n==================================== ERRORS ====================================\n_________________________ ERROR collecting test_imp.py _________________________\nImportError while importing test module '/tmp/work/pyterr/test_imp.py'.\nHint: make sure your test modules/packages have valid Python names.\nTraceback:\n/usr/lib/python3.13/importlib/__init__.py:88: in import_module\n    return _bootstrap._gcd_import(name[level:], package, level)\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\ntest_imp.py:1: in <module>\n    import not_a_real_module\nE   ModuleNotFoundError: No module named 'not_a_real_module'\n=========================== short test summary info ============================\nERROR test_imp.py\n!!!!!!!!!!!!!!!!!!!! Interrupted: 1 error during collection !!!!!!!!!!!!!!!!!!!!\n1 error in 0.04s\n"
+ },
+ {
+  "family": "pytest",
+  "part": "held",
+  "command": "pytest -p no:cacheprovider -v",
+  "exit": 2,
+  "failed": true,
+  "piped": false,
+  "output": "============================= test session starts ==============================\nplatform darwin -- Python 3.13.9, pytest-9.0.2, pluggy-1.5.0 -- /usr/bin/python3.13\nrootdir: /tmp/work/pyterr\nplugins: anyio-4.12.0, cov-7.0.0\ncollecting ... collected 0 items / 1 error\n\n==================================== ERRORS ====================================\n_________________________ ERROR collecting test_imp.py _________________________\nImportError while importing test module '/tmp/work/pyterr/test_imp.py'.\nHint: make sure your test modules/packages have valid Python names.\nTraceback:\n/usr/lib/python3.13/importlib/__init__.py:88: in import_module\n    return _bootstrap._gcd_import(name[level:], package, level)\n           ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\ntest_imp.py:1: in <module>\n    import not_a_real_module\nE   ModuleNotFoundError: No module named 'not_a_real_module'\n=========================== short test summary info ============================\nERROR test_imp.py\n!!!!!!!!!!!!!!!!!!!! Interrupted: 1 error during collection !!!!!!!!!!!!!!!!!!!!\n=============================== 1 error in 0.04s ===============================\n"
+ },
+ {
+  "family": "pytest",
+  "part": "held",
+  "command": "pytest -p no:cacheprovider no_such_test.py",
+  "exit": 4,
+  "failed": true,
+  "piped": false,
+  "output": "ERROR: file or directory not found: no_such_test.py\n\n============================= test session starts ==============================\nplatform darwin -- Python 3.13.9, pytest-9.0.2, pluggy-1.5.0\nrootdir: /tmp/work/pytok\nplugins: anyio-4.12.0, cov-7.0.0\ncollected 0 items\n\n============================ no tests ran in 0.01s =============================\n"
+ },
+ {
+  "family": "unittest",
+  "part": "held",
+  "command": "python3 -m unittest",
+  "exit": 0,
+  "failed": false,
+  "piped": false,
+  "output": ".\n----------------------------------------------------------------------\nRan 1 test in 0.000s\n\nOK\nerror: handled\n"
+ },
+ {
+  "family": "unittest",
+  "part": "held",
+  "command": "python3 -m unittest -v",
+  "exit": 0,
+  "failed": false,
+  "piped": false,
+  "output": "test_error (test_u.T.test_error) ... ok\n\n----------------------------------------------------------------------\nRan 1 test in 0.000s\n\nOK\nerror: handled\n"
+ },
+ {
+  "family": "unittest",
+  "part": "held",
+  "command": "python3 -m unittest",
+  "exit": 1,
+  "failed": true,
+  "piped": false,
+  "output": "F\n======================================================================\nFAIL: test_a (test_u.T.test_a)\n----------------------------------------------------------------------\nTraceback (most recent call last):\n  File \"/tmp/work/utbad/test_u.py\", line 6, in test_a\n    self.assertEqual(1, 2)\n    ~~~~~~~~~~~~~~~~^^^^^^\nAssertionError: 1 != 2\n\n----------------------------------------------------------------------\nRan 1 test in 0.000s\n\nFAILED (failures=1)\n"
+ },
+ {
+  "family": "unittest",
+  "part": "held",
+  "command": "python3 -m unittest -v",
+  "exit": 1,
+  "failed": true,
+  "piped": false,
+  "output": "test_a (test_u.T.test_a) ... FAIL\n\n======================================================================\nFAIL: test_a (test_u.T.test_a)\n----------------------------------------------------------------------\nTraceback (most recent call last):\n  File \"/tmp/work/utbad/test_u.py\", line 6, in test_a\n    self.assertEqual(1, 2)\n    ~~~~~~~~~~~~~~~~^^^^^^\nAssertionError: 1 != 2\n\n----------------------------------------------------------------------\nRan 1 test in 0.000s\n\nFAILED (failures=1)\n"
+ },
+ {
+  "family": "unittest",
+  "part": "held",
+  "command": "python3 -m unittest",
+  "exit": 1,
+  "failed": true,
+  "piped": false,
+  "output": "E\n======================================================================\nERROR: test_a (test_u.T.test_a)\n----------------------------------------------------------------------\nTraceback (most recent call last):\n  File \"/tmp/work/uterr/test_u.py\", line 6, in test_a\n    raise KeyError('x')\nKeyError: 'x'\n\n----------------------------------------------------------------------\nRan 1 test in 0.000s\n\nFAILED (errors=1)\n"
+ },
+ {
+  "family": "unittest",
+  "part": "held",
+  "command": "python3 -m unittest -v",
+  "exit": 1,
+  "failed": true,
+  "piped": false,
+  "output": "test_a (test_u.T.test_a) ... ERROR\n\n======================================================================\nERROR: test_a (test_u.T.test_a)\n----------------------------------------------------------------------\nTraceback (most recent call last):\n  File \"/tmp/work/uterr/test_u.py\", line 6, in test_a\n    raise KeyError('x')\nKeyError: 'x'\n\n----------------------------------------------------------------------\nRan 1 test in 0.000s\n\nFAILED (errors=1)\n"
+ },
+ {
+  "family": "missingcmd",
+  "part": "dev",
+  "command": "frobnicate --help",
+  "exit": 127,
+  "failed": true,
+  "piped": false,
+  "output": "bash: line 1: frobnicate: command not found\n"
+ },
+ {
+  "family": "missingcmd",
+  "part": "dev",
+  "command": "sh -c 'gradle test'",
+  "exit": 127,
+  "failed": true,
+  "piped": false,
+  "output": "sh: gradle: command not found\n"
+ },
+ {
+  "family": "missingcmd",
+  "part": "dev",
+  "command": "./no-such-binary",
+  "exit": 127,
+  "failed": true,
+  "piped": false,
+  "output": "bash: line 1: ./no-such-binary: No such file or directory\n"
+ },
+ {
+  "family": "missingcmd",
+  "part": "dev",
+  "command": "kubectl-nope get pods",
+  "exit": 127,
+  "failed": true,
+  "piped": false,
+  "output": "bash: line 1: kubectl-nope: command not found\n"
+ },
+ {
+  "family": "missingcmd",
+  "part": "dev",
+  "command": "cd src && nosuchtool -v",
+  "exit": 127,
+  "failed": true,
+  "piped": false,
+  "output": "bash: line 1: nosuchtool: command not found\n"
+ },
+ {
+  "family": "missingcmd",
+  "part": "dev",
+  "command": "env no-such-program",
+  "exit": 127,
+  "failed": true,
+  "piped": false,
+  "output": "env: no-such-program: No such file or directory\n"
+ },
+ {
+  "family": "missingcmd",
+  "part": "dev",
+  "command": "command -v bash",
+  "exit": 0,
+  "failed": false,
+  "piped": false,
+  "output": "/usr/lib/bash\n"
+ },
+ {
+  "family": "missingcmd",
+  "part": "dev",
+  "command": "command -v go git",
+  "exit": 0,
+  "failed": false,
+  "piped": false,
+  "output": "/usr/lib/go\n/usr/lib/git\n"
+ },
+ {
+  "family": "missingfile",
+  "part": "dev",
+  "command": "cat no/such/file",
+  "exit": 1,
+  "failed": true,
+  "piped": false,
+  "output": "cat: no/such/file: No such file or directory\n"
+ },
+ {
+  "family": "missingfile",
+  "part": "dev",
+  "command": "ls no_such_dir",
+  "exit": 1,
+  "failed": true,
+  "piped": false,
+  "output": "ls: no_such_dir: No such file or directory\n"
+ },
+ {
+  "family": "missingfile",
+  "part": "dev",
+  "command": "cp nothing src/",
+  "exit": 1,
+  "failed": true,
+  "piped": false,
+  "output": "cp: nothing: No such file or directory\n"
+ },
+ {
+  "family": "missingfile",
+  "part": "dev",
+  "command": "rm nothing.txt",
+  "exit": 1,
+  "failed": true,
+  "piped": false,
+  "output": "rm: nothing.txt: No such file or directory\n"
+ },
+ {
+  "family": "missingfile",
+  "part": "dev",
+  "command": "head -5 missing.log",
+  "exit": 1,
+  "failed": true,
+  "piped": false,
+  "output": "head: missing.log: No such file or directory\n"
+ },
+ {
+  "family": "missingfile",
+  "part": "dev",
+  "command": "cd /nonexistent/dir",
+  "exit": 1,
+  "failed": true,
+  "piped": false,
+  "output": "bash: line 1: cd: /nonexistent/dir: No such file or directory\n"
+ },
+ {
+  "family": "missingfile",
+  "part": "dev",
+  "command": "wc -l gone.txt",
+  "exit": 1,
+  "failed": true,
+  "piped": false,
+  "output": "wc: gone.txt: open: No such file or directory\n"
+ },
+ {
+  "family": "missingfile",
+  "part": "dev",
+  "command": "mv gone there",
+  "exit": 1,
+  "failed": true,
+  "piped": false,
+  "output": "mv: rename gone to there: No such file or directory\n"
+ },
+ {
+  "family": "missingfile",
+  "part": "dev",
+  "command": "find no_dir -name x",
+  "exit": 1,
+  "failed": true,
+  "piped": false,
+  "output": "find: no_dir: No such file or directory\n"
+ },
+ {
+  "family": "missingfile",
+  "part": "dev",
+  "command": "source ./no_env",
+  "exit": 1,
+  "failed": true,
+  "piped": false,
+  "output": "bash: line 1: ./no_env: No such file or directory\n"
+ },
+ {
+  "family": "shellok",
+  "part": "dev",
+  "command": "ls src",
+  "exit": 0,
+  "failed": false,
+  "piped": false,
+  "output": "app.py\ngood.go\nhttp.js\n"
+ },
+ {
+  "family": "shellok",
+  "part": "dev",
+  "command": "wc -l src/app.py",
+  "exit": 0,
+  "failed": false,
+  "piped": false,
+  "output": "       9 src/app.py\n"
+ },
+ {
+  "family": "shellok",
+  "part": "dev",
+  "command": "find . -name '*.md'",
+  "exit": 1,
+  "failed": true,
+  "piped": false,
+  "output": "find: ./perm/closed: Permission denied\n./docs/status.md\n./docs/errors.md\n./docs/trouble.md\n"
+ },
+ {
+  "family": "shellok",
+  "part": "dev",
+  "command": "stat -f %z src/good.go",
+  "exit": 0,
+  "failed": false,
+  "piped": false,
+  "output": "158\n"
+ },
+ {
+  "family": "shellok",
+  "part": "dev",
+  "command": "mkdir -p out && ls -a out",
+  "exit": 0,
+  "failed": false,
+  "piped": false,
+  "output": ".\n..\n"
+ },
+ {
+  "family": "shellok",
+  "part": "dev",
+  "command": "du -sh docs",
+  "exit": 0,
+  "failed": false,
+  "piped": false,
+  "output": " 16K\tdocs\n"
+ },
+ {
+  "family": "permission",
+  "part": "held",
+  "command": "cat perm/secret.txt",
+  "exit": 1,
+  "failed": true,
+  "piped": false,
+  "output": "cat: perm/secret.txt: Permission denied\n"
+ },
+ {
+  "family": "permission",
+  "part": "held",
+  "command": "ls perm/closed",
+  "exit": 1,
+  "failed": true,
+  "piped": false,
+  "output": "ls: perm/closed: Permission denied\n"
+ },
+ {
+  "family": "permission",
+  "part": "held",
+  "command": "./perm/run.sh",
+  "exit": 126,
+  "failed": true,
+  "piped": false,
+  "output": "bash: line 1: ./perm/run.sh: Permission denied\n"
+ },
+ {
+  "family": "permission",
+  "part": "held",
+  "command": "touch perm/ro/new",
+  "exit": 1,
+  "failed": true,
+  "piped": false,
+  "output": "touch: perm/ro/new: Permission denied\n"
+ },
+ {
+  "family": "permission",
+  "part": "held",
+  "command": "rm -f perm/ro/file",
+  "exit": 1,
+  "failed": true,
+  "piped": false,
+  "output": "rm: perm/ro/file: Permission denied\n"
+ },
+ {
+  "family": "permission",
+  "part": "held",
+  "command": "cp src/app.py perm/ro/",
+  "exit": 1,
+  "failed": true,
+  "piped": false,
+  "output": "cp: perm/ro/app.py: Permission denied\n"
+ },
+ {
+  "family": "permission",
+  "part": "held",
+  "command": "echo x > perm/secret.txt",
+  "exit": 1,
+  "failed": true,
+  "piped": false,
+  "output": "bash: line 1: perm/secret.txt: Permission denied\n"
+ },
+ {
+  "family": "permission",
+  "part": "held",
+  "command": "mkdir perm/ro/sub",
+  "exit": 1,
+  "failed": true,
+  "piped": false,
+  "output": "mkdir: perm/ro/sub: Permission denied\n"
+ },
+ {
+  "family": "network",
+  "part": "dev",
+  "command": "curl -sS http://127.0.0.1:54066/",
+  "exit": 0,
+  "failed": false,
+  "piped": false,
+  "output": "error: none\n"
+ },
+ {
+  "family": "network",
+  "part": "dev",
+  "command": "curl -sS http://127.0.0.1:54066/json",
+  "exit": 0,
+  "failed": false,
+  "piped": false,
+  "output": "{\"error\":null,\"message\":\"FAIL rate 0\"}"
+ },
+ {
+  "family": "network",
+  "part": "dev",
+  "command": "curl -sS -i http://127.0.0.1:54066/",
+  "exit": 0,
+  "failed": false,
+  "piped": false,
+  "output": "HTTP/1.0 200 OK\r\nServer: BaseHTTP/0.6 Python/3.13.9\r\nDate: Tue, 22 Dec 2026 06:13:33 GMT\r\nContent-Length: 12\r\n\r\nerror: none\n"
+ },
+ {
+  "family": "network",
+  "part": "dev",
+  "command": "curl -sS -f http://127.0.0.1:54066/missing",
+  "exit": 22,
+  "failed": true,
+  "piped": false,
+  "output": "curl: (22) The requested URL returned error: 404\n"
+ },
+ {
+  "family": "network",
+  "part": "dev",
+  "command": "curl -sS http://127.0.0.1:54067/",
+  "exit": 7,
+  "failed": true,
+  "piped": false,
+  "output": "curl: (7) Failed to connect to 127.0.0.1 port 54067 after 0 ms: Couldn't connect to server\n"
+ },
+ {
+  "family": "network",
+  "part": "dev",
+  "command": "curl -v http://127.0.0.1:54067/health",
+  "exit": 7,
+  "failed": true,
+  "piped": false,
+  "output": "  % Total    % Received % Xferd  Average Speed   Time    Time     Time  Current\n                                 Dload  Upload   Total   Spent    Left  Speed\n\r  0     0    0     0    0     0      0      0 --:--:-- --:--:-- --:--:--     0*   Trying 127.0.0.1:54067...\n* connect to 127.0.0.1 port 54067 from 127.0.0.1 port 54073 failed: Connection refused\n* Failed to connect to 127.0.0.1 port 54067 after 0 ms: Couldn't connect to server\n\r  0     0    0     0    0     0      0      0 --:--:-- --:--:-- --:--:--     0\n* Closing connection\ncurl: (7) Failed to connect to 127.0.0.1 port 54067 after 0 ms: Couldn't connect to server\n"
+ },
+ {
+  "family": "network",
+  "part": "dev",
+  "command": "python3 -c \"import socket; socket.create_connection(('127.0.0.1', 54067))\"",
+  "exit": 1,
+  "failed": true,
+  "piped": false,
+  "output": "Traceback (most recent call last):\n  File \"<string>\", line 1, in <module>\n    import socket; socket.create_connection(('127.0.0.1', 54067))\n                   ~~~~~~~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^\n  File \"/usr/lib/python3.13/socket.py\", line 864, in create_connection\n    raise exceptions[0]\n  File \"/usr/lib/python3.13/socket.py\", line 849, in create_connection\n    sock.connect(sa)\n    ~~~~~~~~~~~~^^^^\nConnectionRefusedError: [Errno 61] Connection refused\n"
+ },
+ {
+  "family": "network",
+  "part": "dev",
+  "command": "python3 -c \"import urllib.request as u; u.urlopen('http://127.0.0.1:54067')\"",
+  "exit": 1,
+  "failed": true,
+  "piped": false,
+  "output": "Traceback (most recent call last):\n  File \"/usr/lib/python3.13/urllib/request.py\", line 1319, in do_open\n    h.request(req.get_method(), req.selector, req.data, headers,\n    ~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n              encode_chunked=req.has_header('Transfer-encoding'))\n              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/usr/lib/python3.13/http/client.py\", line 1338, in request\n    self._send_request(method, url, body, headers, encode_chunked)\n    ~~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/usr/lib/python3.13/http/client.py\", line 1384, in _send_request\n    self.endheaders(body, encode_chunked=encode_chunked)\n    ~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/usr/lib/python3.13/http/client.py\", line 1333, in endheaders\n    self._send_output(message_body, encode_chunked=encode_chunked)\n    ~~~~~~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/usr/lib/python3.13/http/client.py\", line 1093, in _send_output\n    self.send(msg)\n    ~~~~~~~~~^^^^^\n  File \"/usr/lib/python3.13/http/client.py\", line 1037, in send\n    self.connect()\n    ~~~~~~~~~~~~^^\n  File \"/usr/lib/python3.13/http/client.py\", line 1003, in connect\n    self.sock = self._create_connection(\n                ~~~~~~~~~~~~~~~~~~~~~~~^\n        (self.host,self.port), self.timeout, self.source_address)\n        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/usr/lib/python3.13/socket.py\", line 864, in create_connection\n    raise exceptions[0]\n  File \"/usr/lib/python3.13/socket.py\", line 849, in create_connection\n    sock.connect(sa)\n    ~~~~~~~~~~~~^^^^\nConnectionRefusedError: [Errno 61] Connection refused\n\nDuring handling of the above exception, another exception occurred:\n\nTraceback (most recent call last):\n  File \"<string>\", line 1, in <module>\n    import urllib.request as u; u.urlopen('http://127.0.0.1:54067')\n                                ~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/usr/lib/python3.13/urllib/request.py\", line 189, in urlopen\n    return opener.open(url, data, timeout)\n           ~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^\n  File \"/usr/lib/python3.13/urllib/request.py\", line 489, in open\n    response = self._open(req, data)\n  File \"/usr/lib/python3.13/urllib/request.py\", line 506, in _open\n    result = self._call_chain(self.handle_open, protocol, protocol +\n                              '_open', req)\n  File \"/usr/lib/python3.13/urllib/request.py\", line 466, in _call_chain\n    result = func(*args)\n  File \"/usr/lib/python3.13/urllib/request.py\", line 1348, in http_open\n    return self.do_open(http.client.HTTPConnection, req)\n           ~~~~~~~~~~~~^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^\n  File \"/usr/lib/python3.13/urllib/request.py\", line 1322, in do_open\n    raise URLError(err)\nurllib.error.URLError: <urlopen error [Errno 61] Connection refused>\n"
+ },
+ {
+  "family": "network",
+  "part": "dev",
+  "command": "nc -vz 127.0.0.1 54067",
+  "exit": 1,
+  "failed": true,
+  "piped": false,
+  "output": "nc: connectx to 127.0.0.1 port 54067 (tcp) failed: Connection refused\n"
+ },
+ {
+  "family": "network",
+  "part": "dev",
+  "command": "git ls-remote http://127.0.0.1:54067/x.git",
+  "exit": 128,
+  "failed": true,
+  "piped": false,
+  "output": "fatal: unable to access 'http://127.0.0.1:54067/x.git/': Failed to connect to 127.0.0.1 port 54067 after 0 ms: Couldn't connect to server\n"
+ },
+ {
+  "family": "json",
+  "part": "dev",
+  "command": "echo '{\"error\": null}' | jq .",
+  "exit": 0,
+  "failed": false,
+  "piped": false,
+  "output": "{\n  \"error\": null\n}\n"
+ },
+ {
+  "family": "json",
+  "part": "dev",
+  "command": "echo '{\"error\": \"FAIL\"}' | jq -r .error",
+  "exit": 0,
+  "failed": false,
+  "piped": false,
+  "output": "FAIL\n"
+ },
+ {
+  "family": "json",
+  "part": "dev",
+  "command": "jq -n '{errors: [], failed: 0}'",
+  "exit": 0,
+  "failed": false,
+  "piped": false,
+  "output": "{\n  \"errors\": [],\n  \"failed\": 0\n}\n"
+ },
+ {
+  "family": "json",
+  "part": "dev",
+  "command": "echo '{\"Exception\": 1}' | python3 -m json.tool",
+  "exit": 0,
+  "failed": false,
+  "piped": false,
+  "output": "{\n    \"Exception\": 1\n}\n"
+ },
+ {
+  "family": "json",
+  "part": "dev",
+  "command": "echo '{bad' | jq .",
+  "exit": 5,
+  "failed": true,
+  "piped": false,
+  "output": "jq: parse error: Invalid numeric literal at line 2, column 0\n"
+ },
+ {
+  "family": "json",
+  "part": "dev",
+  "command": "echo '{bad' | python3 -m json.tool",
+  "exit": 1,
+  "failed": true,
+  "piped": false,
+  "output": "Expecting property name enclosed in double quotes: line 1 column 2 (char 1)\n"
+ },
+ {
+  "family": "json",
+  "part": "dev",
+  "command": "jq .x no_such.json",
+  "exit": 2,
+  "failed": true,
+  "piped": false,
+  "output": "jq: error: Could not open file no_such.json: No such file or directory\n"
+ },
+ {
+  "family": "json",
+  "part": "dev",
+  "command": "echo '1' | jq '.['",
+  "exit": 3,
+  "failed": true,
+  "piped": false,
+  "output": "jq: error: syntax error, unexpected end of file at <top-level>, line 1, column 2:\n    .[\n     ^\njq: 1 compile error\n"
+ },
+ {
+  "family": "make",
+  "part": "dev",
+  "command": "make ok",
+  "exit": 0,
+  "failed": false,
+  "piped": false,
+  "output": "FAIL count: 0\n"
+ },
+ {
+  "family": "make",
+  "part": "dev",
+  "command": "make quiet",
+  "exit": 0,
+  "failed": false,
+  "piped": false,
+  "output": ""
+ },
+ {
+  "family": "make",
+  "part": "dev",
+  "command": "make fail",
+  "exit": 2,
+  "failed": true,
+  "piped": false,
+  "output": "make: *** [fail] Error 1\n"
+ },
+ {
+  "family": "make",
+  "part": "dev",
+  "command": "make cmd",
+  "exit": 2,
+  "failed": true,
+  "piped": false,
+  "output": "make: no-such-tool: No such file or directory\nmake: *** [cmd] Error 1\n"
+ },
+ {
+  "family": "make",
+  "part": "dev",
+  "command": "make msg",
+  "exit": 2,
+  "failed": true,
+  "piped": false,
+  "output": "lint did not pass\nmake: *** [msg] Error 1\n"
+ },
+ {
+  "family": "make",
+  "part": "dev",
+  "command": "make nothing",
+  "exit": 2,
+  "failed": true,
+  "piped": false,
+  "output": "make: *** No rule to make target `nothing'.  Stop.\n"
+ },
+ {
+  "family": "make",
+  "part": "dev",
+  "command": "make -n ok",
+  "exit": 0,
+  "failed": false,
+  "piped": false,
+  "output": "echo \"FAIL count: 0\"\n"
+ },
+ {
+  "family": "tsc",
+  "part": "dev",
+  "command": "'/src/app/webui/node_modules/.bin/tsc' --noEmit --strict --ignoreConfig ok.ts",
+  "exit": 0,
+  "failed": false,
+  "piped": false,
+  "output": ""
+ },
+ {
+  "family": "tsc",
+  "part": "dev",
+  "command": "'/src/app/webui/node_modules/.bin/tsc' --version",
+  "exit": 0,
+  "failed": false,
+  "piped": false,
+  "output": "Version 6.0.3\n"
+ },
+ {
+  "family": "tsc",
+  "part": "dev",
+  "command": "'/src/app/webui/node_modules/.bin/tsc' --noEmit --strict --ignoreConfig --listFilesOnly ok.ts | tail -3",
+  "exit": 0,
+  "failed": false,
+  "piped": false,
+  "output": "/src/app/webui/node_modules/typescript/lib/lib.decorators.legacy.d.ts\n/src/app/webui/node_modules/typescript/lib/lib.es2025.full.d.ts\nok.ts\n"
+ },
+ {
+  "family": "tsc",
+  "part": "dev",
+  "command": "'/src/app/webui/node_modules/.bin/tsc' --noEmit --strict --ignoreConfig bad.ts",
+  "exit": 2,
+  "failed": true,
+  "piped": false,
+  "output": "bad.ts(1,14): error TS2322: Type 'string' is not assignable to type 'number'.\n"
+ },
+ {
+  "family": "tsc",
+  "part": "dev",
+  "command": "'/src/app/webui/node_modules/.bin/tsc' --noEmit --strict --ignoreConfig --pretty false bad.ts",
+  "exit": 2,
+  "failed": true,
+  "piped": false,
+  "output": "bad.ts(1,14): error TS2322: Type 'string' is not assignable to type 'number'.\n"
+ },
+ {
+  "family": "tsc",
+  "part": "dev",
+  "command": "'/src/app/webui/node_modules/.bin/tsc' --noEmit --strict --ignoreConfig name.ts",
+  "exit": 2,
+  "failed": true,
+  "piped": false,
+  "output": "name.ts(1,18): error TS2304: Cannot find name 'missing'.\n"
+ },
+ {
+  "family": "tsc",
+  "part": "dev",
+  "command": "'/src/app/webui/node_modules/.bin/tsc' --noEmit --strict --ignoreConfig --pretty false name.ts",
+  "exit": 2,
+  "failed": true,
+  "piped": false,
+  "output": "name.ts(1,18): error TS2304: Cannot find name 'missing'.\n"
+ },
+ {
+  "family": "tsc",
+  "part": "dev",
+  "command": "'/src/app/webui/node_modules/.bin/tsc' --noEmit --strict --ignoreConfig no_such.ts",
+  "exit": 2,
+  "failed": true,
+  "piped": false,
+  "output": "error TS6053: File 'no_such.ts' not found.\n  The file is in the program because:\n    Root file specified for compilation\n"
+ },
+ {
+  "family": "piped",
+  "part": "dev",
+  "command": "go test ./... 2>&1 | tail -20",
+  "exit": 1,
+  "failed": true,
+  "piped": true,
+  "output": "--- FAIL: TestX (0.00s)\n    m_test.go:5: got 1, want 2\nFAIL\nFAIL\tm\t0.048s\nFAIL\n"
+ },
+ {
+  "family": "piped",
+  "part": "dev",
+  "command": "go test -v ./... 2>&1 | head -40",
+  "exit": 1,
+  "failed": true,
+  "piped": true,
+  "output": "=== RUN   TestX\n--- FAIL: TestX (0.00s)\npanic: assignment to entry in nil map [recovered, repanicked]\n\ngoroutine 4 [running]:\ntesting.tRunner.func1.2({0x1010ea7d0, 0x1011250e0})\n\t/usr/local/go/src/testing/testing.go:2125 +0x1a0\ntesting.tRunner.func1()\n\t/usr/local/go/src/testing/testing.go:2128 +0x2c8\npanic({0x1010ea7d0?, 0x1011250e0?})\n\t/usr/local/go/src/runtime/panic.go:859 +0x120\nm.TestX(0x4562de628248?)\n\t/tmp/work/gotest_panic/m_test.go:5 +0x34\ntesting.tRunner(0x4562de628248, 0x101107738)\n\t/usr/local/go/src/testing/testing.go:2195 +0xc4\ncreated by testing.(*T).Run in goroutine 1\n\t/usr/local/go/src/testing/testing.go:2260 +0x3b8\nFAIL\tm\t0.051s\nFAIL\n"
+ },
+ {
+  "family": "piped",
+  "part": "dev",
+  "command": "go build ./... 2>&1 | head -5",
+  "exit": 1,
+  "failed": true,
+  "piped": true,
+  "output": "# m\n./m.go:3:23: cannot use \"x\" (untyped string constant) as int value in return statement\n"
+ },
+ {
+  "family": "piped",
+  "part": "dev",
+  "command": "pytest -p no:cacheprovider 2>&1 | tail -15",
+  "exit": 1,
+  "failed": true,
+  "piped": true,
+  "output": "collected 2 items\n\ntest_bad.py F.                                                           [100%]\n\n=================================== FAILURES ===================================\n____________________________________ test_a ____________________________________\n\n    def test_a():\n>       assert 1 + 1 == 3\nE       assert (1 + 1) == 3\n\ntest_bad.py:2: AssertionError\n=========================== short test summary info ============================\nFAILED test_bad.py::test_a - assert (1 + 1) == 3\n========================= 1 failed, 1 passed in 0.01s ==========================\n"
+ },
+ {
+  "family": "piped",
+  "part": "dev",
+  "command": "python3 -m unittest 2>&1 | tail -8",
+  "exit": 1,
+  "failed": true,
+  "piped": true,
+  "output": "    self.assertEqual(1, 2)\n    ~~~~~~~~~~~~~~~~^^^^^^\nAssertionError: 1 != 2\n\n----------------------------------------------------------------------\nRan 1 test in 0.000s\n\nFAILED (failures=1)\n"
+ },
+ {
+  "family": "piped",
+  "part": "dev",
+  "command": "python3 key.py 2>&1 | cat",
+  "exit": 1,
+  "failed": true,
+  "piped": true,
+  "output": "Traceback (most recent call last):\n  File \"/tmp/work/py/key.py\", line 2, in <module>\n    print(d[\"x\"])\n          ~^^^^^\nKeyError: 'x'\n"
+ },
+ {
+  "family": "piped",
+  "part": "dev",
+  "command": "node throw.js 2>&1 | head -30",
+  "exit": 1,
+  "failed": true,
+  "piped": true,
+  "output": "/tmp/work/js/throw.js:1\nthrow new Error(\"boom\");\n^\n\nError: boom\n    at Object.<anonymous> (/tmp/work/js/throw.js:1:7)\n    at Module._compile (node:internal/modules/cjs/loader:1781:14)\n    at Object..js (node:internal/modules/cjs/loader:1913:10)\n    at Module.load (node:internal/modules/cjs/loader:1505:32)\n    at Function._load (node:internal/modules/cjs/loader:1309:12)\n    at wrapModuleLoad (node:internal/modules/cjs/loader:254:19)\n    at Function.executeUserEntryPoint [as runMain] (node:internal/modules/run_main:171:5)\n    at node:internal/main/run_main_module:36:49\n\nNode.js v22.23.4\n"
+ },
+ {
+  "family": "piped",
+  "part": "dev",
+  "command": "make fail 2>&1 | tail -3",
+  "exit": 2,
+  "failed": true,
+  "piped": true,
+  "output": "make: *** [fail] Error 1\n"
+ },
+ {
+  "family": "piped",
+  "part": "dev",
+  "command": "cat no/such/file 2>&1 | head -3",
+  "exit": 1,
+  "failed": true,
+  "piped": true,
+  "output": "cat: no/such/file: No such file or directory\n"
+ },
+ {
+  "family": "piped",
+  "part": "dev",
+  "command": "go test -v ./... 2>&1 | tail -20",
+  "exit": 0,
+  "failed": false,
+  "piped": true,
+  "output": "=== RUN   TestAdd\n    m_test.go:6: error: expected on FAIL path\n--- PASS: TestAdd (0.00s)\nPASS\nok  \tm\t(cached)\n"
+ },
+ {
+  "family": "piped",
+  "part": "dev",
+  "command": "pytest -p no:cacheprovider 2>&1 | tail -5",
+  "exit": 0,
+  "failed": false,
+  "piped": true,
+  "output": "collected 2 items\n\ntest_ok.py ..                                                            [100%]\n\n============================== 2 passed in 0.01s ===============================\n"
+ },
+ {
+  "family": "piped",
+  "part": "dev",
+  "command": "grep -rn 'error:' src 2>&1 | head -5",
+  "exit": 0,
+  "failed": false,
+  "piped": true,
+  "output": "src/good.go:6:var ErrX = errors.New(\"error: bad input, FAIL fast\")\nsrc/app.py:2:    \"\"\"Raised on error: a bad config.\"\"\"\nsrc/app.py:9:        raise ConfigException(f\"error: {err}\")\n"
+ },
+ {
+  "family": "piped",
+  "part": "dev",
+  "command": "git log --oneline 2>&1 | head -30",
+  "exit": 0,
+  "failed": false,
+  "piped": true,
+  "output": "0069f2f Merge branch 'clean'\nb778880 main change\nf98218a clean change\n9e96ae8 fix: command not found in CI\n217d844 docs: explain fatal: errors\n22ea5cd test: FAIL fast on Exception\n5b277b0 fix: handle error: nil map\ncfadd86 feat: add a\n"
+ },
+ {
+  "family": "shellfail",
+  "part": "held",
+  "command": "test -f no_such",
+  "exit": 1,
+  "failed": true,
+  "piped": false,
+  "output": ""
+ },
+ {
+  "family": "shellfail",
+  "part": "held",
+  "command": "false",
+  "exit": 1,
+  "failed": true,
+  "piped": false,
+  "output": ""
+ },
+ {
+  "family": "shellfail",
+  "part": "held",
+  "command": "diff src/app.py src/app.py",
+  "exit": 0,
+  "failed": false,
+  "piped": false,
+  "output": ""
+ },
+ {
+  "family": "shellfail",
+  "part": "held",
+  "command": "diff docs/status.md docs/notes.txt",
+  "exit": 1,
+  "failed": true,
+  "piped": false,
+  "output": "1,3c1,3\n< # Status\n< \n< Values: PASS, FAIL, SKIP. An Exception is logged with its Traceback.\n---\n> Release notes\n> - fix: the SyntaxError on start\n> - fix: tests FAIL on a slow disk\n"
+ },
+ {
+  "family": "shellfail",
+  "part": "held",
+  "command": "sh -c 'echo ${UNSET:?is required}'",
+  "exit": 127,
+  "failed": true,
+  "piped": false,
+  "output": "sh: UNSET: is required\n"
+ },
+ {
+  "family": "shellfail",
+  "part": "held",
+  "command": "bash -uc 'echo $NOPE'",
+  "exit": 127,
+  "failed": true,
+  "piped": false,
+  "output": "bash: line 1: NOPE: unbound variable\n"
+ },
+ {
+  "family": "shellfail",
+  "part": "held",
+  "command": "sh -c 'if then'",
+  "exit": 2,
+  "failed": true,
+  "piped": false,
+  "output": "sh: -c: line 0: syntax error near unexpected token `then'\nsh: -c: line 0: `if then'\n"
+ },
+ {
+  "family": "shellfail",
+  "part": "held",
+  "command": "kill -0 999999",
+  "exit": 1,
+  "failed": true,
+  "piped": false,
+  "output": "bash: line 1: kill: (999999) - No such process\n"
+ },
+ {
+  "family": "shellfail",
+  "part": "held",
+  "command": "sleep x",
+  "exit": 1,
+  "failed": true,
+  "piped": false,
+  "output": "sleep: invalid time interval: x\nusage: sleep number[unit] [...]\nUnit can be 's' (seconds, the default), m (minutes), h (hours), or d (days).\n"
+ },
+ {
+  "family": "shellfail",
+  "part": "held",
+  "command": "ls --no-such-flag",
+  "exit": 1,
+  "failed": true,
+  "piped": false,
+  "output": "ls: unrecognized option `--no-such-flag'\nusage: ls [-@ABCFGHILOPRSTUWXabcdefghiklmnopqrstuvwxy1%,] [--color=when] [-D format] [file ...]\n"
+ }
+]
