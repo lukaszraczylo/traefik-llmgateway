@@ -1181,7 +1181,7 @@ gates only the background probe sweep.
 | `path` | `string` | `/metrics` | Overrides the served path. Must start with `/`, or construction fails. A path at or under a reserved route prefix (the admin dashboard, `/v1`, `/mcp`, `/a2a`) is accepted with a construction warning — see [Metrics](#metrics). |
 | `allowedCIDRs` | `[]string` | `[]` (no bypass) | CIDR blocks whose source address may scrape without an admin key — e.g. `10.42.0.0/16` for a cluster's pod network. **Never use a whole RFC1918 range like `10.0.0.0/8`** — see [Metrics](#metrics)'s own warning for why that specific mistake is live-reproducible, not theoretical. |
 | `modelLabel` | `bool` | `false` | Adds a `model` label to the provider attempt/failure counters, breaking them out per `(provider, model)` pair. Off by default: a deployment with hundreds of discovered model ids is a series-count explosion waiting to happen. |
-| `stateMetrics` | `bool` | `true` | Emits `llmgateway_provider_breaker_open`, `llmgateway_limit_fail_open_total`, `llmgateway_limit_store_errors_total` and `llmgateway_router_outcomes_total`. `false` removes these four families. |
+| `stateMetrics` | `bool` | `true` | Emits `llmgateway_provider_breaker_open`, `llmgateway_limit_fail_open_total`, `llmgateway_limit_store_errors_total`, `llmgateway_router_outcomes_total`, `llmgateway_model_cost_micro_usd_total` and `llmgateway_model_tokens_total`. `false` removes these six families. The two model families count the billed cost and tokens by provider and served model, per process. |
 
 ### `ModelPricing`
 

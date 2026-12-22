@@ -891,6 +891,7 @@ func lastSeenKey(kind, id string) string {
 // limiter enforces per-minute/day/month request, token, and cost limits
 // using fixed windows keyed by windowKey.
 type limiter struct {
+	modelCosts modelCostCounter
 	// fieldalignment (govet): pointer-shaped fields first, grouped ahead
 	// of the two time.Time fields and every scalar below — same convention
 	// providerState/adminProviderView already document (registry.go/
@@ -2199,6 +2200,8 @@ type accountExtras struct {
 	// increments prov/{failoverFrom}:fover when non-empty and admin stats
 	// are on.
 	failoverFrom string
+	// cachedModel is the canonical id of a replay, which has no model scope.
+	cachedModel string
 	// provenance is a completed candidate's usage provenance (empty for none);
 	// with a store, accountWith mirrors it, and provenanceTokens, into the
 	// shared month counters.
@@ -2298,6 +2301,8 @@ func (l *limiter) accountWith(scopes []limitScope, u usage, costMicros int64, x 
 			costMicros = 0
 		}
 	}
+
+	l.modelCosts.add(x.provider, scopes, x.cachedModel, u, costMicros)
 
 	var pcRead, pcWrite, pcSave int64
 	if !x.responseCacheHit {

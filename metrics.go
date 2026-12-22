@@ -496,6 +496,9 @@ const aggregationNoteStoreHealth = " AGGREGATION ACROSS REPLICAS: each replica d
 func (g *Gateway) renderMetrics() []byte {
 	var m metricWriter
 	g.writeUsageMetrics(&m)
+	if stateMetricsEnabled(g.cfg) {
+		g.limiter.modelCosts.write(&m)
+	}
 	g.writeProviderMetrics(&m)
 	g.writeTargetMetrics(&m)
 	g.writeLatencyMetrics(&m)
