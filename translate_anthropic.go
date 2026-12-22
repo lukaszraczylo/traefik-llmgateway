@@ -369,6 +369,14 @@ func anthropicToolChoiceFromOpenAI(tc any) (choice map[string]any, dropTools boo
 	return nil, false
 }
 
+// objectSchemaOr returns schema, or the empty object schema both APIs accept for a tool without parameters.
+func objectSchemaOr(schema any) any {
+	if schema == nil {
+		return map[string]any{"type": "object", "properties": map[string]any{}}
+	}
+	return schema
+}
+
 // anthropicToolsFromOpenAI maps OpenAI's tools[].function{name,
 // description, parameters} to Anthropic's tools[]{name, description,
 // input_schema}, per the mapping table's tools row.
@@ -382,7 +390,7 @@ func anthropicToolsFromOpenAI(toolsRaw []any) []any {
 		fn, _ := tm["function"].(map[string]any)
 		entry := map[string]any{
 			"name":         fn["name"],
-			"input_schema": fn["parameters"],
+			"input_schema": objectSchemaOr(fn["parameters"]),
 		}
 		if desc, ok := fn["description"]; ok {
 			entry["description"] = desc
@@ -1375,21 +1383,38 @@ func openAIMessagesFromAnthropic(role string, content any) ([]any, []string, err
 
 // openAIToolsFromAnthropic maps Anthropic's tools[]{name, description,
 // input_schema} to OpenAI's tools[].function{name, description,
-// parameters}, the mirror of anthropicToolsFromOpenAI above.
-func openAIToolsFromAnthropic(toolsRaw []any) []any {
-	out := make([]any, 0, len(toolsRaw))
+// parameters}, the mirror of anthropicToolsFromOpenAI above. A typed
+// server tool runs inside Anthropic's API, so it is skipped and reported.
+func openAIToolsFromAnthropic(toolsRaw []any) (out []any, dropped []string) {
+	out = make([]any, 0, len(toolsRaw))
 	for _, t := range toolsRaw {
 		tm, ok := t.(map[string]any)
 		if !ok {
 			continue
 		}
-		fn := map[string]any{"name": tm["name"], "parameters": tm["input_schema"]}
+		if kind, _ := tm["type"].(string); kind != "" && kind != "custom" {
+			dropped = append(dropped, "tool type "+kind)
+			continue
+		}
+		fn := map[string]any{"name": tm["name"], "parameters": objectSchemaOr(tm["input_schema"])}
 		if desc, ok := tm["description"]; ok {
 			fn["description"] = desc
 		}
 		out = append(out, map[string]any{"type": "function", "function": fn})
 	}
-	return out
+	return out, dropped
+}
+
+// openAIToolsHaveName reports whether tools defines the function name.
+func openAIToolsHaveName(tools []any, name any) bool {
+	for _, t := range tools {
+		tm, _ := t.(map[string]any)
+		fn, _ := tm["function"].(map[string]any)
+		if fn["name"] == name {
+			return true
+		}
+	}
+	return false
 }
 
 // openAIToolChoiceFromAnthropic maps Anthropic's tool_choice
@@ -1537,11 +1562,28 @@ func openAIRequestFromAnthropic(req map[string]any) (map[string]any, []string, e
 		out["stream"] = true
 	}
 
+	var tools []any
+	allToolsDropped := false
 	if toolsRaw, ok := req["tools"].([]any); ok {
-		out["tools"] = openAIToolsFromAnthropic(toolsRaw)
+		converted, droppedTools := openAIToolsFromAnthropic(toolsRaw)
+		for _, name := range droppedTools {
+			addDropped(name)
+		}
+		tools = converted
+		// OpenAI rejects an empty tools array, so none is sent when every tool was dropped.
+		allToolsDropped = len(tools) == 0 && len(droppedTools) > 0
+		if !allToolsDropped {
+			out["tools"] = tools
+		}
 	}
 	if tc, ok := req["tool_choice"]; ok {
-		if choice := openAIToolChoiceFromAnthropic(tc); choice != nil {
+		tm, _ := tc.(map[string]any)
+		if tm["type"] == "tool" && !openAIToolsHaveName(tools, tm["name"]) && req["tools"] != nil {
+			name, _ := tm["name"].(string)
+			addDropped("tool_choice:" + name)
+		} else if allToolsDropped {
+			addDropped("tool_choice")
+		} else if choice := openAIToolChoiceFromAnthropic(tc); choice != nil {
 			out["tool_choice"] = choice
 		} else if tm, ok := tc.(map[string]any); ok && tm["type"] == "none" {
 			// L9 fix: Anthropic's tool_choice {"type":"none"} has no

@@ -259,7 +259,7 @@ func signFirstCall(parts []any) {
 
 // geminiToolsFromOpenAI maps OpenAI's tools[].function{name, description,
 // parameters} to Gemini's tools:[{functionDeclarations:[{name,description,
-// parameters}]}], per the request mapping table's tools row.
+// parametersJsonSchema}]}], per the request mapping table's tools row.
 func geminiToolsFromOpenAI(toolsRaw []any) []any {
 	decls := make([]any, 0, len(toolsRaw))
 	for _, t := range toolsRaw {
@@ -272,8 +272,9 @@ func geminiToolsFromOpenAI(toolsRaw []any) []any {
 		if desc, ok := fn["description"]; ok {
 			entry["description"] = desc
 		}
-		if params, ok := fn["parameters"]; ok {
-			entry["parameters"] = params
+		// parametersJsonSchema takes plain JSON Schema. A function without parameters omits it.
+		if params := fn["parameters"]; params != nil {
+			entry["parametersJsonSchema"] = params
 		}
 		decls = append(decls, entry)
 	}

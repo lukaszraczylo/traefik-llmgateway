@@ -987,7 +987,7 @@ func TestOpenAIToolsFromAnthropic_MapsFieldsAndSkipsMalformedEntries(t *testing.
 		map[string]any{"name": "empty_schema_tool", "input_schema": map[string]any{}},
 	}
 
-	out := openAIToolsFromAnthropic(toolsRaw)
+	out, _ := openAIToolsFromAnthropic(toolsRaw)
 	if len(out) != 3 {
 		t.Fatalf("len(out) = %d, want 3 (the malformed entry must be skipped)", len(out))
 	}
