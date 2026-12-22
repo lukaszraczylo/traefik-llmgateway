@@ -500,20 +500,27 @@ func (g *Gateway) sweepTargetHealth() {
 func (g *Gateway) probeMCPTarget(name, rawURL string, timeout time.Duration) {
 	start := time.Now()
 
+	headers, headerErr := g.mcpHeaders(name)
+	if headerErr != nil {
+		g.targetHealth.record(targetKindMCP, name, rawURL, false, headerErr, time.Since(start), targetHealthSourceProbe)
+		return
+	}
+	base := withMCPHeaders(context.Background(), headers)
+
 	if isLegacySSETransportURL(rawURL) {
-		ctx, cancel := context.WithTimeout(context.Background(), timeout)
+		ctx, cancel := context.WithTimeout(base, timeout)
 		ok, err := g.probeLegacySSE(ctx, rawURL)
 		cancel()
 		g.targetHealth.record(targetKindMCP, name, rawURL, ok, err, time.Since(start), targetHealthSourceProbe)
 		return
 	}
 
-	ctx, cancel := context.WithTimeout(context.Background(), timeout)
+	ctx, cancel := context.WithTimeout(base, timeout)
 	sessionID, err := g.mcpBackendHandshake(ctx, rawURL, mcpBackendResponseMaxBytes)
 	cancel()
 	ok := err == nil
 	if ok && sessionID != "" {
-		closeCtx, closeCancel := context.WithTimeout(context.Background(), mcpSessionCloseTimeout)
+		closeCtx, closeCancel := context.WithTimeout(base, mcpSessionCloseTimeout)
 		g.mcpBackendCloseSession(closeCtx, rawURL, sessionID)
 		closeCancel()
 	}
@@ -531,7 +538,7 @@ func (g *Gateway) probeLegacySSE(ctx context.Context, rawURL string) (bool, erro
 	if err != nil {
 		return false, err
 	}
-	resp, err := g.targetClient.Do(req)
+	resp, err := g.mcpDo(req)
 	if err != nil {
 		return false, err
 	}

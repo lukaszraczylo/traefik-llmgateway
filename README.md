@@ -591,6 +591,7 @@ alone allows the path and `b` alone allows the model.
 | `cache` | `*bool` | `nil` (inherit) | Overrides the top-level `cache.enabled` setting for this group's requests — see [Caching](#caching). `nil` inherits the global setting; `false` opts the group out even when caching is globally on; `true` opts the group in, but only when the top-level `cache` block is actually configured (a construction error otherwise — there is nothing to inherit `ttl`/`maxBodyBytes` from). |
 | `cacheTTL` | `string` | `""` (inherit) | Sets the TTL written when this group's own request populates a cache entry — see [Caching](#caching). It does not scope entries to a group: cache entries are shared across every group that can reach the model (see the Caching section's "User identity is not part of the key" note, which applies to group identity too), so this controls a write's TTL only, not which group can read the entry. Empty inherits the global TTL. A set value must be a valid, positive Go duration (`"30s"`, `"5m"`), and requires the top-level `cache` block to be configured — a construction error otherwise, the same "nothing to inherit from" reasoning as `cache: true` above. |
 | `mcpServers` | `[]string` | `[]` (all) | Glob-matched against a configured MCP server name. |
+| `mcpTools` | `map[string][]string` | `{}` (all tools) | Maps an `mcpServers` name to tool name globs. See [MCP tool lists](#mcp-tool-lists). |
 | `agents` | `[]string` | `[]` (all) | Glob-matched against a configured agent name. |
 | `passthroughPaths` | `[]string` | `[]` (all) | Restricts which REST path this group's **native passthrough** requests may address — glob-matched (`path.Match`) against the path segment after the provider name (e.g. `v1/files` for a request to `/openai/v1/files`). Empty is allow-all, matching every other field on this table — **not** `["*"]`: `path.Match`'s `*` does not cross `/`, so a literal `["*"]` pattern denies every multi-segment `rest` (almost all real passthrough traffic). Leave this unset to actually allow everything. See [Unified vs. passthrough](#unified-vs-passthrough) for the related model-authorization rule. |
 
@@ -1197,6 +1198,7 @@ changes what a request is billed.
 | Field | Type | Semantics |
 |---|---|---|
 | `url` | `string` | Required; must parse with an `http` or `https` scheme, checked at construction. |
+| `headers` | `map[string]string` | Optional. Static headers that the gateway sends to this server only. Values accept [secret forms](#secret-forms). See [MCP server headers](#mcp-server-headers). |
 
 ### `AgentConfig` (an `agents` entry)
 
@@ -1229,7 +1231,7 @@ changes `users.json`'s mtime.
 ### Keys that have no effect yet
 
 The gateway reads and checks these keys. It does not act on them yet. Do
-not rely on `mcpTools`, `apiKeys` or target `headers` to control access.
+not rely on `apiKeys` to control access.
 
 | Key | Default | Value that keeps the old behaviour |
 |---|---|---|
@@ -1241,8 +1243,6 @@ not rely on `mcpTools`, `apiKeys` or target `headers` to control access.
 | `maxBodySlotsPerUser` | `0` (half of the global slots, at least 1) | The value of the global slot count, or more |
 | `messages.countTokens` | `true` | `false` |
 | `messages.pingInterval` | `15s` | `0` |
-| `mcpServers.<name>.headers` | none. Values accept [secret forms](#secret-forms). | none |
-| `groups.<name>.mcpTools` | none (all tools). Maps a server name to tool globs. | none |
 | `users.inline[].apiKeys` | none. Entries are `key` and optional `expiresAt` (RFC3339). `apiKey` stays required. | none |
 | `geminiKeyHeaders` | `true` | `false` |
 | `pricing.<model>.cacheWrite1hPerM` | none (the `cacheWritePerM` rate, then `inputPerM`) | none |
@@ -4173,16 +4173,14 @@ plugin's config.
 - **Proxy**: `/mcp/{name}/{rest...}` and `/a2a/{name}/{rest...}`
   reverse-proxy `{rest...}` to the configured target's `url`, streaming
   (SSE) preserved via a flush-per-write proxy. The gateway's own
-  `Authorization`/`x-api-key` credential is stripped before proxying, and
-  — unlike native provider passthrough — **no credential is injected** on
-  the way out: an MCP server or A2A agent is treated as an in-cluster
-  target that trusts the gateway's network position, not a per-provider
-  key the gateway holds on the caller's behalf. A target `url` carrying
+  `Authorization`/`x-api-key` credential is stripped before proxying. The
+  gateway injects a credential only when an MCP server has `headers` (see
+  [MCP server headers](#mcp-server-headers)). Otherwise the target trusts
+  the network position of the gateway. A target `url` carrying
   its own query string keeps it — the incoming request's own query string
   is merged in alongside it, neither one overwriting the other. The query
   string is not the only channel: userinfo in the `url` is accepted and
-  sent as Basic auth. Neither `TargetConfig` nor `AgentConfig` has a
-  header field. A target that carries a query string and
+  sent as Basic auth. `AgentConfig` has no header field. A target that carries a query string and
   answers with a 3xx `Location` gets a 502 instead, so the configured query
   cannot reach the client through a redirect. The gateway removes the
   configured credential from its logs and error text on a best-effort
@@ -4197,6 +4195,41 @@ plugin's config.
 - Group visibility (`mcpServers`/`agents` glob lists) gates both the
   registry listing and the proxy path itself — a denied name is a 403 at
   the proxy, not just hidden from the listing.
+- <a id="mcp-server-headers"></a>**MCP server headers**
+  (`mcpServers.<name>.headers`):
+  - The gateway sends them with each request to that server: the direct
+    route, the federated route and the health probes.
+  - A configured header replaces a client header of the same name. The
+    gateway does not send `Accept-Encoding`.
+  - The gateway replaces a configured value with `***` in replies, error
+    texts and logs. It does this for each value of 4 bytes or more, and for
+    each word of such a value. Values of `Accept`, `Content-Type`,
+    `User-Agent` and `Mcp-Protocol-Version` are not replaced.
+  - The gateway does not follow redirects. On the direct route, a 3xx reply
+    from a server with headers becomes a 502.
+  - The gateway reads `env:` and `file:` values for each request. If a value
+    cannot be read, the gateway does not contact the server.
+- <a id="mcp-tool-lists"></a>**MCP tool lists** (`groups.<name>.mcpTools`):
+  - A tool is allowed only if one group of the user grants both the server
+    (`mcpServers`) and the tool. The gateway does not merge the lists of
+    two groups. A group without an entry for a server allows all its tools.
+    A personal grant gives no MCP access.
+  - The globs use `path.Match` and are case-sensitive. A `*` does not match
+    `/`, so `["*"]` denies a tool name that contains `/`.
+  - `tools/list` and `tools/call` use the same rule on both routes. A denied
+    call gets the same JSON-RPC error as an unknown tool.
+  - The list restricts tools only. It does not restrict `resources/*` or
+    `prompts/*`.
+  - When a list applies to a user and a server, the direct route
+    `/mcp/{name}` accepts only `POST` with one JSON-RPC object. It refuses
+    batches, duplicate keys, keys in the wrong case, unknown methods, a
+    subpath and a query string. The gateway forwards the body in its own
+    encoding.
+  - `GET` and `DELETE` get a 405, so the client receives no server stream
+    and cannot end a session. A server with the legacy `/sse` transport is
+    not available to that user.
+  - The gateway filters JSON and SSE replies. It drops an SSE event that it
+    cannot read, and it answers 502 for a JSON reply that it cannot read.
 - **Federated `POST /mcp`**: a single JSON-RPC 2.0 endpoint aggregating
   every MCP server the caller's group can reach — for clients built
   against a single aggregated endpoint (the earlier, pre-plugin gateway

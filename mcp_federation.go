@@ -482,7 +482,7 @@ func (g *Gateway) handleMCPFederated(w http.ResponseWriter, r *http.Request, u *
 	case req.Method == "ping":
 		writeJSONRPCResult(w, format, req.ID, map[string]any{})
 	case req.Method == "tools/list":
-		g.mcpFederatedToolsList(w, format, r, req, allowedMCPServerNames(g.cfg, grp), u.name)
+		g.mcpFederatedToolsList(w, format, r, req, grp, u.name)
 	case req.Method == "tools/call":
 		g.mcpFederatedToolsCall(w, format, r, req, grp, u.name)
 	case strings.HasPrefix(req.Method, "notifications/"):
@@ -760,7 +760,7 @@ func (g *Gateway) doBackendJSONRPC(ctx context.Context, targetURL, method string
 		httpReq.Header.Set(mcpSessionHeader, sessionID)
 	}
 
-	httpResp, err := g.targetClient.Do(httpReq)
+	httpResp, err := g.mcpDo(httpReq)
 	if err != nil {
 		return nil, 0, "", err
 	}
@@ -792,8 +792,9 @@ func (g *Gateway) doBackendJSONRPC(ctx context.Context, targetURL, method string
 
 	parsed, err := parseBackendJSONRPC(httpResp.Header.Get("Content-Type"), respBody)
 	if err != nil {
-		return nil, status, respSessionID, err
+		return nil, status, respSessionID, errors.New(redactSecrets(err.Error(), mcpSecrets(mcpHeadersOf(ctx))))
 	}
+	redactResponse(parsed, mcpHeadersOf(ctx))
 	return parsed, status, respSessionID, nil
 }
 
@@ -837,7 +838,7 @@ func (g *Gateway) mcpBackendCloseSession(ctx context.Context, targetURL, session
 	}
 	req.Header.Set(mcpSessionHeader, sessionID)
 
-	resp, err := g.targetClient.Do(req)
+	resp, err := g.mcpDo(req)
 	if err != nil {
 		// P4 (review round 4): targetURL is this gateway's own credential
 		// channel (buildUpstreamTargetURL's doc comment, mcp_a2a.go), and
@@ -888,7 +889,7 @@ func (g *Gateway) mcpBackendSendInitializedNotification(ctx context.Context, tar
 		req.Header.Set(mcpSessionHeader, sessionID)
 	}
 
-	resp, err := g.targetClient.Do(req)
+	resp, err := g.mcpDo(req)
 	if err != nil {
 		// P4 (review round 4): same targetURL-is-a-credential-channel
 		// scrub as mcpBackendCloseSession's identical log line above.
@@ -1019,7 +1020,7 @@ func (g *Gateway) mcpBackendCall(ctx context.Context, targetURL, method string, 
 	g.mcpBackendSendInitializedNotification(ctx, targetURL, sessionID)
 	if sessionID != "" {
 		defer func() {
-			closeCtx, cancel := context.WithTimeout(context.Background(), mcpSessionCloseTimeout)
+			closeCtx, cancel := context.WithTimeout(withMCPHeaders(context.Background(), mcpHeadersOf(ctx)), mcpSessionCloseTimeout)
 			defer cancel()
 			g.mcpBackendCloseSession(closeCtx, targetURL, sessionID)
 		}()
@@ -1185,7 +1186,8 @@ const mcpFederatedFanoutGlobalConcurrency = 32
 // A prefixed name can resolve to another server than the one that listed it:
 // server "a" with tool "b_c" and server "a_b" both produce "a_b_c". The list
 // drops and logs every such entry, and each repeat of a name.
-func (g *Gateway) mcpFederatedToolsList(w http.ResponseWriter, format mcpResponseFormat, r *http.Request, req jsonrpcRequest, names []string, caller string) {
+func (g *Gateway) mcpFederatedToolsList(w http.ResponseWriter, format mcpResponseFormat, r *http.Request, req jsonrpcRequest, grp *group, caller string) {
+	names := allowedMCPServerNames(g.cfg, grp)
 	var (
 		mu     sync.Mutex
 		wg     sync.WaitGroup
@@ -1303,6 +1305,15 @@ func (g *Gateway) mcpFederatedToolsList(w http.ResponseWriter, format mcpRespons
 			mu.Unlock()
 
 			targetURL := g.cfg.MCPServers[name].URL
+			headers, headerErr := g.mcpHeaders(name)
+			if headerErr != nil {
+				g.logf("federated tools/list: server %q: %v", name, headerErr)
+				mu.Lock()
+				failed = append(failed, name)
+				mu.Unlock()
+				return
+			}
+			callCtx := withMCPHeaders(fanoutCtx, headers)
 			probeStart := time.Now()
 
 			// F3: follow nextCursor up to mcpToolsListMaxPagesPerServer
@@ -1333,7 +1344,7 @@ func (g *Gateway) mcpFederatedToolsList(w http.ResponseWriter, format mcpRespons
 			)
 			page := 0
 			for ; page < mcpToolsListMaxPagesPerServer; page++ {
-				resp, err := g.mcpBackendCall(fanoutCtx, targetURL, "tools/list", mcpToolsListParams{Cursor: cursor}, mcpBackendResponseMaxBytes)
+				resp, err := g.mcpBackendCall(callCtx, targetURL, "tools/list", mcpToolsListParams{Cursor: cursor}, mcpBackendResponseMaxBytes)
 				if err != nil {
 					transportErr = err
 					break
@@ -1466,9 +1477,9 @@ func (g *Gateway) mcpFederatedToolsList(w http.ResponseWriter, format mcpRespons
 	for i := 0; i < len(merged); i++ {
 		m := merged[i]
 		// List only what tools/call reaches: the same resolution, over the same names.
-		if routed, _, ok := resolveFederatedTool(m.name, names); !ok || routed != m.server {
+		if routed, tool, ok := resolveFederatedTool(m.name, names); !ok || routed != m.server {
 			g.logf("federated tools/list: tool %q from server %q dropped: tools/call routes this name to server %q instead", m.name, m.server, routed)
-		} else if m.name != listed {
+		} else if m.name != listed && g.mcpToolAllowed(grp, routed, tool) {
 			deduped = append(deduped, m.raw)
 			listed = m.name
 		}
@@ -1543,7 +1554,8 @@ func (g *Gateway) mcpFederatedToolsCall(w http.ResponseWriter, format mcpRespons
 	}
 
 	serverName, toolName, ok := resolveFederatedTool(params.Name, allowedMCPServerNames(g.cfg, grp))
-	if !ok {
+	// A refused tool answers like an unknown one, so it does not show that it exists.
+	if !ok || !g.mcpToolAllowed(grp, serverName, toolName) {
 		writeJSONRPCErrorResponse(w, format, req.ID, jsonrpcInvalidParams, "unknown tool: "+params.Name)
 		return
 	}
@@ -1551,6 +1563,13 @@ func (g *Gateway) mcpFederatedToolsCall(w http.ResponseWriter, format mcpRespons
 	ctx, cancel := context.WithTimeout(r.Context(), toolsCallBackendTimeout)
 	defer cancel()
 	targetURL := g.cfg.MCPServers[serverName].URL
+	headers, headerErr := g.mcpHeaders(serverName)
+	if headerErr != nil {
+		g.logf("federated tools/call: server %q: %v", serverName, headerErr)
+		writeJSONRPCErrorResponse(w, format, req.ID, jsonrpcInternalError, "upstream error")
+		return
+	}
+	ctx = withMCPHeaders(ctx, headers)
 	// mcpBackendCallResponseMaxBytes (10MiB), not the fan-out's smaller
 	// mcpBackendResponseMaxBytes (security review round 2, 2026-08-22,
 	// important finding 4): tools/call always resolves to exactly ONE

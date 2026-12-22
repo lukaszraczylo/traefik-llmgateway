@@ -159,11 +159,9 @@ func (g *Gateway) resolveTarget(kind, name string, grp *group) (targetURL string
 // with handlePassthrough via proxyUpstream — hop-by-hop header stripping,
 // the client's own gateway credential stripped, SSE-safe incremental
 // flushing, a dead upstream mapped to 502, a canceled client context
-// logged rather than surfaced. Unlike handlePassthrough, no upstream
-// credential is injected (proxyUpstream's injectAuth argument is nil):
-// MCP servers and A2A agents are in-cluster targets that trust the
-// gateway's network position, not a per-provider API key the gateway
-// holds on the caller's behalf. The configured target url can still carry
+// logged rather than surfaced. Only an MCP server with configured headers
+// gets an injected credential; otherwise targets trust the gateway's network
+// position. The configured target url can still carry
 // a credential in its query or userinfo. Accounting is likewise passthrough-only —
 // a target request is counted by checkAndCount below (the caller's own
 // user/group/total scopes) and, additionally, attributed to name's own
@@ -211,6 +209,25 @@ func (g *Gateway) handleTargetProxy(w http.ResponseWriter, r *http.Request, u *u
 		return
 	}
 
+	var headers map[string]string
+	var allow func(string) bool
+	if kind == targetKindMCP {
+		var headerErr error
+		if headers, headerErr = g.mcpHeaders(name); headerErr != nil {
+			g.errorf("mcp target (name %s): %v", name, headerErr)
+			writeOAIError(w, http.StatusBadGateway, "server_error", "invalid target configuration")
+			return
+		}
+		if g.mcpToolsRestricted(grp, name) {
+			filtered, ok := g.restrictedMCPRequest(w, r, grp, name, targetURL, rest)
+			if !ok {
+				return
+			}
+			r = filtered
+			allow = func(tool string) bool { return g.mcpToolAllowed(grp, name, tool) }
+		}
+	}
+
 	scopes := withTotalScope(buildLimitScopes(u, grp))
 	violation, gone := g.admitCounted(r.Context(), w, scopes, 0, false)
 	if gone {
@@ -246,7 +263,22 @@ func (g *Gateway) handleTargetProxy(w http.ResponseWriter, r *http.Request, u *u
 	// recordTargetProxyHealth's own doc comment for the exact
 	// success/failure rule.
 	start := time.Now()
-	result, ok := g.proxyUpstream(w, withConfiguredURL(r, targetURL), upstreamURL, g.targetClient, nil, nil, false, kind+" target (name "+name+")", g.targetTimeout, kind == targetKindMCP)
+	var inject func(*http.Request)
+	if len(headers) > 0 {
+		inject = func(req *http.Request) { applyMCPHeaders(req, headers) }
+	}
+	// The reply is wrapped only for a configured key, so that the bytes stay
+	// untouched otherwise.
+	out := w
+	var reply *mcpReply
+	if allow != nil || len(headers) > 0 {
+		reply = &mcpReply{w: w, allow: allow, secrets: mcpSecrets(headers)}
+		out = reply
+	}
+	result, ok := g.proxyUpstream(out, withConfiguredURL(r, targetURL), upstreamURL, g.targetClient, inject, nil, false, kind+" target (name "+name+")", g.targetTimeout, kind == targetKindMCP)
+	if reply != nil {
+		reply.finish()
+	}
 	g.recordTargetProxyHealth(kind, name, targetURL, result, ok, time.Since(start))
 	g.recordProxyEvent(scopes, name, kind, result) // F3 hook 3 (v0.3 dashboard task)
 }
