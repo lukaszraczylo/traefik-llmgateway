@@ -1648,7 +1648,7 @@ A shadow scoring runs beside the live one and never changes routing. Use one of 
 - **`shadowWeights`**: scores each request a second time with other v1 weights, for example `{code: 0}`.
 - **`shadowClassifier: v2`**: scores each request with v2 on a v1 router.
 
-For each request the gateway counts the live tier against the shadow tier. It stores no prompt text and no per-request record. The counters use monthly buckets, shared through Redis when configured and kept per instance otherwise. The admin Models page shows the counts as an agreement matrix: rows hold the live tier, columns hold the shadow tier, and the diagonal holds the requests where both agree. Mass below the diagonal means the shadow routes lower. Mass above it means the shadow routes higher.
+For each request the gateway counts the live tier against the shadow tier. It stores no prompt text and no per-request record. The counters use monthly buckets, shared through Redis when configured and kept per instance otherwise. The router panel on the admin Smart routers page shows the counts as an agreement matrix: rows hold the live tier, columns hold the shadow tier, and the diagonal holds the requests where both agree. Mass below the diagonal means the shadow routes lower. Mass above it means the shadow routes higher. The panel also shows the number of requests that the shadow routes lower and higher.
 
 ### Decision model assist
 
@@ -1867,7 +1867,7 @@ The response body keeps the real model that served the request.
 - **Events**: the admin events feed records a `router_escalation` event on a cross-tier escalation or when a router exhausts its attempts. A rate gate allows one event per 30 seconds on each instance. The next event reports how many it suppressed. The event names the slow model after a first-byte miss.
 - **Admin API**: `GET /admin/api/overview` and `GET /admin/api/catalog` list routers. Each router row shows its tiers, keyword rules, `selection`, `classifier`, `shadowClassifier`, `riskZ`, `toolsMinTier`, `firstByteTimeout`, `maxAttempts`, `saturationDowngrade`, `downgradeBand`, `downgraded`, `timeoutFallback`, and `fellBack`. It also shows `calibration` (mode and offset per tier), the `adaptive` settings, the effective `maxTokensHints` value, `askTextCap` when nonzero, and `mathStrict` when enabled.
 - **Admin stats**: each row has `stats` with request counts per tier and reason, escalations, the shadow matrix, and the outcome counts. `stats.scope` is `shared` when the counters come from Redis, summed over all instances this month. It is `instance` when they come from this process since start.
-- **Admin UI**: the Models page shows a Smart routers card with the tiers, the shadow agreement matrix, the outcome table, and `firstByteTimeout` when set. The Config page has a Smart router helper that builds a snippet.
+- **Admin UI**: the Smart routers page lists the routers and reads the counters again every 15 seconds while it is visible. It shows the time of the data and has a Refresh button. The panel of a router shows the tiers, the shadow agreement matrix, the outcomes, and `firstByteTimeout` when set. Each tier shows its configured `minScore` and, when calibration is on, the offset and the mode. The panel builds a snippet for that router. The snippet starts from the running config and keeps the keys that the form does not edit. The Config page has a Smart router helper that builds a snippet for a new router.
 
 ### Evaluation harness
 
