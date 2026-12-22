@@ -13,6 +13,11 @@ import (
 // to Anthropic's Messages API must carry.
 const anthropicAPIVersion = "2023-06-01"
 
+const (
+	anthropicMaxTemperature = 1.0
+	droppedTemperature      = "temperature above 1 (clamped to 1)"
+)
+
 // anthropicDefaultMaxTokens is the value anthropicRequestFromOpenAI sends
 // for "max_tokens" when the OpenAI request supplies neither "max_tokens"
 // nor "max_completion_tokens" — Anthropic requires the field, OpenAI does
@@ -443,12 +448,22 @@ func responseFormatFrom(req map[string]any) (kind string, schema any, supported 
 	return "", nil, false
 }
 
-// anthropicDroppedFields names the request fields that anthropicRequestFromOpenAI leaves out.
+// anthropicDroppedFields names the request fields that anthropicRequestFromOpenAI leaves out or changes.
 func anthropicDroppedFields(req map[string]any) []string {
+	var fields []string
 	if kind, schema, supported := responseFormatFrom(req); !supported || (kind != "" && schema == nil) {
-		return []string{"response_format"}
+		fields = append(fields, "response_format")
 	}
-	return nil
+	if temperatureAboveAnthropicMax(req["temperature"]) {
+		fields = append(fields, droppedTemperature)
+	}
+	return fields
+}
+
+// temperatureAboveAnthropicMax is true for a value that OpenAI allows and Anthropic refuses.
+func temperatureAboveAnthropicMax(v any) bool {
+	t, ok := toFloat64(v)
+	return ok && t > anthropicMaxTemperature
 }
 
 // anthropicRequestFromOpenAI maps an OpenAI chat-completion request body
@@ -574,6 +589,9 @@ func anthropicRequestFromOpenAI(req map[string]any) (map[string]any, error) {
 	out["max_tokens"] = maxTokens
 
 	if v, ok := req["temperature"]; ok {
+		if temperatureAboveAnthropicMax(v) {
+			v = anthropicMaxTemperature
+		}
 		out["temperature"] = v
 	}
 	if v, ok := req["top_p"]; ok {

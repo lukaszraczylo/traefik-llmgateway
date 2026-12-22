@@ -1242,7 +1242,6 @@ not rely on `apiKeys` to control access.
 | `bodyReadTimeout` | `5m` | `0` |
 | `maxBodySlotsPerUser` | `0` (half of the global slots, at least 1) | The value of the global slot count, or more |
 | `messages.countTokens` | `true` | `false` |
-| `messages.pingInterval` | `15s` | `0` |
 | `users.inline[].apiKeys` | none. Entries are `key` and optional `expiresAt` (RFC3339). `apiKey` stays required. | none |
 | `geminiKeyHeaders` | `true` | `false` |
 | `pricing.<model>.cacheWrite1hPerM` | none (the `cacheWritePerM` rate, then `inputPerM`) | none |
@@ -2916,6 +2915,7 @@ These rules apply to translated chat requests.
 - **Large integers.** The gateway keeps number literals as the client sent them, above 2^53 too.
 - **Tool schemas.** Gemini gets `parametersJsonSchema`. A tool without parameters gets an empty object schema on Anthropic.
 - **`response_format`.** Gemini gets `responseMimeType` and `responseJsonSchema`. Anthropic gets `output_config.format` for `json_schema`. Anthropic has no `json_object` mode, so the gateway drops that field and logs a warning. It does the same for an unknown `type` and for a `response_format` without a `type`, for example `{}` or a plain string. Gemini answers `400` to these. Anthropic accepts a limited set of JSON Schema. If it answers `400` to a request with a schema, the gateway sends the request once more without the schema. If that works, the gateway logs the dropped field. `text` is accepted on both.
+- **`temperature`.** Anthropic accepts 0 to 1. The gateway changes a value above 1 to 1 and logs a warning. Some newer Claude models refuse `temperature`, `top_p` and `top_k`. The gateway does not remove these fields. A passthrough `/v1/messages` request keeps its own value.
 - **`parallel_tool_calls: false`.** Anthropic gets `disable_parallel_tool_use`. Gemini has no such switch, so the gateway drops the field and logs a warning. On a translated `/v1/messages` request, `tool_choice.disable_parallel_tool_use` becomes `parallel_tool_calls: false`.
 - **Stop reasons.** `model_context_window_exceeded` gives `length`. These Gemini reasons give `length`: `MAX_TOKENS`, `CONTINUATION`. These give `content_filter`: `SAFETY`, `RECITATION`, `BLOCKLIST`, `PROHIBITED_CONTENT`, `SPII`, `LANGUAGE`, `ESCALATION`, `IMAGE_SAFETY`, `IMAGE_PROHIBITED_CONTENT`, `IMAGE_RECITATION`. These are upstream errors: `MALFORMED_FUNCTION_CALL`, `UNEXPECTED_TOOL_CALL`, `TOO_MANY_TOOL_CALLS`, `MISSING_THOUGHT_SIGNATURE`, `MALFORMED_RESPONSE`, `OTHER`, `IMAGE_OTHER`, `NO_IMAGE`, `PUP_LIMITED_DISABLED`.
 - **Empty assistant turns.** The gateway sends the `refusal` text. It leaves out a turn with no content, refusal or tool call.
@@ -3145,6 +3145,21 @@ it arrives and never buffers the whole stream.
   `event: error` with `{"type":"error","error":{"type":"api_error",...}}`
   and ends the stream without `message_stop`.
 - Streams are never cached.
+
+#### Ping events
+
+On a translated stream (`openai` and `gemini` providers) the gateway sends
+`event: ping` while it has sent no event for `messages.pingInterval` (default
+`15s`). Set `0` to send no pings. An `anthropic` provider stream passes
+through, with the pings of the provider only.
+
+- The first ping can only follow `message_start`. The gateway sends nothing
+  before the first upstream byte, so failover and an error status stay
+  possible. A long silence before that byte gets no ping.
+- A ping does not count as tokens, as the first byte or as upstream activity.
+  It does not reset the upstream idle timeout.
+- As a Traefik plugin, pings do not reach the client on time, because the
+  [plugin cannot flush](#known-limitations) events.
 
 ### Route takeover
 

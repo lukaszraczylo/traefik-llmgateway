@@ -8,6 +8,8 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync"
+	"time"
 )
 
 // sseEventPrefix is the SSE "event:" field prefix.
@@ -71,26 +73,34 @@ type queuedBlock struct {
 // writes OpenAI chunk frames; this writer re-emits them as the Anthropic
 // Messages event sequence, flushing per event. Reusing the adapter keeps
 // upstream calls, retries, timeouts and usage capture identical across
-// every non-anthropic provider type.
+// every non-anthropic provider type. mu serialises the adapter's writes with
+// the pings of the timer goroutine.
 type anthropicStreamWriter struct {
-	rw       http.ResponseWriter
-	tools    map[int]*streamToolBlock
-	sse      *sseWriter
-	model    string
-	finishR  string
-	queue    []*queuedBlock
-	raw      bytes.Buffer
-	queueCap int
-	queued   int
-	blocks   int
-	mode     int
-	next     int
-	openIdx  int
-	started  bool
-	done     bool
-	hasOpen  bool
-	textOpen bool
-	toolOpen bool
+	rw    http.ResponseWriter
+	tools map[int]*streamToolBlock
+	sse   *sseWriter
+	// pingTimer, lastWrite and pingsDone are guarded by mu.
+	pingTimer   *time.Timer
+	onPingPanic func(rec any)
+	lastWrite   time.Time
+	model       string
+	finishR     string
+	queue       []*queuedBlock
+	raw         bytes.Buffer
+	pingEvery   time.Duration
+	mu          sync.Mutex
+	queueCap    int
+	queued      int
+	blocks      int
+	mode        int
+	next        int
+	openIdx     int
+	started     bool
+	done        bool
+	hasOpen     bool
+	textOpen    bool
+	toolOpen    bool
+	pingsDone   bool
 }
 
 func newAnthropicStreamWriter(rw http.ResponseWriter, model string) *anthropicStreamWriter {
@@ -102,6 +112,8 @@ func (s *anthropicStreamWriter) Header() http.Header { return s.rw.Header() }
 
 // Flush implements http.Flusher.
 func (s *anthropicStreamWriter) Flush() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	if f, ok := s.rw.(http.Flusher); ok {
 		f.Flush()
 	}
@@ -124,6 +136,8 @@ func (s *anthropicStreamWriter) detectMode() {
 
 // WriteHeader implements http.ResponseWriter.
 func (s *anthropicStreamWriter) WriteHeader(status int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.detectMode()
 	if s.mode == streamModeSSE {
 		s.rw.WriteHeader(status)
@@ -133,6 +147,8 @@ func (s *anthropicStreamWriter) WriteHeader(status int) {
 // Write implements http.ResponseWriter. Each call carries whole frames:
 // sseWriter emits one frame per Write.
 func (s *anthropicStreamWriter) Write(b []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.detectMode()
 	if s.mode == streamModeJSON {
 		return s.raw.Write(b)
@@ -168,6 +184,7 @@ func (s *anthropicStreamWriter) emit(name string, payload map[string]any) error 
 	if err != nil {
 		return fmt.Errorf("marshal %s event: %w", name, err)
 	}
+	s.lastWrite = time.Now()
 	return s.sse.writeEvent(name, b)
 }
 
@@ -176,7 +193,7 @@ func (s *anthropicStreamWriter) start(id string, inputTokens, cached int64) erro
 		return nil
 	}
 	s.started = true
-	return s.emit("message_start", map[string]any{
+	err := s.emit("message_start", map[string]any{
 		"type": "message_start",
 		"message": map[string]any{
 			"id":            id,
@@ -189,6 +206,10 @@ func (s *anthropicStreamWriter) start(id string, inputTokens, cached int64) erro
 			"usage":         anthropicUsageMap(inputTokens, cached, 0),
 		},
 	})
+	if err == nil {
+		s.startPings()
+	}
+	return err
 }
 
 func (s *anthropicStreamWriter) openBlock(block map[string]any) error {
@@ -355,6 +376,10 @@ func (s *anthropicStreamWriter) flushQueue() error {
 // u is the adapter's final usage. On a JSON-mode upstream it replays the
 // buffered response as events. Idempotent.
 func (s *anthropicStreamWriter) finish(u usage) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	// A replayed JSON reply has no silent phase, so this also keeps it free of pings.
+	s.haltPings()
 	s.detectMode()
 	if s.done {
 		return nil
