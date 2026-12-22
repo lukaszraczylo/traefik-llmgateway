@@ -2599,8 +2599,9 @@ never a second candidate to try.
   guard and the attempt limit, so the probe never removes a provider. A smart
   router applies it inside one tier. The lease ends when the probe
   has a result, when the client cancels it, or after 30 seconds. A model with
-  one provider behaves as before. This limit is on by default and has no
-  configuration key in this release.
+  one provider behaves as before. This limit is on by default.
+  `failover.breakerProbeLease` sets the lease time (a Go duration, default
+  `30s`). `0s` removes the limit, so every request probes.
 - **Accounting**: a failover chain still counts as exactly one client
   request against `requestsPerMinute`/`requestsPerDay` — never once per
   attempt. Per-provider attempt/failure counters (the admin dashboard's
@@ -2667,7 +2668,7 @@ The gateway writes one JSON line to stderr for each request that it answers. It 
 | `user`, `group` | The authenticated caller |
 | `model`, `servedModel`, `provider` | The model that the client asked for, the model and provider that served it |
 | `tier`, `routerReason` | The smart router result |
-| `attempts`, `status`, `outcome` | Upstream attempts, response status, one of `ok`, `error`, `denied`, `canceled`, `deadline`, `panic` |
+| `attempts`, `status`, `outcome` | Providers that the gateway tried (`0` for a cache hit), response status, one of `ok`, `error`, `denied`, `canceled`, `deadline`, `panic` |
 | `clientCanceled` | `true` when the client left. The status is `0` when the gateway sent nothing |
 | `stream`, `streamCut`, `cacheHit` | A stream, a stream that failed after it started, a response cache hit |
 | `promptTokens`, `completionTokens`, `costMicroUsd` | Usage that the gateway accounted |

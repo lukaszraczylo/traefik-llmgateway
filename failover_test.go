@@ -2166,3 +2166,67 @@ func TestHandleChat_Failover_ProbedPrimaryIsStillTried(t *testing.T) {
 		})
 	}
 }
+
+// failover.breakerProbeLease "0s" lets every request probe a half-open provider, as before.
+func TestBreakerProbeLeaseKey(t *testing.T) {
+	for _, tc := range []struct {
+		key   string
+		calls int32
+	}{{"", 1}, {"0s", 2}} {
+		t.Run(tc.key, func(t *testing.T) {
+			var probes int32
+			release := make(chan struct{})
+			arrived := make(chan struct{}, 2)
+			alpha := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				atomic.AddInt32(&probes, 1)
+				arrived <- struct{}{}
+				<-release
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(successRespBody))
+			}))
+			defer alpha.Close()
+			beta := jsonServer(http.StatusOK, successRespBody)
+			defer beta.Close()
+			cfg := CreateConfig()
+			cfg.Providers = map[string]*ProviderConfig{
+				"alpha": {Type: "openai", BaseURL: alpha.URL, APIKey: "k", Models: []string{"m"}},
+				"beta":  {Type: "openai", BaseURL: beta.URL, APIKey: "k", Models: []string{"m"}},
+			}
+			cfg.Failover = FailoverConfig{Enabled: boolPtr(true), BreakerProbeLease: tc.key}
+			cfg.Groups = map[string]*GroupConfig{"default": {}}
+			cfg.Users = &UsersConfig{Inline: []*UserConfig{{Name: "alice", Group: "default", APIKey: "sk-alice"}}}
+			h, err := New(context.Background(), http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}), cfg, "llmgw")
+			require.NoError(t, err)
+			gw, ok := h.(*Gateway)
+			require.True(t, ok)
+			now := time.Unix(1_800_000_000, 0)
+			gw.failoverHealth.nowFn = func() time.Time { return now }
+			for i := 0; i < requestBreakerFailureThreshold; i++ {
+				gw.failoverHealth.record("alpha", false)
+			}
+			now = now.Add(requestBreakerOpenDuration)
+			call := func() {
+				h.ServeHTTP(httptest.NewRecorder(), newUnifiedRequest(t, http.MethodPost, "/v1/chat/completions", "sk-alice", map[string]any{"model": "m", "messages": []any{}}))
+			}
+			first := make(chan struct{})
+			go func() { call(); close(first) }()
+			<-arrived
+			second := make(chan struct{})
+			go func() { call(); close(second) }()
+			// The second request either ends on beta or joins the probe on alpha.
+			select {
+			case <-second:
+			case <-arrived:
+			}
+			assert.Equal(t, tc.calls, atomic.LoadInt32(&probes))
+			close(release)
+			<-first
+			<-second
+		})
+	}
+}
+
+func TestBreakerProbeLeaseKey_Invalid(t *testing.T) {
+	_, err := validateFailoverConfig(FailoverConfig{BreakerProbeLease: "soon"})
+	assert.ErrorContains(t, err, "failover.breakerProbeLease")
+}

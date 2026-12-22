@@ -1129,6 +1129,7 @@ func newGateway(ctx context.Context, next http.Handler, config *Config, name str
 	}
 	g.failover = failoverCfg
 	g.failoverHealth = newRequestHealthTracker()
+	g.failoverHealth.probeLease = failoverCfg.probeLease
 	if config.ConcurrencyAutodetect {
 		g.concurrency = newConcurrencyLearner(config.MaxConcurrency)
 	}

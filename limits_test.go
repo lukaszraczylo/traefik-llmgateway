@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"net/http"
+	"net/http/httptest"
 	"strconv"
 	"strings"
 	"testing"
@@ -3687,5 +3688,30 @@ func TestMemorySweepUsesPassStart(t *testing.T) {
 	m.sweepLocked(now)
 	if _, ok := m.data["old"]; ok {
 		t.Fatal("expired entry kept")
+	}
+}
+
+// redis.slowAfter "0s" waits for the store's answer, as before.
+func TestRedisSlowAfterKey_Request(t *testing.T) {
+	const delay = 1500 * time.Millisecond
+	for _, tc := range []struct {
+		key   string
+		waits bool
+	}{{"", false}, {"0s", true}} {
+		t.Run(tc.key, func(t *testing.T) {
+			gw, _ := newLogGateway(t, nil, func(c *Config) {
+				c.Redis = &RedisConfig{Address: newBehavioralRedisServer(t).Addr().String(), SlowAfter: tc.key}
+				c.Users.Inline[0].Limits = &LimitsConfig{RequestsPerDay: 100}
+			})
+			s := &slowStore{memoryStore: newMemoryStore()}
+			s.delay.Store(int64(delay))
+			gw.limiter.store = s
+			start := time.Now()
+			rec := httptest.NewRecorder()
+			gw.ServeHTTP(rec, logRequest("POST", "/openai/v1/x", "sk-alice-secret", "{}"))
+			if waited := time.Since(start) >= delay; waited != tc.waits {
+				t.Errorf("status %d, took %v, waited for the store = %v, want %v", rec.Code, time.Since(start), waited, tc.waits)
+			}
+		})
 	}
 }

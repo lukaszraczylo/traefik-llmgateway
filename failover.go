@@ -61,6 +61,9 @@ import (
 // (orderedFailoverCandidates' own doc comment).
 type FailoverConfig struct {
 	Enabled *bool `json:"enabled,omitempty"`
+	// BreakerProbeLease is how long one attempt holds the probe of a half-open provider; empty
+	// means 30s, "0s" lets every request probe.
+	BreakerProbeLease string `json:"breakerProbeLease,omitempty"`
 	// MaxAttempts caps how many DIFFERENT PROVIDERS runMeteredCall tries
 	// in total for one logical request, the primary included — distinct
 	// from RetryConfig.Attempts (retry.go), which retries the SAME
@@ -100,6 +103,7 @@ const (
 // retryPolicy's own resolved-value-not-raw-config shape (registry.go/
 // retry.go).
 type failoverConfig struct {
+	probeLease  time.Duration
 	maxAttempts int
 	enabled     bool
 }
@@ -124,7 +128,12 @@ func validateFailoverConfig(fc FailoverConfig) (failoverConfig, error) {
 		return failoverConfig{}, fmt.Errorf("llmgateway: failover.maxAttempts must be between 1 and %d, got %d", maxFailoverMaxAttempts, maxAttempts)
 	}
 
-	return failoverConfig{enabled: enabled, maxAttempts: maxAttempts}, nil
+	probeLease, err := optionalDuration("failover.breakerProbeLease", fc.BreakerProbeLease, requestBreakerProbeLease)
+	if err != nil {
+		return failoverConfig{}, err
+	}
+
+	return failoverConfig{enabled: enabled, maxAttempts: maxAttempts, probeLease: probeLease}, nil
 }
 
 // resolveCandidate is one provider that can serve a client-requested model
