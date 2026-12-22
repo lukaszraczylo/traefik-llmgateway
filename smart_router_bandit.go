@@ -96,7 +96,7 @@ type smartRandom struct {
 }
 
 func newSmartRandom(seed int64) *smartRandom {
-	r := rand.New(rand.NewSource(seed)) //nolint:gosec // G404: load spreading, not a security decision
+	r := rand.New(rand.NewSource(seed)) // #nosec G404 -- load spreading, not a security decision
 	return &smartRandom{unit: r.Float64, norm: r.NormFloat64, intn: r.Intn}
 }
 

@@ -207,7 +207,9 @@ def main():
         out.append(f"\tsmartV3{name}Scale = {scale:.8f}")
         out.append(f"\tsmartV3{name}Bias = {bias:.8f}")
         encoded = base64.b64encode(w.tobytes()).decode()
-        out.append(f'\tsmartV3{name}Weights = "{encoded}"')
+        out.append(
+            f'\tsmartV3{name}Weights = "{encoded}" // #nosec G101 -- model weights'
+        )
     out += [")", ""]
     path = os.path.join(args.repo, "smart_router_v3_model_gen.go")
     with open(path, "w") as f:

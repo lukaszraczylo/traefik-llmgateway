@@ -528,7 +528,7 @@ func writePlain(w http.ResponseWriter, status int, body string) {
 // stays on Traefik's own lenient decoder, which this package cannot
 // change and does not attempt to here.
 func loadConfig(path string) (*traefikllmgateway.Config, error) {
-	raw, err := os.ReadFile(path)
+	raw, err := os.ReadFile(path) // #nosec G304 -- the operator names the config file
 	if err != nil {
 		return nil, fmt.Errorf("read config: %w", err)
 	}

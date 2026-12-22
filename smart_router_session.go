@@ -188,7 +188,7 @@ func smartSessionDecode(b []byte) (smartSession, bool) {
 	}
 	return smartSession{
 		pin: int(n[0]), loop: int(n[1]), streak: int(n[2]), calm: int(n[3]), lastScore: int(n[4]),
-		msgCount: int(n[5]), askHash: int(n[6] &^ sessionAnsweredBit), answered: n[6]&sessionAnsweredBit != 0, askAt: n[7], seenAt: n[8], found: true,
+		msgCount: int(n[5]), askHash: int(n[6] & (sessionAnsweredBit - 1)), answered: n[6]&sessionAnsweredBit != 0, askAt: n[7], seenAt: n[8], found: true,
 	}, true
 }
 
