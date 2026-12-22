@@ -750,19 +750,24 @@ const (
 )
 
 type pinAsk struct {
-	text    string
-	minTier int
+	text             string
+	minTier, maxTier int
 }
 
 type pinTurn struct {
-	kind    string
-	msgs    []any
-	minTier int
+	kind             string
+	msgs             []any
+	minTier, maxTier int
 }
 
 // pinConversations builds seeded conversations from the single-turn asks of the older labelled sets.
 // A follow-up and a tool step carry the label of the ask they continue.
 func pinConversations(t *testing.T, count int) [][]pinTurn {
+	t.Helper()
+	return pinConversationsFrom(pinAsks(t), count)
+}
+
+func pinAsks(t *testing.T) []pinAsk {
 	t.Helper()
 	var asks []pinAsk
 	for _, glob := range []string{evalFixtureGlob, evalDevGlob, evalHoldout2Glob, evalHoldout3Glob} {
@@ -773,29 +778,33 @@ func pinConversations(t *testing.T, count int) [][]pinTurn {
 			}
 			msg, _ := msgs[0].(map[string]any)
 			if text, ok := msg["content"].(string); ok && msg["role"] == "user" {
-				asks = append(asks, pinAsk{text: text, minTier: fx.MinTier})
+				asks = append(asks, pinAsk{text: text, minTier: fx.MinTier, maxTier: fx.MaxTier})
 			}
 		}
 	}
 	require.NotEmpty(t, asks)
+	return asks
+}
+
+func pinConversationsFrom(asks []pinAsk, count int) [][]pinTurn {
 	followUps := []string{"and?", "do it", "fix it", "ok go on", "that still does not work", "and the other case?"}
 	rng := rand.New(rand.NewSource(7)) // #nosec G404 -- a seeded source keeps the conversations fixed
 	out := make([][]pinTurn, count)
 	for c := range out {
 		var msgs []any
-		var label int
+		var label, ceiling int
 		for a := 0; a < 8; a++ {
 			kind, text := "ask", ""
 			if a > 0 && rng.Intn(10) < 3 {
 				kind, text = "followup", followUps[rng.Intn(len(followUps))]
 			} else {
 				pick := asks[rng.Intn(len(asks))]
-				text, label = pick.text, pick.minTier
+				text, label, ceiling = pick.text, pick.minTier, pick.maxTier
 			}
 			msgs = append(msgs, map[string]any{"role": "user", "content": text})
-			out[c] = append(out[c], pinTurn{kind: kind, msgs: msgs, minTier: label})
+			out[c] = append(out[c], pinTurn{kind: kind, msgs: msgs, minTier: label, maxTier: ceiling})
 			if rng.Intn(10) == 0 {
-				out[c] = append(out[c], pinTurn{kind: "repeat", msgs: msgs, minTier: label})
+				out[c] = append(out[c], pinTurn{kind: "repeat", msgs: msgs, minTier: label, maxTier: ceiling})
 			}
 			failing := rng.Intn(8) == 0
 			for s := rng.Intn(5); s > 0; s-- {
@@ -805,7 +814,7 @@ func pinConversations(t *testing.T, count int) [][]pinTurn {
 				}
 				msgs = append(msgs, map[string]any{"role": "assistant", "content": "", "tool_calls": []any{map[string]any{"id": "c", "type": "function"}}},
 					map[string]any{"role": "tool", "content": result})
-				out[c] = append(out[c], pinTurn{kind: "step", msgs: msgs, minTier: label})
+				out[c] = append(out[c], pinTurn{kind: "step", msgs: msgs, minTier: label, maxTier: ceiling})
 			}
 			msgs = append(msgs, map[string]any{"role": "assistant", "content": "done"})
 		}
