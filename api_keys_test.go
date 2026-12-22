@@ -222,7 +222,6 @@ func TestAPIKeys_Reload(t *testing.T) {
 
 // No key value reaches the upstream, the admin views, the metrics or a response.
 func TestAPIKeys_NoLeak(t *testing.T) {
-	t.Parallel()
 	var sent []string
 	up := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(r.Body)
@@ -239,6 +238,7 @@ func TestAPIKeys_NoLeak(t *testing.T) {
 	require.NoError(t, err)
 
 	var got []string
+	stderr := captureStderrStart()
 	do := func(method, path, key string, want int) {
 		r := httptest.NewRequest(method, path, strings.NewReader(`{"model":"openai/m","messages":[]}`))
 		r.Header.Set("Authorization", "Bearer "+key)
@@ -252,6 +252,7 @@ func TestAPIKeys_NoLeak(t *testing.T) {
 	for _, path := range []string{"/admin/api/config", "/admin/api/overview", "/admin/api/usage", "/admin/api/consumers", "/metrics"} {
 		do(http.MethodGet, path, "sk-boss-MARKER", 200)
 	}
+	got = append(got, captureStderrStop(stderr))
 	assert.NotContains(t, strings.Join(got, "\n"), "MARKER")
 	require.Len(t, sent, 1)
 	assert.NotContains(t, sent[0], "MARKER")

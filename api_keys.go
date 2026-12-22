@@ -67,6 +67,15 @@ func (e *authEntry) expiredAt(now time.Time) bool {
 	return !e.expires.IsZero() && !now.Before(e.expires)
 }
 
+// knownKey reports whether key is a configured one, live or expired.
+func (a *authStore) knownKey(key string) bool {
+	digest := sha256.Sum256([]byte(key))
+	a.mu.RLock()
+	defer a.mu.RUnlock()
+	_, ok := a.byDigest[digest]
+	return ok
+}
+
 // noteExpiredKey logs the refusal reason, rate-limited like other failures.
 func (a *authStore) noteExpiredKey(userName string) {
 	if a.log == nil {

@@ -1568,6 +1568,8 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if g.auth.maybeReload() {
 		g.pruneRejectionsAfterReload()
 	}
+	// Before any route, so that no handler or log sees a Gemini-style credential.
+	r = g.takeGeminiKey(r)
 	g.registry.maybeRefresh(r.Context())
 
 	if r.Method == http.MethodGet && r.URL.Path == "/v1/models" {

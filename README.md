@@ -1256,9 +1256,27 @@ users file, and `key` accepts the [secret forms](#secret-forms).
 - A users file that the gateway cannot load or accept does not change any
   access. The admin warnings show this until a reload succeeds.
 
+### Gemini clients
+
+Gemini SDKs send the key in `x-goog-api-key` or in `?key=`. With
+`geminiKeyHeaders: true` (the default) the gateway accepts its own key
+there:
+
+- `x-goog-api-key` works on every route.
+- `?key=` works only on the passthrough path of a `gemini` provider.
+- A key in `Authorization` or `x-api-key` wins.
+- On the passthrough path of a `gemini` provider, both places are client
+  credentials. A wrong value there is a wrong key.
+- The gateway removes its key before the upstream request and from its
+  logs. A value that is not a gateway key stays on other routes.
+
+Set `geminiKeyHeaders: false` to ignore both places and to forward them as
+received. The access log of Traefik can record a `?key=` value before the
+gateway sees the request, so use the header when you can.
+
 ### Keys that have no effect yet
 
-The gateway reads and checks these keys. It does not act on them yet. Do
+The gateway reads and checks these keys. It does not act on them yet.
 
 | Key | Default | Value that keeps the old behaviour |
 |---|---|---|
@@ -1269,7 +1287,6 @@ The gateway reads and checks these keys. It does not act on them yet. Do
 | `bodyReadTimeout` | `5m` | `0` |
 | `maxBodySlotsPerUser` | `0` (half of the global slots, at least 1) | The value of the global slot count, or more |
 | `messages.countTokens` | `true` | `false` |
-| `geminiKeyHeaders` | `true` | `false` |
 | `pricing.<model>.cacheWrite1hPerM` | none (the `cacheWritePerM` rate, then `inputPerM`) | none |
 
 The admin config view redacts `apiKeys[].key` and all target header values.
