@@ -251,6 +251,8 @@ must be positive.
   gateway keeps serving. The binary tries again on every check, because
   the cause can be outside the file, such as a secret file that is not
   mounted yet. It logs each distinct error once.
+- **A failed reload shows on `/metrics`.** `llmgateway_config_reload_failed`
+  is `1` until a reload succeeds or the file again holds the serving config.
 - **`SIGHUP` always rebuilds**, even when the content is unchanged. Use it
   after you rotate a secret that a `file:/path` reference reads. A `SIGHUP`
   during startup rebuilds once the binary serves. A shutdown signal during a
@@ -4401,6 +4403,11 @@ plugin's config.
     [MCP and A2A](#mcp-and-a2a)'s "Target health" section. The whole
     family, HELP and TYPE lines included, is absent entirely when no MCP
     servers or agents are configured.
+  - `llmgateway_config_reload_failed`: `1` while the last reload of the config
+    file failed, else `0`. The replica then serves an older config. A file
+    that the binary cannot read counts as a failure. Only the
+    [standalone binary](#config-reload-in-the-binary) has this gauge. Take
+    `max()`.
   - `llmgateway_limit_store_up` — `1`/`0` gauge for this replica's own
     connection to the configured limit store (Redis); absent entirely
     when no store is configured. Every store-backed family above simply

@@ -277,8 +277,9 @@ func run() error {
 
 	var ready atomic.Bool
 	var running atomic.Int64
+	rl := newReloader(opts.configPath, raw, build, sw, opts.reloadDrain, log)
 	// Separate from ctx: a shutdown signal must not cancel the requests it drains.
-	reqCtx, cancelRequests := context.WithCancel(context.Background())
+	reqCtx, cancelRequests := context.WithCancel(rl.context(context.Background()))
 	defer cancelRequests()
 	srv := &http.Server{
 		Addr:        opts.listenAddr,
@@ -338,7 +339,7 @@ func run() error {
 	reloadDone := make(chan struct{})
 	go func() {
 		defer close(reloadDone)
-		newReloader(opts.configPath, raw, build, sw, opts.reloadDrain, log).run(ctx, opts.reloadEvery, hup)
+		rl.run(ctx, opts.reloadEvery, hup)
 	}()
 
 	select {

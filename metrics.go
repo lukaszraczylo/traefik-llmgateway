@@ -2,13 +2,16 @@ package traefikllmgateway
 
 import (
 	"bytes"
+	"context"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"sort"
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 	"unicode/utf8"
 )
@@ -134,7 +137,7 @@ func parseMetricsCIDRs(mc *MetricsConfig) ([]*net.IPNet, error) {
 // like a sustained attack against itself.
 func (g *Gateway) handleMetrics(sw *statusTrackingWriter, r *http.Request) {
 	if g.metricsSourceAllowed(r) {
-		g.serveMetrics(sw)
+		g.serveMetrics(sw, r.Context())
 		return
 	}
 	u, _, ok := g.auth.identifyKeyed(r)
@@ -147,7 +150,7 @@ func (g *Gateway) handleMetrics(sw *statusTrackingWriter, r *http.Request) {
 		writeOAIError(sw, http.StatusForbidden, "invalid_request_error", "admin access required")
 		return
 	}
-	g.serveMetrics(sw)
+	g.serveMetrics(sw, r.Context())
 }
 
 // metricsSourceAllowed reports whether r's source address (clientIP,
@@ -176,13 +179,35 @@ func (g *Gateway) metricsSourceAllowed(r *http.Request) bool {
 // fresh per request from live state and must never linger in a shared or
 // disk cache, and its declared Content-Type must never be second-guessed
 // by a client's MIME sniffer.
-func (g *Gateway) serveMetrics(w http.ResponseWriter) {
+func (g *Gateway) serveMetrics(w http.ResponseWriter, ctx context.Context) {
 	g.maybeSweepTargetHealth()
 	w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(g.renderMetrics()) // headers already committed; nothing useful to do on write failure
+	writeReloadStatusMetric(w, ctx)
+}
+
+// Sized on purpose: Yaegi treats distinct empty struct types as one context key.
+type reloadStatusCtxKey struct{ _ [11]byte }
+
+// WithReloadStatus adds llmgateway_config_reload_failed to /metrics for requests under ctx.
+func WithReloadStatus(ctx context.Context, failed *atomic.Bool) context.Context {
+	return context.WithValue(ctx, reloadStatusCtxKey{}, failed)
+}
+
+// The status belongs to the process, not to a gateway: a rejected config never becomes one.
+func writeReloadStatusMetric(w io.Writer, ctx context.Context) {
+	failed, ok := ctx.Value(reloadStatusCtxKey{}).(*atomic.Bool)
+	if !ok {
+		return
+	}
+	var m metricWriter
+	m.family("llmgateway_config_reload_failed", "gauge",
+		"1 while the last reload of the config file failed and this replica serves an older config, else 0. Standalone binary only. Aggregate across replicas with max().")
+	m.sampleInt("llmgateway_config_reload_failed", nil, gaugeBool(failed.Load()))
+	_, _ = w.Write(m.buf.Bytes())
 }
 
 // escapeLabelValue escapes s for use as a Prometheus label value inside

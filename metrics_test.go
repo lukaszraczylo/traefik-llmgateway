@@ -12,6 +12,7 @@ import (
 	"sort"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 	"unicode/utf8"
@@ -1833,5 +1834,30 @@ func TestObserveLatencyBucket_StillMatchesLatencyBucketIndexAfterRefactor(t *tes
 	}
 	if count != 2 {
 		t.Errorf("count = %d, want 2", count)
+	}
+}
+
+func TestWithReloadStatusExposesGauge(t *testing.T) {
+	cfg := newMetricsTestConfig()
+	h, _ := newMetricsGatewayHandle(t, cfg)
+	scrape := func(ctx context.Context) string {
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, metricsRequest(http.MethodGet, metricsPathDefault, "sk-admin1").WithContext(ctx))
+		if rec.Code != http.StatusOK {
+			t.Fatalf("status = %d", rec.Code)
+		}
+		return rec.Body.String()
+	}
+	if body := scrape(context.Background()); strings.Contains(body, "llmgateway_config_reload_failed") {
+		t.Fatal("gauge present without a reload status")
+	}
+	failed := new(atomic.Bool)
+	ctx := WithReloadStatus(context.Background(), failed)
+	if body := scrape(ctx); !strings.Contains(body, "\nllmgateway_config_reload_failed 0\n") {
+		t.Fatalf("gauge not 0:\n%s", body)
+	}
+	failed.Store(true)
+	if body := scrape(ctx); !strings.Contains(body, "\nllmgateway_config_reload_failed 1\n") {
+		t.Fatalf("gauge not 1:\n%s", body)
 	}
 }
