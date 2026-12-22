@@ -5,6 +5,7 @@ import (
 	"context"
 	"errors"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -613,4 +614,97 @@ mcpServers:
 			}
 		})
 	}
+}
+
+// TestReloadFailureShowsOnMetrics follows the gauge through a rejected file, a
+// fix, a revert to the serving content and a missing file.
+func TestReloadFailureShowsOnMetrics(t *testing.T) {
+	const good = `providers:
+  openai:
+    type: openai
+    apiKey: test-key
+    models:
+      - %s
+metrics:
+  enabled: true
+groups:
+  default:
+    providers: []
+users:
+  inline:
+    - name: tester
+      group: default
+      apiKey: test-admin-key
+      admin: true
+`
+	path := filepath.Join(t.TempDir(), "config.yaml")
+	cfgFor := func(model string) []byte { return []byte(strings.Replace(good, "%s", model, 1)) }
+	write := func(raw []byte) {
+		if err := os.WriteFile(path, raw, 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	raw := cfgFor("model-a")
+	write(raw)
+	log := newLogger("error")
+	build := gatewayBuilder(context.Background(), path, "test", log)
+	h, err := build(raw)
+	if err != nil {
+		t.Fatalf("build: %v", err)
+	}
+	sw := &swapHandler{}
+	sw.cur.Store(newGeneration(h, func() { closeGateway(h, log) }))
+	t.Cleanup(sw.closeCurrent)
+	r := newReloader(path, raw, build, sw, time.Hour, log)
+	srv := httptest.NewUnstartedServer(sw)
+	srv.Config.BaseContext = func(net.Listener) context.Context { return r.context(context.Background()) }
+	srv.Start()
+	t.Cleanup(srv.Close)
+
+	expect := func(step, want string) {
+		t.Helper()
+		req, err := http.NewRequest(http.MethodGet, srv.URL+"/metrics", nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		req.Header.Set("Authorization", "Bearer test-admin-key")
+		resp, err := srv.Client().Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer resp.Body.Close()
+		body, err := io.ReadAll(resp.Body)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if !strings.Contains(string(body), "\nllmgateway_config_reload_failed "+want+"\n") {
+			t.Fatalf("%s: want gauge %s, status %d, body:\n%s", step, want, resp.StatusCode, body)
+		}
+	}
+	// A polled change applies on the second identical read.
+	poll := func() {
+		r.check(context.Background(), false)
+		r.check(context.Background(), false)
+	}
+
+	expect("startup", "0")
+	write([]byte("unknownKey: true\n"))
+	poll()
+	expect("rejected file", "1")
+	write(cfgFor("model-b"))
+	poll()
+	expect("fixed file", "0")
+	write([]byte("unknownKey: true\n"))
+	poll()
+	write(cfgFor("model-b"))
+	poll()
+	expect("reverted to the serving content", "0")
+	if err := os.Remove(path); err != nil {
+		t.Fatal(err)
+	}
+	poll()
+	expect("missing file", "1")
+	write(cfgFor("model-b"))
+	poll()
+	expect("file back", "0")
 }

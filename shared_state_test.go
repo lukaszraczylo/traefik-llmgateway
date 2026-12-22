@@ -8,6 +8,7 @@ import (
 	"runtime"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -1670,5 +1671,80 @@ func TestProviderHealthyHelpNamesSharedState(t *testing.T) {
 	}
 	if strings.Contains(aggregationNoteProviderHealthy, "never shared via Redis") {
 		t.Error("provider_healthy HELP note still says the breaker is never shared via Redis")
+	}
+}
+
+// gatedClear holds the first clear until released, and records what the primitive holds.
+type gatedClear struct {
+	entered chan struct{}
+	release chan struct{}
+	filled  chan struct{}
+	mu      sync.Mutex
+	held    bool
+	gated   bool
+}
+
+func (g *gatedClear) keys(time.Time) []string { return []string{"llmgw:test:gated"} }
+
+func (g *gatedClear) apply(vals []int64) {
+	g.mu.Lock()
+	first := vals == nil && !g.gated
+	if first {
+		g.gated = true
+	}
+	g.mu.Unlock()
+	if first {
+		close(g.entered)
+		<-g.release
+	}
+	g.mu.Lock()
+	g.held = vals != nil
+	g.mu.Unlock()
+	if vals != nil {
+		select {
+		case g.filled <- struct{}{}:
+		default:
+		}
+	}
+}
+
+func TestSharedStateIdleClearDoesNotWipeNewRun(t *testing.T) {
+	l := newSharedStateLoop(newMemoryStore(), func(f func()) { f() }, nil)
+	var skew atomic.Int64
+	l.nowFn = func() time.Time { return time.Now().Add(time.Duration(skew.Load())) }
+	l.every = time.Millisecond
+	g := &gatedClear{entered: make(chan struct{}), release: make(chan struct{}), filled: make(chan struct{}, 1)}
+	l.register(g)
+	defer l.close()
+
+	l.touch()
+	<-g.filled
+	skew.Store(int64(2 * sharedStateIdleStop))
+	<-g.entered
+	// Only the new run's first refresh may refill the values, so a later tick cannot hide a wipe.
+	l.every = time.Hour
+	select {
+	case <-g.filled:
+	default:
+	}
+	l.touch()
+
+	// The new run must not publish while the old clear is still in progress.
+	select {
+	case <-g.filled:
+		close(g.release)
+		t.Fatal("the new run published before the old run finished clearing")
+	case <-time.After(100 * time.Millisecond):
+	}
+	close(g.release)
+	select {
+	case <-g.filled:
+	case <-time.After(5 * time.Second):
+		t.Fatal("the new run never published")
+	}
+	g.mu.Lock()
+	defer g.mu.Unlock()
+	if !g.held {
+		t.Fatal("the new run's values were wiped")
 	}
 }

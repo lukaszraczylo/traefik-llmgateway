@@ -192,6 +192,8 @@ func gatewayBuilder(ctx context.Context, path, name string, log *logger) func(ra
 
 // reloader rebuilds the gateway when the config file content changes. Only its run goroutine calls check.
 type reloader struct {
+	// failed is true while the last reload of the file failed; /metrics reads it.
+	failed   *atomic.Bool
 	build    func(raw []byte) (http.Handler, error)
 	swap     *swapHandler
 	log      *logger
@@ -207,7 +209,12 @@ type reloader struct {
 // newReloader starts from the content the serving gateway was built from.
 func newReloader(path string, raw []byte, build func([]byte) (http.Handler, error), swap *swapHandler, drain time.Duration, log *logger) *reloader {
 	sum := sha256.Sum256(raw)
-	return &reloader{build: build, swap: swap, log: log, path: path, drain: drain, last: sum, prev: sum}
+	return &reloader{failed: new(atomic.Bool), build: build, swap: swap, log: log, path: path, drain: drain, last: sum, prev: sum}
+}
+
+// context returns parent with the reload status, for the requests that serve /metrics.
+func (r *reloader) context(parent context.Context) context.Context {
+	return traefikllmgateway.WithReloadStatus(parent, r.failed)
 }
 
 // check rebuilds when two reads in a row agree on content that differs from the serving config, or always when force is set.
@@ -224,6 +231,7 @@ func (r *reloader) check(ctx context.Context, force bool) {
 		raw, err = read()
 	}
 	if err != nil {
+		r.failed.Store(true)
 		r.prev = r.last
 		r.readErr = r.logOnce(r.readErr, fmt.Sprintf("reload: read %s: %v; still serving the previous config", r.path, err))
 		return
@@ -233,10 +241,15 @@ func (r *reloader) check(ctx context.Context, force bool) {
 	seen := r.prev
 	r.prev = sum
 	if !force && (sum == r.last || sum != seen) {
+		// A file put back to the serving content leaves nothing to reload.
+		if sum == r.last && sum == seen {
+			r.failed.Store(false)
+		}
 		return
 	}
 	h, err := r.build(raw)
 	if err != nil {
+		r.failed.Store(true)
 		r.buildErr = r.logOnce(r.buildErr, fmt.Sprintf("reload: config %s rejected; still serving the previous config: %v", r.path, err))
 		return
 	}
@@ -244,6 +257,7 @@ func (r *reloader) check(ctx context.Context, force bool) {
 		closeGateway(h, r.log)
 		return
 	}
+	r.failed.Store(false)
 	r.buildErr = ""
 	r.last = sum
 	g := newGeneration(h, func() { closeGateway(h, r.log) })

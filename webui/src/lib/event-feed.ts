@@ -53,7 +53,7 @@ export function collapseEvents(events: readonly AdminEventView[]): EventGroup[] 
 }
 
 /** eventDetails lists what an opened event row shows; a field the event lacks reads as a dash. */
-export function eventDetails(e: AdminEventView): Array<{ label: string; value: string }> {
+export function eventDetails(e: AdminEventView): Array<{ label: string; value: string; copyable?: boolean }> {
   const fields: Array<[string, string | undefined]> = [
     ['Time', formatTimestamp(e.time)],
     ['Kind', kindLabel(e.kind)],
@@ -63,5 +63,7 @@ export function eventDetails(e: AdminEventView): Array<{ label: string; value: s
     ['Model', e.model],
     ['Message', e.message],
   ]
-  return fields.map(([label, value]) => ({ label, value: value || '—' }))
+  const rows: ReturnType<typeof eventDetails> = fields.map(([label, value]) => ({ label, value: value || '—' }))
+  if (e.requestId) rows.push({ label: 'Request ID', value: e.requestId, copyable: true })
+  return rows
 }

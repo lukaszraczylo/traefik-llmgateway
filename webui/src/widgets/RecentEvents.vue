@@ -81,7 +81,7 @@ const dated = computed(() => rows.value.some((r) => r.time.length > CLOCK_LENGTH
         <dl class="m-0 grid grid-cols-[5rem_1fr] gap-x-3 gap-y-1 text-sm">
           <template v-for="d in eventDetails(r.event)" :key="d.label">
             <dt class="text-muted-foreground">{{ d.label }}</dt>
-            <dd class="m-0 min-w-0 break-words whitespace-pre-wrap">{{ d.value }}</dd>
+            <dd class="m-0 min-w-0 break-words whitespace-pre-wrap" :class="d.copyable ? 'font-mono break-all select-all' : ''">{{ d.value }}</dd>
           </template>
         </dl>
         <div v-if="r.link">
