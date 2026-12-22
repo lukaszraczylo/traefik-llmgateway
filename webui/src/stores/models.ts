@@ -36,6 +36,9 @@ export const useModelsStore = defineStore('models', {
     rows: [] as ModelCatalogRow[],
     /** The catalog's configured smart routers, shown read-only by SmartRoutersCard.vue. */
     routers: [] as AdminRouterView[],
+    /** When `routers` was read from the gateway, and why the last read failed. */
+    routersUpdatedAt: null as Date | null,
+    routersError: '',
     /** GET /admin/api/performance?kind=provider's own rows (fleet p50/p95, attempts/failures, timeouts, failovers per provider) — ProviderHealthPanel.vue's own doc comment. Keyed by provider name at read time, not here, so this store stays a plain array like `rows` above. */
     providerPerf: [] as AdminPerfRow[],
     /** The hour/day window + span hourOrDayWindow actually resolved for both performance requests — ProviderHealthPanel.vue's badge titles read this rather than filters.window/span directly whenever a month-range clamp was applied. */
@@ -77,6 +80,19 @@ export const useModelsStore = defineStore('models', {
         if (requestId === this.providerReqId && !isAuthRejection(err)) this.providerRequests = null
       }
     },
+    /** Reads the catalog again for the router counters. Resolves true on failure, so a poller backs off. */
+    async refreshRouters(): Promise<boolean> {
+      const catalog = useCatalogStore()
+      await catalog.fetch()
+      if (catalog.error || !catalog.data) {
+        this.routersError = catalog.error || 'catalog unavailable'
+        return true
+      }
+      this.routers = catalog.data.routers ?? []
+      this.routersUpdatedAt = catalog.fetchedAt
+      this.routersError = ''
+      return false
+    },
     async fetch(): Promise<void> {
       const requestId = ++this.reqId
       this.loading = true
@@ -101,6 +117,7 @@ export const useModelsStore = defineStore('models', {
         this.rows = buildModelCatalogRows(catalog.data, ranking.res, perfRes)
         this.detailAvailable = ranking.detail
         this.routers = catalog.data.routers ?? []
+        this.routersUpdatedAt = catalog.fetchedAt
         this.providerPerf = providerPerfRes.rows ?? []
         this.perfWindow = perfWindow
         this.latencyEnabled = perfRes.latencyEnabled
