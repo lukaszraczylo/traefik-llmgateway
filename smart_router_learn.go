@@ -227,7 +227,7 @@ func routerCalibKeyFor(router, tier, metric, bucket string) string {
 // countCalibration counts a finished score-routed request against the tier it first tried.
 // Failures that are capacity, not answer quality, are left out.
 func (g *Gateway) countCalibration(plan *routerPlan, attempt int, served, bad bool) {
-	if !plan.calibrate || g.limiter == nil || routerRequestReason(plan) != smartReasonScore {
+	if !plan.calibrate || plan.cacheHit || g.limiter == nil || routerRequestReason(plan) != smartReasonScore {
 		return
 	}
 	tier := plan.entries[0].tier

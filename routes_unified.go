@@ -567,6 +567,7 @@ func (g *Gateway) runMeteredCall(sw *statusTrackingWriter, r *http.Request, scop
 					g.limiter.recordCacheHit(cand.canonical, saved)
 				}
 				if plan != nil {
+					plan.cacheHit = true
 					g.recordRouterOutcome(plan, i, true, false)
 				}
 				return
@@ -901,7 +902,7 @@ func (g *Gateway) runMeteredCall(sw *statusTrackingWriter, r *http.Request, scop
 		// own re-encoding (an unrewritten /v1/messages body): storing it
 		// would let a later request get a copy of a reply that was never
 		// valid for the cache's own key.
-		if cacheable && callErr == nil && capture.status == http.StatusOK && !capture.oversize && !result.noStore {
+		if cacheable && callErr == nil && capture.status == http.StatusOK && !capture.oversize && !result.noStore && !bad {
 			g.cache.store(cacheKeyStr, capture.status, capture.contentType, capture.buf.Bytes(), effectiveTTL(g.cache, grp))
 		}
 

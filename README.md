@@ -1646,7 +1646,7 @@ Calibration lowers tier thresholds when a tier gives too many bad answers, so mo
 - **Raise rule**: take the 95% Wilson lower bound of a tier's bad share. When it exceeds `targetBadPct` over at least `minSamples` requests, the threshold of the next tier up drops by `step` points.
 - **Relax rule**: when the upper bound stays under 1% over at least 500 requests, the offset relaxes by 10.
 - **Limits**: an offset stays between `-maxRaise` and `maxLower`. `maxRaise` is 0 by default, so thresholds only drop. `maxLower` plus `maxRaise` must stay below the smallest gap between two `minScore` values. Without an explicit `maxLower`, the gateway lowers the default of 150 to fit tight gaps.
-- **Counted requests**: only requests routed by `score` count, and only when the first attempted tier served them or gave a bad answer. Upstream errors, `429` responses, escalations, and keyword, floor, session, and loop routes are left out. They measure capacity or a forced tier, not the classifier.
+- **Counted requests**: only requests routed by `score` count, and only when the first attempted tier served them or gave a bad answer. Upstream errors, `429` responses, escalations, cache hits, and keyword, floor, session, and loop routes are left out. They measure capacity or a forced tier, not the classifier.
 - **Storage**: counters live at `llmgw:router:{router}:cal/{tier}/n` and `cal/{tier}/bad`, with `:hour:{yyyymmddhh}` appended and a 48 hour expiry. They use the shared store of the other router counters, and each instance keeps its own without Redis. The refresh goroutine starts with the first routed request. It stops on `Close` or after 10 minutes without a routed request.
 
 ### Model selection
@@ -2516,7 +2516,8 @@ cached bodies for the same request.
 - **What's cacheable**: a non-streaming chat or `/v1/messages` request
   (endpoint value `messages`), or a non-streaming
   embeddings request when `cache.cacheEmbeddings` is `true`, whose
-  upstream response was HTTP 200 and no larger than `cache.maxBodyBytes`.
+  upstream response was HTTP 200 and no larger than `cache.maxBodyBytes`. A smart
+  router also does not store a `bad` answer (see [Outcomes](#outcomes)).
   Never cached: a streaming request, native passthrough, MCP/A2A, the
   image/audio endpoints (see [Image and audio endpoints](#image-and-audio-endpoints)),
   or any non-200 upstream response.

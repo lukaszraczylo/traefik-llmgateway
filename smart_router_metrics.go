@@ -344,7 +344,12 @@ func (g *Gateway) recordRouterAttempt(plan *routerPlan, i int, endpoint string, 
 		}
 		g.countRouterShared(func(bucket string) string { return routerReqKeyFor(k, bucket) })
 		if plan.shadowTier != "" {
-			sk := routerShadowKey{router: plan.router, live: plan.startTier, shadow: plan.shadowTier}
+			// The shadow rank compares with the classification, not a saturation downgrade.
+			live := plan.startTier
+			if plan.downgradedFrom != "" {
+				live = plan.downgradedFrom
+			}
+			sk := routerShadowKey{router: plan.router, live: live, shadow: plan.shadowTier}
 			if metricsEnabled(g.cfg) {
 				g.routerStats.addShadow(sk)
 			}

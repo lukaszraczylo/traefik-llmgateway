@@ -76,6 +76,8 @@ type routerPlan struct {
 	maxTokensSet bool
 	// slowSeen is set when an attempt missed the first-byte deadline.
 	slowSeen bool
+	// cacheHit is set when the response cache answered, so no model gave a sample.
+	cacheHit bool
 	hasImage bool
 }
 

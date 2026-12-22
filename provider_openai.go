@@ -361,9 +361,16 @@ type chatUsagePayload struct {
 type chatChoice struct {
 	FinishReason string `json:"finish_reason"`
 	Message      struct {
-		Content   json.RawMessage `json:"content"`
-		ToolCalls json.RawMessage `json:"tool_calls"`
+		Content      json.RawMessage `json:"content"`
+		ToolCalls    json.RawMessage `json:"tool_calls"`
+		FunctionCall json.RawMessage `json:"function_call"`
+		Refusal      json.RawMessage `json:"refusal"`
 	} `json:"message"`
+}
+
+func (c chatChoice) hasOutput() bool {
+	m := c.Message
+	return !smartJSONEmpty(m.Content) || !smartJSONEmpty(m.ToolCalls) || !smartJSONEmpty(m.FunctionCall) || !smartJSONEmpty(m.Refusal)
 }
 
 // forwardJSON reads resp's full body (capped at maxResponseBytes),
@@ -397,7 +404,7 @@ func (a *openaiAdapter) writeJSON(w http.ResponseWriter, status int, contentType
 	u := usage{prompt: payload.Usage.PromptTokens, completion: payload.Usage.CompletionTokens, cached: cachedPromptTokens(payload.Usage.PromptDetails.CachedTokens, payload.Usage.PromptCacheHitTokens)}
 	if len(payload.Choices) > 0 {
 		c := payload.Choices[0]
-		u = withAnswerFlags(u, c.FinishReason, !smartJSONEmpty(c.Message.Content) || !smartJSONEmpty(c.Message.ToolCalls))
+		u = withAnswerFlags(u, c.FinishReason, c.hasOutput())
 	}
 	return u
 }
