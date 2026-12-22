@@ -14,6 +14,9 @@ import (
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // --- unit tests: passthroughRoute ---
@@ -3399,4 +3402,46 @@ func TestHandlePassthrough_ModelLatencyAndUModelSuppressed_ProviderHistogramsOnl
 	if v, ok := gw.limiter.getCounter(kindModel, canonical, metricReq, windowDay, now); !ok || v != 1 {
 		t.Errorf("model req = %d (ok=%v), want 1 (base model-scope counters are unaffected)", v, ok)
 	}
+}
+
+func TestPassthrough_ConnectionNamedAndIdentityHeadersRemoved(t *testing.T) {
+	t.Parallel()
+	up := newPathModelUpstream(t, http.Header{"Connection": {"x-resp-hop"}, "X-Resp-Hop": {"1"}, "X-Resp-Kept": {"1"}})
+	h := newPathModelGateway(t, "openai", nil, up)
+	identity := []string{
+		"X-Real-Ip", "True-Client-Ip", "Remote-User", "Remote-Groups", "Remote-Email", "Remote-Name",
+		"X-Authentik-Username", "Cf-Access-Jwt-Assertion",
+	}
+	header := http.Header{"Connection": {"keep-alive, x-req-hop"}, "X-Req-Hop": {"1"}, "X-Req-Kept": {"1"}}
+	for _, k := range identity {
+		header[k] = []string{"spoof"}
+	}
+	w := pathModelDo(h, "/p/v1/chat/completions", `{}`, header)
+	require.Equal(t, 200, w.Code)
+	for _, k := range append(identity, "X-Req-Hop") {
+		assert.Empty(t, up.last.Get(k), k)
+	}
+	assert.Equal(t, "1", up.last.Get("X-Req-Kept"))
+	assert.Empty(t, w.Header().Get("X-Resp-Hop"))
+	assert.Equal(t, "1", w.Header().Get("X-Resp-Kept"))
+}
+
+type cutOffBody struct{}
+
+func (cutOffBody) Read([]byte) (int, error) { return 0, io.ErrUnexpectedEOF }
+
+func TestProxyUpstream_CutOffUploadIsClientFault(t *testing.T) {
+	t.Parallel()
+	up := newPathModelUpstream(t, nil)
+	g := &Gateway{cfg: &Config{}, name: "test"}
+	r := httptest.NewRequest(http.MethodPost, "/x", cutOffBody{})
+	r.ContentLength = 10
+	rec := 0
+	r = r.WithContext(withAttemptRecorder(r.Context(), func(*http.Response, error) { rec++ }))
+	w := httptest.NewRecorder()
+	result, ok := g.proxyUpstream(w, r, up.srv.URL, http.DefaultClient, nil, nil, false, "test", 0, false)
+	assert.False(t, ok)
+	assert.True(t, result.clientFault)
+	assert.Equal(t, http.StatusBadRequest, w.Code)
+	assert.Zero(t, rec)
 }

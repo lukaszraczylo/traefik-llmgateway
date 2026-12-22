@@ -4292,6 +4292,17 @@ plugin's config.
   relayed body as a page under the gateway origin. An upstream
   `X-Content-Type-Options` value replaces the default; an upstream
   `Content-Security-Policy` is always stripped.
+- Native passthrough and the MCP/A2A proxy do not forward client identity
+  headers: `Cookie`, `Forwarded`, `X-Forwarded-*`, `X-Auth-*`,
+  `X-Authentik-*`, `Cf-Access-*`, `X-Real-Ip`, `True-Client-Ip`,
+  `Remote-User`, `Remote-Groups`, `Remote-Email`, `Remote-Name`,
+  `X-Remote-User` and `X-Remote-Groups`. They also remove every header that
+  a `Connection` header names, on the request and on the response. One limit
+  applies. When a response `Connection` header contains `close`, Go removes
+  that header before the gateway reads it, so the headers that it names pass
+  through.
+- A client upload that the gateway cannot read to the end gets 400. It does
+  not count as a failure of the provider or target.
 - Neither kind of key is ever written to a log line — the logging helpers
   (`logger.go`) carry an explicit "never log key material" contract.
   `providerHTTPError`'s `Error()` string (`providers.go`) separately omits

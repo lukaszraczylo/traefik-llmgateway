@@ -185,6 +185,12 @@ var dangerousClientHeaders = map[string]bool{
 	"X-Remote-User":   true,
 	"X-Remote-Groups": true,
 	"Cookie":          true,
+	"X-Real-Ip":       true,
+	"True-Client-Ip":  true,
+	"Remote-User":     true,
+	"Remote-Groups":   true,
+	"Remote-Email":    true,
+	"Remote-Name":     true,
 }
 
 // dangerousClientHeaderPrefixes lists header-name PREFIXES (canonical
@@ -197,7 +203,7 @@ var dangerousClientHeaders = map[string]bool{
 // assert identity to whatever it fronts. A tenant must never spoof that
 // convention simply by setting the header on their own request to this
 // gateway.
-var dangerousClientHeaderPrefixes = []string{"X-Forwarded-", "X-Auth-"}
+var dangerousClientHeaderPrefixes = []string{"X-Forwarded-", "X-Auth-", "X-Authentik-", "Cf-Access-"}
 
 // providerCredentialRetargetHeaders are additionally stripped from the
 // outgoing request on the NATIVE PROVIDER PASSTHROUGH path only (passed as
@@ -329,6 +335,18 @@ func copyHeadersExcept(dst, src http.Header, excepts ...map[string]bool) {
 		}
 		dst[k] = append([]string(nil), vs...)
 	}
+}
+
+// connectionNamedHeaders lists the headers that h's Connection header marks as
+// hop-by-hop.
+func connectionNamedHeaders(h http.Header) map[string]bool {
+	named := map[string]bool{}
+	for _, v := range h.Values("Connection") {
+		for _, name := range strings.Split(v, ",") {
+			named[http.CanonicalHeaderKey(strings.TrimSpace(name))] = true
+		}
+	}
+	return named
 }
 
 // passthroughRoute splits path into a candidate provider name and the
@@ -2055,6 +2073,7 @@ type cappedBodyReader struct {
 	r     io.Reader
 	limit int64
 	read  int64
+	fail  int32
 }
 
 // Read implements io.Reader.
@@ -2067,12 +2086,18 @@ func (c *cappedBodyReader) Read(p []byte) (int, error) {
 		p = p[:allowed]
 	}
 	n, err := c.r.Read(p)
+	if err != nil && err != io.EOF {
+		atomic.StoreInt32(&c.fail, 1)
+	}
 	total := atomic.AddInt64(&c.read, int64(n))
 	if total > c.limit && err == nil {
 		return n, errPassthroughBodyTooLarge
 	}
 	return n, err
 }
+
+// readFailed reports that the client's side of the body broke.
+func (c *cappedBodyReader) readFailed() bool { return atomic.LoadInt32(&c.fail) != 0 }
 
 // bytesRead reports the total number of bytes read so far, capped
 // implicitly at limit+1 by Read's own contract above — proxyUpstream's
@@ -2202,7 +2227,7 @@ func (g *Gateway) proxyUpstream(w http.ResponseWriter, r *http.Request, upstream
 	// verbatim — no further adjustment needed now that cappedBodyReader,
 	// not a truncating io.LimitReader, is what actually bounds the body.
 	upstreamReq.ContentLength = r.ContentLength
-	copyHeadersExcept(upstreamReq.Header, r.Header, hopByHopHeaders, gatewayCredentialHeaders, clientNegotiationHeaders, dangerousClientHeaders, extraStrip)
+	copyHeadersExcept(upstreamReq.Header, r.Header, hopByHopHeaders, gatewayCredentialHeaders, clientNegotiationHeaders, dangerousClientHeaders, extraStrip, connectionNamedHeaders(r.Header))
 	stripHeaderPrefixes(upstreamReq.Header, dangerousClientHeaderPrefixes)
 	if injectAuth != nil {
 		injectAuth(upstreamReq)
@@ -2235,7 +2260,8 @@ func (g *Gateway) proxyUpstream(w http.ResponseWriter, r *http.Request, upstream
 	// in this file).
 	latRec := latencyRecorderFromContext(r.Context())
 	bodyTooLarge := errors.Is(err, errPassthroughBodyTooLarge)
-	if rec != nil && !bodyTooLarge {
+	cutOff := err != nil && body.readFailed()
+	if rec != nil && !bodyTooLarge && !cutOff {
 		rec(resp, err)
 	}
 	// requestBytes is captured now, regardless of how this call resolves:
@@ -2261,6 +2287,11 @@ func (g *Gateway) proxyUpstream(w http.ResponseWriter, r *http.Request, upstream
 			// branch below would otherwise answer with.
 			g.logf("%s: request body exceeded %d bytes; rejecting", logPrefix, maxPassthroughBytes)
 			writeOAIError(w, http.StatusRequestEntityTooLarge, "invalid_request_error", "request body exceeds the maximum allowed size")
+			return proxyResult{clientFault: true}, false
+		}
+		if cutOff {
+			g.logf("%s: cannot read the client's request body", logPrefix)
+			writeOAIError(w, http.StatusBadRequest, "invalid_request_error", "cannot read request body")
 			return proxyResult{clientFault: true}, false
 		}
 		// P4 (review round 4): upstreamURL carries the merged target
@@ -2309,7 +2340,7 @@ func (g *Gateway) proxyUpstream(w http.ResponseWriter, r *http.Request, upstream
 	defer resp.Body.Close() //nolint:errcheck // read-side close; nothing actionable on failure
 
 	gwRateHeaders := snapshotRateLimitHeaders(w.Header())
-	copyHeadersExcept(w.Header(), resp.Header, hopByHopHeaders, dangerousResponseHeaders)
+	copyHeadersExcept(w.Header(), resp.Header, hopByHopHeaders, dangerousResponseHeaders, connectionNamedHeaders(resp.Header))
 	stripHeaderPrefixes(w.Header(), dangerousResponseHeaderPrefixes)
 	restoreRateLimitHeaders(w.Header(), gwRateHeaders)
 	w.WriteHeader(resp.StatusCode)
