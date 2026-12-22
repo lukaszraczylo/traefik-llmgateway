@@ -32,6 +32,7 @@ import (
 	"flag"
 	"fmt"
 	"io"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -275,9 +276,14 @@ func run() error {
 	sw.cur.Store(loggedGeneration(handler, log, opts.reloadDrain))
 
 	var ready atomic.Bool
+	var running atomic.Int64
+	// Separate from ctx: a shutdown signal must not cancel the requests it drains.
+	reqCtx, cancelRequests := context.WithCancel(context.Background())
+	defer cancelRequests()
 	srv := &http.Server{
-		Addr:    opts.listenAddr,
-		Handler: withHealth(sw, &ready, opts.healthPath, opts.readyPath),
+		Addr:        opts.listenAddr,
+		Handler:     withHealth(countRequests(sw, &running), &ready, opts.healthPath, opts.readyPath),
+		BaseContext: func(net.Listener) context.Context { return reqCtx },
 		// Bounds a Slowloris header trickle (and satisfies gosec G112).
 		ReadHeaderTimeout: defaultReadHeaderWait,
 		// ReadTimeout and WriteTimeout are BOTH deliberately zero.
@@ -363,21 +369,17 @@ func run() error {
 	ready.Store(false)
 	time.Sleep(opts.drainDelay)
 
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), opts.shutdownWait)
-	defer cancel()
 	// Shutdown WAITS for in-flight handlers rather than interrupting
-	// them, so shutdownWait is really "how long before we abandon a
+	// them, so shutdownWait is really "how long before we cut a
 	// long generation". Raise it together with the pod's
 	// terminationGracePeriodSeconds where long streams matter.
-	if err := srv.Shutdown(shutdownCtx); err != nil {
-		log.error("shutdown: %v", err)
-	}
+	shutdownServer(srv, &running, cancelRequests, opts.shutdownWait, cutGrace, log)
 
 	// The reloader exits on ctx; waiting for it means no swap lands after the close below.
 	<-reloadDone
 
-	// STRICTLY after Shutdown returns; when it timed out, requests still
-	// running are abandoned and lose their last Redis writes. Close releases the pooled Redis
+	// STRICTLY after shutdownServer returns, which cancels the requests that
+	// outlast the timeout so that they can write their accounting. Close releases the pooled Redis
 	// connections shared by the limiter's store and the response cache;
 	// closing them while requests are still draining would pull Redis out
 	// from under in-flight handlers, and under the common redis.failOpen
