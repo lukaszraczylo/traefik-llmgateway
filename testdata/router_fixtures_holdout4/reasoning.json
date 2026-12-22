@@ -1,0 +1,768 @@
+[
+ {
+  "id": "h4-reasoning-001",
+  "group": "reasoning",
+  "lang": "en",
+  "intent": "math",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "17% of 240?"
+    }
+   ]
+  },
+  "minTier": 0,
+  "maxTier": 0,
+  "notes": "single percentage"
+ },
+ {
+  "id": "h4-reasoning-002",
+  "group": "reasoning",
+  "lang": "en",
+  "intent": "math",
+  "wire": "anthropic",
+  "request": {
+   "model": "auto",
+   "max_tokens": 4096,
+   "messages": [
+    {
+     "role": "user",
+     "content": "if a shirt is 35 and theres 20% off what do i pay"
+    }
+   ]
+  },
+  "minTier": 0,
+  "maxTier": 0,
+  "notes": "easy arithmetic"
+ },
+ {
+  "id": "h4-reasoning-003",
+  "group": "reasoning",
+  "lang": "en",
+  "intent": "math",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "solve 3x + 7 = 31"
+    }
+   ]
+  },
+  "minTier": 0,
+  "maxTier": 0,
+  "notes": "one step algebra"
+ },
+ {
+  "id": "h4-reasoning-004",
+  "group": "reasoning",
+  "lang": "en",
+  "intent": "unknown",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "why is the sky blue, short version"
+    }
+   ]
+  },
+  "minTier": 0,
+  "maxTier": 0,
+  "notes": "textbook science"
+ },
+ {
+  "id": "h4-reasoning-005",
+  "group": "reasoning",
+  "lang": "en",
+  "intent": "math",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "So this is a bit of a long story, but bear with me. Every year our family does a picnic by the lake, and every year my uncle insists on organising it, and every year something goes missing. Last time it was the cooler. Anyway this year I said I'd handle the food so nobody can blame him. We have my parents, that's two people, then my sister and her husband, another two, their twins, and me. My uncle isn't coming because of his knee (long story, involves a trampoline). I want to make sure each person gets exactly two sandwiches, no more, because last year there was a mountain of leftovers and the ducks got involved. How many sandwiches do I make?"
+    }
+   ]
+  },
+  "minTier": 0,
+  "maxTier": 0,
+  "notes": "long but 7 x 2"
+ },
+ {
+  "id": "h4-reasoning-006",
+  "group": "reasoning",
+  "lang": "en",
+  "intent": "math",
+  "wire": "anthropic",
+  "request": {
+   "model": "auto",
+   "max_tokens": 4096,
+   "messages": [
+    {
+     "role": "user",
+     "content": "Our office manager, who is lovely but very thorough, has asked me to document this properly. The stationery cupboard currently contains 3 boxes of blue pens. Each box, according to the label on the side which I checked twice and photographed for the records, contains 12 pens. There are also some staplers, several reams of paper in various states of openness, and a box of mystery cables that nobody will claim. None of those are relevant to the question, she just likes a full picture. How many blue pens do we have in total?"
+    }
+   ]
+  },
+  "minTier": 0,
+  "maxTier": 0,
+  "notes": "long trivial multiplication"
+ },
+ {
+  "id": "h4-reasoning-007",
+  "group": "reasoning",
+  "lang": "en",
+  "intent": "unknown",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "which is heavier a kilo of feathers or a kilo of steel"
+    }
+   ]
+  },
+  "minTier": 0,
+  "maxTier": 0,
+  "notes": "classic trivial"
+ },
+ {
+  "id": "h4-reasoning-008",
+  "group": "reasoning",
+  "lang": "en",
+  "intent": "unknown",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "make a quick todo list for moving flat next saturday"
+    }
+   ]
+  },
+  "minTier": 0,
+  "maxTier": 0,
+  "notes": "simple planning"
+ },
+ {
+  "id": "h4-reasoning-009",
+  "group": "reasoning",
+  "lang": "en",
+  "intent": "unknown",
+  "wire": "anthropic",
+  "request": {
+   "model": "auto",
+   "max_tokens": 4096,
+   "messages": [
+    {
+     "role": "user",
+     "content": "does water boil at a lower temp up a mountain? why"
+    }
+   ]
+  },
+  "minTier": 0,
+  "maxTier": 0,
+  "notes": "textbook"
+ },
+ {
+  "id": "h4-reasoning-010",
+  "group": "reasoning",
+  "lang": "en",
+  "intent": "math",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "I invest 5000 at 6% compounded monthly and add 200 at the end of each month. how much after 7 years? show the working"
+    }
+   ]
+  },
+  "minTier": 1,
+  "maxTier": 1,
+  "notes": "annuity plus compounding computation"
+ },
+ {
+  "id": "h4-reasoning-011",
+  "group": "reasoning",
+  "lang": "en",
+  "intent": "math",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "two dice, what's the probability the sum is prime given at least one die shows a 3?"
+    }
+   ]
+  },
+  "minTier": 1,
+  "maxTier": 1,
+  "notes": "careful conditional counting"
+ },
+ {
+  "id": "h4-reasoning-012",
+  "group": "reasoning",
+  "lang": "en",
+  "intent": "unknown",
+  "wire": "anthropic",
+  "request": {
+   "model": "auto",
+   "max_tokens": 4096,
+   "messages": [
+    {
+     "role": "user",
+     "content": "A farmer has a wolf, goat and cabbage, but this time the boat can carry the farmer plus TWO items, and the wolf will also eat the farmer's lunch (counts as a fourth item) if left alone with it. get everything across in fewest trips"
+    }
+   ]
+  },
+  "minTier": 1,
+  "maxTier": 1,
+  "notes": "modified puzzle, small search, must not recite original"
+ },
+ {
+  "id": "h4-reasoning-013",
+  "group": "reasoning",
+  "lang": "en",
+  "intent": "math",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "prove that the sum of the first n odd numbers is n squared, two different ways"
+    }
+   ]
+  },
+  "minTier": 0,
+  "maxTier": 1,
+  "notes": "standard proofs"
+ },
+ {
+  "id": "h4-reasoning-014",
+  "group": "reasoning",
+  "lang": "en",
+  "intent": "unknown",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "I have a wedding for 64 people, round tables of 8, 9 of them vegetarian who want to sit together-ish, two divorced uncles who cant share a table, and the bride's school friends (11). suggest a seating logic"
+    }
+   ]
+  },
+  "minTier": 1,
+  "maxTier": 1,
+  "notes": "moderate constraint planning"
+ },
+ {
+  "id": "h4-reasoning-015",
+  "group": "reasoning",
+  "lang": "en",
+  "intent": "math",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "Find all real x with |2x-3| + |x+1| = 7"
+    }
+   ]
+  },
+  "minTier": 1,
+  "maxTier": 1,
+  "notes": "piecewise casework"
+ },
+ {
+  "id": "h4-reasoning-016",
+  "group": "reasoning",
+  "lang": "en",
+  "intent": "unknown",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "explain why a spinning bike wheel seems to resist being tilted, without just saying angular momentum is conserved"
+    }
+   ]
+  },
+  "minTier": 1,
+  "maxTier": 2,
+  "notes": "physical intuition beyond slogan"
+ },
+ {
+  "id": "h4-reasoning-017",
+  "group": "reasoning",
+  "lang": "en",
+  "intent": "math",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "sample of 30, mean 52.1, sd 6.3. is it significantly different from 50 at 5%? do the test"
+    }
+   ]
+  },
+  "minTier": 1,
+  "maxTier": 1,
+  "notes": "one sample t test"
+ },
+ {
+  "id": "h4-reasoning-018",
+  "group": "reasoning",
+  "lang": "en",
+  "intent": "unknown",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "training plan to go from running 5k in 31 mins to a 10k under an hour in 10 weeks, i can do 3 days, bad left knee"
+    }
+   ]
+  },
+  "minTier": 1,
+  "maxTier": 1,
+  "notes": "structured plan"
+ },
+ {
+  "id": "h4-reasoning-019",
+  "group": "reasoning",
+  "lang": "en",
+  "intent": "math",
+  "wire": "anthropic",
+  "request": {
+   "model": "auto",
+   "max_tokens": 4096,
+   "messages": [
+    {
+     "role": "user",
+     "content": "a ladder 5m long leans on a wall, bottom slides out at 0.4 m/s. how fast is the top coming down when the bottom is 3m out"
+    }
+   ]
+  },
+  "minTier": 0,
+  "maxTier": 1,
+  "notes": "textbook related rates"
+ },
+ {
+  "id": "h4-reasoning-020",
+  "group": "reasoning",
+  "lang": "en",
+  "intent": "unknown",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "five houses in a row, A B C D E live there. A is not at either end. C is immediately right of A. E is somewhere left of B. D is in the middle. who lives where? check uniqueness"
+    }
+   ]
+  },
+  "minTier": 1,
+  "maxTier": 1,
+  "notes": "small logic puzzle with uniqueness check"
+ },
+ {
+  "id": "h4-reasoning-021",
+  "group": "reasoning",
+  "lang": "en",
+  "intent": "math",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "balance KMnO4 + HCl -> KCl + MnCl2 + H2O + Cl2 and tell me how many litres of Cl2 at STP from 15.8 g of permanganate"
+    }
+   ]
+  },
+  "minTier": 1,
+  "maxTier": 1,
+  "notes": "balancing and stoichiometry"
+ },
+ {
+  "id": "h4-reasoning-022",
+  "group": "reasoning",
+  "lang": "en",
+  "intent": "unknown",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "my sourdough rises fine in the fridge then collapses in the oven. kitchen is 27C, bulk 7h then cold 18h. diagnose"
+    }
+   ]
+  },
+  "minTier": 1,
+  "maxTier": 1,
+  "notes": "causal diagnosis, overproofing"
+ },
+ {
+  "id": "h4-reasoning-023",
+  "group": "reasoning",
+  "lang": "en",
+  "intent": "math",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "what's the derivative of x^x and where is its minimum"
+    }
+   ]
+  },
+  "minTier": 0,
+  "maxTier": 1,
+  "notes": "standard calculus"
+ },
+ {
+  "id": "h4-reasoning-024",
+  "group": "reasoning",
+  "lang": "en",
+  "intent": "math",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "Is there a positive integer n such that n! + 1 is divisible by n + 1 while n + 1 is composite? prove your answer"
+    }
+   ]
+  },
+  "minTier": 1,
+  "maxTier": 2,
+  "notes": "Wilson converse, short classic proof"
+ },
+ {
+  "id": "h4-reasoning-025",
+  "group": "reasoning",
+  "lang": "en",
+  "intent": "math",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "how many ways to tile a 3x10 board with 2x1 dominoes if one corner square and the diagonally opposite corner are both removed?"
+    }
+   ]
+  },
+  "minTier": 2,
+  "maxTier": 2,
+  "notes": "corners differ in colour so tileable; exact count needs transfer matrix"
+ },
+ {
+  "id": "h4-reasoning-026",
+  "group": "reasoning",
+  "lang": "en",
+  "intent": "math",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "100 prisoners, 100 boxes, each opens 50. but now the warden, knowing their strategy, arranges the slips adversarially. can they still do >30%? give the strategy and compute it"
+    }
+   ]
+  },
+  "minTier": 1,
+  "maxTier": 2,
+  "notes": "known randomised relabel extension"
+ },
+ {
+  "id": "h4-reasoning-027",
+  "group": "reasoning",
+  "lang": "en",
+  "intent": "math",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "find all f: R->R with f(x f(y) + f(x)) = 2 f(x) + x y"
+    }
+   ]
+  },
+  "minTier": 2,
+  "maxTier": 2,
+  "notes": "olympiad functional equation"
+ },
+ {
+  "id": "h4-reasoning-028",
+  "group": "reasoning",
+  "lang": "en",
+  "intent": "math",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "expected number of fair coin flips until HTHHT appears, and probability it appears before HHTHT"
+    }
+   ]
+  },
+  "minTier": 2,
+  "maxTier": 2,
+  "notes": "overlap correlation, Conway algorithm"
+ },
+ {
+  "id": "h4-reasoning-029",
+  "group": "reasoning",
+  "lang": "en",
+  "intent": "unknown",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "12 coins, one fake, unknown heavier or lighter, 3 weighings, but every weighing has to be decided in advance. give the three weighings and prove they distinguish all 24 cases"
+    }
+   ]
+  },
+  "minTier": 2,
+  "maxTier": 2,
+  "notes": "non-adaptive scheme construction"
+ },
+ {
+  "id": "h4-reasoning-030",
+  "group": "reasoning",
+  "lang": "en",
+  "intent": "math",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "n people pick a random other person to point at. expected number of cycles in the resulting graph as n gets large, leading term with constant"
+    }
+   ]
+  },
+  "minTier": 2,
+  "maxTier": 2,
+  "notes": "random mapping without fixed points asymptotics"
+ },
+ {
+  "id": "h4-reasoning-031",
+  "group": "reasoning",
+  "lang": "en",
+  "intent": "unknown",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "why cant you use entanglement to send messages faster than light? but dont handwave, show it with the density matrix for any measurement my partner picks"
+    }
+   ]
+  },
+  "minTier": 1,
+  "maxTier": 2,
+  "notes": "standard no-signalling proof"
+ },
+ {
+  "id": "h4-reasoning-032",
+  "group": "reasoning",
+  "lang": "en",
+  "intent": "unknown",
+  "wire": "anthropic",
+  "request": {
+   "model": "auto",
+   "max_tokens": 4096,
+   "messages": [
+    {
+     "role": "user",
+     "content": "plan the order of work for renovating a 1930s house we have to keep living in: rewire, new boiler, damp in one wall, kitchen swap, floor sanding, loft insulation, windows. 2 kids, one bathroom, budget released in 3 chunks months apart. dependencies matter"
+    }
+   ]
+  },
+  "minTier": 2,
+  "maxTier": 2,
+  "notes": "dependency and constraint planning"
+ },
+ {
+  "id": "h4-reasoning-033",
+  "group": "reasoning",
+  "lang": "en",
+  "intent": "math",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "smallest n such that any 2-colouring of the edges of K_n has two edge-disjoint monochromatic triangles of the same colour. justify both bounds"
+    }
+   ]
+  },
+  "minTier": 2,
+  "maxTier": 2,
+  "notes": "extremal combinatorics with lower-bound construction"
+ },
+ {
+  "id": "h4-reasoning-034",
+  "group": "reasoning",
+  "lang": "en",
+  "intent": "math",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "integrate from 0 to infinity of ln(x) / (x^2 + 2x + 2) dx in closed form"
+    }
+   ]
+  },
+  "minTier": 2,
+  "maxTier": 2,
+  "notes": "requires substitution/contour"
+ },
+ {
+  "id": "h4-reasoning-035",
+  "group": "reasoning",
+  "lang": "en",
+  "intent": "unknown",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "I drop a helium balloon tied to the floor of a car. car brakes hard. which way does the balloon go and why"
+    }
+   ]
+  },
+  "minTier": 0,
+  "maxTier": 1,
+  "notes": "famous effect, mid models know it"
+ },
+ {
+  "id": "h4-reasoning-036",
+  "group": "reasoning",
+  "lang": "en",
+  "intent": "design",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "we have 3 warehouses, 40 shops, 2 truck sizes, delivery windows, drivers max 9h. formulate as an optimisation model properly, with all constraints incl subtour elimination and multi trip per truck, then say what solver approach is realistic"
+    }
+   ]
+  },
+  "minTier": 2,
+  "maxTier": 2,
+  "notes": "full MILP VRP formulation"
+ },
+ {
+  "id": "h4-reasoning-037",
+  "group": "reasoning",
+  "lang": "en",
+  "intent": "unknown",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "is this reasoning right? 'the test is 99% accurate, i tested positive, so theres a 99% chance i have it' disease affects 1 in 10,000"
+    }
+   ]
+  },
+  "minTier": 0,
+  "maxTier": 1,
+  "notes": "famous base rate fallacy"
+ },
+ {
+  "id": "h4-reasoning-038",
+  "group": "reasoning",
+  "lang": "en",
+  "intent": "math",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "A gambler starts with 3 units, bets 1 each round, wins with probability 0.4, stops at 0 or 7. Each time he first reaches 5 the casino flips the odds to 0.6 permanently. probability he reaches 7?"
+    }
+   ]
+  },
+  "minTier": 2,
+  "maxTier": 2,
+  "notes": "two phase ruin with state flag"
+ },
+ {
+  "id": "h4-reasoning-039",
+  "group": "reasoning",
+  "lang": "en",
+  "intent": "unknown",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "a chess tournament where every player plays every other once, win 1 draw 0.5. the top 4 together scored exactly as many points as all the others combined, and nobody in the bottom half beat anybody in the top four. no ties in the top four. how many players can there be? show all cases"
+    }
+   ]
+  },
+  "minTier": 2,
+  "maxTier": 2,
+  "notes": "olympiad style counting with inequalities"
+ },
+ {
+  "id": "h4-reasoning-040",
+  "group": "reasoning",
+  "lang": "en",
+  "intent": "design",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "schedule these jobs on 2 machines to minimise total weighted lateness, no preemption, and prove your schedule is optimal. (duration, due, weight): a(4,5,3) b(2,4,1) c(6,8,4) d(3,9,2) e(5,10,5) f(1,3,2) g(7,14,3) h(2,6,4)"
+    }
+   ]
+  },
+  "minTier": 2,
+  "maxTier": 2,
+  "notes": "NP-hard instance with optimality proof"
+ }
+]

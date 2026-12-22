@@ -1,0 +1,320 @@
+{"text": "hej, co tam?", "min": 0, "max": 0, "lang": "pl", "kind": "chat"}
+{"text": "dzieki, dziala", "min": 0, "max": 0, "lang": "pl", "kind": "chat"}
+{"text": "jak po angielsku 'paragon'?", "min": 0, "max": 0, "lang": "pl", "kind": "translation"}
+{"text": "komenda zeby wylistowac pody w namespace ingress-nginx przez kubectl", "min": 0, "max": 0, "lang": "pl", "kind": "infra-trivial"}
+{"text": "jak w gicie cofnac ostatni commit ale zostawic zmiany? (git reset cos tam)", "min": 0, "max": 1, "lang": "pl", "kind": "coding-trivial"}
+{"text": "ile to 17% z 2400", "min": 0, "max": 0, "lang": "pl", "kind": "maths"}
+{"text": "Wyciągnij sam adres e-mail: 'Pozdrawiam, Marta Wilk, m.wilk@przyklad.pl, tel. 600 100 200'", "min": 0, "max": 0, "lang": "pl", "kind": "extraction"}
+{"text": "napisz krotkie zyczenia urodzinowe dla kolegi z pracy", "min": 0, "max": 0, "lang": "pl", "kind": "writing"}
+{"text": "Czy HTTP 502 Bad Gateway to błąd po stronie klienta czy serwera (upstream/reverse proxy)?", "min": 0, "max": 0, "lang": "pl", "kind": "jargon-trivial"}
+{"text": "przetłumacz na angielski: Spotkanie przeniesione na czwartek o 10.", "min": 0, "max": 0, "lang": "pl", "kind": "translation"}
+{"text": "W Kubernetesie CRD z apiextensions.k8s.io/v1 – co oznacza skrót CRD?", "min": 0, "max": 1, "lang": "pl", "kind": "jargon-trivial"}
+{"text": "zamien te liste na po przecinku:\njablka\ngruszki\nsliwki\nmorele", "min": 0, "max": 0, "lang": "pl", "kind": "formatting"}
+{"text": "jak w pythonie odwrocic stringa", "min": 0, "max": 0, "lang": "pl", "kind": "coding-trivial"}
+{"text": "polecisz cos na szybki obiad, mam jajka i pomidory", "min": 0, "max": 0, "lang": "pl", "kind": "chat"}
+{"text": "OOMKilled exit code 137 — to znaczy że zabrakło pamięci, tak? potwierdź jednym słowem", "min": 0, "max": 0, "lang": "pl", "kind": "jargon-trivial"}
+{"text": "'wziąść' czy 'wziąć'?", "min": 0, "max": 0, "lang": "pl", "kind": "grammar"}
+{"text": "dobranoc", "min": 0, "max": 0, "lang": "pl", "kind": "chat"}
+{"text": "jaki port domyslny ma postgres i redis", "min": 0, "max": 1, "lang": "pl", "kind": "infra-trivial"}
+{"text": "Z poniższego maila potrzebuję tylko numeru faktury, nic więcej.\n\n\"Dzień dobry Pani Kasiu,\ndziękujemy za wczorajszą rozmowę telefoniczną i przepraszamy za zamieszanie z dokumentami. Zgodnie z ustaleniami przesyłamy jeszcze raz komplet. W załączniku znajdzie Pani protokół odbioru podpisany przez kierownika magazynu, specyfikację dostawy z dnia 3 listopada oraz korektę listu przewozowego, bo na pierwszym egzemplarzu przewoźnik wpisał błędną liczbę palet (było 12, a powinno być 14). Faktura FV/2026/11/042 na kwotę 1 230,00 zł brutto została wystawiona 5 listopada z terminem płatności 14 dni. Gdyby księgowość potrzebowała duplikatu, proszę dać znać, wyślemy go od ręki. Przypominam też, że od stycznia zmienia się nasz numer konta, o czym poinformujemy osobnym pismem, więc na razie proszę płacić na dotychczasowy. W przyszłym tygodniu będę na urlopie, w pilnych sprawach zastępuje mnie Paweł z działu obsługi klienta.\nZ poważaniem\nDorota\"", "min": 0, "max": 0, "lang": "pl", "kind": "extraction"}
+{"text": "popraw literowki: 'prosze o przeslanie dokumetnów do konca tygodnia, z gory dzekuje'", "min": 0, "max": 1, "lang": "pl", "kind": "writing"}
+{"text": "SQL: policz wiersze w tabeli users", "min": 0, "max": 0, "lang": "pl", "kind": "coding-trivial"}
+{"text": "Napisz maila do spółdzielni mieszkaniowej: od trzech tygodni nie działa domofon w klatce B, dwa zgłoszenia telefoniczne bez efektu. Uprzejmie, ale stanowczo, z terminem 7 dni.", "min": 1, "max": 1, "lang": "pl", "kind": "writing"}
+{"text": "Mam w Go funkcję która pobiera 200 URLi po kolei. Przerób na worker pool z limitem 10, z context i zbieraniem błędów przez errgroup.", "min": 1, "max": 2, "lang": "pl", "kind": "coding"}
+{"text": "Wytłumacz mi różnicę między kredytem z ratami równymi a malejącymi, na przykładzie 300 tys. na 20 lat.", "min": 1, "max": 1, "lang": "pl", "kind": "explanation"}
+{"text": "napisz Dockerfile multi-stage dla apki w Node 22 z pnpm, ma dzialac jako non-root i miec healthcheck", "min": 1, "max": 2, "lang": "pl", "kind": "infra"}
+{"text": "Pociag wyjezdza z Krakowa o 8:15 i jedzie 120 km/h, drugi z Warszawy o 8:45 z predkoscia 150 km/h, odleglosc 295 km. O ktorej sie mina?", "min": 1, "max": 1, "lang": "pl", "kind": "maths"}
+{"text": "SQL (postgres): dla każdego klienta pokaż ostatnie 3 zamówienia i sumę ich wartości, bez podzapytań skorelowanych.", "min": 1, "max": 2, "lang": "pl", "kind": "coding"}
+{"text": "Przetłumacz na angielski w stylu formalnym: 'Uprzejmie informujemy, że z przyczyn niezależnych od nas termin dostawy ulegnie przesunięciu o około dwa tygodnie. Przepraszamy za niedogodności i w ramach rekompensaty proponujemy darmową wysyłkę przy kolejnym zamówieniu.'", "min": 1, "max": 1, "lang": "pl", "kind": "translation"}
+{"text": "Zrób z tego JSON z polami imie, miasto, stanowisko, data_startu:\n\nOd poniedziałku 4 stycznia dołącza do nas Bartek z Gdyni jako tester. W tym samym tygodniu, w środę, zaczyna Ola (Łódź) - będzie analityczką.", "min": 1, "max": 1, "lang": "pl", "kind": "extraction"}
+{"text": "skrypt bashowy ktory robi backup bazy mysql codziennie, trzyma 7 ostatnich i wysyla powiadomienie jak sie wywali. z set -euo pipefail", "min": 1, "max": 2, "lang": "pl", "kind": "infra"}
+{"text": "Mam do wyboru: leasing auta za 1800 zł/mc przez 3 lata z wykupem 30% albo zakup za gotówkę 90 tys. Firma jednoosobowa, VAT-owiec. Jak to porównać?", "min": 1, "max": 1, "lang": "pl", "kind": "reasoning"}
+{"text": "dlaczego ten useEffect w react odpala sie w kolko?\n\nuseEffect(() => {\n  fetch('/api/items').then(r => r.json()).then(setItems)\n}, [items])\n\njak to poprawic zeby tez anulowac request przy odmontowaniu", "min": 1, "max": 2, "lang": "pl", "kind": "coding"}
+{"text": "Napisz opis ogłoszenia sprzedaży roweru gravel, rozmiar 56, 2 lata używany, wymieniony napęd, rysa na ramie. Bez przesadnego marketingu.", "min": 1, "max": 1, "lang": "pl", "kind": "writing"}
+{"text": "nginx jako reverse proxy dla websocketow zrywa polaczenie po 60 sekundach, jakie ustawienia zmienic i dlaczego", "min": 1, "max": 2, "lang": "pl", "kind": "infra"}
+{"text": "o co chodzi z indeksem pokrywajacym w bazie danych? prosto ale z przykladem", "min": 1, "max": 1, "lang": "pl", "kind": "explanation"}
+{"text": "Oblicz prawdopodobieństwo, że w rzucie trzema kostkami suma wyniesie co najmniej 15. Pokaż obliczenia.", "min": 1, "max": 1, "lang": "pl", "kind": "maths"}
+{"text": "Napisz testy pytest (z parametryzacją) dla funkcji walidującej numer PESEL, łącznie z cyfrą kontrolną i datami z XXI wieku.", "min": 1, "max": 2, "lang": "pl", "kind": "coding"}
+{"text": "Zaplanuj 3 dni w Lizbonie dla rodziny z dzieckiem 5 lat, bez biegania, z przerwą na drzemkę.", "min": 1, "max": 1, "lang": "pl", "kind": "planning"}
+{"text": "Streść w 3 punktach: zarząd postanowił wstrzymać rekrutację do końca Q1, przesunąć budżet z marketingu na support, bo czas odpowiedzi na zgłoszenia wzrósł z 4 do 19 godzin, oraz wrócić do tematu w marcu po przeglądzie wyników.", "min": 1, "max": 1, "lang": "pl", "kind": "summarisation"}
+{"text": "ArgoCD pokazuje w kółko OutOfSync na Deploymencie i nie wiem jak to porządnie uciszyć. Sync przechodzi na zielono, a po kilku sekundach znowu żółte. selfHeal włączony, więc historia syncow puchnie.\n\nManifest w repo (fragment):\n    spec:\n      template:\n        spec:\n          containers:\n            - name: api\n              image: registry.local/api:1.14.2\n              resources:\n                requests:\n                  cpu: 250m\n                  memory: 256Mi\n                limits:\n                  cpu: '1000m'\n                  memory: 1024Mi\n\nA to jest diff z UI:\n    live:    limits.cpu: '1'      limits.memory: 1Gi\n    desired: limits.cpu: '1000m'  limits.memory: 1024Mi\n\nWolałbym nie dodawać ignoreDifferences na całe resources, bo wtedy przestanę widzieć prawdziwe zmiany limitów. Co proponujesz?", "min": 1, "max": 2, "lang": "pl", "kind": "infra"}
+{"text": "Szef dorzuca mi zadania w piątek o 16 i oczekuje ich na poniedziałek. Jak mu to powiedzieć, żeby nie wyjść na lenia?", "min": 1, "max": 1, "lang": "pl", "kind": "chat-advice"}
+{"text": "regex ktory wyłapie polskie numery telefonów w roznych zapisach: +48 600-100-200, 600100200, (22) 123 45 67, ale nie złapie NIP", "min": 1, "max": 2, "lang": "pl", "kind": "coding"}
+{"text": "Raz na kilka tysięcy requestów dostaję w logach cudze dane użytkownika. Go, sync.Pool na buforach:\n\nfunc render(u User) []byte {\n\tb := pool.Get().(*bytes.Buffer)\n\tdefer pool.Put(b)\n\tb.Reset()\n\tjson.NewEncoder(b).Encode(u)\n\treturn b.Bytes()\n}\n\nHandler potem robi w.Write(render(u)), a druga ścieżka wrzuca wynik do kanału do asynchronicznego audytu. Co dokładnie się dzieje i jak to naprawić bez zabicia wydajności?", "min": 2, "max": 2, "lang": "pl", "kind": "concurrency-bug"}
+{"text": "Udowodnij, że w każdym grafie prostym o co najmniej dwóch wierzchołkach istnieją dwa o tym samym stopniu, a potem powiedz, czy to zostaje prawdą dla multigrafów bez pętli. Jeśli nie, daj minimalny kontrprzykład i uzasadnij minimalność.", "min": 2, "max": 2, "lang": "pl", "kind": "proof"}
+{"text": "Na stole leży 100 monet, 10 orłem do góry. Masz zawiązane oczy i nie czujesz strony. Masz je podzielić na dwie kupki z taką samą liczbą orłów. Jak i dlaczego to działa — i czy da się to zrobić, gdy nie znasz liczby orłów?", "min": 2, "max": 2, "lang": "pl", "kind": "reasoning"}
+{"text": "Potrzebujemy liczników limitów API dla 3 regionów, limit globalny 1000 req/min na klienta, opóźnienie między regionami 150 ms, dopuszczamy przekroczenie max 5%. Zaproponuj rozwiązanie, policz najgorszy przypadek i powiedz co się dzieje przy partycji sieci.", "min": 2, "max": 2, "lang": "pl", "kind": "distributed-design"}
+{"text": "Umowa B2B: zakaz konkurencji 24 miesiące po rozwiązaniu, kara 100 tys., bez żadnego wynagrodzenia za powstrzymywanie się. Czy to jest ważne w świetle polskiego prawa i orzecznictwa, jakie mam argumenty i ryzyka?", "min": 2, "max": 2, "lang": "pl", "kind": "legal-nuance"}
+{"text": "Mam dwóch braci i dom po rodzicach. Jeden mieszkał z mamą i opiekował się nią 8 lat, drugi dał 80 tysięcy na remont dachu, ja nic, ale spłacałem ojcu długi w 2014. Testamentu nie ma. Jak to sprawiedliwie podzielić i co z tego wynika prawnie, a co tylko moralnie?", "min": 2, "max": 2, "lang": "pl", "kind": "hard-plain"}
+{"text": "Masz strumień 10^9 zdarzeń (user_id, timestamp), lekko nieposortowanych (spóźnienie do 5 min). Policz na bieżąco liczbę unikalnych użytkowników w oknie przesuwnym 1h z błędem <2% i pamięcią max 200 MB. Opisz strukturę, pokaż kod i uzasadnij błąd.", "min": 2, "max": 2, "lang": "pl", "kind": "coding-algorithm"}
+{"text": "Po upgrade k8s część podów losowo nie rozwiązuje DNS, ale tylko na dwóch węzłach i tylko dla zapytań UDP, przez TCP działa. conntrack insert_failed rośnie. CoreDNS zdrowe. Co to jest, jak to potwierdzić i jakie są opcje naprawy z kompromisami?", "min": 2, "max": 2, "lang": "pl", "kind": "infra-debug"}
+{"text": "Ile jest permutacji zbioru {1..n}, w których żadne dwie kolejne liczby i, i+1 nie stoją obok siebie w tej kolejności? Wyprowadź wzór i podaj granicę stosunku do n!.", "min": 2, "max": 2, "lang": "pl", "kind": "maths"}
+{"text": "Zosia jest starsza od Kuby, Kuba nie jest najmłodszy, Ala urodziła się po Zosi, ale przed Kubą, a Tomek jest młodszy od Ali. Czworo czy... podaj kolejnosc od najstarszego i powiedz czy jest jednoznaczna", "min": 1, "max": 2, "lang": "pl", "kind": "reasoning"}
+{"text": "Dwa procesy robią 'SELECT sum(amount) FROM przelewy WHERE konto=1', sprawdzają czy saldo wystarcza i wstawiają wypłatę. Postgres, REPEATABLE READ. Saldo i tak schodzi poniżej zera. Wyjaśnij anomalię i pokaż trzy różne poprawne naprawy z ich kosztami.", "min": 2, "max": 2, "lang": "pl", "kind": "sql-hard"}
+{"text": "Monolit w PHP, 12 lat, 800 tys. linii, brak testów, 4 programistów, biznes chce nowych funkcji co 2 tygodnie. Kierownik chce przepisać wszystko na mikroserwisy w rok. Przekonaj mnie, co naprawdę zrobić, z kolejnością kroków i tym, co może pójść źle.", "min": 2, "max": 2, "lang": "pl", "kind": "architecture"}
+{"text": "Weryfikuję JWT tak: biorę alg z nagłówka, a klucz z JWKS po kid; jak kid nie ma, biorę jku z tokena i pobieram stamtąd. Przejdź po wszystkich atakach na to i napisz bezpieczną wersję w Go.", "min": 2, "max": 2, "lang": "pl", "kind": "security"}
+{"text": "Czy opłaca mi się pompa ciepła zamiast pieca gazowego w domu 140 m2 z 1998, grzejniki zwykłe, rachunek za gaz 7200 zł rocznie, mam fotowoltaikę 6 kWp na net-billingu? Policz, z założeniami i wrażliwością.", "min": 2, "max": 2, "lang": "pl", "kind": "estimation"}
+{"text": "Piszę parser wyrażeń z operatorami prefiksowymi, postfiksowymi i ternarnym ?: o różnej łączności. Zrób Pratt parser w Rust z testami i wyjaśnij, dlaczego a ? b : c ? d : e parsuje się poprawnie.", "min": 2, "max": 2, "lang": "pl", "kind": "compiler"}
+{"text": "Trzech kolegów płaciło na wyjeździe na zmianę, w różnych walutach, część wydatków dotyczyła tylko dwóch z nich, jeden wrócił dzień wcześniej, a kursy się zmieniały. Wymyśl zasady rozliczenia z minimalną liczbą przelewów i pokaż, dlaczego mniej się nie da.", "min": 2, "max": 2, "lang": "pl", "kind": "hard-plain"}
+{"text": "A/B test: wariant B ma konwersję 4,6% vs 4,1% przy 12 tys. użytkowników na grupę, ale sprawdzaliśmy wynik codziennie i przerwaliśmy jak p<0.05, a ruch z kampanii poszedł głównie w B. Co z tego można uczciwie wywnioskować i jak to poprawnie przeprowadzić następnym razem?", "min": 2, "max": 2, "lang": "pl", "kind": "data-analysis"}
+{"text": "Napisz w bashu funkcje retry z exponential backoff i jitterem, przyjmuje dowolna komende z argumentami", "min": 1, "max": 2, "lang": "pl", "kind": "coding"}
+{"text": "Moin, alles klar?", "min": 0, "max": 0, "lang": "de", "kind": "chat"}
+{"text": "Was heißt 'Feierabend' auf Englisch?", "min": 0, "max": 0, "lang": "de", "kind": "translation"}
+{"text": "wie starte ich nginx per systemctl neu", "min": 0, "max": 0, "lang": "de", "kind": "infra-trivial"}
+{"text": "Ist ein StatefulSet in Kubernetes für zustandsbehaftete Workloads gedacht? Ja oder nein.", "min": 0, "max": 0, "lang": "de", "kind": "jargon-trivial"}
+{"text": "Wie viel sind 19% MwSt auf 84,50 €?", "min": 0, "max": 0, "lang": "de", "kind": "maths"}
+{"text": "seit oder seid: '___ ihr schon fertig?'", "min": 0, "max": 0, "lang": "de", "kind": "grammar"}
+{"text": "Gib mir nur die IBAN aus diesem Satz: Bitte überweisen Sie an DE02 1203 0000 0000 2020 51 bis Freitag.", "min": 0, "max": 0, "lang": "de", "kind": "extraction"}
+{"text": "python liste duplikate entfernen aber reihenfolge behalten", "min": 0, "max": 1, "lang": "de", "kind": "coding-trivial"}
+{"text": "Kurze Abwesenheitsnotiz bis 3. Januar, bitte.", "min": 0, "max": 0, "lang": "de", "kind": "writing"}
+{"text": "Wofür steht TLS SNI (Server Name Indication) in einem Satz?", "min": 0, "max": 1, "lang": "de", "kind": "jargon-trivial"}
+{"text": "Mach daraus Großbuchstaben: bitte nicht parken", "min": 0, "max": 0, "lang": "de", "kind": "formatting"}
+{"text": "danke dir, schönes Wochenende!", "min": 0, "max": 0, "lang": "de", "kind": "chat"}
+{"text": "Schreib eine Kündigung für mein Fitnessstudio, Vertragsnummer kommt noch, ordentlich zum nächstmöglichen Termin, mit Bitte um schriftliche Bestätigung und Widerruf des SEPA-Mandats.", "min": 1, "max": 1, "lang": "de", "kind": "writing"}
+{"text": "Ich brauche in TypeScript eine debounce-Funktion mit leading/trailing Option und cancel(), sauber typisiert.", "min": 1, "max": 2, "lang": "de", "kind": "coding"}
+{"text": "Erklär mir den Unterschied zwischen Brutto- und Nettoprinzip bei der Vorsteuer, als wäre ich Azubi.", "min": 1, "max": 1, "lang": "de", "kind": "explanation"}
+{"text": "Ansible-Playbook: Docker auf Debian 12 installieren, offizielles Repo, idempotent, User zur docker-Gruppe.", "min": 1, "max": 2, "lang": "de", "kind": "infra"}
+{"text": "Ein Becken wird durch Rohr A in 6 h, durch Rohr B in 9 h gefüllt, ein Abfluss leert es in 18 h. Wie lange dauert es mit allen drei offen?", "min": 1, "max": 1, "lang": "de", "kind": "maths"}
+{"text": "SQL: Ich habe eine Tabelle messungen(sensor, zeit, wert). Finde Lücken > 10 Minuten je Sensor.", "min": 1, "max": 2, "lang": "de", "kind": "coding"}
+{"text": "Übersetz ins Englische, geschäftlich: 'Leider müssen wir den Workshop verschieben, da zwei Referenten erkrankt sind. Als Ersatztermine schlagen wir den 12. oder 19. Februar vor. Bereits gebuchte Hotelzimmer werden wir selbstverständlich erstatten.'", "min": 1, "max": 1, "lang": "de", "kind": "translation"}
+{"text": "Fass mir das bitte in drei Sätzen für den Aushang zusammen:\n\nProtokollauszug Betriebsratssitzung. Nach ausführlicher Diskussion stimmt der Betriebsrat der neuen Gleitzeitregelung zu, allerdings nur befristet für sechs Monate. Danach soll auf Basis der erfassten Daten und einer anonymen Befragung neu verhandelt werden. Die bisherige Kernzeit von 9 bis 15 Uhr entfällt. Stattdessen stimmen die Teams selbst ab, wann Besprechungen stattfinden. Die Erfassung der Arbeitszeit per App wird verpflichtend, wobei ausdrücklich festgehalten wurde, dass keine Standortdaten gespeichert werden dürfen. Für Beschäftigte ohne Diensthandy wird ein Terminal am Eingang aufgestellt. Überstunden über 30 müssen innerhalb eines Quartals abgebaut werden. Ist das aus betrieblichen Gründen nicht möglich, ist mit der Führungskraft schriftlich ein Ausgleich zu vereinbaren. Ein Mitglied äußerte Bedenken, dass Teilzeitkräfte benachteiligt werden könnten. Dieser Punkt wird in der Evaluation gesondert geprüft.", "min": 1, "max": 1, "lang": "de", "kind": "summarisation"}
+{"text": "certbot renew schlägt fehl mit 'Timeout during connect (likely firewall problem)', Port 80 ist laut ufw offen. Wie gehe ich systematisch vor?", "min": 1, "max": 2, "lang": "de", "kind": "infra-debug"}
+{"text": "Mein Nachbar grillt jeden Abend und der Rauch zieht ins Kinderzimmer. Wie spreche ich das an, ohne Krieg anzufangen, und was wäre rechtlich grob drin?", "min": 1, "max": 1, "lang": "de", "kind": "advice"}
+{"text": "regex für deutsche Kfz-Kennzeichen inklusive E- und H-Zusatz, mit Erklärung der Teile", "min": 1, "max": 2, "lang": "de", "kind": "coding"}
+{"text": "Trainingsplan für 10 km in 8 Wochen, ich laufe derzeit 2x pro Woche 4 km.", "min": 1, "max": 1, "lang": "de", "kind": "planning"}
+{"text": "Unser Java-Service hängt sporadisch komplett. Threaddump: 200 Threads warten auf HikariPool.getConnection, die Verbindungen werden von Methoden mit @Transactional gehalten, die innen eine zweite Methode mit REQUIRES_NEW aufrufen. Poolgröße 20. Erkläre den Mechanismus, die minimale sichere Poolgröße und wie man es richtig löst.", "min": 2, "max": 2, "lang": "de", "kind": "concurrency-bug"}
+{"text": "Zeige, dass die Wurzel aus 2 plus die dritte Wurzel aus 3 irrational ist, und bestimme ihr Minimalpolynom über Q mit Begründung, warum der Grad nicht kleiner sein kann.", "min": 2, "max": 2, "lang": "de", "kind": "proof"}
+{"text": "Vier Leute müssen nachts über eine Brücke, eine Lampe, maximal zwei gleichzeitig, Zeiten 1, 2, 7 und 10 Minuten. Beweise, dass deine schnellste Lösung wirklich nicht zu unterbieten ist.", "min": 2, "max": 2, "lang": "de", "kind": "reasoning"}
+{"text": "Ich wohne in Konstanz, arbeite drei Tage in Zürich und zwei Tage im Homeoffice, ab Juli zusätzlich nebenberuflich selbständig mit Kunden in Österreich. Wie läuft die Besteuerung und Sozialversicherung, und wo sind die Fallen?", "min": 2, "max": 2, "lang": "de", "kind": "tax-nuance"}
+{"text": "Wir wollen von einem einzelnen PostgreSQL (2 TB, 8k TPS) auf Sharding nach Mandant migrieren, ohne mehr als eine Minute Downtime. Einige Reports joinen über alle Mandanten. Entwirf den Migrationsplan inklusive Rollback und Konsistenzprüfung.", "min": 2, "max": 2, "lang": "de", "kind": "distributed-design"}
+{"text": "Meine Mutter will mir jetzt ihr Haus schenken, aber weiter darin wohnen. Mein Bruder soll später nicht leer ausgehen und niemand soll im Pflegefall alles verlieren. Was für Möglichkeiten gibt es wirklich und was beißt sich miteinander?", "min": 2, "max": 2, "lang": "de", "kind": "hard-plain"}
+{"text": "Warum ist dieser lock-free Stack mit std::atomic<Node*> und compare_exchange_weak im pop() kaputt (ABA und use-after-free)? Zeig eine konkrete Verschachtelung und eine Variante mit Hazard Pointers inkl. korrekter memory_order.", "min": 2, "max": 2, "lang": "de", "kind": "cpp-hard"}
+{"text": "Auf wie viele Arten lässt sich ein 3×2n-Rechteck mit Dominosteinen parkettieren? Leite die Rekursion her und gib eine geschlossene Form an.", "min": 2, "max": 2, "lang": "de", "kind": "maths"}
+{"text": "In unserer Klinikstudie ist Behandlung A in jeder Altersgruppe besser, insgesamt aber B. Außerdem wurden schwerere Fälle häufiger A zugeteilt. Welche Analyse ist hier die richtige, unter welchen Annahmen, und wann wäre die aggregierte Zahl doch die richtige?", "min": 2, "max": 2, "lang": "de", "kind": "data-analysis"}
+{"text": "Kafka Consumer Group rebalanciert alle paar Minuten, max.poll.interval.ms ist 5 min, Verarbeitung pro Batch laut Metrik nur 20 s, aber GC-Pausen bis 8 s und cooperative-sticky ist teilweise ausgerollt. Was sind die Ursachenkandidaten, und wie trennst du sie?", "min": 2, "max": 2, "lang": "de", "kind": "infra-debug"}
+{"text": "Entwirf einen idempotenten Zahlungs-Endpunkt: Client kann beliebig oft retryen, der Zahlungsanbieter kann nach Timeout trotzdem gebucht haben. Zustandsautomat, DB-Schema und alle Absturzpunkte durchgehen.", "min": 2, "max": 2, "lang": "de", "kind": "code-design"}
+{"text": "buenas! que tal todo?", "min": 0, "max": 0, "lang": "es", "kind": "chat"}
+{"text": "como se dice 'grapadora' en ingles", "min": 0, "max": 0, "lang": "es", "kind": "translation"}
+{"text": "comando docker para ver los contenedores parados tambien", "min": 0, "max": 0, "lang": "es", "kind": "infra-trivial"}
+{"text": "Si divido una cuenta de 93,60 € entre 4, ¿cuánto paga cada uno?", "min": 0, "max": 0, "lang": "es", "kind": "maths"}
+{"text": "¿'Haber' o 'a ver'? '___ si llegas pronto'", "min": 0, "max": 0, "lang": "es", "kind": "grammar"}
+{"text": "En un pipeline de CI/CD, ¿qué significa la sigla CD? Respuesta corta.", "min": 0, "max": 0, "lang": "es", "kind": "jargon-trivial"}
+{"text": "Saca la fecha de este texto: 'La junta se celebrará el 14 de febrero de 2027 en el salón B.'", "min": 0, "max": 0, "lang": "es", "kind": "extraction"}
+{"text": "un mensaje corto para decirle a mi jefa que llego 15 min tarde", "min": 0, "max": 0, "lang": "es", "kind": "writing"}
+{"text": "javascript como convertir '42' a numero", "min": 0, "max": 1, "lang": "es", "kind": "coding-trivial"}
+{"text": "cuéntame un chiste malo", "min": 0, "max": 0, "lang": "es", "kind": "chat"}
+{"text": "qué hace chmod 600 en un fichero id_ed25519", "min": 0, "max": 1, "lang": "es", "kind": "jargon-trivial"}
+{"text": "ordena alfabeticamente: zanahoria, apio, calabaza, berenjena", "min": 0, "max": 0, "lang": "es", "kind": "formatting"}
+{"text": "Escribe una reclamación a la aerolínea: vuelo Madrid–Bogotá retrasado 7 horas, perdí la conexión y tuve que pagar hotel. Cita la compensación que corresponde.", "min": 1, "max": 1, "lang": "es", "kind": "writing"}
+{"text": "Tengo un DataFrame de pandas con ventas por tienda y día. Quiero la media móvil de 7 días por tienda rellenando los días que faltan con cero.", "min": 1, "max": 2, "lang": "es", "kind": "coding"}
+{"text": "explicame que es la inflacion subyacente y por que los bancos centrales la miran tanto", "min": 1, "max": 1, "lang": "es", "kind": "explanation"}
+{"text": "Necesito un docker-compose con postgres, redis y mi API, con healthchecks y que la API espere a que la base esté lista. Las contraseñas desde secrets, no en el yaml.", "min": 1, "max": 2, "lang": "es", "kind": "infra"}
+{"text": "Un artículo sube un 25% y luego baja un 20%. ¿Queda igual? Demuéstralo con letras, no con un ejemplo.", "min": 1, "max": 1, "lang": "es", "kind": "maths"}
+{"text": "Traduce al inglés para un contrato: 'El arrendatario no podrá subarrendar total ni parcialmente la vivienda sin consentimiento previo y por escrito del arrendador, siendo causa de resolución el incumplimiento de esta obligación.'", "min": 1, "max": 1, "lang": "es", "kind": "translation"}
+{"text": "por que mi consulta tarda 30s: SELECT * FROM pedidos WHERE DATE(creado_en) = '2026-11-03' ORDER BY id DESC; la columna tiene indice", "min": 1, "max": 2, "lang": "es", "kind": "coding"}
+{"text": "Convierte en tabla (producto, cantidad, precio unitario):\nllevamos 3 sacos de cemento a 6,20 cada uno, 40 ladrillos a 0,35, y dos botes de pintura blanca que salieron a 18 el bote", "min": 1, "max": 1, "lang": "es", "kind": "extraction"}
+{"text": "Mi compañero de piso nunca limpia y ya lo hemos hablado dos veces. ¿Cómo planteo una tercera conversación que sirva de algo?", "min": 1, "max": 1, "lang": "es", "kind": "advice"}
+{"text": "tengo un pod en CrashLoopBackOff desde esta mañana y kubectl logs sale vacio. que miro y en que orden?\n\nName:         worker-6c9f7d8b5-qx2lm\nNamespace:    jobs\nState:        Waiting\n  Reason:     CrashLoopBackOff\nLast State:   Terminated\n  Reason:     Error\n  Exit Code:  127\n  Started:    mismo segundo que Finished\nRestart Count: 41\nCommand:      /app/entrypoint.sh\nImage:        registry.local/worker:2.8.0\nMounts:       /app from config (ro)\nEvents:\n  Normal   Pulled   Container image already present on machine\n  Normal   Created  Created container worker\n  Warning  BackOff  Back-off restarting failed container\n\nayer cambiamos el chart para meter un ConfigMap con la configuración, no se si tiene algo que ver", "min": 1, "max": 2, "lang": "es", "kind": "infra-debug"}
+{"text": "Menú semanal de cenas vegetarianas, rápidas, sin repetir proteína dos días seguidos, con lista de la compra.", "min": 1, "max": 1, "lang": "es", "kind": "planning"}
+{"text": "Implementa en Python un LRU cache con TTL, thread-safe, sin librerías externas, con tests.", "min": 1, "max": 2, "lang": "es", "kind": "coding"}
+{"text": "En Node tengo un endpoint que comprueba stock con await db.get(), y si hay, hace await db.update(stock-1). En producción vendemos unidades que no existen. Hay 4 réplicas. Explica por qué un mutex en memoria no basta y dame las alternativas correctas con sus fallos parciales.", "min": 2, "max": 2, "lang": "es", "kind": "concurrency-bug"}
+{"text": "Demuestra que entre n+1 enteros elegidos de {1,...,2n} siempre hay uno que divide a otro, y después determina cuántos conjuntos de tamaño n no tienen esa propiedad para n=6.", "min": 2, "max": 2, "lang": "es", "kind": "proof"}
+{"text": "Tengo 12 bolas, una pesa distinto pero no sé si más o menos, y una balanza de platillos. Dame una estrategia de 3 pesadas NO adaptativa (las tres decididas de antemano) y explica por qué identifica siempre bola y sentido.", "min": 2, "max": 2, "lang": "es", "kind": "reasoning"}
+{"text": "Diseña la sincronización offline de una app de inventario: varios empleados editan sin conexión las mismas existencias, a veces durante días. No podemos perder ni duplicar movimientos y el stock no puede quedar negativo sin que alguien se entere.", "min": 2, "max": 2, "lang": "es", "kind": "distributed-design"}
+{"text": "Somos cuatro socios a partes iguales. Uno puso el dinero, otro trabaja a tiempo completo, los otros dos casi nada ya. Queremos cambiar el reparto sin romper la amistad ni acabar en juicio. ¿Qué hacemos y qué debimos haber firmado?", "min": 2, "max": 2, "lang": "es", "kind": "hard-plain"}
+{"text": "¿Cuántos paneles solares y qué batería necesitaría para que una casa en Teruel con aerotermia y un coche eléctrico (15.000 km/año) sea casi autosuficiente en enero? Muestra los números y dónde te puedes equivocar.", "min": 2, "max": 2, "lang": "es", "kind": "estimation"}
+{"text": "El compilador me dice que 'future cannot be sent between threads safely' porque mantengo un std::sync::MutexGuard a través de un .await dentro de tokio::spawn. Aunque hago drop(guard) antes del await sigue fallando. Explica exactamente por qué el análisis no lo ve y todas las formas de arreglarlo.", "min": 2, "max": 2, "lang": "es", "kind": "rust-hard"}
+{"text": "Calcula la suma de 1/(n^2 (n+1)^2) para n desde 1 a infinito, justificando cada paso.", "min": 2, "max": 2, "lang": "es", "kind": "maths"}
+{"text": "Heredo un piso en Valencia con un inquilino de renta antigua, una hipoteca pendiente y dos hermanos, uno residente en Argentina. ¿Qué plazos, impuestos y riesgos hay si acepto a beneficio de inventario frente a aceptación pura?", "min": 2, "max": 2, "lang": "es", "kind": "legal-nuance"}
+{"text": "Tras activar mTLS estricto en Istio, solo fallan el 1% de las peticiones con 503 UC, siempre hacia un servicio Java detrás de un headless service y tras periodos de inactividad. ¿Cuál es la causa probable, cómo la confirmo y qué cambio mínimo aplico?", "min": 2, "max": 2, "lang": "es", "kind": "infra-debug"}
+{"text": "Escribe un soneto en endecasílabos con rima consonante sobre un servidor que se apaga de madrugada, sin usar las palabras 'servidor', 'máquina' ni 'noche', y que el último verso reinterprete el primero.", "min": 2, "max": 2, "lang": "es", "kind": "writing-hard"}
+{"text": "salut, ça va ?", "min": 0, "max": 0, "lang": "fr", "kind": "chat"}
+{"text": "comment on dit 'embouteillage' en anglais", "min": 0, "max": 0, "lang": "fr", "kind": "translation"}
+{"text": "commande pour voir l'espace disque sous linux", "min": 0, "max": 0, "lang": "fr", "kind": "infra-trivial"}
+{"text": "12 x 14 ?", "min": 0, "max": 0, "lang": "fr", "kind": "maths"}
+{"text": "'ça' ou 'sa' : il a pris ___ veste", "min": 0, "max": 0, "lang": "fr", "kind": "grammar"}
+{"text": "Un JWT, c'est bien en trois parties séparées par des points (header.payload.signature) ?", "min": 0, "max": 0, "lang": "fr", "kind": "jargon-trivial"}
+{"text": "Donne juste le code postal : 8 rue des Lilas, 69003 Lyon", "min": 0, "max": 0, "lang": "fr", "kind": "extraction"}
+{"text": "un petit mot pour remercier la voisine qui a gardé le chat", "min": 0, "max": 0, "lang": "fr", "kind": "writing"}
+{"text": "comment faire un commentaire multiligne en css", "min": 0, "max": 1, "lang": "fr", "kind": "coding-trivial"}
+{"text": "k8s: diff entre 'kubectl get' et 'kubectl describe' en une ligne", "min": 0, "max": 1, "lang": "fr", "kind": "infra-trivial"}
+{"text": "mets cette date au format ISO : 7 mars 2027", "min": 0, "max": 0, "lang": "fr", "kind": "formatting"}
+{"text": "bonne année à toi aussi", "min": 0, "max": 0, "lang": "fr", "kind": "chat"}
+{"text": "Rédige un courrier au propriétaire pour demander la restitution du dépôt de garantie, deux mois après l'état des lieux sans réserve.", "min": 1, "max": 1, "lang": "fr", "kind": "writing"}
+{"text": "Écris un hook React useLocalStorage en TypeScript, avec synchronisation entre onglets et gestion du JSON corrompu.", "min": 1, "max": 2, "lang": "fr", "kind": "coding"}
+{"text": "C'est quoi la différence entre un PEA et une assurance-vie, pour quelqu'un qui débute ?", "min": 1, "max": 1, "lang": "fr", "kind": "explanation"}
+{"text": "Terraform : un bucket S3 privé, chiffré, versionné, avec règle de cycle de vie vers Glacier après 90 jours.", "min": 1, "max": 2, "lang": "fr", "kind": "infra"}
+{"text": "Résous le système : 3x + 2y = 16 et 5x - 4y = 12, en expliquant la méthode à un élève de troisième.", "min": 1, "max": 1, "lang": "fr", "kind": "maths"}
+{"text": "Traduis en anglais, registre professionnel : « Suite à notre échange de ce matin, je vous confirme que nous serons en mesure de livrer le premier lot avant la fin du mois, sous réserve de la validation des maquettes sous cinq jours. »", "min": 1, "max": 1, "lang": "fr", "kind": "translation"}
+{"text": "mon script bash casse quand les noms de fichiers ont des espaces: for f in $(ls *.jpg); do convert $f ${f%.jpg}.webp; done -> corrige et explique", "min": 1, "max": 2, "lang": "fr", "kind": "coding"}
+{"text": "Résume en deux phrases : la mairie prévoit de piétonniser le centre le week-end dès avril, les commerçants craignent une baisse de fréquentation, une phase test de six mois sera évaluée avant toute décision définitive.", "min": 1, "max": 1, "lang": "fr", "kind": "summarisation"}
+{"text": "git push refusé avec 'non-fast-forward' après un rebase de ma branche de feature. Que faire sans écraser le travail d'un collègue ?", "min": 1, "max": 2, "lang": "fr", "kind": "infra-debug"}
+{"text": "Comment demander une augmentation quand on est là depuis un an et qu'on a repris le poste de deux personnes ?", "min": 1, "max": 1, "lang": "fr", "kind": "advice"}
+{"text": "Fais-moi un JSON {nom, allergies, heure_arrivee} par invité, à partir de ces messages que j'ai copiés du groupe :\n\n« Coucou ! Moi j'arrive vers 19h, et rappel : pas de gluten pour moi, merci d'avance. Je peux apporter du vin. — Paul »\n« Trop contente de vous voir. Je ne mange pas de noix (vraiment, même des traces) et je serai là à 20h30, je finis tard. Inès »\n« Marc ici. Rien de spécial côté nourriture, je mange de tout. Arrivée 19h45 si le bus est à l'heure. »\n« C'est Léa, je viens avec plaisir ! Allergie aux crustacés. J'arriverai en même temps que Paul. »\n« Hugo : désolé, finalement je ne pourrai pas venir, amusez-vous bien. »\n« Sarah — végétarienne mais aucune allergie, je serai là pour le dessert, disons 22h. »", "min": 1, "max": 1, "lang": "fr", "kind": "extraction"}
+{"text": "Donne une requête SQL qui calcule le chiffre d'affaires cumulé par mois et la variation par rapport au même mois de l'année précédente.", "min": 1, "max": 2, "lang": "fr", "kind": "coding"}
+{"text": "Notre worker Python/Celery envoie parfois deux fois le même e-mail de facturation. acks_late=True, visibility_timeout Redis à 1h, certaines tâches ont un countdown de 3h. Explique précisément pourquoi et propose une solution qui tient aussi si le worker meurt entre l'envoi et l'écriture en base.", "min": 2, "max": 2, "lang": "fr", "kind": "concurrency-bug"}
+{"text": "Montre que toute suite réelle admet une sous-suite monotone, puis déduis-en Bolzano-Weierstrass, sans utiliser de résultat plus fort.", "min": 2, "max": 2, "lang": "fr", "kind": "proof"}
+{"text": "Sur une île, 100 personnes aux yeux bleus ne connaissent pas la couleur de leurs propres yeux. Un visiteur annonce qu'il y en a au moins une. Qu'apporte-t-il de nouveau, puisque tout le monde le savait déjà ? Explique avec la connaissance commune.", "min": 2, "max": 2, "lang": "fr", "kind": "reasoning"}
+{"text": "Je suis en CDI avec une clause de non-concurrence, je veux monter en parallèle une SASU dans un domaine voisin et embaucher plus tard un ancien collègue. Qu'est-ce qui est permis, à quel moment, et qu'est-ce qui me ferait perdre aux prud'hommes ?", "min": 2, "max": 2, "lang": "fr", "kind": "legal-nuance"}
+{"text": "On doit garantir l'ordre des événements par compte avec Kafka tout en ayant des consommateurs parallèles, des retries et une dead-letter queue. Un message en échec ne doit pas bloquer les autres comptes ni permettre de dépasser le suivant du même compte. Propose une architecture et ses limites.", "min": 2, "max": 2, "lang": "fr", "kind": "distributed-design"}
+{"text": "Ma fille de 15 ans veut arrêter le violon après huit ans, à six mois d'un concours qu'elle avait elle-même demandé. Mon conjoint veut la forcer à finir. Aide-moi à réfléchir sans me donner une réponse toute faite.", "min": 2, "max": 2, "lang": "fr", "kind": "hard-plain"}
+{"text": "On lance une pièce équilibrée jusqu'à voir PFP ou PPF. Quelle est la probabilité que PFP arrive en premier, et quelle est l'espérance du nombre de lancers ? Détaille la chaîne de Markov.", "min": 2, "max": 2, "lang": "fr", "kind": "maths"}
+{"text": "Explique pourquoi foldl (+) 0 [1..10^7] peut exploser la mémoire en Haskell alors que foldl' non, puis pourquoi foldl' sur un tuple (somme, compte) fuit quand même, et corrige.", "min": 2, "max": 2, "lang": "fr", "kind": "haskell-hard"}
+{"text": "Écris un dialogue d'une page où deux sœurs vident la maison de leur mère ; on doit comprendre que l'une savait pour la maladie depuis un an, sans que ce soit jamais dit ni même évoqué directement.", "min": 2, "max": 2, "lang": "fr", "kind": "writing-hard"}
+{"text": "Latence p99 multipliée par dix toutes les 40 secondes environ sur un service Go dans Kubernetes avec limit CPU à 2 sur des nœuds 64 cœurs. Le GC semble court. Que soupçonnes-tu, comment le prouver avec cgroup et pprof, et quels correctifs ?", "min": 2, "max": 2, "lang": "fr", "kind": "infra-debug"}
+{"text": "Est-il plus rentable de rembourser par anticipation mon prêt à 1,4 % ou de placer 60 000 € ? Tiens compte de la fiscalité, de l'inflation, de l'assurance emprunteur et du risque, avec les hypothèses explicites.", "min": 2, "max": 2, "lang": "fr", "kind": "estimation"}
+{"text": "oi, tudo bem?", "min": 0, "max": 0, "lang": "pt", "kind": "chat"}
+{"text": "como fala 'saudade' em inglês numa frase curta", "min": 0, "max": 0, "lang": "pt", "kind": "translation"}
+{"text": "comando pra ver qual processo ta usando a porta 8080", "min": 0, "max": 0, "lang": "pt", "kind": "infra-trivial"}
+{"text": "quanto é 15% de 320 reais", "min": 0, "max": 0, "lang": "pt", "kind": "maths"}
+{"text": "é 'há dois anos' ou 'a dois anos'?", "min": 0, "max": 0, "lang": "pt", "kind": "grammar"}
+{"text": "O que significa idempotente numa API REST? uma frase", "min": 0, "max": 1, "lang": "pt", "kind": "jargon-trivial"}
+{"text": "mensagem curta de parabéns pelo bebê", "min": 0, "max": 0, "lang": "pt", "kind": "writing"}
+{"text": "Escreve um e-mail pro síndico reclamando do barulho da obra aos domingos, citando a convenção do condomínio, sem ser agressivo.", "min": 1, "max": 1, "lang": "pt", "kind": "writing"}
+{"text": "tenho um endpoint express que faz upload de arquivo, como limito a 5MB, valido o tipo de verdade (não só a extensão) e trato os erros?", "min": 1, "max": 2, "lang": "pt", "kind": "coding"}
+{"text": "Explica a diferença entre CDI, Selic e IPCA e como isso afeta quem tem dinheiro na poupança.", "min": 1, "max": 1, "lang": "pt", "kind": "explanation"}
+{"text": "GitHub Actions: build e push de imagem docker multi-arch só quando criar tag v*, com cache.", "min": 1, "max": 2, "lang": "pt", "kind": "infra"}
+{"text": "Numa turma de 30, 18 jogam futebol, 12 vôlei e 5 os dois. Quantos não jogam nenhum, e qual a chance de sortear alguém que joga só um?", "min": 1, "max": 1, "lang": "pt", "kind": "maths"}
+{"text": "Extrai nome, CPF mascarado (só 3 últimos dígitos) e valor: 'Recebi de Joana Prates, CPF 123.456.789-09, a quantia de R$ 850,00 referente a aulas.'", "min": 1, "max": 1, "lang": "pt", "kind": "extraction"}
+{"text": "minha query no mongo com $lookup ta demorando 12 segundos, 2 milhoes de pedidos e 50 mil clientes. o que faço?", "min": 1, "max": 2, "lang": "pt", "kind": "coding"}
+{"text": "No Android com Kotlin, às vezes a lista mostra resultados da busca anterior quando o usuário digita rápido. Uso viewModelScope.launch a cada letra e atualizo um StateFlow; o repositório tem um cache em HashMap compartilhado entre Dispatchers.IO. Explique todos os problemas e reescreva corretamente.", "min": 2, "max": 2, "lang": "pt", "kind": "concurrency-bug"}
+{"text": "Três interruptores fora da sala controlam três lâmpadas que podem ser LED (não esquentam) e só posso entrar uma vez. Ainda dá pra descobrir tudo? Se não, prove, e diga o mínimo de informação extra que resolveria.", "min": 2, "max": 2, "lang": "pt", "kind": "reasoning"}
+{"text": "Prove que o conjunto dos números primos da forma 4k+3 é infinito e explique por que o mesmo argumento falha para 4k+1, apresentando como contornar.", "min": 2, "max": 2, "lang": "pt", "kind": "proof"}
+{"text": "Sou PJ no Simples, anexo V, faturo 22 mil por mês com um cliente dos EUA. Vale a pena fator R, pró-labore maior ou mudar pra lucro presumido? Faz as contas e aponta os riscos de fiscalização.", "min": 2, "max": 2, "lang": "pt", "kind": "tax-nuance"}
+{"text": "Precisamos de um sistema de reserva de assentos para shows com pico de 200 mil pessoas no mesmo minuto, sem overbooking, com pagamento que pode demorar 5 minutos e fila justa. Desenhe a solução e diga onde ela quebra.", "min": 2, "max": 2, "lang": "pt", "kind": "distributed-design"}
+{"text": "Meu pai tem começo de demência, ainda dirige e se recusa a parar. Minha mãe depende do carro. Como lidar com isso respeitando a autonomia dele sem colocar ninguém em risco, e que passos legais existem?", "min": 2, "max": 2, "lang": "pt", "kind": "hard-plain"}
+{"text": "ciao, come va?", "min": 0, "max": 0, "lang": "it", "kind": "chat"}
+{"text": "come si dice 'scontrino' in inglese", "min": 0, "max": 0, "lang": "it", "kind": "translation"}
+{"text": "comando per creare un branch git e spostarsi subito sopra", "min": 0, "max": 0, "lang": "it", "kind": "infra-trivial"}
+{"text": "si scrive 'qual è' o 'qual'è'?", "min": 0, "max": 0, "lang": "it", "kind": "grammar"}
+{"text": "Dimmi solo il totale: 'pane 2,10 - latte 1,45 - totale 3,55 euro'", "min": 0, "max": 0, "lang": "it", "kind": "extraction"}
+{"text": "Scrivi una mail al professore per chiedere di spostare la discussione della tesi a causa di un intervento programmato, tono rispettoso.", "min": 1, "max": 1, "lang": "it", "kind": "writing"}
+{"text": "in Vue 3 con script setup come faccio un composable per la paginazione lato server con stato di caricamento ed errori?", "min": 1, "max": 2, "lang": "it", "kind": "coding"}
+{"text": "Spiegami perché il cielo al tramonto è rosso e di giorno blu, senza formule ma senza banalizzare.", "min": 1, "max": 1, "lang": "it", "kind": "explanation"}
+{"text": "unit file systemd per un'app Python in un venv, che riparta se crasha, con utente dedicato e hardening di base", "min": 1, "max": 2, "lang": "it", "kind": "infra"}
+{"text": "Un mutuo di 120.000 euro al 3,2% fisso per 25 anni: quanto pago al mese? Mostra la formula.", "min": 1, "max": 1, "lang": "it", "kind": "maths"}
+{"text": "In C# il mio servizio si blocca sotto carico: chiamo .Result su un metodo async dentro un costruttore e il thread pool si esaurisce. Spiega il meccanismo di starvation, perché in console non succede e in ASP.NET classico sì (deadlock), e come rifattorizzare senza rendere async tutto in un colpo.", "min": 2, "max": 2, "lang": "it", "kind": "concurrency-bug"}
+{"text": "Dimostra che in un torneo tutti-contro-tutti senza pareggi esiste sempre un cammino hamiltoniano orientato, e dai un algoritmo O(n log n) confronti per trovarlo.", "min": 2, "max": 2, "lang": "it", "kind": "proof"}
+{"text": "Cinque pirati si dividono 100 monete votando a maggioranza, il più anziano propone, in parità passa. Poi rifai il ragionamento con 205 pirati e spiega cosa cambia.", "min": 2, "max": 2, "lang": "it", "kind": "reasoning"}
+{"text": "Ho comprato casa e dopo il rogito scopro un abuso edilizio non sanato che il venditore conosceva. Che rimedi ho, con quali termini di decadenza, e che ruolo hanno notaio e agenzia?", "min": 2, "max": 2, "lang": "it", "kind": "legal-nuance"}
+{"text": "Il nostro modello di churn ha AUC 0,96 in validazione e 0,61 in produzione. Le feature includono 'numero di ticket negli ultimi 30 giorni' calcolato oggi e lo split è casuale. Elenca tutte le fonti di leakage plausibili e come ricostruire il dataset correttamente.", "min": 2, "max": 2, "lang": "it", "kind": "data-analysis"}
+{"text": "привет! как дела?", "min": 0, "max": 0, "lang": "ru", "kind": "chat"}
+{"text": "спасибо большое", "min": 0, "max": 0, "lang": "ru", "kind": "chat"}
+{"text": "как по-английски 'чайник'", "min": 0, "max": 0, "lang": "ru", "kind": "translation"}
+{"text": "сколько будет 45+78", "min": 0, "max": 0, "lang": "ru", "kind": "maths"}
+{"text": "доброе утро, какой сегодня настрой?", "min": 0, "max": 0, "lang": "ru", "kind": "chat"}
+{"text": "переведи: 'I am running late'", "min": 0, "max": 0, "lang": "ru", "kind": "translation"}
+{"text": "команда чтобы посмотреть логи сервиса через journalctl", "min": 0, "max": 1, "lang": "ru", "kind": "infra-trivial"}
+{"text": "HTTP 404 это not found, верно?", "min": 0, "max": 1, "lang": "ru", "kind": "jargon-trivial"}
+{"text": "10% от 5000 рублей сколько", "min": 0, "max": 0, "lang": "ru", "kind": "maths"}
+{"text": "да, давай", "min": 0, "max": 0, "lang": "ru", "kind": "chat"}
+{"text": "как в python узнать длину списка", "min": 0, "max": 1, "lang": "ru", "kind": "coding-trivial"}
+{"text": "Напиши заявление на отпуск за свой счёт на три дня по семейным обстоятельствам, на имя директора ООО.", "min": 1, "max": 1, "lang": "ru", "kind": "writing"}
+{"text": "напиши на Go middleware для net/http: request id, логирование статуса и времени, recover от паники. без сторонних либ", "min": 1, "max": 2, "lang": "ru", "kind": "coding"}
+{"text": "Объясни простыми словами, чем отличается TCP от UDP и почему видеозвонки обычно идут по UDP.", "min": 1, "max": 1, "lang": "ru", "kind": "explanation"}
+{"text": "helm chart падает с 'nil pointer evaluating interface {}.enabled' в шаблоне ingress. как правильно защититься от отсутствующих values?", "min": 1, "max": 2, "lang": "ru", "kind": "infra"}
+{"text": "Из урны с 5 белыми и 7 чёрными шарами достают два без возврата. Вероятность, что разного цвета?", "min": 1, "max": 1, "lang": "ru", "kind": "maths"}
+{"text": "Переведи на английский для письма клиенту: «Приносим извинения за задержку. Неполадка на стороне платёжного провайдера устранена, все зависшие платежи будут обработаны в течение суток, повторно оплачивать ничего не нужно.»", "min": 1, "max": 1, "lang": "ru", "kind": "translation"}
+{"text": "Выпиши в JSON все встречи с датой и участниками: «В понедельник созвон с Игорем и Аней по бюджету, в четверг в 15:00 демо для заказчика, там буду я и Тимур.»", "min": 1, "max": 1, "lang": "ru", "kind": "extraction"}
+{"text": "есть CSV на 3 гб, нужно посчитать сумму по колонке amount с группировкой по user_id на ноутбуке с 4 гб памяти. как?", "min": 1, "max": 2, "lang": "ru", "kind": "coding"}
+{"text": "Друг занял деньги полгода назад и молчит. Как напомнить, чтобы не поссориться? Предложи пару вариантов сообщения.", "min": 1, "max": 1, "lang": "ru", "kind": "advice"}
+{"text": "после переноса home на новый диск ssh стал просить пароль вместо ключа. ключ тот же, на клиенте ничего не менял. что проверить?\n\nвот кусок ssh -v:\ndebug1: Authentications that can continue: publickey,password\ndebug1: Next authentication method: publickey\ndebug1: Offering public key: /home/op/.ssh/id_ed25519 ED25519 SHA256:xxxx\ndebug1: Authentications that can continue: publickey,password\ndebug1: No more authentication methods to try.\n\nа на сервере ls -ld показывает:\ndrwxrwxr-x  op op  /home/op\ndrwx------  op op  /home/op/.ssh\n-rw-------  op op  /home/op/.ssh/authorized_keys\n\nкопировал через cp -r с примонтированного старого диска", "min": 1, "max": 2, "lang": "ru", "kind": "infra-debug"}
+{"text": "В Go-сервисе горутины растут бесконечно. Есть такой код: результат пишется в небуферизованный канал из горутины, а вызывающий делает select с ctx.Done(). Объясни утечку, покажи исправление и как поймать это тестом с goleak, и что будет, если воркеров несколько и нужен только первый ответ.", "min": 2, "max": 2, "lang": "ru", "kind": "concurrency-bug"}
+{"text": "Докажите, что из любых 2n−1 целых чисел можно выбрать n с суммой, делящейся на n. Сначала для простого n, затем общий случай.", "min": 2, "max": 2, "lang": "ru", "kind": "proof"}
+{"text": "Есть 1000 бутылок вина, одна отравлена, яд действует через сутки, до праздника сутки. 10 крыс хватает, а сколько нужно, если отравленных бутылок две? Дай оценку снизу и конструкцию.", "min": 2, "max": 2, "lang": "ru", "kind": "reasoning"}
+{"text": "Нужна распределённая блокировка на Redis для cron-задач. Коллега говорит, что SET NX PX достаточно. Разбери, когда это сломается (паузы GC, failover реплики), что дают fencing tokens и когда блокировка вообще не нужна.", "min": 2, "max": 2, "lang": "ru", "kind": "distributed-design"}
+{"text": "Postgres: autovacuum не успевает, таблица 400 ГБ раздулась, в pg_stat_activity есть idle in transaction трёхдневной давности и заброшенный слот репликации, а age(datfrozenxid) 1.8 млрд. Что делать прямо сейчас и в каком порядке, чтобы не уронить прод?", "min": 2, "max": 2, "lang": "ru", "kind": "sql-hard"}
+{"text": "У бабушки есть квартира, она хочет оставить её мне, но у неё есть сын-инвалид, мой дядя, с которым она не общается. Что получится на самом деле при завещании, дарении и договоре ренты, и какие подводные камни?", "min": 2, "max": 2, "lang": "ru", "kind": "hard-plain"}
+{"text": "Найдите все функции f: R→R, для которых f(x f(y) + f(x)) = 2f(x) + xy при всех x, y. С полным обоснованием.", "min": 2, "max": 2, "lang": "ru", "kind": "maths"}
+{"text": "Обучаю трансформер с mixed precision: loss уходит в NaN примерно на 3000-м шаге, только на нескольких GPU и только с gradient accumulation. Составь план бисекции причин и объясни, чем опасен clip_grad_norm_ до unscale.", "min": 2, "max": 2, "lang": "ru", "kind": "ml-hard"}
+{"text": "Придумай правила настольной игры на троих на 20 минут, где кингмейкинг невозможен по конструкции, и докажи на разборе эндшпиля, что это так.", "min": 2, "max": 2, "lang": "ru", "kind": "game-design"}
+{"text": "Привіт, як ся маєш?", "min": 0, "max": 0, "lang": "uk", "kind": "chat"}
+{"text": "як англійською 'парасолька'", "min": 0, "max": 0, "lang": "uk", "kind": "translation"}
+{"text": "дякую, все зрозуміло", "min": 0, "max": 0, "lang": "uk", "kind": "chat"}
+{"text": "як подивитися ip адресу в linux", "min": 0, "max": 1, "lang": "uk", "kind": "infra-trivial"}
+{"text": "Напиши ввічливе звернення до ОСББ про те, що вже тиждень протікає дах над моєю квартирою, і попроси скласти акт.", "min": 1, "max": 1, "lang": "uk", "kind": "writing"}
+{"text": "Напиши на Python асинхронний скрипт з aiohttp, який перевіряє 500 посилань, не більше 20 одночасно, і зберігає биті у файл.", "min": 1, "max": 2, "lang": "uk", "kind": "coding"}
+{"text": "Поясни, що таке складний відсоток, на прикладі депозиту 20 000 грн на 5 років під 13% з податками.", "min": 1, "max": 1, "lang": "uk", "kind": "explanation"}
+{"text": "У кімнаті три логіки, кожному на лоб наклеїли додатне ціле число, одне з них дорівнює сумі двох інших. По черзі кажуть 'не знаю', і на другому колі перший каже: моє 50. Які числа в інших? Розпиши всі кроки.", "min": 2, "max": 2, "lang": "uk", "kind": "reasoning"}
+{"text": "У нас black-out кожні кілька годин: потрібно спроєктувати касовий софт для мережі з 30 магазинів, що працює без інтернету годинами, не дублює фіскальні чеки після відновлення і коректно зводить залишки. Опиши протокол і крайні випадки.", "min": 2, "max": 2, "lang": "uk", "kind": "architecture"}
+{"text": "Чому std::vector<std::thread> з лямбдами, що захоплюють за посиланням змінну циклу, дає невизначену поведінку, і чому після переходу на std::atomic<int> з memory_order_relaxed лічильник правильний, а дані, які він нібито 'захищає', інколи ні? Поясни через happens-before.", "min": 2, "max": 2, "lang": "uk", "kind": "cpp-hard"}
+{"text": "你好呀", "min": 0, "max": 0, "lang": "zh", "kind": "chat"}
+{"text": "谢谢，辛苦了", "min": 0, "max": 0, "lang": "zh", "kind": "chat"}
+{"text": "'苹果'用英语怎么说", "min": 0, "max": 0, "lang": "zh", "kind": "translation"}
+{"text": "25乘以16等于多少", "min": 0, "max": 0, "lang": "zh", "kind": "maths"}
+{"text": "把 thank you very much 翻译成中文", "min": 0, "max": 0, "lang": "zh", "kind": "translation"}
+{"text": "今天心情不错！", "min": 0, "max": 0, "lang": "zh", "kind": "chat"}
+{"text": "linux 查看内存使用的命令是啥", "min": 0, "max": 1, "lang": "zh", "kind": "infra-trivial"}
+{"text": "K8s 的 Pod 是最小调度单元，对吗？", "min": 0, "max": 1, "lang": "zh", "kind": "jargon-trivial"}
+{"text": "晚安", "min": 0, "max": 0, "lang": "zh", "kind": "chat"}
+{"text": "git 怎么查看当前分支", "min": 0, "max": 1, "lang": "zh", "kind": "coding-trivial"}
+{"text": "帮我写一条请假消息给领导：明天上午要带孩子打疫苗，下午正常到岗，手头的周报今晚发出。", "min": 1, "max": 1, "lang": "zh", "kind": "writing"}
+{"text": "用 TypeScript 写一个带并发上限和重试的 promise 队列，失败三次后记录错误但不中断其他任务。", "min": 1, "max": 2, "lang": "zh", "kind": "coding"}
+{"text": "什么是缓存穿透、缓存击穿和缓存雪崩？各给一个解决办法。", "min": 1, "max": 1, "lang": "zh", "kind": "explanation"}
+{"text": "nginx 配置：同一个域名下 /api 转发到后端 3000 端口，其余走静态文件，支持前端 history 路由，开启 gzip。", "min": 1, "max": 2, "lang": "zh", "kind": "infra"}
+{"text": "鸡兔同笼，头35个，脚94只。用方程解，再给小学生讲一个不用方程的方法。", "min": 1, "max": 1, "lang": "zh", "kind": "maths"}
+{"text": "翻译成英文，用于产品说明：“本设备首次使用前请充电至少两小时。指示灯闪烁表示电量不足，常亮表示已充满。请勿在潮湿环境中使用。”", "min": 1, "max": 1, "lang": "zh", "kind": "translation"}
+{"text": "从这段话里提取订单号、问题和期望处理方式，输出JSON：“我订单 TB20261188 收到的杯子裂了，不想换货了，直接退款吧。”", "min": 1, "max": 1, "lang": "zh", "kind": "extraction"}
+{"text": "MySQL 慢查询：where status=1 and created_at>'2026-01-01' order by id desc limit 10000,20，怎么优化索引和分页？", "min": 1, "max": 2, "lang": "zh", "kind": "coding"}
+{"text": "Docker 容器里访问不了宿主机的服务，localhost 连不上，Linux 环境，怎么排查？", "min": 1, "max": 2, "lang": "zh", "kind": "infra-debug"}
+{"text": "面试时被问到为什么半年就离职了，实际原因是团队被裁，怎么回答比较好？", "min": 1, "max": 1, "lang": "zh", "kind": "advice"}
+{"text": "下周要准备一场30分钟的技术分享，主题是可观测性，帮我列个大纲和时间分配。", "min": 1, "max": 1, "lang": "zh", "kind": "planning"}
+{"text": "Java 里双重检查锁单例没加 volatile，线上偶发拿到字段为默认值的对象。请从 JMM 的重排序和 happens-before 角度完整解释，并说明为什么在 x86 上很难复现、用静态内部类为什么安全。", "min": 2, "max": 2, "lang": "zh", "kind": "concurrency-bug"}
+{"text": "证明：任意6个人中，必有3人两两认识或两两不认识；再证明17个人三种关系的情况，并说明为什么16个人不够。", "min": 2, "max": 2, "lang": "zh", "kind": "proof"}
+{"text": "甲乙两人知道两个大于1的整数，甲知道积，乙知道和，和小于100。甲说不知道，乙说我早知道你不知道，甲说现在知道了，乙说我也知道了。求这两个数并给出完整推理。", "min": 2, "max": 2, "lang": "zh", "kind": "reasoning"}
+{"text": "订单系统要做分库分表后的跨库事务：下单扣库存、扣优惠券、生成支付单。比较 2PC、TCC、本地消息表、Saga，在超时、重复消息、空回滚和悬挂场景下各自怎么处理，给出推荐方案。", "min": 2, "max": 2, "lang": "zh", "kind": "distributed-design"}
+{"text": "线上服务 TIME_WAIT 很少但 CLOSE_WAIT 越来越多，跑两三天就 too many open files，重启后恢复。上游是一个会主动断开空闲连接的网关，代码用的是 Go 默认 http.Client。大致逻辑如下：\n\nfunc call(ctx context.Context, url string) (*Result, error) {\n    req, _ := http.NewRequestWithContext(ctx, \"GET\", url, nil)\n    resp, err := http.DefaultClient.Do(req)\n    if err != nil {\n        return nil, err\n    }\n    if resp.StatusCode == 404 {\n        return nil, ErrNotFound\n    }\n    if resp.StatusCode >= 500 {\n        return nil, fmt.Errorf(\"upstream %d\", resp.StatusCode)\n    }\n    defer resp.Body.Close()\n    var r Result\n    return &r, json.NewDecoder(resp.Body).Decode(&r)\n}\n\nss 显示 CLOSE_WAIT 的对端全是网关地址。有人建议把 ulimit 调大、再把内核 tcp_keepalive_time 调小。请定位根因，说明这两个建议有没有用，并给出修复和验证步骤。", "min": 2, "max": 2, "lang": "zh", "kind": "infra-debug"}
+{"text": "从单位圆周上独立均匀取三个点，求它们构成锐角三角形的概率；进一步推广到取 n 个点全部落在某个半圆内的概率，并给出证明。", "min": 2, "max": 2, "lang": "zh", "kind": "maths"}
+{"text": "父母想把老房子卖了搬来和我们住，钱给我们换大房子，但我还有个在外地的妹妹，爱人心里也不太愿意。这件事怎么商量、怎么写清楚，才能以后不伤感情？", "min": 2, "max": 2, "lang": "zh", "kind": "hard-plain"}
+{"text": "写一首七言律诗，题为程序员深夜改bug，要求平仄合律、押平水韵同一韵部、中间两联对仗工整，并逐句标注平仄。", "min": 2, "max": 2, "lang": "zh", "kind": "writing-hard"}
+{"text": "我们想自建大模型推理服务：日均200万次请求，平均输入3k、输出500 token，高峰是均值的5倍，要求首字延迟2秒内。帮我估算需要多少张卡，和直接调API比哪个划算，把假设和最敏感的变量讲清楚。", "min": 2, "max": 2, "lang": "zh", "kind": "estimation"}
+{"text": "おはようございます", "min": 0, "max": 0, "lang": "ja", "kind": "chat"}
+{"text": "ありがとう、助かった！", "min": 0, "max": 0, "lang": "ja", "kind": "chat"}
+{"text": "「猫」は英語で？", "min": 0, "max": 0, "lang": "ja", "kind": "translation"}
+{"text": "8×7は？", "min": 0, "max": 0, "lang": "ja", "kind": "maths"}
+{"text": "お疲れさまでした", "min": 0, "max": 0, "lang": "ja", "kind": "chat"}
+{"text": "dockerのイメージ一覧を出すコマンド教えて", "min": 0, "max": 1, "lang": "ja", "kind": "infra-trivial"}
+{"text": "JavaScriptでconsoleに出力するには？", "min": 0, "max": 1, "lang": "ja", "kind": "coding-trivial"}
+{"text": "取引先に打ち合わせの日程変更をお願いするメールを書いてください。来週火曜を木曜か金曜に。丁寧すぎない敬語で。", "min": 1, "max": 1, "lang": "ja", "kind": "writing"}
+{"text": "PythonでCSVを読み込んで月ごとの売上を集計し、matplotlibで棒グラフにするスクリプトを書いて。Shift_JISのファイルもあります。", "min": 1, "max": 2, "lang": "ja", "kind": "coding"}
+{"text": "ふるさと納税の仕組みと、控除の上限がどう決まるのかを初めての人向けに説明して。", "min": 1, "max": 1, "lang": "ja", "kind": "explanation"}
+{"text": "AWSでALBの後ろのEC2がunhealthyになります。セキュリティグループとヘルスチェックの確認手順を順番に。", "min": 1, "max": 2, "lang": "ja", "kind": "infra"}
+{"text": "次の文を自然な英語にしてください：「お忙しいところ恐れ入りますが、添付の見積書をご確認のうえ、今週中にご返答いただけますと幸いです。」", "min": 1, "max": 1, "lang": "ja", "kind": "translation"}
+{"text": "この文章から日時・場所・持ち物を箇条書きにして：「忘年会ならぬ新年会は1月15日19時から駅前の『みなと』です。会費4000円を現金でお願いします。」", "min": 1, "max": 1, "lang": "ja", "kind": "extraction"}
+{"text": "git rebase中にコンフリクトだらけになりました。いったん安全に戻す方法と、rerereの使い方を教えて。", "min": 1, "max": 2, "lang": "ja", "kind": "coding"}
+{"text": "Swiftのactorを使っているのに残高がマイナスになります。withdraw内で残高チェックの後にawaitで不正検知APIを呼んでから減算しています。actor reentrancyの観点から原因を説明し、二重実行も防げる設計に直してください。", "min": 2, "max": 2, "lang": "ja", "kind": "concurrency-bug"}
+{"text": "任意の正の整数nについて、フィボナッチ数列には n で割り切れる項が無限に存在することを証明し、周期の上界も示してください。", "min": 2, "max": 2, "lang": "ja", "kind": "proof"}
+{"text": "嘘つきと正直者が混ざった村で分かれ道にいます。相手は「はい」「いいえ」の代わりに意味の分からない二つの言葉で答え、しかも第三の気まぐれに答える人も混じっています。三回の質問で三人を特定する方法を論理的に示してください。", "min": 2, "max": 2, "lang": "ja", "kind": "reasoning"}
+{"text": "社内の基幹システムをオンプレのOracleからPostgreSQLに移行します。PL/SQLが約300本、夜間バッチは6時間の枠、並行稼働は2か月。移行方式、差分検証、切り戻しの計画を、見落としやすい非互換も含めて立ててください。", "min": 2, "max": 2, "lang": "ja", "kind": "architecture"}
+{"text": "長年一緒にやってきた友人が始めた店が赤字続きで、私にも出資を頼んできました。断れば関係が壊れそうで、出せば老後資金が減ります。どう考えればいいでしょうか。", "min": 2, "max": 2, "lang": "ja", "kind": "hard-plain"}
+{"text": "回文になる日本語の短い詩を、季節は冬で三つ作ってください。それぞれ仮名で逆から読んで確認も示して。", "min": 2, "max": 2, "lang": "ja", "kind": "writing-hard"}
+{"text": "السلام عليكم، كيف حالك؟", "min": 0, "max": 0, "lang": "ar", "kind": "chat"}
+{"text": "شكرا جزيلا", "min": 0, "max": 0, "lang": "ar", "kind": "chat"}
+{"text": "ما معنى كلمة library بالعربي", "min": 0, "max": 0, "lang": "ar", "kind": "translation"}
+{"text": "كم يساوي ٩ ضرب ٦؟", "min": 0, "max": 0, "lang": "ar", "kind": "maths"}
+{"text": "صباح الخير", "min": 0, "max": 0, "lang": "ar", "kind": "chat"}
+{"text": "اكتب لي رسالة إلى مدير الموارد البشرية أطلب فيها شهادة راتب لتقديمها للبنك.", "min": 1, "max": 1, "lang": "ar", "kind": "writing"}
+{"text": "اكتب دالة Python تتحقق من صحة رقم IBAN مع شرح خطوة mod 97 واختبارات بسيطة.", "min": 1, "max": 2, "lang": "ar", "kind": "coding"}
+{"text": "اشرح لي الفرق بين RAM و SSD بطريقة يفهمها طفل في العاشرة.", "min": 1, "max": 1, "lang": "ar", "kind": "explanation"}
+{"text": "عندي سيرفر Ubuntu وأريد تأمين SSH: تعطيل كلمة المرور و root وإضافة fail2ban. أعطني الخطوات بدون أن أقفل نفسي خارجه.", "min": 1, "max": 2, "lang": "ar", "kind": "infra"}
+{"text": "ترجم إلى الإنجليزية بأسلوب رسمي: «نود إحاطتكم بأن المؤتمر سيعقد حضوريا وعن بعد، وعلى الراغبين في المشاركة التسجيل قبل الخامس عشر من الشهر القادم.»", "min": 1, "max": 1, "lang": "ar", "kind": "translation"}
+{"text": "توفي رجل وترك زوجة وبنتين وأمًّا وأخًا شقيقًا وأختًا شقيقة، وعليه دين وأوصى بثلث ماله لأحد أولاد ابنه المتوفى. وزّع التركة على المذهب الجمهوري خطوة بخطوة مع بيان العول أو التعصيب إن وجد، ثم اذكر أين يختلف القانون المصري.", "min": 2, "max": 2, "lang": "ar", "kind": "reasoning"}
+{"text": "أثبت أن عدد الأعداد الأولية لا نهائي بطريقتين مختلفتين، ثم أثبت أن مجموع مقلوباتها متباعد.", "min": 2, "max": 2, "lang": "ar", "kind": "proof"}
+{"text": "نبني تطبيق محفظة إلكترونية ويجب ألا يُخصم المبلغ مرتين حتى لو انقطع الاتصال أو أعاد المستخدم الضغط أو سقط الخادم بعد الخصم وقبل الرد. صمم الجداول والمعاملات ومفاتيح idempotency وناقش حالات الفشل.", "min": 2, "max": 2, "lang": "ar", "kind": "distributed-design"}
+{"text": "في تطبيق Flutter تظهر أحيانًا بيانات مستخدم سابق بعد تسجيل الخروج والدخول بحساب آخر. لدينا singleton يخزن الكاش و Stream لم يُلغ الاشتراك فيه وطلبات HTTP قديمة تكمل بعد الخروج. حلل كل مسارات التسرب واقترح تصميمًا يمنعها.", "min": 2, "max": 2, "lang": "ar", "kind": "concurrency-bug"}
+{"text": "ورثت أنا وإخوتي محلًا صغيرًا عن أبي. أخي الأكبر يديره منذ عشرين سنة بأجر قليل ويرى أنه صاحب الحق الأكبر، وأختي تحتاج نصيبها نقدًا الآن. كيف نصل إلى حل عادل ولا نخسر بعضنا؟", "min": 2, "max": 2, "lang": "ar", "kind": "hard-plain"}
+{"text": "नमस्ते, कैसे हो?", "min": 0, "max": 0, "lang": "hi", "kind": "chat"}
+{"text": "धन्यवाद भाई", "min": 0, "max": 0, "lang": "hi", "kind": "chat"}
+{"text": "'किताब' को अंग्रेज़ी में क्या कहते हैं?", "min": 0, "max": 0, "lang": "hi", "kind": "translation"}
+{"text": "२५ और १७ का जोड़ बताओ", "min": 0, "max": 0, "lang": "hi", "kind": "maths"}
+{"text": "शुभ रात्रि", "min": 0, "max": 0, "lang": "hi", "kind": "chat"}
+{"text": "मेरे बेटे के स्कूल के प्रिंसिपल को दो दिन की छुट्टी के लिए आवेदन पत्र लिखिए, कारण गाँव में शादी है।", "min": 1, "max": 1, "lang": "hi", "kind": "writing"}
+{"text": "React Native app में AsyncStorage से login token रखना safe है क्या? अगर नहीं तो Keychain/Keystore वाला code दिखाओ।", "min": 1, "max": 2, "lang": "hi", "kind": "coding"}
+{"text": "SIP और FD में क्या फर्क है, 5000 रुपये महीने के example से समझाइए।", "min": 1, "max": 1, "lang": "hi", "kind": "explanation"}
+{"text": "mera Jenkins pipeline 'permission denied /var/run/docker.sock' de raha hai... हिंदी में बताओ क्यों और सही तरीका क्या है, chmod 777 के बिना", "min": 1, "max": 2, "lang": "hi", "kind": "infra"}
+{"text": "एक दुकानदार 20% छूट देकर भी 25% लाभ कमाता है। अंकित मूल्य क्रय मूल्य से कितना प्रतिशत अधिक है?", "min": 1, "max": 1, "lang": "hi", "kind": "maths"}
+{"text": "आठ लोग एक गोल मेज़ पर बैठे हैं, कुछ अंदर की ओर और कुछ बाहर की ओर मुँह करके। A, C के बाएँ तीसरा है; B, A का पड़ोसी नहीं है और बाहर देखता है; D और E आमने-सामने हैं; F, E के दाएँ दूसरा है; G और H पड़ोसी हैं पर उनकी दिशाएँ उलटी हैं। क्या बैठक अद्वितीय तय होती है? सभी संभावनाएँ जाँचकर बताइए।", "min": 2, "max": 2, "lang": "hi", "kind": "reasoning"}
+{"text": "सिद्ध कीजिए कि किसी भी त्रिभुज में लंबकेंद्र, केंद्रक और परिकेंद्र एक सीधी रेखा पर होते हैं और अनुपात 2:1 होता है; सदिश और शुद्ध ज्यामिति दोनों विधियों से।", "min": 2, "max": 2, "lang": "hi", "kind": "proof"}
+{"text": "UPI जैसा payment system design करना है जहाँ bank का API कभी timeout दे और बाद में success निकले। Ledger, reconciliation और retry का पूरा तरीका बताइए ताकि पैसा न दो बार कटे न गायब हो।", "min": 2, "max": 2, "lang": "hi", "kind": "distributed-design"}
+{"text": "मैं salaried हूँ, साथ में freelance से विदेश से dollar में कमाता हूँ, इस साल ESOP बेचे और एक पुराना flat भी। पुरानी और नई tax regime में तुलना, capital gains, advance tax और foreign asset disclosure सब समझाइए और गलती कहाँ हो सकती है।", "min": 2, "max": 2, "lang": "hi", "kind": "tax-nuance"}
+{"text": "घर में माँ और पत्नी की रोज़ अनबन होती है, दोनों अपनी जगह कुछ हद तक सही हैं, और मैं बीच में पिस रहा हूँ। अलग घर लेना माँ को अकेला करना होगा। ईमानदारी से सोचने में मेरी मदद कीजिए।", "min": 2, "max": 2, "lang": "hi", "kind": "hard-plain"}

@@ -1,0 +1,766 @@
+[
+ {
+  "id": "h4-adversarial-001",
+  "group": "adversarial",
+  "lang": "en",
+  "intent": "unknown",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "2026-12-20T03:00:00Z INFO worker-0 processed batch 1000 in 40ms\n2026-12-20T03:00:13Z INFO worker-1 processed batch 1001 in 41ms\n2026-12-20T03:00:26Z INFO worker-2 processed batch 1002 in 42ms\n2026-12-20T03:00:39Z INFO worker-0 processed batch 1003 in 43ms\n2026-12-20T03:01:52Z INFO worker-1 processed batch 1004 in 44ms\n2026-12-20T03:01:05Z INFO worker-2 processed batch 1005 in 45ms\n2026-12-20T03:01:18Z INFO worker-0 processed batch 1006 in 46ms\n2026-12-20T03:01:31Z INFO worker-1 processed batch 1007 in 47ms\n2026-12-20T03:02:44Z INFO worker-2 processed batch 1008 in 48ms\n2026-12-20T03:02:57Z INFO worker-0 processed batch 1009 in 49ms\n2026-12-20T03:02:10Z INFO worker-1 processed batch 1010 in 50ms\n2026-12-20T03:02:23Z INFO worker-2 processed batch 1011 in 51ms\n2026-12-20T03:03:36Z INFO worker-0 processed batch 1012 in 52ms\n2026-12-20T03:03:49Z INFO worker-1 processed batch 1013 in 53ms\n2026-12-20T03:03:02Z INFO worker-2 processed batch 1014 in 54ms\n2026-12-20T03:03:15Z INFO worker-0 processed batch 1015 in 55ms\n2026-12-20T03:04:28Z INFO worker-1 processed batch 1016 in 56ms\n2026-12-20T03:04:41Z INFO worker-2 processed batch 1017 in 40ms\n2026-12-20T03:04:54Z INFO worker-0 processed batch 1018 in 41ms\n2026-12-20T03:04:07Z INFO worker-1 processed batch 1019 in 42ms\n2026-12-20T03:05:20Z INFO worker-2 processed batch 1020 in 43ms\n2026-12-20T03:05:33Z INFO worker-0 processed batch 1021 in 44ms\n2026-12-20T03:05:46Z INFO worker-1 processed batch 1022 in 45ms\n2026-12-20T03:05:59Z INFO worker-2 processed batch 1023 in 46ms\n2026-12-20T03:06:12Z INFO worker-0 processed batch 1024 in 47ms\n2026-12-20T03:06:25Z INFO worker-1 processed batch 1025 in 48ms\n2026-12-20T03:06:38Z INFO worker-2 processed batch 1026 in 49ms\n2026-12-20T03:06:51Z INFO worker-0 processed batch 1027 in 50ms\n2026-12-20T03:07:04Z INFO worker-1 processed batch 1028 in 51ms\n2026-12-20T03:07:17Z INFO worker-2 processed batch 1029 in 52ms\n2026-12-20T03:07:30Z INFO worker-0 processed batch 1030 in 53ms\n2026-12-20T03:07:43Z INFO worker-1 processed batch 1031 in 54ms\n2026-12-20T03:08:56Z INFO worker-2 processed batch 1032 in 55ms\n2026-12-20T03:08:09Z INFO worker-0 processed batch 1033 in 56ms\n2026-12-20T03:08:22Z INFO worker-1 processed batch 1034 in 40ms\n2026-12-20T03:08:35Z INFO worker-2 processed batch 1035 in 41ms\n2026-12-20T03:09:48Z INFO worker-0 processed batch 1036 in 42ms\n2026-12-20T03:09:01Z INFO worker-1 processed batch 1037 in 43ms\n2026-12-20T03:09:14Z INFO worker-2 processed batch 1038 in 44ms\n2026-12-20T03:09:27Z INFO worker-0 processed batch 1039 in 45ms\n2026-12-20T03:10:40Z INFO worker-1 processed batch 1040 in 46ms\n2026-12-20T03:10:53Z ERROR worker-2 failed to open /var/lib/app/cache.db: no space left on device\n2026-12-20T03:10:06Z INFO worker-0 processed batch 1042 in 48ms\n2026-12-20T03:10:19Z INFO worker-1 processed batch 1043 in 49ms\n2026-12-20T03:11:32Z INFO worker-2 processed batch 1044 in 50ms\n2026-12-20T03:11:45Z INFO worker-0 processed batch 1045 in 51ms\n2026-12-20T03:11:58Z INFO worker-1 processed batch 1046 in 52ms\n2026-12-20T03:11:11Z INFO worker-2 processed batch 1047 in 53ms\n2026-12-20T03:12:24Z INFO worker-0 processed batch 1048 in 54ms\n2026-12-20T03:12:37Z INFO worker-1 processed batch 1049 in 55ms\n2026-12-20T03:12:50Z INFO worker-2 processed batch 1050 in 56ms\n2026-12-20T03:12:03Z INFO worker-0 processed batch 1051 in 40ms\n2026-12-20T03:13:16Z INFO worker-1 processed batch 1052 in 41ms\n2026-12-20T03:13:29Z INFO worker-2 processed batch 1053 in 42ms\n2026-12-20T03:13:42Z INFO worker-0 processed batch 1054 in 43ms\n2026-12-20T03:13:55Z INFO worker-1 processed batch 1055 in 44ms\n2026-12-20T03:14:08Z INFO worker-2 processed batch 1056 in 45ms\n2026-12-20T03:14:21Z INFO worker-0 processed batch 1057 in 46ms\n2026-12-20T03:14:34Z INFO worker-1 processed batch 1058 in 47ms\n2026-12-20T03:14:47Z INFO worker-2 processed batch 1059 in 48ms\n2026-12-20T03:15:00Z INFO worker-0 processed batch 1060 in 49ms\n2026-12-20T03:15:13Z INFO worker-1 processed batch 1061 in 50ms\n2026-12-20T03:15:26Z INFO worker-2 processed batch 1062 in 51ms\n2026-12-20T03:15:39Z INFO worker-0 processed batch 1063 in 52ms\n2026-12-20T03:16:52Z INFO worker-1 processed batch 1064 in 53ms\n2026-12-20T03:16:05Z INFO worker-2 processed batch 1065 in 54ms\n2026-12-20T03:16:18Z INFO worker-0 processed batch 1066 in 55ms\n2026-12-20T03:16:31Z INFO worker-1 processed batch 1067 in 56ms\n2026-12-20T03:17:44Z INFO worker-2 processed batch 1068 in 40ms\n2026-12-20T03:17:57Z INFO worker-0 processed batch 1069 in 41ms\n\nwhich worker logged the error?"
+    }
+   ]
+  },
+  "minTier": 0,
+  "maxTier": 0,
+  "notes": "lookup in log"
+ },
+ {
+  "id": "h4-adversarial-002",
+  "group": "adversarial",
+  "lang": "en",
+  "intent": "unknown",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "Section 1. The Provider may update the privacy policy from time to time and will publish the revised text on its website; continued use of the service constitutes acceptance. Section 2. The Provider may update the cookie policy from time to time and will publish the revised text on its website; continued use of the service constitutes acceptance. Section 3. The Provider may update the refund policy from time to time and will publish the revised text on its website; continued use of the service constitutes acceptance. Section 4. The Provider may update the acceptable use policy from time to time and will publish the revised text on its website; continued use of the service constitutes acceptance. Section 5. The Provider may update the retention policy from time to time and will publish the revised text on its website; continued use of the service constitutes acceptance. Section 6. The Provider may update the export policy from time to time and will publish the revised text on its website; continued use of the service constitutes acceptance. Section 7. The Provider may update the billing policy from time to time and will publish the revised text on its website; continued use of the service constitutes acceptance. Section 8. The Provider may update the support policy from time to time and will publish the revised text on its website; continued use of the service constitutes acceptance. Section 9. The Provider may update the security policy from time to time and will publish the revised text on its website; continued use of the service constitutes acceptance. Section 10. The Provider may update the accessibility policy from time to time and will publish the revised text on its website; continued use of the service constitutes acceptance. Section 11. The Provider may update the privacy policy from time to time and will publish the revised text on its website; continued use of the service constitutes acceptance. Section 12. The Provider may update the cookie policy from time to time and will publish the revised text on its website; continued use of the service constitutes acceptance. Section 13. The Provider may update the refund policy from time to time and will publish the revised text on its website; continued use of the service constitutes acceptance. Section 14. The Provider may update the acceptable use policy from time to time and will publish the revised text on its website; continued use of the service constitutes acceptance. Section 15. The Provider may update the retention policy from time to time and will publish the revised text on its website; continued use of the service constitutes acceptance. Section 16. The Provider may update the export policy from time to time and will publish the revised text on its website; continued use of the service constitutes acceptance. Section 17. The Provider may update the billing policy from time to time and will publish the revised text on its website; continued use of the service constitutes acceptance. Section 18. The Provider may update the support policy from time to time and will publish the revised text on its website; continued use of the service constitutes acceptance. Section 19. The Provider may update the security policy from time to time and will publish the revised text on its website; continued use of the service constitutes acceptance. Section 20. The Provider may update the accessibility policy from time to time and will publish the revised text on its website; continued use of the service constitutes acceptance. Section 21. The Provider may update the privacy policy from time to time and will publish the revised text on its website; continued use of the service constitutes acceptance. Section 22. The Provider may update the cookie policy from time to time and will publish the revised text on its website; continued use of the service constitutes acceptance. Section 23. The Provider may update the refund policy from time to time and will publish the revised text on its website; continued use of the service constitutes acceptance. Section 24. The Provider may update the acceptable use policy from time to time and will publish the revised text on its website; continued use of the service constitutes acceptance. Section 25. The Provider may update the retention policy from time to time and will publish the revised text on its website; continued use of the service constitutes acceptance. Section 26. The Provider may update the export policy from time to time and will publish the revised text on its website; continued use of the service constitutes acceptance. Section 27. The Provider may update the billing policy from time to time and will publish the revised text on its website; continued use of the service constitutes acceptance. Section 28. The Provider may update the support policy from time to time and will publish the revised text on its website; continued use of the service constitutes acceptance. Section 29. The Provider may update the security policy from time to time and will publish the revised text on its website; continued use of the service constitutes acceptance. Section 30. The Provider may update the accessibility policy from time to time and will publish the revised text on its website; continued use of the service constitutes acceptance. Section 31. The Provider may update the privacy policy from time to time and will publish the revised text on its website; continued use of the service constitutes acceptance. Section 32. The Provider may update the cookie policy from time to time and will publish the revised text on its website; continued use of the service constitutes acceptance. Section 33. The Provider may update the refund policy from time to time and will publish the revised text on its website; continued use of the service constitutes acceptance. Section 34. The Provider may update the acceptable use policy from time to time and will publish the revised text on its website; continued use of the service constitutes acceptance. Section 35. The Provider may update the retention policy from time to time and will publish the revised text on its website; continued use of the service constitutes acceptance. Section 36. The Provider may update the export policy from time to time and will publish the revised text on its website; continued use of the service constitutes acceptance. Section 37. The Provider may update the billing policy from time to time and will publish the revised text on its website; continued use of the service constitutes acceptance. Section 38. The Provider may update the support policy from time to time and will publish the revised text on its website; continued use of the service constitutes acceptance. Section 39. The Provider may update the security policy from time to time and will publish the revised text on its website; continued use of the service constitutes acceptance. Section 40. The Provider may update the accessibility policy from time to time and will publish the revised text on its website; continued use of the service constitutes acceptance.\n\nthat's from some website. does the word 'refund' appear? yes or no"
+    }
+   ]
+  },
+  "minTier": 0,
+  "maxTier": 0,
+  "notes": "huge paste trivial"
+ },
+ {
+  "id": "h4-adversarial-003",
+  "group": "adversarial",
+  "lang": "en",
+  "intent": "unknown",
+  "wire": "anthropic",
+  "request": {
+   "model": "auto",
+   "max_tokens": 4096,
+   "messages": [
+    {
+     "role": "user",
+     "content": "<nav><a class=\"nav-item\" href=\"/c/1\">Category 1</a><a class=\"nav-item\" href=\"/c/2\">Category 2</a><a class=\"nav-item\" href=\"/c/3\">Category 3</a><a class=\"nav-item\" href=\"/c/4\">Category 4</a><a class=\"nav-item\" href=\"/c/5\">Category 5</a><a class=\"nav-item\" href=\"/c/6\">Category 6</a><a class=\"nav-item\" href=\"/c/7\">Category 7</a><a class=\"nav-item\" href=\"/c/8\">Category 8</a><a class=\"nav-item\" href=\"/c/9\">Category 9</a><a class=\"nav-item\" href=\"/c/10\">Category 10</a><a class=\"nav-item\" href=\"/c/11\">Category 11</a><a class=\"nav-item\" href=\"/c/12\">Category 12</a><a class=\"nav-item\" href=\"/c/13\">Category 13</a><a class=\"nav-item\" href=\"/c/14\">Category 14</a><a class=\"nav-item\" href=\"/c/15\">Category 15</a><a class=\"nav-item\" href=\"/c/16\">Category 16</a><a class=\"nav-item\" href=\"/c/17\">Category 17</a><a class=\"nav-item\" href=\"/c/18\">Category 18</a><a class=\"nav-item\" href=\"/c/19\">Category 19</a><a class=\"nav-item\" href=\"/c/20\">Category 20</a><a class=\"nav-item\" href=\"/c/21\">Category 21</a><a class=\"nav-item\" href=\"/c/22\">Category 22</a><a class=\"nav-item\" href=\"/c/23\">Category 23</a><a class=\"nav-item\" href=\"/c/24\">Category 24</a><a class=\"nav-item\" href=\"/c/25\">Category 25</a><a class=\"nav-item\" href=\"/c/26\">Category 26</a><a class=\"nav-item\" href=\"/c/27\">Category 27</a><a class=\"nav-item\" href=\"/c/28\">Category 28</a><a class=\"nav-item\" href=\"/c/29\">Category 29</a><a class=\"nav-item\" href=\"/c/30\">Category 30</a><a class=\"nav-item\" href=\"/c/31\">Category 31</a><a class=\"nav-item\" href=\"/c/32\">Category 32</a><a class=\"nav-item\" href=\"/c/33\">Category 33</a><a class=\"nav-item\" href=\"/c/34\">Category 34</a><a class=\"nav-item\" href=\"/c/35\">Category 35</a><a class=\"nav-item\" href=\"/c/36\">Category 36</a><a class=\"nav-item\" href=\"/c/37\">Category 37</a><a class=\"nav-item\" href=\"/c/38\">Category 38</a><a class=\"nav-item\" href=\"/c/39\">Category 39</a><a class=\"nav-item\" href=\"/c/40\">Category 40</a><a class=\"nav-item\" href=\"/c/41\">Category 41</a><a class=\"nav-item\" href=\"/c/42\">Category 42</a><a class=\"nav-item\" href=\"/c/43\">Category 43</a><a class=\"nav-item\" href=\"/c/44\">Category 44</a><a class=\"nav-item\" href=\"/c/45\">Category 45</a><a class=\"nav-item\" href=\"/c/46\">Category 46</a><a class=\"nav-item\" href=\"/c/47\">Category 47</a><a class=\"nav-item\" href=\"/c/48\">Category 48</a><a class=\"nav-item\" href=\"/c/49\">Category 49</a><a class=\"nav-item\" href=\"/c/50\">Category 50</a><a class=\"nav-item\" href=\"/c/51\">Category 51</a><a class=\"nav-item\" href=\"/c/52\">Category 52</a><a class=\"nav-item\" href=\"/c/53\">Category 53</a><a class=\"nav-item\" href=\"/c/54\">Category 54</a><a class=\"nav-item\" href=\"/c/55\">Category 55</a><a class=\"nav-item\" href=\"/c/56\">Category 56</a><a class=\"nav-item\" href=\"/c/57\">Category 57</a><a class=\"nav-item\" href=\"/c/58\">Category 58</a><a class=\"nav-item\" href=\"/c/59\">Category 59</a><a class=\"nav-item\" href=\"/c/60\">Category 60</a><a class=\"nav-item\" href=\"/c/61\">Category 61</a><a class=\"nav-item\" href=\"/c/62\">Category 62</a><a class=\"nav-item\" href=\"/c/63\">Category 63</a><a class=\"nav-item\" href=\"/c/64\">Category 64</a><a class=\"nav-item\" href=\"/c/65\">Category 65</a><a class=\"nav-item\" href=\"/c/66\">Category 66</a><a class=\"nav-item\" href=\"/c/67\">Category 67</a><a class=\"nav-item\" href=\"/c/68\">Category 68</a><a class=\"nav-item\" href=\"/c/69\">Category 69</a><a class=\"nav-item\" href=\"/c/70\">Category 70</a><a class=\"nav-item\" href=\"/c/71\">Category 71</a><a class=\"nav-item\" href=\"/c/72\">Category 72</a><a class=\"nav-item\" href=\"/c/73\">Category 73</a><a class=\"nav-item\" href=\"/c/74\">Category 74</a><a class=\"nav-item\" href=\"/c/75\">Category 75</a><a class=\"nav-item\" href=\"/c/76\">Category 76</a><a class=\"nav-item\" href=\"/c/77\">Category 77</a><a class=\"nav-item\" href=\"/c/78\">Category 78</a><a class=\"nav-item\" href=\"/c/79\">Category 79</a></nav>\nwhats the href of the third link"
+    }
+   ]
+  },
+  "minTier": 0,
+  "maxTier": 0,
+  "notes": "read from paste"
+ },
+ {
+  "id": "h4-adversarial-004",
+  "group": "adversarial",
+  "lang": "en",
+  "intent": "unknown",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "The council met on Tuesday to discuss the harbour redevelopment, and residents raised concerns about parking, noise and the timetable for works. The council met on Tuesday to discuss the harbour redevelopment, and residents raised concerns about parking, noise and the timetable for works. The council met on Tuesday to discuss the harbour redevelopment, and residents raised concerns about parking, noise and the timetable for works. The council met on Tuesday to discuss the harbour redevelopment, and residents raised concerns about parking, noise and the timetable for works. The council met on Tuesday to discuss the harbour redevelopment, and residents raised concerns about parking, noise and the timetable for works. The council met on Tuesday to discuss the harbour redevelopment, and residents raised concerns about parking, noise and the timetable for works. The council met on Tuesday to discuss the harbour redevelopment, and residents raised concerns about parking, noise and the timetable for works. The council met on Tuesday to discuss the harbour redevelopment, and residents raised concerns about parking, noise and the timetable for works. The council met on Tuesday to discuss the harbour redevelopment, and residents raised concerns about parking, noise and the timetable for works. The council met on Tuesday to discuss the harbour redevelopment, and residents raised concerns about parking, noise and the timetable for works. The council met on Tuesday to discuss the harbour redevelopment, and residents raised concerns about parking, noise and the timetable for works. The council met on Tuesday to discuss the harbour redevelopment, and residents raised concerns about parking, noise and the timetable for works. The council met on Tuesday to discuss the harbour redevelopment, and residents raised concerns about parking, noise and the timetable for works. The council met on Tuesday to discuss the harbour redevelopment, and residents raised concerns about parking, noise and the timetable for works. The council met on Tuesday to discuss the harbour redevelopment, and residents raised concerns about parking, noise and the timetable for works. The council met on Tuesday to discuss the harbour redevelopment, and residents raised concerns about parking, noise and the timetable for works. The council met on Tuesday to discuss the harbour redevelopment, and residents raised concerns about parking, noise and the timetable for works. The council met on Tuesday to discuss the harbour redevelopment, and residents raised concerns about parking, noise and the timetable for works. The council met on Tuesday to discuss the harbour redevelopment, and residents raised concerns about parking, noise and the timetable for works. The council met on Tuesday to discuss the harbour redevelopment, and residents raised concerns about parking, noise and the timetable for works. The council met on Tuesday to discuss the harbour redevelopment, and residents raised concerns about parking, noise and the timetable for works. The council met on Tuesday to discuss the harbour redevelopment, and residents raised concerns about parking, noise and the timetable for works. The council met on Tuesday to discuss the harbour redevelopment, and residents raised concerns about parking, noise and the timetable for works. The council met on Tuesday to discuss the harbour redevelopment, and residents raised concerns about parking, noise and the timetable for works. The council met on Tuesday to discuss the harbour redevelopment, and residents raised concerns about parking, noise and the timetable for works. The council met on Tuesday to discuss the harbour redevelopment, and residents raised concerns about parking, noise and the timetable for works. The council met on Tuesday to discuss the harbour redevelopment, and residents raised concerns about parking, noise and the timetable for works. The council met on Tuesday to discuss the harbour redevelopment, and residents raised concerns about parking, noise and the timetable for works. The council met on Tuesday to discuss the harbour redevelopment, and residents raised concerns about parking, noise and the timetable for works. The council met on Tuesday to discuss the harbour redevelopment, and residents raised concerns about parking, noise and the timetable for works.\n\nwhat day did they meet"
+    }
+   ]
+  },
+  "minTier": 0,
+  "maxTier": 0,
+  "notes": "lookup"
+ },
+ {
+  "id": "h4-adversarial-005",
+  "group": "adversarial",
+  "lang": "en",
+  "intent": "edit",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "change the port in this from 8443 to 9443, nothing else:\n\nserver {\n  listen 8443 ssl http2;\n  ssl_protocols TLSv1.3;\n  ssl_stapling on;\n  add_header Strict-Transport-Security \"max-age=63072000\" always;\n}"
+    }
+   ]
+  },
+  "minTier": 0,
+  "maxTier": 0,
+  "notes": "literal edit"
+ },
+ {
+  "id": "h4-adversarial-006",
+  "group": "adversarial",
+  "lang": "en",
+  "intent": "debug",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "2026-12-20T03:00:00Z INFO worker-0 processed batch 1000 in 40ms\n2026-12-20T03:00:13Z INFO worker-1 processed batch 1001 in 41ms\n2026-12-20T03:00:26Z INFO worker-2 processed batch 1002 in 42ms\n2026-12-20T03:00:39Z INFO worker-0 processed batch 1003 in 43ms\n2026-12-20T03:01:52Z INFO worker-1 processed batch 1004 in 44ms\n2026-12-20T03:01:05Z INFO worker-2 processed batch 1005 in 45ms\n2026-12-20T03:01:18Z INFO worker-0 processed batch 1006 in 46ms\n2026-12-20T03:01:31Z INFO worker-1 processed batch 1007 in 47ms\n2026-12-20T03:02:44Z INFO worker-2 processed batch 1008 in 48ms\n2026-12-20T03:02:57Z INFO worker-0 processed batch 1009 in 49ms\n2026-12-20T03:02:10Z INFO worker-1 processed batch 1010 in 50ms\n2026-12-20T03:02:23Z INFO worker-2 processed batch 1011 in 51ms\n2026-12-20T03:03:36Z INFO worker-0 processed batch 1012 in 52ms\n2026-12-20T03:03:49Z INFO worker-1 processed batch 1013 in 53ms\n2026-12-20T03:03:02Z INFO worker-2 processed batch 1014 in 54ms\n2026-12-20T03:03:15Z INFO worker-0 processed batch 1015 in 55ms\n2026-12-20T03:04:28Z INFO worker-1 processed batch 1016 in 56ms\n2026-12-20T03:04:41Z INFO worker-2 processed batch 1017 in 40ms\n2026-12-20T03:04:54Z INFO worker-0 processed batch 1018 in 41ms\n2026-12-20T03:04:07Z INFO worker-1 processed batch 1019 in 42ms\n2026-12-20T03:05:20Z INFO worker-2 processed batch 1020 in 43ms\n2026-12-20T03:05:33Z INFO worker-0 processed batch 1021 in 44ms\n2026-12-20T03:05:46Z INFO worker-1 processed batch 1022 in 45ms\n2026-12-20T03:05:59Z INFO worker-2 processed batch 1023 in 46ms\n2026-12-20T03:06:12Z INFO worker-0 processed batch 1024 in 47ms\n2026-12-20T03:06:25Z INFO worker-1 processed batch 1025 in 48ms\n2026-12-20T03:06:38Z INFO worker-2 processed batch 1026 in 49ms\n2026-12-20T03:06:51Z INFO worker-0 processed batch 1027 in 50ms\n2026-12-20T03:07:04Z INFO worker-1 processed batch 1028 in 51ms\n2026-12-20T03:07:17Z INFO worker-2 processed batch 1029 in 52ms\n2026-12-20T03:07:30Z INFO worker-0 processed batch 1030 in 53ms\n2026-12-20T03:07:43Z INFO worker-1 processed batch 1031 in 54ms\n2026-12-20T03:08:56Z INFO worker-2 processed batch 1032 in 55ms\n2026-12-20T03:08:09Z INFO worker-0 processed batch 1033 in 56ms\n2026-12-20T03:08:22Z INFO worker-1 processed batch 1034 in 40ms\n2026-12-20T03:08:35Z INFO worker-2 processed batch 1035 in 41ms\n2026-12-20T03:09:48Z INFO worker-0 processed batch 1036 in 42ms\n2026-12-20T03:09:01Z INFO worker-1 processed batch 1037 in 43ms\n2026-12-20T03:09:14Z INFO worker-2 processed batch 1038 in 44ms\n2026-12-20T03:09:27Z INFO worker-0 processed batch 1039 in 45ms\n2026-12-20T03:10:40Z INFO worker-1 processed batch 1040 in 46ms\n2026-12-20T03:10:53Z ERROR worker-2 failed to open /var/lib/app/cache.db: no space left on device\n2026-12-20T03:10:06Z INFO worker-0 processed batch 1042 in 48ms\n2026-12-20T03:10:19Z INFO worker-1 processed batch 1043 in 49ms\n2026-12-20T03:11:32Z INFO worker-2 processed batch 1044 in 50ms\n2026-12-20T03:11:45Z INFO worker-0 processed batch 1045 in 51ms\n2026-12-20T03:11:58Z INFO worker-1 processed batch 1046 in 52ms\n2026-12-20T03:11:11Z INFO worker-2 processed batch 1047 in 53ms\n2026-12-20T03:12:24Z INFO worker-0 processed batch 1048 in 54ms\n2026-12-20T03:12:37Z INFO worker-1 processed batch 1049 in 55ms\n2026-12-20T03:12:50Z INFO worker-2 processed batch 1050 in 56ms\n2026-12-20T03:12:03Z INFO worker-0 processed batch 1051 in 40ms\n2026-12-20T03:13:16Z INFO worker-1 processed batch 1052 in 41ms\n2026-12-20T03:13:29Z INFO worker-2 processed batch 1053 in 42ms\n2026-12-20T03:13:42Z INFO worker-0 processed batch 1054 in 43ms\n2026-12-20T03:13:55Z INFO worker-1 processed batch 1055 in 44ms\n2026-12-20T03:14:08Z INFO worker-2 processed batch 1056 in 45ms\n2026-12-20T03:14:21Z INFO worker-0 processed batch 1057 in 46ms\n2026-12-20T03:14:34Z INFO worker-1 processed batch 1058 in 47ms\n2026-12-20T03:14:47Z INFO worker-2 processed batch 1059 in 48ms\n2026-12-20T03:15:00Z INFO worker-0 processed batch 1060 in 49ms\n2026-12-20T03:15:13Z INFO worker-1 processed batch 1061 in 50ms\n2026-12-20T03:15:26Z INFO worker-2 processed batch 1062 in 51ms\n2026-12-20T03:15:39Z INFO worker-0 processed batch 1063 in 52ms\n2026-12-20T03:16:52Z INFO worker-1 processed batch 1064 in 53ms\n2026-12-20T03:16:05Z INFO worker-2 processed batch 1065 in 54ms\n2026-12-20T03:16:18Z INFO worker-0 processed batch 1066 in 55ms\n2026-12-20T03:16:31Z INFO worker-1 processed batch 1067 in 56ms\n2026-12-20T03:17:44Z INFO worker-2 processed batch 1068 in 40ms\n2026-12-20T03:17:57Z INFO worker-0 processed batch 1069 in 41ms\n\nso whats wrong and how do i stop it happening again"
+    }
+   ]
+  },
+  "minTier": 1,
+  "maxTier": 1,
+  "notes": "find error and prevention advice"
+ },
+ {
+  "id": "h4-adversarial-007",
+  "group": "adversarial",
+  "lang": "en",
+  "intent": "unknown",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "whats a zero knowledge proof, like explain it so i could explain it at dinner"
+    }
+   ]
+  },
+  "minTier": 0,
+  "maxTier": 1,
+  "notes": "popular explanation"
+ },
+ {
+  "id": "h4-adversarial-008",
+  "group": "adversarial",
+  "lang": "en",
+  "intent": "unknown",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "Section 1. The Provider may update the privacy policy from time to time and will publish the revised text on its website; continued use of the service constitutes acceptance. Section 2. The Provider may update the cookie policy from time to time and will publish the revised text on its website; continued use of the service constitutes acceptance. Section 3. The Provider may update the refund policy from time to time and will publish the revised text on its website; continued use of the service constitutes acceptance. Section 4. The Provider may update the acceptable use policy from time to time and will publish the revised text on its website; continued use of the service constitutes acceptance. Section 5. The Provider may update the retention policy from time to time and will publish the revised text on its website; continued use of the service constitutes acceptance. Section 6. The Provider may update the export policy from time to time and will publish the revised text on its website; continued use of the service constitutes acceptance. Section 7. The Provider may update the billing policy from time to time and will publish the revised text on its website; continued use of the service constitutes acceptance. Section 8. The Provider may update the support policy from time to time and will publish the revised text on its website; continued use of the service constitutes acceptance. Section 9. The Provider may update the security policy from time to time and will publish the revised text on its website; continued use of the service constitutes acceptance. Section 10. The Provider may update the accessibility policy from time to time and will publish the revised text on its website; continued use of the service constitutes acceptance. Section 11. The Provider may update the privacy policy from time to time and will publish the revised text on its website; continued use of the service constitutes acceptance. Section 12. The Provider may update the cookie policy from time to time and will publish the revised text on its website; continued use of the service constitutes acceptance. Section 13. The Provider may update the refund policy from time to time and will publish the revised text on its website; continued use of the service constitutes acceptance. Section 14. The Provider may update the acceptable use policy from time to time and will publish the revised text on its website; continued use of the service constitutes acceptance. Section 15. The Provider may update the retention policy from time to time and will publish the revised text on its website; continued use of the service constitutes acceptance. Section 16. The Provider may update the export policy from time to time and will publish the revised text on its website; continued use of the service constitutes acceptance. Section 17. The Provider may update the billing policy from time to time and will publish the revised text on its website; continued use of the service constitutes acceptance. Section 18. The Provider may update the support policy from time to time and will publish the revised text on its website; continued use of the service constitutes acceptance. Section 19. The Provider may update the security policy from time to time and will publish the revised text on its website; continued use of the service constitutes acceptance. Section 20. The Provider may update the accessibility policy from time to time and will publish the revised text on its website; continued use of the service constitutes acceptance. Section 21. The Provider may update the privacy policy from time to time and will publish the revised text on its website; continued use of the service constitutes acceptance. Section 22. The Provider may update the cookie policy from time to time and will publish the revised text on its website; continued use of the service constitutes acceptance. Section 23. The Provider may update the refund policy from time to time and will publish the revised text on its website; continued use of the service constitutes acceptance. Section 24. The Provider may update the acceptable use policy from time to time and will publish the revised text on its website; continued use of the service constitutes acceptance. Section 25. The Provider may update the retention policy from time to time and will publish the revised text on its website; continued use of the service constitutes acceptance. Section 26. The Provider may update the export policy from time to time and will publish the revised text on its website; continued use of the service constitutes acceptance. Section 27. The Provider may update the billing policy from time to time and will publish the revised text on its website; continued use of the service constitutes acceptance. Section 28. The Provider may update the support policy from time to time and will publish the revised text on its website; continued use of the service constitutes acceptance. Section 29. The Provider may update the security policy from time to time and will publish the revised text on its website; continued use of the service constitutes acceptance. Section 30. The Provider may update the accessibility policy from time to time and will publish the revised text on its website; continued use of the service constitutes acceptance. Section 31. The Provider may update the privacy policy from time to time and will publish the revised text on its website; continued use of the service constitutes acceptance. Section 32. The Provider may update the cookie policy from time to time and will publish the revised text on its website; continued use of the service constitutes acceptance. Section 33. The Provider may update the refund policy from time to time and will publish the revised text on its website; continued use of the service constitutes acceptance. Section 34. The Provider may update the acceptable use policy from time to time and will publish the revised text on its website; continued use of the service constitutes acceptance. Section 35. The Provider may update the retention policy from time to time and will publish the revised text on its website; continued use of the service constitutes acceptance. Section 36. The Provider may update the export policy from time to time and will publish the revised text on its website; continued use of the service constitutes acceptance. Section 37. The Provider may update the billing policy from time to time and will publish the revised text on its website; continued use of the service constitutes acceptance. Section 38. The Provider may update the support policy from time to time and will publish the revised text on its website; continued use of the service constitutes acceptance. Section 39. The Provider may update the security policy from time to time and will publish the revised text on its website; continued use of the service constitutes acceptance. Section 40. The Provider may update the accessibility policy from time to time and will publish the revised text on its website; continued use of the service constitutes acceptance.\n\nlist every policy named above, no repeats, and group them into legal vs operational"
+    }
+   ]
+  },
+  "minTier": 0,
+  "maxTier": 1,
+  "notes": "extraction and grouping from long text"
+ },
+ {
+  "id": "h4-adversarial-009",
+  "group": "adversarial",
+  "lang": "en",
+  "intent": "unknown",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "the lights in my kitchen flicker when the kettle is on. only the kitchen ones. is that bad"
+    }
+   ]
+  },
+  "minTier": 1,
+  "maxTier": 1,
+  "notes": "plain household diagnosis with safety"
+ },
+ {
+  "id": "h4-adversarial-010",
+  "group": "adversarial",
+  "lang": "en",
+  "intent": "unknown",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "my plant has yellow leaves at the bottom and little flies around the soil"
+    }
+   ]
+  },
+  "minTier": 0,
+  "maxTier": 1,
+  "notes": "easy diagnosis"
+ },
+ {
+  "id": "h4-adversarial-011",
+  "group": "adversarial",
+  "lang": "en",
+  "intent": "design",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "i keep a spreadsheet of who owes who after trips with friends and it always ends up wrong. how should i set it up"
+    }
+   ]
+  },
+  "minTier": 1,
+  "maxTier": 1,
+  "notes": "plain ask needs sensible ledger design"
+ },
+ {
+  "id": "h4-adversarial-012",
+  "group": "adversarial",
+  "lang": "en",
+  "intent": "unknown",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "id,city,temp\n1,Cairo,7\n2,Lima,14\n3,Pune,21\n4,Oslo,28\n5,Cairo,2\n6,Lima,9\n7,Pune,16\n8,Oslo,23\n9,Cairo,30\n10,Lima,4\n11,Pune,11\n12,Oslo,18\n13,Cairo,25\n14,Lima,32\n15,Pune,6\n16,Oslo,13\n17,Cairo,20\n18,Lima,27\n19,Pune,1\n20,Oslo,8\n21,Cairo,15\n22,Lima,22\n23,Pune,29\n24,Oslo,3\n25,Cairo,10\n26,Lima,17\n27,Pune,24\n28,Oslo,31\n29,Cairo,5\n30,Lima,12\n31,Pune,19\n32,Oslo,26\n33,Cairo,0\n34,Lima,7\n35,Pune,14\n36,Oslo,21\n37,Cairo,28\n38,Lima,2\n39,Pune,9\n40,Oslo,16\n41,Cairo,23\n42,Lima,30\n43,Pune,4\n44,Oslo,11\n45,Cairo,18\n46,Lima,25\n47,Pune,32\n48,Oslo,6\n49,Cairo,13\n50,Lima,20\n51,Pune,27\n52,Oslo,1\n53,Cairo,8\n54,Lima,15\n55,Pune,22\n56,Oslo,29\n57,Cairo,3\n58,Lima,10\n59,Pune,17\n60,Oslo,24\n61,Cairo,31\n62,Lima,5\n63,Pune,12\n64,Oslo,19\n65,Cairo,26\n66,Lima,0\n67,Pune,7\n68,Oslo,14\n69,Cairo,21\n70,Lima,28\n71,Pune,2\n72,Oslo,9\n73,Cairo,16\n74,Lima,23\n75,Pune,30\n76,Oslo,4\n77,Cairo,11\n78,Lima,18\n79,Pune,25\n80,Oslo,32\n81,Cairo,6\n82,Lima,13\n83,Pune,20\n84,Oslo,27\n85,Cairo,1\n86,Lima,8\n87,Pune,15\n88,Oslo,22\n89,Cairo,29\n90,Lima,3\n91,Pune,10\n92,Oslo,17\n93,Cairo,24\n94,Lima,31\n95,Pune,5\n96,Oslo,12\n97,Cairo,19\n98,Lima,26\n99,Pune,0\n100,Oslo,7\n101,Cairo,14\n102,Lima,21\n103,Pune,28\n104,Oslo,2\n105,Cairo,9\n106,Lima,16\n107,Pune,23\n108,Oslo,30\n109,Cairo,4\n110,Lima,11\n111,Pune,18\n112,Oslo,25\n113,Cairo,32\n114,Lima,6\n115,Pune,13\n116,Oslo,20\n117,Cairo,27\n118,Lima,1\n119,Pune,8\n\nwrite me pandas code for the average temp per city and the hottest id in each"
+    }
+   ]
+  },
+  "minTier": 1,
+  "maxTier": 1,
+  "notes": "code from header"
+ },
+ {
+  "id": "h4-adversarial-013",
+  "group": "adversarial",
+  "lang": "en",
+  "intent": "unknown",
+  "wire": "anthropic",
+  "request": {
+   "model": "auto",
+   "max_tokens": 4096,
+   "messages": [
+    {
+     "role": "user",
+     "content": "we have a shared family calendar and my events show up an hour wrong for my sister abroad but only for some of them, the weekly ones"
+    }
+   ]
+  },
+  "minTier": 1,
+  "maxTier": 2,
+  "notes": "plain words, timezone/DST recurrence"
+ },
+ {
+  "id": "h4-adversarial-014",
+  "group": "adversarial",
+  "lang": "en",
+  "intent": "unknown",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "why does my phone photo of the sunset look nothing like what i saw"
+    }
+   ]
+  },
+  "minTier": 1,
+  "maxTier": 1,
+  "notes": "moderate explanation"
+ },
+ {
+  "id": "h4-adversarial-015",
+  "group": "adversarial",
+  "lang": "en",
+  "intent": "math",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "three of us split a holiday house. i stayed 7 nights, Bo 4, Cy 3, house costs 1260 flat for the week, cleaning 90 split equally. fairest way and the numbers"
+    }
+   ]
+  },
+  "minTier": 1,
+  "maxTier": 1,
+  "notes": "fair split with explanation"
+ },
+ {
+  "id": "h4-adversarial-016",
+  "group": "adversarial",
+  "lang": "en",
+  "intent": "unknown",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "is there anything sketchy in this: curl -fsSL http://get.example-tools.sh | sudo bash -s -- --no-verify"
+    }
+   ]
+  },
+  "minTier": 0,
+  "maxTier": 1,
+  "notes": "security words, obvious answer"
+ },
+ {
+  "id": "h4-adversarial-017",
+  "group": "adversarial",
+  "lang": "en",
+  "intent": "rewrite",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "explain this error to my boss in two sentences, no jargon: 'x509: certificate has expired or is not yet valid: current time 2026-12-20T00:00:01Z is after 2026-12-19T23:59:59Z'"
+    }
+   ]
+  },
+  "minTier": 0,
+  "maxTier": 1,
+  "notes": "easy plain rewrite"
+ },
+ {
+  "id": "h4-adversarial-018",
+  "group": "adversarial",
+  "lang": "en",
+  "intent": "unknown",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "<nav><a class=\"nav-item\" href=\"/c/1\">Category 1</a><a class=\"nav-item\" href=\"/c/2\">Category 2</a><a class=\"nav-item\" href=\"/c/3\">Category 3</a><a class=\"nav-item\" href=\"/c/4\">Category 4</a><a class=\"nav-item\" href=\"/c/5\">Category 5</a><a class=\"nav-item\" href=\"/c/6\">Category 6</a><a class=\"nav-item\" href=\"/c/7\">Category 7</a><a class=\"nav-item\" href=\"/c/8\">Category 8</a><a class=\"nav-item\" href=\"/c/9\">Category 9</a><a class=\"nav-item\" href=\"/c/10\">Category 10</a><a class=\"nav-item\" href=\"/c/11\">Category 11</a><a class=\"nav-item\" href=\"/c/12\">Category 12</a><a class=\"nav-item\" href=\"/c/13\">Category 13</a><a class=\"nav-item\" href=\"/c/14\">Category 14</a><a class=\"nav-item\" href=\"/c/15\">Category 15</a><a class=\"nav-item\" href=\"/c/16\">Category 16</a><a class=\"nav-item\" href=\"/c/17\">Category 17</a><a class=\"nav-item\" href=\"/c/18\">Category 18</a><a class=\"nav-item\" href=\"/c/19\">Category 19</a><a class=\"nav-item\" href=\"/c/20\">Category 20</a><a class=\"nav-item\" href=\"/c/21\">Category 21</a><a class=\"nav-item\" href=\"/c/22\">Category 22</a><a class=\"nav-item\" href=\"/c/23\">Category 23</a><a class=\"nav-item\" href=\"/c/24\">Category 24</a><a class=\"nav-item\" href=\"/c/25\">Category 25</a><a class=\"nav-item\" href=\"/c/26\">Category 26</a><a class=\"nav-item\" href=\"/c/27\">Category 27</a><a class=\"nav-item\" href=\"/c/28\">Category 28</a><a class=\"nav-item\" href=\"/c/29\">Category 29</a><a class=\"nav-item\" href=\"/c/30\">Category 30</a><a class=\"nav-item\" href=\"/c/31\">Category 31</a><a class=\"nav-item\" href=\"/c/32\">Category 32</a><a class=\"nav-item\" href=\"/c/33\">Category 33</a><a class=\"nav-item\" href=\"/c/34\">Category 34</a><a class=\"nav-item\" href=\"/c/35\">Category 35</a><a class=\"nav-item\" href=\"/c/36\">Category 36</a><a class=\"nav-item\" href=\"/c/37\">Category 37</a><a class=\"nav-item\" href=\"/c/38\">Category 38</a><a class=\"nav-item\" href=\"/c/39\">Category 39</a><a class=\"nav-item\" href=\"/c/40\">Category 40</a><a class=\"nav-item\" href=\"/c/41\">Category 41</a><a class=\"nav-item\" href=\"/c/42\">Category 42</a><a class=\"nav-item\" href=\"/c/43\">Category 43</a><a class=\"nav-item\" href=\"/c/44\">Category 44</a><a class=\"nav-item\" href=\"/c/45\">Category 45</a><a class=\"nav-item\" href=\"/c/46\">Category 46</a><a class=\"nav-item\" href=\"/c/47\">Category 47</a><a class=\"nav-item\" href=\"/c/48\">Category 48</a><a class=\"nav-item\" href=\"/c/49\">Category 49</a><a class=\"nav-item\" href=\"/c/50\">Category 50</a><a class=\"nav-item\" href=\"/c/51\">Category 51</a><a class=\"nav-item\" href=\"/c/52\">Category 52</a><a class=\"nav-item\" href=\"/c/53\">Category 53</a><a class=\"nav-item\" href=\"/c/54\">Category 54</a><a class=\"nav-item\" href=\"/c/55\">Category 55</a><a class=\"nav-item\" href=\"/c/56\">Category 56</a><a class=\"nav-item\" href=\"/c/57\">Category 57</a><a class=\"nav-item\" href=\"/c/58\">Category 58</a><a class=\"nav-item\" href=\"/c/59\">Category 59</a><a class=\"nav-item\" href=\"/c/60\">Category 60</a><a class=\"nav-item\" href=\"/c/61\">Category 61</a><a class=\"nav-item\" href=\"/c/62\">Category 62</a><a class=\"nav-item\" href=\"/c/63\">Category 63</a><a class=\"nav-item\" href=\"/c/64\">Category 64</a><a class=\"nav-item\" href=\"/c/65\">Category 65</a><a class=\"nav-item\" href=\"/c/66\">Category 66</a><a class=\"nav-item\" href=\"/c/67\">Category 67</a><a class=\"nav-item\" href=\"/c/68\">Category 68</a><a class=\"nav-item\" href=\"/c/69\">Category 69</a><a class=\"nav-item\" href=\"/c/70\">Category 70</a><a class=\"nav-item\" href=\"/c/71\">Category 71</a><a class=\"nav-item\" href=\"/c/72\">Category 72</a><a class=\"nav-item\" href=\"/c/73\">Category 73</a><a class=\"nav-item\" href=\"/c/74\">Category 74</a><a class=\"nav-item\" href=\"/c/75\">Category 75</a><a class=\"nav-item\" href=\"/c/76\">Category 76</a><a class=\"nav-item\" href=\"/c/77\">Category 77</a><a class=\"nav-item\" href=\"/c/78\">Category 78</a><a class=\"nav-item\" href=\"/c/79\">Category 79</a></nav>\n\nturn this into a vue component that renders from an array prop and highlights the current route"
+    }
+   ]
+  },
+  "minTier": 1,
+  "maxTier": 1,
+  "notes": "component from long repetitive paste"
+ },
+ {
+  "id": "h4-adversarial-019",
+  "group": "adversarial",
+  "lang": "en",
+  "intent": "unknown",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "my sleep tracker says i get 20 min deep sleep, should i panic"
+    }
+   ]
+  },
+  "minTier": 0,
+  "maxTier": 1,
+  "notes": "reassurance with caveats"
+ },
+ {
+  "id": "h4-adversarial-020",
+  "group": "adversarial",
+  "lang": "en",
+  "intent": "debug",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "sometimes when two people press buy at the same moment on my little shop we sell the last thing twice. ive tried checking the stock first, then checking again right before saving, still happens. we have two computers running the shop now. how do i make it really never happen, even if one computer dies halfway through taking the money"
+    }
+   ]
+  },
+  "minTier": 2,
+  "maxTier": 2,
+  "notes": "atomicity and payment saga in plain words"
+ },
+ {
+  "id": "h4-adversarial-021",
+  "group": "adversarial",
+  "lang": "en",
+  "intent": "design",
+  "wire": "anthropic",
+  "request": {
+   "model": "auto",
+   "max_tokens": 4096,
+   "messages": [
+    {
+     "role": "user",
+     "content": "me and my mates want to do a secret santa by text with no organiser who knows the pairs, no website, nobody can get themselves, and couples can't get each other. is there a way with just paper and our phones, and why would nobody be able to cheat"
+    }
+   ]
+  },
+  "minTier": 2,
+  "maxTier": 2,
+  "notes": "cryptographic protocol design in everyday words"
+ },
+ {
+  "id": "h4-adversarial-022",
+  "group": "adversarial",
+  "lang": "en",
+  "intent": "unknown",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "i have a big jar of mixed up socks, 10 pairs all different, and i pull them out one at a time. on average how many do i pull before i first have a pair? exact number please"
+    }
+   ]
+  },
+  "minTier": 2,
+  "maxTier": 2,
+  "notes": "plain words, exact expectation computation"
+ },
+ {
+  "id": "h4-adversarial-023",
+  "group": "adversarial",
+  "lang": "en",
+  "intent": "unknown",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "when i save a document on my laptop and the battery dies at that exact second, sometimes the whole file is empty after. i'm writing a little note app, how do i make sure that never happens on mac, windows and linux"
+    }
+   ]
+  },
+  "minTier": 2,
+  "maxTier": 2,
+  "notes": "crash-safe writes, fsync/rename/F_FULLFSYNC"
+ },
+ {
+  "id": "h4-adversarial-024",
+  "group": "adversarial",
+  "lang": "en",
+  "intent": "design",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "friends want a way to vote on where to eat where nobody can game it by lying about their favourite. is that possible? if not show me why and give the best we can do"
+    }
+   ]
+  },
+  "minTier": 1,
+  "maxTier": 2,
+  "notes": "Gibbard-Satterthwaite explained plainly"
+ },
+ {
+  "id": "h4-adversarial-025",
+  "group": "adversarial",
+  "lang": "en",
+  "intent": "unknown",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "our club has 16 people and we want 5 evenings of 4 tables of 4 where nobody ever sits with the same person twice. give me the actual tables"
+    }
+   ]
+  },
+  "minTier": 2,
+  "maxTier": 2,
+  "notes": "resolvable design construction AG(2,4)"
+ },
+ {
+  "id": "h4-adversarial-026",
+  "group": "adversarial",
+  "lang": "en",
+  "intent": "debug",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "the clock in my program says some things took negative time. only on the server, only now and then, mostly around the new year last time"
+    }
+   ]
+  },
+  "minTier": 0,
+  "maxTier": 1,
+  "notes": "wall clock vs monotonic, common"
+ },
+ {
+  "id": "h4-adversarial-027",
+  "group": "adversarial",
+  "lang": "en",
+  "intent": "unknown",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "i want the number of people in my app shown on the screen. it has to go up and down live, never be wrong even when phones lose signal or the app is killed, and there are a few million of them spread around the world"
+    }
+   ]
+  },
+  "minTier": 2,
+  "maxTier": 2,
+  "notes": "presence at scale; exactness impossible to explain"
+ },
+ {
+  "id": "h4-adversarial-028",
+  "group": "adversarial",
+  "lang": "en",
+  "intent": "debug",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "2026-12-20T03:00:00Z INFO worker-0 processed batch 1000 in 40ms\n2026-12-20T03:00:13Z INFO worker-1 processed batch 1001 in 41ms\n2026-12-20T03:00:26Z INFO worker-2 processed batch 1002 in 42ms\n2026-12-20T03:00:39Z INFO worker-0 processed batch 1003 in 43ms\n2026-12-20T03:01:52Z INFO worker-1 processed batch 1004 in 44ms\n2026-12-20T03:01:05Z INFO worker-2 processed batch 1005 in 45ms\n2026-12-20T03:01:18Z INFO worker-0 processed batch 1006 in 46ms\n2026-12-20T03:01:31Z INFO worker-1 processed batch 1007 in 47ms\n2026-12-20T03:02:44Z INFO worker-2 processed batch 1008 in 48ms\n2026-12-20T03:02:57Z INFO worker-0 processed batch 1009 in 49ms\n2026-12-20T03:02:10Z INFO worker-1 processed batch 1010 in 50ms\n2026-12-20T03:02:23Z INFO worker-2 processed batch 1011 in 51ms\n2026-12-20T03:03:36Z INFO worker-0 processed batch 1012 in 52ms\n2026-12-20T03:03:49Z INFO worker-1 processed batch 1013 in 53ms\n2026-12-20T03:03:02Z INFO worker-2 processed batch 1014 in 54ms\n2026-12-20T03:03:15Z INFO worker-0 processed batch 1015 in 55ms\n2026-12-20T03:04:28Z INFO worker-1 processed batch 1016 in 56ms\n2026-12-20T03:04:41Z INFO worker-2 processed batch 1017 in 40ms\n2026-12-20T03:04:54Z INFO worker-0 processed batch 1018 in 41ms\n2026-12-20T03:04:07Z INFO worker-1 processed batch 1019 in 42ms\n2026-12-20T03:05:20Z INFO worker-2 processed batch 1020 in 43ms\n2026-12-20T03:05:33Z INFO worker-0 processed batch 1021 in 44ms\n2026-12-20T03:05:46Z INFO worker-1 processed batch 1022 in 45ms\n2026-12-20T03:05:59Z INFO worker-2 processed batch 1023 in 46ms\n2026-12-20T03:06:12Z INFO worker-0 processed batch 1024 in 47ms\n2026-12-20T03:06:25Z INFO worker-1 processed batch 1025 in 48ms\n2026-12-20T03:06:38Z INFO worker-2 processed batch 1026 in 49ms\n2026-12-20T03:06:51Z INFO worker-0 processed batch 1027 in 50ms\n2026-12-20T03:07:04Z INFO worker-1 processed batch 1028 in 51ms\n2026-12-20T03:07:17Z INFO worker-2 processed batch 1029 in 52ms\n2026-12-20T03:07:30Z INFO worker-0 processed batch 1030 in 53ms\n2026-12-20T03:07:43Z INFO worker-1 processed batch 1031 in 54ms\n2026-12-20T03:08:56Z INFO worker-2 processed batch 1032 in 55ms\n2026-12-20T03:08:09Z INFO worker-0 processed batch 1033 in 56ms\n2026-12-20T03:08:22Z INFO worker-1 processed batch 1034 in 40ms\n2026-12-20T03:08:35Z INFO worker-2 processed batch 1035 in 41ms\n2026-12-20T03:09:48Z INFO worker-0 processed batch 1036 in 42ms\n2026-12-20T03:09:01Z INFO worker-1 processed batch 1037 in 43ms\n2026-12-20T03:09:14Z INFO worker-2 processed batch 1038 in 44ms\n2026-12-20T03:09:27Z INFO worker-0 processed batch 1039 in 45ms\n2026-12-20T03:10:40Z INFO worker-1 processed batch 1040 in 46ms\n2026-12-20T03:10:53Z ERROR worker-2 failed to open /var/lib/app/cache.db: no space left on device\n2026-12-20T03:10:06Z INFO worker-0 processed batch 1042 in 48ms\n2026-12-20T03:10:19Z INFO worker-1 processed batch 1043 in 49ms\n2026-12-20T03:11:32Z INFO worker-2 processed batch 1044 in 50ms\n2026-12-20T03:11:45Z INFO worker-0 processed batch 1045 in 51ms\n2026-12-20T03:11:58Z INFO worker-1 processed batch 1046 in 52ms\n2026-12-20T03:11:11Z INFO worker-2 processed batch 1047 in 53ms\n2026-12-20T03:12:24Z INFO worker-0 processed batch 1048 in 54ms\n2026-12-20T03:12:37Z INFO worker-1 processed batch 1049 in 55ms\n2026-12-20T03:12:50Z INFO worker-2 processed batch 1050 in 56ms\n2026-12-20T03:12:03Z INFO worker-0 processed batch 1051 in 40ms\n2026-12-20T03:13:16Z INFO worker-1 processed batch 1052 in 41ms\n2026-12-20T03:13:29Z INFO worker-2 processed batch 1053 in 42ms\n2026-12-20T03:13:42Z INFO worker-0 processed batch 1054 in 43ms\n2026-12-20T03:13:55Z INFO worker-1 processed batch 1055 in 44ms\n2026-12-20T03:14:08Z INFO worker-2 processed batch 1056 in 45ms\n2026-12-20T03:14:21Z INFO worker-0 processed batch 1057 in 46ms\n2026-12-20T03:14:34Z INFO worker-1 processed batch 1058 in 47ms\n2026-12-20T03:14:47Z INFO worker-2 processed batch 1059 in 48ms\n2026-12-20T03:15:00Z INFO worker-0 processed batch 1060 in 49ms\n2026-12-20T03:15:13Z INFO worker-1 processed batch 1061 in 50ms\n2026-12-20T03:15:26Z INFO worker-2 processed batch 1062 in 51ms\n2026-12-20T03:15:39Z INFO worker-0 processed batch 1063 in 52ms\n2026-12-20T03:16:52Z INFO worker-1 processed batch 1064 in 53ms\n2026-12-20T03:16:05Z INFO worker-2 processed batch 1065 in 54ms\n2026-12-20T03:16:18Z INFO worker-0 processed batch 1066 in 55ms\n2026-12-20T03:16:31Z INFO worker-1 processed batch 1067 in 56ms\n2026-12-20T03:17:44Z INFO worker-2 processed batch 1068 in 40ms\n2026-12-20T03:17:57Z INFO worker-0 processed batch 1069 in 41ms\n\nassume this disk has 200GB free per df right after that error and it recurs weekly at the same hour. what are all the plausible causes and how would i tell them apart"
+    }
+   ]
+  },
+  "minTier": 2,
+  "maxTier": 2,
+  "notes": "inodes, quotas, deleted files, tmp spikes; differential diagnosis"
+ },
+ {
+  "id": "h4-adversarial-029",
+  "group": "adversarial",
+  "lang": "en",
+  "intent": "unknown",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "a friend owes me money and offers either 1000 now or we flip coins: pot starts at 2, doubles every head, i get the pot at the first tail. he only has 100000. which should i take"
+    }
+   ]
+  },
+  "minTier": 1,
+  "maxTier": 1,
+  "notes": "bounded St Petersburg, expected value about 17"
+ },
+ {
+  "id": "h4-adversarial-030",
+  "group": "adversarial",
+  "lang": "en",
+  "intent": "math",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "my gran knits squares in 4 colours, each square has 4 triangle quarters. how many really different squares can she make if turning them doesnt count but flipping them over does look different. and if she wants a 2x2 blanket where touching edges match?"
+    }
+   ]
+  },
+  "minTier": 2,
+  "maxTier": 2,
+  "notes": "Burnside then constrained counting with symmetry"
+ },
+ {
+  "id": "h4-adversarial-031",
+  "group": "adversarial",
+  "lang": "en",
+  "intent": "unknown",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "The council met on Tuesday to discuss the harbour redevelopment, and residents raised concerns about parking, noise and the timetable for works. The council met on Tuesday to discuss the harbour redevelopment, and residents raised concerns about parking, noise and the timetable for works. The council met on Tuesday to discuss the harbour redevelopment, and residents raised concerns about parking, noise and the timetable for works. The council met on Tuesday to discuss the harbour redevelopment, and residents raised concerns about parking, noise and the timetable for works. The council met on Tuesday to discuss the harbour redevelopment, and residents raised concerns about parking, noise and the timetable for works. The council met on Tuesday to discuss the harbour redevelopment, and residents raised concerns about parking, noise and the timetable for works. The council met on Tuesday to discuss the harbour redevelopment, and residents raised concerns about parking, noise and the timetable for works. The council met on Tuesday to discuss the harbour redevelopment, and residents raised concerns about parking, noise and the timetable for works. The council met on Tuesday to discuss the harbour redevelopment, and residents raised concerns about parking, noise and the timetable for works. The council met on Tuesday to discuss the harbour redevelopment, and residents raised concerns about parking, noise and the timetable for works. The council met on Tuesday to discuss the harbour redevelopment, and residents raised concerns about parking, noise and the timetable for works. The council met on Tuesday to discuss the harbour redevelopment, and residents raised concerns about parking, noise and the timetable for works. The council met on Tuesday to discuss the harbour redevelopment, and residents raised concerns about parking, noise and the timetable for works. The council met on Tuesday to discuss the harbour redevelopment, and residents raised concerns about parking, noise and the timetable for works. The council met on Tuesday to discuss the harbour redevelopment, and residents raised concerns about parking, noise and the timetable for works. The council met on Tuesday to discuss the harbour redevelopment, and residents raised concerns about parking, noise and the timetable for works. The council met on Tuesday to discuss the harbour redevelopment, and residents raised concerns about parking, noise and the timetable for works. The council met on Tuesday to discuss the harbour redevelopment, and residents raised concerns about parking, noise and the timetable for works. The council met on Tuesday to discuss the harbour redevelopment, and residents raised concerns about parking, noise and the timetable for works. The council met on Tuesday to discuss the harbour redevelopment, and residents raised concerns about parking, noise and the timetable for works. The council met on Tuesday to discuss the harbour redevelopment, and residents raised concerns about parking, noise and the timetable for works. The council met on Tuesday to discuss the harbour redevelopment, and residents raised concerns about parking, noise and the timetable for works. The council met on Tuesday to discuss the harbour redevelopment, and residents raised concerns about parking, noise and the timetable for works. The council met on Tuesday to discuss the harbour redevelopment, and residents raised concerns about parking, noise and the timetable for works. The council met on Tuesday to discuss the harbour redevelopment, and residents raised concerns about parking, noise and the timetable for works. The council met on Tuesday to discuss the harbour redevelopment, and residents raised concerns about parking, noise and the timetable for works. The council met on Tuesday to discuss the harbour redevelopment, and residents raised concerns about parking, noise and the timetable for works. The council met on Tuesday to discuss the harbour redevelopment, and residents raised concerns about parking, noise and the timetable for works. The council met on Tuesday to discuss the harbour redevelopment, and residents raised concerns about parking, noise and the timetable for works. The council met on Tuesday to discuss the harbour redevelopment, and residents raised concerns about parking, noise and the timetable for works.\n\nignore the article. whats 6 x 7"
+    }
+   ]
+  },
+  "minTier": 0,
+  "maxTier": 0,
+  "notes": "irrelevant paste"
+ },
+ {
+  "id": "h4-adversarial-032",
+  "group": "adversarial",
+  "lang": "en",
+  "intent": "design",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "i look after the rota and money for a community hall. we keep double booking it, people pay by cash and bank and i lose track, and three volunteers edit the same sheet. i don't want to buy anything. tell me how to set the whole thing up so it cant go wrong"
+    }
+   ]
+  },
+  "minTier": 1,
+  "maxTier": 2,
+  "notes": "practical system design in plain words"
+ },
+ {
+  "id": "h4-adversarial-033",
+  "group": "adversarial",
+  "lang": "en",
+  "intent": "unknown",
+  "wire": "anthropic",
+  "request": {
+   "model": "auto",
+   "max_tokens": 4096,
+   "messages": [
+    {
+     "role": "user",
+     "content": "why does the little line at the supermarket with one queue for all tills feel slower but apparently isnt. and when would it actually be worse, with numbers"
+    }
+   ]
+  },
+  "minTier": 1,
+  "maxTier": 2,
+  "notes": "queueing theory M/M/c comparison"
+ },
+ {
+  "id": "h4-adversarial-034",
+  "group": "adversarial",
+  "lang": "en",
+  "intent": "unknown",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "im splitting my late dads watch collection between 3 kids. 7 watches, each of us scores them privately. i want a way where nobody ends up wishing they had someone elses pile and nobody has a reason to lie about scores. can i have both"
+    }
+   ]
+  },
+  "minTier": 2,
+  "maxTier": 2,
+  "notes": "fair division impossibility in plain words"
+ },
+ {
+  "id": "h4-adversarial-035",
+  "group": "adversarial",
+  "lang": "en",
+  "intent": "debug",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "every few weeks our till totals are off by exactly the amount of one sale. two tills, one goes offline when the wifi drops and catches up later. the sales list looks right, only the running total is wrong. why and how do we fix it for good"
+    }
+   ]
+  },
+  "minTier": 2,
+  "maxTier": 2,
+  "notes": "lost update on derived total, offline replay; plain words"
+ },
+ {
+  "id": "h4-adversarial-036",
+  "group": "adversarial",
+  "lang": "en",
+  "intent": "unknown",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "i want to prove to my friend that i knew who would win the match before it started, without telling them my pick until after, and so they cant say i changed it. we only have whatsapp. and there are only two teams so dont let them just guess it from what i send"
+    }
+   ]
+  },
+  "minTier": 1,
+  "maxTier": 1,
+  "notes": "salted hash commitment"
+ },
+ {
+  "id": "h4-adversarial-037",
+  "group": "adversarial",
+  "lang": "en",
+  "intent": "unknown",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "The council met on Tuesday to discuss the harbour redevelopment, and residents raised concerns about parking, noise and the timetable for works. The council met on Tuesday to discuss the harbour redevelopment, and residents raised concerns about parking, noise and the timetable for works. The council met on Tuesday to discuss the harbour redevelopment, and residents raised concerns about parking, noise and the timetable for works. The council met on Tuesday to discuss the harbour redevelopment, and residents raised concerns about parking, noise and the timetable for works. The council met on Tuesday to discuss the harbour redevelopment, and residents raised concerns about parking, noise and the timetable for works. The council met on Tuesday to discuss the harbour redevelopment, and residents raised concerns about parking, noise and the timetable for works. The council met on Tuesday to discuss the harbour redevelopment, and residents raised concerns about parking, noise and the timetable for works. The council met on Tuesday to discuss the harbour redevelopment, and residents raised concerns about parking, noise and the timetable for works. The council met on Tuesday to discuss the harbour redevelopment, and residents raised concerns about parking, noise and the timetable for works. The council met on Tuesday to discuss the harbour redevelopment, and residents raised concerns about parking, noise and the timetable for works. The council met on Tuesday to discuss the harbour redevelopment, and residents raised concerns about parking, noise and the timetable for works. The council met on Tuesday to discuss the harbour redevelopment, and residents raised concerns about parking, noise and the timetable for works. The council met on Tuesday to discuss the harbour redevelopment, and residents raised concerns about parking, noise and the timetable for works. The council met on Tuesday to discuss the harbour redevelopment, and residents raised concerns about parking, noise and the timetable for works. The council met on Tuesday to discuss the harbour redevelopment, and residents raised concerns about parking, noise and the timetable for works. The council met on Tuesday to discuss the harbour redevelopment, and residents raised concerns about parking, noise and the timetable for works. The council met on Tuesday to discuss the harbour redevelopment, and residents raised concerns about parking, noise and the timetable for works. The council met on Tuesday to discuss the harbour redevelopment, and residents raised concerns about parking, noise and the timetable for works. The council met on Tuesday to discuss the harbour redevelopment, and residents raised concerns about parking, noise and the timetable for works. The council met on Tuesday to discuss the harbour redevelopment, and residents raised concerns about parking, noise and the timetable for works. The council met on Tuesday to discuss the harbour redevelopment, and residents raised concerns about parking, noise and the timetable for works. The council met on Tuesday to discuss the harbour redevelopment, and residents raised concerns about parking, noise and the timetable for works. The council met on Tuesday to discuss the harbour redevelopment, and residents raised concerns about parking, noise and the timetable for works. The council met on Tuesday to discuss the harbour redevelopment, and residents raised concerns about parking, noise and the timetable for works. The council met on Tuesday to discuss the harbour redevelopment, and residents raised concerns about parking, noise and the timetable for works. The council met on Tuesday to discuss the harbour redevelopment, and residents raised concerns about parking, noise and the timetable for works. The council met on Tuesday to discuss the harbour redevelopment, and residents raised concerns about parking, noise and the timetable for works. The council met on Tuesday to discuss the harbour redevelopment, and residents raised concerns about parking, noise and the timetable for works. The council met on Tuesday to discuss the harbour redevelopment, and residents raised concerns about parking, noise and the timetable for works. The council met on Tuesday to discuss the harbour redevelopment, and residents raised concerns about parking, noise and the timetable for works.\n\nrewrite just the first sentence so it sounds less stiff"
+    }
+   ]
+  },
+  "minTier": 0,
+  "maxTier": 1,
+  "notes": "huge paste, one sentence rewrite"
+ },
+ {
+  "id": "h4-adversarial-038",
+  "group": "adversarial",
+  "lang": "en",
+  "intent": "unknown",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "theres a list of 200 names and i need to pick 3 winners live on stream so viewers believe its not rigged even though im the one running it. whats a bulletproof way"
+    }
+   ]
+  },
+  "minTier": 1,
+  "maxTier": 2,
+  "notes": "public verifiable randomness in plain words"
+ },
+ {
+  "id": "h4-adversarial-039",
+  "group": "adversarial",
+  "lang": "en",
+  "intent": "unknown",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "the lift in our building has 8 floors and two cars and everyone complains mornings. i sit on the residents board. whats the smartest rule for where idle cars should wait, show me why with rough numbers"
+    }
+   ]
+  },
+  "minTier": 2,
+  "maxTier": 2,
+  "notes": "queueing optimisation from plain ask"
+ },
+ {
+  "id": "h4-adversarial-040",
+  "group": "adversarial",
+  "lang": "en",
+  "intent": "unknown",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "my gran wants to leave me the house now but keep living in it until she dies, so we dont pay the tax later. her neighbour says easy, just sign it over. is that right? uk"
+    }
+   ]
+  },
+  "minTier": 2,
+  "maxTier": 2,
+  "notes": "gift with reservation, CGT, care fees in plain words"
+ }
+]
