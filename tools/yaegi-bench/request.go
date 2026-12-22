@@ -191,7 +191,7 @@ func benchIdentify(n int) int {
 
 func benchLogAuth(n int) int {
 	for i := 0; i < n; i++ {
-		benchGW.logAuthEvent(true, authEventUserName(benchUser), benchReq)
+		benchGW.logAuthEvent(true, authEventUserName(benchUser), benchReq, "")
 	}
 	return n
 }
