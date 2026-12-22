@@ -1622,8 +1622,10 @@ func exerciseBreaker(handler http.Handler, hits, healthy *int64) error {
 	fmt.Printf("yaegi-check: breaker opened after %d upstream /v1/models hits\n", openedAtHits)
 
 	// Phase 2: while open, further traffic must NOT reach the upstream.
-	// openDuration is 3s; hammer for ~1s and require zero new hits.
-	drive(handler, 30)
+	// Bounded by time, not request count: slow interpreted requests would outlast the 3s openDuration.
+	for start := time.Now(); time.Since(start) < time.Second; {
+		drive(handler, 1)
+	}
 	duringOpen := atomic.LoadInt64(hits) - openedAtHits
 	if duringOpen != 0 {
 		return fmt.Errorf("BREAKER-2: %d upstream /v1/models hits during the open window, want 0 — backoff did not suppress discovery", duringOpen)
