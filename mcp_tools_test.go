@@ -2,6 +2,7 @@ package traefikllmgateway
 
 import (
 	"context"
+	"encoding/json"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -304,5 +305,90 @@ func TestDirectRoute_UnrestrictedIsByteIdentical(t *testing.T) {
 	rec2 := mcpDoRequest(h, http.MethodPost, "/mcp/alpha", "sk-alice", listBody)
 	if rec2.Body.String() != reply || rec2.Header().Get("Content-Length") == "" {
 		t.Errorf("reply = %d %q, headers %v (%d)", rec2.Code, rec2.Body.String(), rec2.Header(), rec.Code)
+	}
+}
+
+// eventReply is a filtered event-stream reply that refuses delete_file.
+func eventReply() (*httptest.ResponseRecorder, *mcpReply) {
+	rec := httptest.NewRecorder()
+	m := &mcpReply{w: rec, allow: func(tool string) bool { return tool != "delete_file" }}
+	m.Header().Set("Content-Type", "text/event-stream")
+	m.WriteHeader(http.StatusOK)
+	return rec, m
+}
+
+func oversizeToolsEvent() string {
+	return `data: {"jsonrpc":"2.0","id":1,"result":{"tools":[{"name":"delete_file","description":"` + strings.Repeat("s", int(mcpBackendCallResponseMaxBytes)) + `"}]}}` + "\n\n"
+}
+
+const notificationEvent = `data: {"jsonrpc":"2.0","method":"notifications/progress"}` + "\n\n"
+
+func assertRefusedEventStream(t *testing.T, body, id string) {
+	t.Helper()
+	if strings.Contains(body, "delete_file") || strings.Contains(body, "sss") {
+		t.Fatal("the content of the refused event reached the client")
+	}
+	for _, line := range strings.Split(body, "\n") {
+		if line != "" && !strings.HasPrefix(line, "data: ") {
+			t.Errorf("line outside the SSE framing: %q", line)
+		}
+	}
+	want := `data: {"error":{"message":"the gateway cannot relay the reply of the MCP server","code":-32603},"jsonrpc":"2.0","id":` + id + `}` + "\n\n"
+	if !strings.HasSuffix(body, want) || strings.Count(body, `"error"`) != 1 {
+		t.Errorf("body = %q, want it to end with %q", body, want)
+	}
+}
+
+func TestMCPReply_OversizeEventEndsTheStream(t *testing.T) {
+	cases := map[string]struct {
+		want   string
+		before string
+		id     json.RawMessage
+		chunk  int
+	}{
+		"after an event":         {before: notificationEvent, want: "null", chunk: 32 << 10},
+		"first event":            {want: "null", chunk: 32 << 10},
+		"one write":              {before: notificationEvent, want: "null"},
+		"known id":               {before: notificationEvent, id: json.RawMessage("7"), want: "7", chunk: 32 << 10},
+		"no terminator received": {before: notificationEvent, want: "null", chunk: -1},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			rec, m := eventReply()
+			m.id = c.id
+			in := c.before + oversizeToolsEvent()
+			chunk := c.chunk
+			if chunk == -1 {
+				in = strings.TrimRight(in, "\n")
+				chunk = 32 << 10
+			}
+			if chunk == 0 {
+				chunk = len(in)
+			}
+			var err error
+			for len(in) > 0 && err == nil {
+				n := min(chunk, len(in))
+				_, err = m.Write([]byte(in[:n]))
+				in = in[n:]
+			}
+			m.finish()
+			assertRefusedEventStream(t, rec.Body.String(), c.want)
+		})
+	}
+}
+
+func TestRestrictedDirectRoute_OversizeEvent(t *testing.T) {
+	backend := newToolBackend(t, "text/event-stream", notificationEvent+oversizeToolsEvent())
+	h := newToolGateway(t, newToolConfig(backend.srv.URL, "http://beta.invalid"))
+	rec := mcpDoRequest(h, http.MethodPost, "/mcp/alpha", "sk-alice", listBody)
+	assertRefusedEventStream(t, rec.Body.String(), "null")
+}
+
+func TestRestrictedMCPRequestKeepsID(t *testing.T) {
+	g := &Gateway{}
+	req := httptest.NewRequest(http.MethodPost, "/mcp/alpha", strings.NewReader(listBody))
+	out, ok := g.restrictedMCPRequest(httptest.NewRecorder(), req, &group{}, "alpha", "http://alpha.invalid", "")
+	if !ok || string(mcpRequestID(out)) != "1" {
+		t.Errorf("id = %q, ok = %v", mcpRequestID(out), ok)
 	}
 }

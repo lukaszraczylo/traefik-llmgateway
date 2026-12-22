@@ -2,6 +2,7 @@ package traefikllmgateway
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -180,6 +181,14 @@ func parseRestrictedMessage(raw []byte) (mcpMessage, error) {
 	return msg, nil
 }
 
+type mcpRequestIDKey struct{}
+
+// mcpRequestID is the JSON-RPC id of a restricted request, nil when there is none.
+func mcpRequestID(r *http.Request) json.RawMessage {
+	id, _ := r.Context().Value(mcpRequestIDKey{}).(json.RawMessage)
+	return id
+}
+
 // restrictedMCPRequest returns the request to forward for a principal with a
 // tool list on server. ok false means that a refusal is already written.
 func (g *Gateway) restrictedMCPRequest(w http.ResponseWriter, r *http.Request, grp *group, server, targetURL, rest string) (*http.Request, bool) {
@@ -217,7 +226,7 @@ func (g *Gateway) restrictedMCPRequest(w http.ResponseWriter, r *http.Request, g
 		return nil, false
 	}
 
-	out := r.Clone(r.Context())
+	out := r.Clone(context.WithValue(r.Context(), mcpRequestIDKey{}, msg.id))
 	out.Body = io.NopCloser(bytes.NewReader(msg.body))
 	out.ContentLength = int64(len(msg.body))
 	for name := range out.Header {
@@ -305,7 +314,10 @@ const (
 	mcpReplyDocument
 	mcpReplyEmpty
 	mcpReplyRefused
+	mcpReplyEnded
 )
+
+const mcpRefusedReply = "the gateway cannot relay the reply of the MCP server"
 
 var errMCPReplyRefused = errors.New("mcp reply exceeds the size limit")
 
@@ -317,6 +329,7 @@ type mcpReply struct {
 	secrets []string
 	buf     []byte
 	event   [][]byte
+	id      json.RawMessage
 	size    int
 	status  int
 	mode    int
@@ -375,6 +388,8 @@ func (m *mcpReply) Write(p []byte) (int, error) {
 		return len(p), m.pass(p)
 	case mcpReplyEvents:
 		return len(p), m.events(p, false)
+	case mcpReplyEnded:
+		return 0, errMCPReplyRefused
 	case mcpReplyDocument:
 		m.buf = append(m.buf, p...)
 		if int64(len(m.buf)) > mcpBackendCallResponseMaxBytes {
@@ -439,16 +454,38 @@ func (m *mcpReply) events(p []byte, last bool) error {
 			}
 			continue
 		}
+		// Checked for each line, so that the split of the stream does not change the result.
+		if int64(m.size+len(line)) > mcpBackendCallResponseMaxBytes {
+			return m.endEvents()
+		}
 		m.event = append(m.event, line)
 		m.size += len(line)
 	}
-	if int64(m.size+len(m.buf)) > mcpBackendCallResponseMaxBytes {
-		m.mode = mcpReplyRefused
-		m.buf = nil
-		m.event = nil
-		return errMCPReplyRefused
+	// A held CR is a line ending, not part of the event.
+	if int64(m.size+len(bytes.TrimSuffix(m.buf, []byte("\r")))) > mcpBackendCallResponseMaxBytes {
+		return m.endEvents()
 	}
 	return nil
+}
+
+// endEvents refuses the current event. The status line is sent already, so the refusal is an event too.
+func (m *mcpReply) endEvents() error {
+	m.buf = nil
+	m.event = nil
+	id := m.id
+	if id == nil {
+		id = json.RawMessage("null")
+	}
+	data, err := json.Marshal(jsonrpcResponse{JSONRPC: jsonrpcVersion, ID: id, Error: &jsonrpcError{Code: jsonrpcInternalError, Message: mcpRefusedReply}})
+	if err == nil {
+		_, err = m.w.Write([]byte("data: " + string(data) + "\n\n"))
+		m.Flush()
+	}
+	m.mode = mcpReplyEnded
+	if err != nil {
+		return err
+	}
+	return errMCPReplyRefused
 }
 
 // emit writes the current event. An event whose data cannot be checked is dropped.
@@ -529,5 +566,5 @@ func (m *mcpReply) refuse() {
 	}
 	m.w.Header().Del("Content-Encoding")
 	m.w.Header().Del("Location")
-	writeOAIError(m.w, status, "server_error", "the gateway cannot relay the reply of the MCP server")
+	writeOAIError(m.w, status, "server_error", mcpRefusedReply)
 }
