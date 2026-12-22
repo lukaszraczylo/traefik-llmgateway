@@ -127,7 +127,7 @@ func compileSmartSession(router string, cfg *SmartRouterSessionConfig, classifie
 	}
 	c.header = http.CanonicalHeaderKey(c.header)
 	if cfg.Enabled {
-		c.live = classifier == smartClassifierV2
+		c.live = classifier == smartClassifierV2 || classifier == smartClassifierV3
 		c.shadow = !c.live && shadowV2
 	}
 	return c, nil

@@ -167,6 +167,9 @@ func (g *Gateway) buildAdminRouterViews() []adminRouterView {
 		if rt.shadowV2 {
 			v.ShadowClassifier = smartClassifierV2
 		}
+		if rt.shadowV3 {
+			v.ShadowClassifier = smartClassifierV3
+		}
 		if rt.decision != nil {
 			v.Decision = buildAdminRouterDecision(rt.decision)
 		}

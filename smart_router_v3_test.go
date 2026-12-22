@@ -80,3 +80,66 @@ func TestRouterV3Holdout4Report(t *testing.T) {
 	}
 	t.Logf("holdout4 (seen)\n  v2                 %s\n  v3 at v2 shares    %s\n  v3 own thresholds  %s", v2.row(), v3.row(), own.row())
 }
+
+func v3ShadowRouter(t *testing.T, classifier, shadow string) *smartRouter {
+	t.Helper()
+	rt, err := compileSmartRouter("smart/auto", &SmartRouterConfig{Classifier: classifier, ShadowClassifier: shadow,
+		Session: &SmartRouterSessionConfig{Enabled: true}, Tiers: smartTestTiers()}, nil)
+	require.NoError(t, err)
+	return rt
+}
+
+func TestCompileSmartRouterShadowClassifierDefault(t *testing.T) {
+	t.Parallel()
+	for _, c := range []struct {
+		classifier, shadow string
+		v3                 bool
+	}{
+		{smartClassifierV2, "", true},
+		{smartClassifierV2, smartShadowOff, false},
+		{smartClassifierV2, smartClassifierV3, true},
+		{smartClassifierV1, "", false},
+		{smartClassifierV1, smartClassifierV3, true},
+		{smartClassifierV3, "", false},
+	} {
+		rt := v3ShadowRouter(t, c.classifier, c.shadow)
+		assert.Equal(t, c.v3, rt.shadowV3, "classifier %q shadow %q", c.classifier, c.shadow)
+		assert.Equal(t, c.v3, rt.shadowEnabled(), "classifier %q shadow %q", c.classifier, c.shadow)
+	}
+	weighted, err := compileSmartRouter("smart/auto", &SmartRouterConfig{Classifier: smartClassifierV2, ShadowWeights: zeroCodeShadow(), Tiers: smartTestTiers()}, nil)
+	require.NoError(t, err)
+	assert.False(t, weighted.shadowV3, "shadowWeights keeps its own shadow")
+	_, err = compileSmartRouter("smart/auto", &SmartRouterConfig{ShadowClassifier: smartClassifierV3, ShadowWeights: zeroCodeShadow(), Tiers: smartTestTiers()}, nil)
+	require.ErrorContains(t, err, "cannot both be set")
+	_, err = compileSmartRouter("smart/auto", &SmartRouterConfig{ShadowClassifier: "v9", Tiers: smartTestTiers()}, nil)
+	require.ErrorContains(t, err, "shadowClassifier")
+}
+
+// The shadow must leave the live rank, score and stored session exactly as they are without it.
+func TestSmartV3ShadowNeverChangesLive(t *testing.T) {
+	t.Parallel()
+	on := v3ShadowRouter(t, smartClassifierV2, "")
+	off := v3ShadowRouter(t, smartClassifierV2, smartShadowOff)
+	for c, conv := range pinConversations(t, 20) {
+		liveOn, stateOn := pinReplay(on, conv)
+		liveOff, stateOff := pinReplay(off, conv)
+		require.Equal(t, stateOff, stateOn, "conversation %d", c)
+		for i := range liveOn {
+			require.NotEqual(t, -1, liveOn[i].shadowRank)
+			require.Equal(t, -1, liveOff[i].shadowRank)
+			liveOn[i].shadowRank = -1
+			require.Equal(t, liveOff[i], liveOn[i])
+		}
+	}
+}
+
+func TestSmartClassifierV3RoutesLive(t *testing.T) {
+	t.Parallel()
+	rt := v3ShadowRouter(t, smartClassifierV3, smartClassifierV2)
+	assert.True(t, rt.session.live)
+	req := chatMsgs(msg("user", "thanks, have a good day"))
+	f := rt.extractV2(req, cacheEndpointChat)
+	got := classifySmart(rt, req, cacheEndpointChat)
+	assert.Equal(t, scoreSmartV3(rt, &f, true).score, got.score)
+	assert.NotEqual(t, -1, got.shadowRank)
+}

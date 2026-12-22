@@ -137,3 +137,24 @@ func (m *smartV3Model) expected(buckets []int) int {
 func smartSigmoid(z float64) float64 {
 	return 1 / (1 + math.Exp(-z))
 }
+
+// scoreSmartV3 scores the ask with the learned model on the router's own ladder. It adds no risk margin.
+// A live verdict uses the calibrated thresholds, a shadow one the configured minScore.
+func scoreSmartV3(rt *smartRouter, f *smartFeatures, live bool) smartVerdict {
+	top := len(rt.tiers) - 1
+	score := 0
+	if top > 0 {
+		score = smartV3Score(smartV3FirstAt, smartV3TopAt, rt.tiers[1].minScore, rt.tiers[top].minScore, rt.v3.expected(f.v3Features()))
+	}
+	rank := 0
+	if live {
+		rank = smartTierForScore(rt, score)
+	} else {
+		for i := 1; i <= top; i++ {
+			if rt.tiers[i].minScore <= score {
+				rank = i
+			}
+		}
+	}
+	return smartVerdict{reason: smartReasonScore, score: score, rank: rank, freeRank: rank}
+}

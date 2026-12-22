@@ -166,9 +166,10 @@ func classifySmart(rt *smartRouter, req map[string]any, endpoint string) smartCl
 // classifySmartWith classifies with optional pre-extracted v2 features, session state and decision assist.
 // A v1 router passes the session to the shadow pass only, so it never routes on it or asks the assist.
 func classifySmartWith(rt *smartRouter, req map[string]any, endpoint string, f *smartFeatures, sc *smartSessionRun, assist smartAssist) smartClassification {
-	if rt.classifier == smartClassifierV2 {
+	if rt.classifier == smartClassifierV2 || rt.classifier == smartClassifierV3 {
 		out := classifySmartV2With(rt, req, endpoint, f, sc, assist)
-		if rt.shadowV2 {
+		// A shadow of the live classifier is the live rank.
+		if (rt.shadowV2 && rt.classifier == smartClassifierV2) || (rt.shadowV3 && rt.classifier == smartClassifierV3) {
 			out.shadowRank = out.rank
 		}
 		return out
@@ -176,6 +177,9 @@ func classifySmartWith(rt *smartRouter, req map[string]any, endpoint string, f *
 	out := classifySmartV1(rt, req, endpoint)
 	if rt.shadowV2 {
 		out.shadowRank = classifySmartV2With(rt, req, endpoint, f, sc, nil).rank
+	}
+	if rt.shadowV3 {
+		out.shadowRank = smartShadowV3OfV1(rt, req, endpoint, f)
 	}
 	return out
 }
@@ -565,7 +569,7 @@ func classifySmartV2With(rt *smartRouter, req map[string]any, endpoint string, f
 		}
 		out.floorCause = smartCauseFor(rt, out, floorCause)
 		out.scoredText = f.system
-		if rt.shadow != nil {
+		if rt.shadowEnabled() {
 			out.shadowRank = out.rank
 		}
 		return out
@@ -596,7 +600,12 @@ func classifySmartV2With(rt *smartRouter, req map[string]any, endpoint string, f
 		hint = sc.hint()
 		askHash = smartAskHash(f)
 	}
-	verdict := scoreSmartV2(rt, f, rt.weights, hint)
+	var verdict smartVerdict
+	if rt.classifier == smartClassifierV3 {
+		verdict = scoreSmartV3(rt, f, true)
+	} else {
+		verdict = scoreSmartV2(rt, f, rt.weights, hint)
+	}
 	out.score = verdict.score
 	out.hardRank = smartMaxInt(floorRank, kwRank)
 	rank, reason := verdict.rank, smartReasonScore
@@ -626,8 +635,7 @@ func classifySmartV2With(rt *smartRouter, req map[string]any, endpoint string, f
 	if sc != nil {
 		sc.finish(next, out.rank, smartPinRank(&rt.session, f, verdict, routeRank, routeReason, smartMaxInt(floorRank, kwRank), out.rank))
 	}
-	if rt.shadow != nil {
-		shadow := scoreSmartV2(rt, f, *rt.shadow, hint)
+	if shadow, ok := rt.shadowVerdict(f, hint); ok {
 		shadowRank := shadow.rank
 		if sc != nil {
 			shadowRank, _, _ = smartSessionRoute(&rt.session, top, f, sc.sess, shadow, sc.now, askHash)
@@ -695,4 +703,43 @@ func smartRaiseRank(rank int, reason string, kwRank, floorRank int) (int, string
 		reason = smartReasonFloor
 	}
 	return rank, reason
+}
+
+// shadowVerdict scores the request with the router's shadow, when it has one to run beside v2 or v3.
+func (rt *smartRouter) shadowVerdict(f *smartFeatures, hint smartSessionHint) (smartVerdict, bool) {
+	switch {
+	case rt.shadow != nil:
+		return scoreSmartV2(rt, f, *rt.shadow, hint), true
+	case rt.shadowV3 && rt.classifier == smartClassifierV2:
+		return scoreSmartV3(rt, f, false), true
+	case rt.shadowV2 && rt.classifier == smartClassifierV3:
+		return scoreSmartV2(rt, f, rt.weights, hint), true
+	}
+	return smartVerdict{}, false
+}
+
+// smartShadowV3OfV1 is the v3 shadow rank beside a v1 router. It reads no session and writes none.
+func smartShadowV3OfV1(rt *smartRouter, req map[string]any, endpoint string, f *smartFeatures) int {
+	if f == nil {
+		ext := rt.extractV2(req, endpoint)
+		f = &ext
+	}
+	if !f.found && !f.truncated {
+		return rt.defaultRank
+	}
+	kwRank := -1
+	for i := 0; i < len(rt.rules); i++ {
+		if rt.rules[i].rank > kwRank && containsAnySmart(f.lower, rt.rules[i].keywords) {
+			kwRank = rt.rules[i].rank
+		}
+	}
+	floor := 0
+	if f.hasTools || f.toolHist {
+		floor = rt.toolsMinRank
+	}
+	if !rt.ignoreHints && smartWantsReasoning(req) {
+		floor = len(rt.tiers) - 1
+	}
+	rank, _ := smartRaiseRank(scoreSmartV3(rt, f, false).rank, smartReasonScore, kwRank, floor)
+	return rank
 }
