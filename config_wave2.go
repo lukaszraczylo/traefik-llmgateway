@@ -85,6 +85,11 @@ func (c *Config) maxTotalDuration() (time.Duration, error) {
 	return optionalDuration("maxTotalDuration", c.MaxTotalDuration, 0)
 }
 
+// slowAfter returns 0 when a limit write is waited for without a bound.
+func (c *RedisConfig) slowAfter() (time.Duration, error) {
+	return optionalDuration("redis.slowAfter", c.SlowAfter, defaultStoreSlowAfter)
+}
+
 // bodyReadTimeout returns 0 when there is no timeout.
 func (c *Config) bodyReadTimeout() (time.Duration, error) {
 	return optionalDuration("bodyReadTimeout", c.BodyReadTimeout, defaultBodyReadTimeout)
@@ -217,6 +222,11 @@ func validateWave2Config(c *Config) error {
 	}
 	if _, err := c.bodyReadTimeout(); err != nil {
 		return err
+	}
+	if c.Redis != nil {
+		if _, err := c.Redis.slowAfter(); err != nil {
+			return err
+		}
 	}
 	if c.MaxBodySlotsPerUser < 0 {
 		return errors.New("llmgateway: maxBodySlotsPerUser must not be negative; use 0 for the default")

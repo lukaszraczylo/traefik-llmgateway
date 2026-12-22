@@ -223,3 +223,27 @@ func TestWave2_Validation(t *testing.T) {
 		})
 	}
 }
+
+func TestRedisSlowAfter(t *testing.T) {
+	for _, tc := range []struct {
+		value string
+		want  time.Duration
+		bad   bool
+	}{{"", defaultStoreSlowAfter, false}, {"0s", 0, false}, {"2s", 2 * time.Second, false}, {"-1s", 0, true}, {"soon", 0, true}} {
+		cfg := &Config{Redis: &RedisConfig{Address: "127.0.0.1:1", SlowAfter: tc.value}}
+		err := validateWave2Config(cfg)
+		if (err != nil) != tc.bad {
+			t.Fatalf("%q: err = %v", tc.value, err)
+		}
+		if tc.bad {
+			continue
+		}
+		client, err := buildRedisClient(cfg.Redis)
+		if err != nil {
+			t.Fatalf("%q: %v", tc.value, err)
+		}
+		if got := newConfiguredLimiter(cfg, client).slowAfter; got != tc.want {
+			t.Errorf("%q: slowAfter = %v, want %v", tc.value, got, tc.want)
+		}
+	}
+}

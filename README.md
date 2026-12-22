@@ -1081,15 +1081,16 @@ byte-identically to before multi-group support existed.
 | `db` | `int` | `0` | Must be `≥ 0`. Sent via `SELECT` on every new connection. |
 | `failOpen` | `*bool` | `true` | `true`: a Redis error switches that operation to the in-process fallback store and logs (rate-limited to once per 30s). `false`: a Redis error returns 503 instead of enforcing against a non-shared fallback. |
 | `poolSize` | `int` | `0` (self-tuned) | Maximum pooled RESP connections. `0` self-tunes from the host's `GOMAXPROCS`, clamped to `4`-`8`; an explicit value always overrides the auto-tuned size (house engineering rule), up to a maximum of `256`. Negative, or above that maximum, is a construction error. |
+| `slowAfter` | `string` (Go duration) | `500ms` | Bound on the wait for one limit write — see [A slow Redis](#a-slow-redis). `0s` removes the bound. |
 | `tls` | `bool` | `false` | Dial Redis over TLS instead of plaintext, verifying the server certificate against `address`'s host. `false` preserves a plaintext connection exactly as before this field existed; enable it unless the path to Redis is already encrypted some other way (service-mesh mTLS, an stunnel/TLS sidecar, a private link). |
 | `sharedState` | `*bool` | `false` | Share breaker, in-flight, token-size and failed-auth state across replicas. Needs `address`; `true` without it is a construction error. See [Shared state across replicas](#shared-state-across-replicas). |
 
 #### A slow Redis
 
-A Redis that answers slowly, but answers, adds its delay to each request. The gateway bounds this delay for the limit counters. This bound is on by default and has no configuration key in this release.
+A Redis that answers slowly, but answers, adds its delay to each request. The gateway bounds this delay for the limit counters. This bound is on by default. `redis.slowAfter` sets it (a Go duration, default `500ms`). `0s` removes the bound, so a request waits for the answer.
 
-- An answer later than 500 ms is slow.
-- With `failOpen: true`, a request waits 500 ms at most for each limit write. Then it uses the in-process counters. The Redis write continues, so the shared counters keep the count.
+- An answer later than `slowAfter` is slow.
+- With `failOpen: true`, a request waits `slowAfter` at most for each limit write. Then it uses the in-process counters. The Redis write continues, so the shared counters keep the count.
 - With `failOpen: false`, the bound has no effect. A request waits for the answer, and a slow answer never refuses a request. Only a Redis error counts as a store failure.
 - With `failOpen: true`, three slow answers one after another, with no fast answer between them, count as a store failure. Calls that wait on the same stall count as one slow answer.
 - After this failure, the gateway uses the in-process counters for 5 seconds.
@@ -1149,6 +1150,7 @@ How it works:
 |---|---|---|---|
 | `failureThreshold` | `int` | `3` | Consecutive failed discovery refreshes that open the breaker — see [Provider health](#provider-health-discovery-circuit-breaker). With `redis.sharedState` on, the first instance that reaches it opens the breaker for the whole fleet — see [Shared state across replicas](#shared-state-across-replicas). `0` uses the default. Must be between `1` and `100`, or construction fails. |
 | `openDuration` | `string` (Go duration) | `1m` | Base backoff a newly opened breaker waits before its first half-open probe; doubles on every further failed probe, capped at `maxOpenDuration`. Invalid or non-positive duration string is a construction error. |
+| `singleDiscoveryRetry` | `bool` | `false` | `false`: a provider with no discovered model is retried, with a doubling delay, until it lists a model. `true`: a failed startup discovery is retried once, as in earlier releases. |
 | `maxOpenDuration` | `string` (Go duration) | `6h` | Ceiling on the backoff `openDuration` doubles into. Must be `>= openDuration` and no more than `24h`, or construction fails. Deliberately longer than the default `discoveryInterval` (1h) — see [Provider health](#provider-health-discovery-circuit-breaker) for why a value at or below `discoveryInterval` suppresses nothing. |
 
 ### `TargetHealthConfig`

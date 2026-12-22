@@ -496,6 +496,8 @@ type UserConfig struct {
 // RedisConfig configures the distributed limit-state backend.
 type RedisConfig struct {
 	FailOpen *bool `json:"failOpen,omitempty"`
+	// SlowAfter bounds the wait for one limit write; empty means 500ms, "0s" waits for the answer.
+	SlowAfter string `json:"slowAfter,omitempty"`
 	// SharedState shares circuit-breaker and in-flight state across gateway
 	// instances through Redis. nil and false both mean off.
 	SharedState *bool  `json:"sharedState,omitempty"`
@@ -609,6 +611,8 @@ type BreakerConfig struct {
 	// (registry.go). A value outside 1..maxBreakerFailureThreshold is a
 	// construction error.
 	FailureThreshold int `json:"failureThreshold,omitempty"`
+	// SingleDiscoveryRetry retries a failed startup discovery once, not until a model is listed.
+	SingleDiscoveryRetry bool `json:"singleDiscoveryRetry,omitempty"`
 }
 
 // TargetHealthConfig configures feat/target-health's OPT-IN active probe
@@ -1518,6 +1522,8 @@ func newConfiguredLimiter(config *Config, client *respClient) *limiter {
 			failOpen = *config.Redis.FailOpen
 		}
 		l = newLimiter(newRedisStore(client), failOpen)
+		// Parses: validateWave2Config checked it.
+		l.slowAfter, _ = config.Redis.slowAfter()
 	}
 	l.statsAdmin = adminEnabled(config)
 	if l.statsAdmin && config.Admin.Stats != nil {

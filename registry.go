@@ -827,7 +827,8 @@ type modelRegistry struct {
 	modelsCacheMu sync.Mutex
 	// requirePrefix is Config.RequireModelPrefix: resolve and listFor treat
 	// a bare id as unaddressable, leaving "provider/model" and aliases.
-	requirePrefix bool
+	requirePrefix        bool
+	singleDiscoveryRetry bool
 }
 
 // modelsCacheEntry is one cached, encoded GET /v1/models response body
@@ -922,6 +923,7 @@ func newModelRegistry(adapters map[string]providerAdapter, cfg *Config, log func
 		warmFillRetryDelay:    warmFillRetryDelay,
 		warmFillRetryMaxDelay: warmFillRetryMaxDelay,
 		warmFillRetryIdleStop: warmFillRetryIdleStop,
+		singleDiscoveryRetry:  cfg.Breaker.SingleDiscoveryRetry,
 		warmFillTimeout:       warmFillTimeout,
 		warned:                make(map[string]bool),
 		upstreamErrLogAt:      make(map[string]time.Time),
@@ -1322,7 +1324,8 @@ func (m *modelRegistry) warmFill(ctx context.Context) {
 				name, sanitizeProviderErr(err.Error(), m.adapters[name].base())))
 		}
 		// A canceled parent ctx means shutdown: no retry.
-		if !errors.Is(err, context.Canceled) && !st.hasDiscovered() {
+		// A single retry covers an error only, not an empty list.
+		if !errors.Is(err, context.Canceled) && !st.hasDiscovered() && (err != nil || !m.singleDiscoveryRetry) {
 			failed = append(failed, warmFillFailure{name: name, at: now})
 		}
 		// Own timeout budget, review fix (SHOULD-4): fctx above is
@@ -1482,7 +1485,7 @@ func (m *modelRegistry) warmFillRetryTurn(name string, at time.Time, attempt int
 		return
 	}
 	m.retryWarmFill(name, st, m.adapters[name], at)
-	if !st.hasDiscovered() {
+	if !st.hasDiscovered() && !m.singleDiscoveryRetry {
 		m.scheduleOneWarmFillRetry(name, m.now(), attempt+1)
 	}
 }

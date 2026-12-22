@@ -2693,3 +2693,44 @@ func TestProviderState_FinishRefresh_EmptyAnswerKeepsKnownModels(t *testing.T) {
 		})
 	}
 }
+
+func TestBreakerSingleDiscoveryRetry(t *testing.T) {
+	t.Parallel()
+	for _, tc := range []struct {
+		name   string
+		single bool
+		fail   bool
+		calls  int32
+	}{{"repeat", false, true, 4}, {"single", true, true, 2}, {"single, empty list", true, false, 1}} {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			var calls int32
+			fa := newFakeAdapter("openai")
+			fa.listModelsFn = func(context.Context) ([]string, error) {
+				atomic.AddInt32(&calls, 1)
+				if tc.fail {
+					return nil, errors.New("down")
+				}
+				return nil, nil
+			}
+			cfg := &Config{
+				Providers: map[string]*ProviderConfig{"openai": {Discovery: true}},
+				Breaker:   BreakerConfig{SingleDiscoveryRetry: tc.single},
+			}
+			reg, err := newModelRegistry(map[string]providerAdapter{"openai": fa}, cfg, func(string, ...any) {})
+			if err != nil {
+				t.Fatalf("newModelRegistry: %v", err)
+			}
+			reg.warmFillRetryDelay = time.Millisecond
+			reg.warmFillRetryMaxDelay = time.Millisecond
+			reg.warmFill(context.Background())
+			waitUntil(t, 2*time.Second, func() bool { return atomic.LoadInt32(&calls) >= tc.calls })
+			if tc.single {
+				time.Sleep(50 * time.Millisecond)
+				if got := atomic.LoadInt32(&calls); got != tc.calls {
+					t.Errorf("calls = %d, want %d", got, tc.calls)
+				}
+			}
+		})
+	}
+}
