@@ -96,14 +96,15 @@ func TestDiscoveryRetry_LaterFailuresLeaveBreakerAndCadenceAlone(t *testing.T) {
 	st := reg.states["openai"]
 
 	reg.warmFill(context.Background())
-	waitUntil(t, 2*time.Second, func() bool { return atomic.LoadInt32(&calls) >= 2 })
+	// The third call starts only after the first retry recorded its result.
+	waitUntil(t, 2*time.Second, func() bool { return atomic.LoadInt32(&calls) >= 3 })
 	_, afterFirst, _, _, _ := st.snapshot()
 	waitUntil(t, 2*time.Second, func() bool { return atomic.LoadInt32(&calls) >= 6 })
 
 	if !reg.discoveryHealthy("openai") {
 		t.Error("breaker opened from background retries")
 	}
-	if _, last, _, _, _ := st.snapshot(); last.After(afterFirst.Add(reg.warmFillRetryDelay)) {
+	if _, last, _, _, _ := st.snapshot(); !last.Equal(afterFirst) {
 		t.Errorf("lastRefresh moved from %v to %v", afterFirst, last)
 	}
 }
