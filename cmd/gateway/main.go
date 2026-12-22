@@ -111,6 +111,7 @@ type options struct {
 	reloadEvery  time.Duration
 	reloadDrain  time.Duration
 	showVersion  bool
+	check        bool
 }
 
 // parseOptions defines and parses the binary's flags. Every flag's
@@ -145,6 +146,7 @@ func parseOptions(args []string, stderr *os.File) (*options, error) {
 	fs.DurationVar(&o.reloadDrain, "reload-drain-timeout", envDurationOr("LLMGW_RELOAD_DRAIN_TIMEOUT", defaultReloadDrain),
 		"how long to wait before warning that a replaced gateway still has in-flight requests; it closes only when the last one ends [LLMGW_RELOAD_DRAIN_TIMEOUT]")
 	fs.BoolVar(&o.showVersion, "version", false, "print this binary's version and exit")
+	fs.BoolVar(&o.check, "check", false, "validate the config file, contact no upstream, serve nothing and exit 0 or 1")
 	if err := fs.Parse(args); err != nil {
 		return nil, err
 	}
@@ -233,6 +235,9 @@ func run() error {
 		return nil
 	}
 	log := newLogger(opts.logLevel)
+	if opts.check {
+		return checkConfig(context.Background(), opts.configPath, opts.name, os.Stdout, log)
+	}
 
 	log.info("starting version=%s name=%s config=%s listen=%s", version, opts.name, opts.configPath, opts.listenAddr)
 	logTelemetryOptOut(log)
