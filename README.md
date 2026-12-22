@@ -2876,7 +2876,7 @@ These rules apply to translated chat requests.
 - **Call ids.** A call id that the gateway makes for Gemini has a random part, so it does not repeat between turns.
 - **Large integers.** The gateway keeps number literals as the client sent them, above 2^53 too.
 - **Tool schemas.** Gemini gets `parametersJsonSchema`. A tool without parameters gets an empty object schema on Anthropic.
-- **`response_format`.** Gemini gets `responseMimeType` and `responseJsonSchema`. Anthropic gets `output_config.format` for `json_schema`. Anthropic has no `json_object` mode, so the gateway drops that field and logs a warning. It does the same for a `response_format` without a `type`, for example `{}` or a plain string. Anthropic accepts a limited set of JSON Schema. If it answers `400` to a request with a schema, the gateway sends the request once more without the schema. If that works, the gateway logs the dropped field. `text` is accepted on both.
+- **`response_format`.** Gemini gets `responseMimeType` and `responseJsonSchema`. Anthropic gets `output_config.format` for `json_schema`. Anthropic has no `json_object` mode, so the gateway drops that field and logs a warning. It does the same for an unknown `type` and for a `response_format` without a `type`, for example `{}` or a plain string. Gemini answers `400` to these. Anthropic accepts a limited set of JSON Schema. If it answers `400` to a request with a schema, the gateway sends the request once more without the schema. If that works, the gateway logs the dropped field. `text` is accepted on both.
 - **`parallel_tool_calls: false`.** Anthropic gets `disable_parallel_tool_use`. Gemini has no such switch, so the gateway drops the field and logs a warning. On a translated `/v1/messages` request, `tool_choice.disable_parallel_tool_use` becomes `parallel_tool_calls: false`.
 - **Stop reasons.** `model_context_window_exceeded` gives `length`. These Gemini reasons give `length`: `MAX_TOKENS`, `CONTINUATION`. These give `content_filter`: `SAFETY`, `RECITATION`, `BLOCKLIST`, `PROHIBITED_CONTENT`, `SPII`, `LANGUAGE`, `ESCALATION`, `IMAGE_SAFETY`, `IMAGE_PROHIBITED_CONTENT`, `IMAGE_RECITATION`. These are upstream errors: `MALFORMED_FUNCTION_CALL`, `UNEXPECTED_TOOL_CALL`, `TOO_MANY_TOOL_CALLS`, `MISSING_THOUGHT_SIGNATURE`, `MALFORMED_RESPONSE`, `OTHER`, `IMAGE_OTHER`, `NO_IMAGE`, `PUP_LIMITED_DISABLED`.
 - **Empty assistant turns.** The gateway sends the `refusal` text. It leaves out a turn with no content, refusal or tool call.
@@ -3032,9 +3032,13 @@ A few translation specifics worth knowing:
   - Unknown, on an `openai`-type provider: the gateway sends the images.
     If the upstream answers `400`, `415` or `422`, the gateway sends the
     request once more without them. It does the same for a `500` whose
-    text names image or multimodal input. If the retry works, the gateway
-    remembers the provider and model for one hour and leaves the images
-    out at once. Each replica keeps this memory for at most 256 models
+    text names image or multimodal input. An answer that reports a context
+    overflow gets no retry, so that a [smart router](#smart-routers) can
+    move to a larger model. If the retry works and the error text says
+    that the model or server takes no image input, the gateway remembers
+    the provider and model for one hour and leaves the images out at once.
+    Any other error text is not remembered, so the next request sends the
+    images again. Each replica keeps this memory for at most 256 models
     of each provider. A refused call does not count as a provider failure.
   - The gateway drops an image whose source is not `base64` and logs a
     warning.

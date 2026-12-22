@@ -63,7 +63,7 @@ func (g *Gateway) callTranslatedMessages(ctx context.Context, w http.ResponseWri
 	}
 	g.warnOmittedImages(images, adapter.name(), model)
 	result, err = g.sendTranslatedMessages(ctx, w, adapter, stripped, requestedModel)
-	if err == nil {
+	if err == nil && namesNoImageInput(perr.body) {
 		oa.rememberRefusedImages(model, g.limiter.now())
 	}
 	// The answer lacks the images, so it must not be cached for this request.
@@ -75,6 +75,29 @@ func (g *Gateway) warnOmittedImages(images int, provider, model string) {
 	if images > 0 {
 		g.warnf("messages route: %d tool_result image(s) not sent to provider %q model %q, which does not accept images", images, provider, model)
 	}
+}
+
+// noImageInputSignatures are lowercase fragments that say a model or server takes
+// no image at all. A refusal of one image must not match.
+var noImageInputSignatures = []string{
+	"image input is not supported",
+	"does not support image input",
+	"does not support multimodal",
+	"is not a multimodal model",
+	"`image` input is not supported",
+	"at most 0 image(s)",
+	"image_url is only supported by certain models",
+	"unknown variant `image_url`",
+}
+
+func namesNoImageInput(body []byte) bool {
+	text := strings.ToLower(string(body))
+	for _, signature := range noImageInputSignatures {
+		if strings.Contains(text, signature) {
+			return true
+		}
+	}
+	return false
 }
 
 // refusesToolImages reports whether model refused tool_result images recently.
@@ -107,6 +130,10 @@ func (a *openaiAdapter) rememberRefusedImages(model string, now time.Time) {
 
 // refusedImageInput reports whether perr can mean that the upstream does not take images.
 func refusedImageInput(perr *providerHTTPError) bool {
+	// An overflow belongs to the router, which can move to a larger model with the images.
+	if isContextOverflowBody(perr.body) {
+		return false
+	}
 	switch perr.status {
 	case http.StatusBadRequest, http.StatusUnsupportedMediaType, http.StatusUnprocessableEntity:
 		return true

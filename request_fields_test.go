@@ -47,8 +47,10 @@ func TestDefaultAndUnknownResponseFormat(t *testing.T) {
 		assert.NotContains(t, g, "generationConfig")
 	}
 	bad := withField("response_format", map[string]any{"type": "xml"})
-	_, err := anthropicRequestFromOpenAI(bad)
-	assert.IsType(t, &translateError{}, err)
+	a, err := anthropicRequestFromOpenAI(bad)
+	require.NoError(t, err)
+	assert.NotContains(t, a, "output_config")
+	assert.Equal(t, []string{"response_format"}, anthropicDroppedFields(bad))
 	_, err = geminiRequestFromOpenAI(bad)
 	assert.IsType(t, &translateError{}, err)
 }

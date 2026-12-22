@@ -443,17 +443,9 @@ func responseFormatFrom(req map[string]any) (kind string, schema any, supported 
 	return "", nil, false
 }
 
-// anthropicIgnoresResponseFormat reports a format that asks Anthropic for nothing
-// it can do, such as {} or a bare string. Such requests were always served.
-func anthropicIgnoresResponseFormat(req map[string]any) bool {
-	format, _ := req["response_format"].(map[string]any)
-	_, typed := format["type"]
-	return req["response_format"] != nil && !typed
-}
-
 // anthropicDroppedFields names the request fields that anthropicRequestFromOpenAI leaves out.
 func anthropicDroppedFields(req map[string]any) []string {
-	if kind, schema, _ := responseFormatFrom(req); (kind != "" && schema == nil) || anthropicIgnoresResponseFormat(req) {
+	if kind, schema, supported := responseFormatFrom(req); !supported || (kind != "" && schema == nil) {
 		return []string{"response_format"}
 	}
 	return nil
@@ -630,12 +622,9 @@ func anthropicRequestFromOpenAI(req map[string]any) (map[string]any, error) {
 		}
 	}
 
-	_, schema, supported := responseFormatFrom(req)
 	// Anthropic's structured output needs a schema. A format without one is dropped
 	// (anthropicDroppedFields), because such requests were always served.
-	if !supported && !anthropicIgnoresResponseFormat(req) {
-		return nil, unsupportedFieldError("response_format")
-	}
+	_, schema, _ := responseFormatFrom(req)
 	if schema != nil {
 		out["output_config"] = map[string]any{"format": map[string]any{"type": "json_schema", "schema": schema}}
 	}

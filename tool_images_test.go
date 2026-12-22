@@ -327,3 +327,106 @@ func TestToolResultImagesFollowTheWholeToolRun(t *testing.T) {
 	}
 	assert.Equal(t, []any{"assistant", "tool", "tool", "user"}, roles)
 }
+
+// twoUsers adds bob, so a test can show what one user's refusal does to another.
+func twoUsers(cfg *Config) {
+	cfg.Users.Inline = append(cfg.Users.Inline, &UserConfig{Name: "bob", Group: "default", APIKey: "sk-bob", Limits: &LimitsConfig{}})
+}
+
+func sendAsBob(t *testing.T, gw *Gateway, body map[string]any) *httptest.ResponseRecorder {
+	t.Helper()
+	rec := httptest.NewRecorder()
+	gw.ServeHTTP(rec, newMessagesRequest(t, body, "x-api-key", "sk-bob"))
+	return rec
+}
+
+func (u *visionUpstream) setBlind(blind bool) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	u.blind = blind
+}
+
+func TestCorruptImageDoesNotTakeImagesFromOtherUsers(t *testing.T) {
+	u := newVisionUpstream(t, true)
+	u.refusal = `{"error":{"message":"Failed to load image: cannot identify image file"}}`
+	gw := newVisionGateway(t, twoUsers, map[string]*visionUpstream{"a": u})
+
+	rec := sendMessages(t, gw, toolImageBody("a/m1", false))
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	u.setBlind(false)
+	rec = sendAsBob(t, gw, toolImageBody("a/m1", false))
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Equal(t, []bool{true, false, true}, u.images())
+}
+
+func TestContextOverflowKeepsImagesAndFailsOverToALargerModel(t *testing.T) {
+	small, large := newVisionUpstream(t, true), newVisionUpstream(t, false)
+	small.refusal = routerOverflowBody
+	gw := newVisionGateway(t, func(cfg *Config) {
+		twoUsers(cfg)
+		cfg.SmartRouters = map[string]*SmartRouterConfig{routerName: {Tiers: []SmartRouterTier{
+			{Name: "t0", MinScore: 0, Models: []string{"a/m1"}},
+			{Name: "t1", MinScore: 1000, Models: []string{"b/m1"}},
+		}}}
+	}, map[string]*visionUpstream{"a": small, "b": large})
+
+	rec := sendMessages(t, gw, toolImageBody(routerName, false))
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Equal(t, []bool{true}, small.images())
+	assert.Equal(t, []bool{true}, large.images())
+
+	small.setBlind(false)
+	rec = sendAsBob(t, gw, toolImageBody("a/m1", false))
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Equal(t, []bool{true, true}, small.images())
+}
+
+func TestContextOverflowOnADirectModelIsNotRetried(t *testing.T) {
+	for _, status := range []int{http.StatusBadRequest, http.StatusInternalServerError} {
+		u := newVisionUpstream(t, true)
+		u.status, u.refusal = status, `{"error":"image tokens exceed the context window"}`
+		gw := newVisionGateway(t, twoUsers, map[string]*visionUpstream{"a": u})
+
+		rec := sendMessages(t, gw, toolImageBody("a/m1", false))
+		assert.Equal(t, status, rec.Code)
+		u.setBlind(false)
+		rec = sendAsBob(t, gw, toolImageBody("a/m1", false))
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		assert.Equal(t, []bool{true, true}, u.images())
+	}
+}
+
+func TestOnlyANoImageInputTextIsRemembered(t *testing.T) {
+	for _, tt := range []struct {
+		message    string
+		remembered bool
+	}{
+		{"image input is not supported - hint: if this is unexpected, you may need to provide the mmproj", true},
+		{"Multimodal data provided, but model does not support multimodal requests.", true},
+		{"org/model is not a multimodal model", true},
+		{"`image` input is not supported by this model", true},
+		{"At most 0 image(s) may be provided in one prompt.", true},
+		{"Model m1 does not support image inputs", true},
+		{"Invalid content type. image_url is only supported by certain models.", true},
+		{"messages[0]: unknown variant `image_url`, expected `text`", true},
+		{"At most 1 image(s) may be provided in one prompt.", false},
+		{"Failed to load image: cannot identify image file", false},
+		{"image exceeds the maximum size", false},
+		{"unsupported image media type", false},
+		{"messages[0].content must be a string", false},
+	} {
+		u := newVisionUpstream(t, true)
+		u.refusal = `{"error":{"message":"` + tt.message + `"}}`
+		gw := newVisionGateway(t, nil, map[string]*visionUpstream{"a": u})
+
+		for i := 0; i < 2; i++ {
+			rec := sendMessages(t, gw, toolImageBody("a/m1", false))
+			require.Equal(t, http.StatusOK, rec.Code, tt.message)
+		}
+		want := []bool{true, false, true, false}
+		if tt.remembered {
+			want = []bool{true, false, false}
+		}
+		assert.Equal(t, want, u.images(), tt.message)
+	}
+}
