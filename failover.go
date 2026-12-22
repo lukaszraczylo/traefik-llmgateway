@@ -785,6 +785,27 @@ func (t *requestHealthTracker) healthy(provider string) bool {
 	return sb == nil || !sb.sharedOpen(provider)
 }
 
+// breakerState reads the breaker itself, local or shared: healthy also reports
+// true after the cooldown, while the breaker is still open. known is false until
+// the request path recorded or asked about provider and no fleet trip exists.
+func (t *requestHealthTracker) breakerState(provider string) (open, known bool) {
+	if t == nil || provider == "" {
+		return false, false
+	}
+	t.mu.Lock()
+	st := t.states[provider]
+	t.mu.Unlock()
+	if st != nil {
+		st.mu.Lock()
+		open, known = st.open, true
+		st.mu.Unlock()
+	}
+	if t.shared != nil && t.shared.sharedOpen(provider) {
+		return true, true
+	}
+	return open, known
+}
+
 // contextOverflowScanBytes bounds how much of an upstream 400 body is scanned.
 const contextOverflowScanBytes = 4096
 

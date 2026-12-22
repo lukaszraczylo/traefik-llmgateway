@@ -70,6 +70,13 @@ type MetricsConfig struct {
 	// when your Prometheus retention and cardinality budget can absorb
 	// one series per (provider, model) pair actually seen.
 	ModelLabel bool `json:"modelLabel,omitempty"`
+	// StateMetrics emits the breaker-open, limit-store failure and router
+	// outcome families. Unset means true.
+	StateMetrics *bool `json:"stateMetrics,omitempty"`
+}
+
+func stateMetricsEnabled(cfg *Config) bool {
+	return cfg.Metrics == nil || cfg.Metrics.StateMetrics == nil || *cfg.Metrics.StateMetrics
 }
 
 // metricsPathDefault is where the Prometheus endpoint is served when
@@ -447,6 +454,17 @@ const aggregationNotePerProcess = " AGGREGATION ACROSS REPLICAS: this counter li
 // without it, each replica's own discovery loop sets it in-process.
 const aggregationNoteProviderHealthy = " AGGREGATION ACROSS REPLICAS: with redis.sharedState on, the discovery circuit breaker is shared via Redis, so every replica reports the same value and max() is correct. Without it, each replica runs its own breaker, so the value can differ per replica; use min() to surface \"at least one replica sees this provider as unhealthy\". sum() is meaningless for a 0/1 gauge."
 
+// aggregationNoteBreakerOpen: shared breakers agree only with redis.sharedState.
+const aggregationNoteBreakerOpen = " AGGREGATION ACROSS REPLICAS: use max() to surface \"at least one replica has this breaker open\". sum() is meaningless for a 0/1 gauge."
+
+// gaugeBool renders a 0/1 gauge value.
+func gaugeBool(b bool) int64 {
+	if b {
+		return 1
+	}
+	return 0
+}
+
 // aggregationNoteTargetHealthy is appended to llmgateway_target_healthy's
 // HELP text (feat/target-health): the tracker behind this gauge
 // (target_health.go) is per-process, in-memory state, fed by each
@@ -483,9 +501,11 @@ func (g *Gateway) renderMetrics() []byte {
 	g.writeLatencyMetrics(&m)
 	g.writeProvenanceMetrics(&m)
 	g.writeRouterMetrics(&m)
+	g.writeRouterOutcomeMetrics(&m)
 	g.writePromptCacheMetrics(&m)
 	g.writeRejectionMetrics(&m)
 	g.writeStoreHealthMetrics(&m)
+	g.writeStoreFailureMetrics(&m)
 	return m.buf.Bytes()
 }
 
@@ -672,6 +692,8 @@ func (g *Gateway) writeProviderMetrics(m *metricWriter) {
 		m.sampleInt("llmgateway_provider_healthy", []metricLabel{{"provider", s.name}}, healthy)
 	}
 
+	g.writeBreakerOpenMetrics(m, snaps)
+
 	if !includeModel {
 		return
 	}
@@ -704,6 +726,32 @@ func (g *Gateway) writeProviderMetrics(m *metricWriter) {
 				continue
 			}
 			m.sampleInt("llmgateway_provider_model_failures_total", []metricLabel{{"provider", s.name}, {"model", model}}, mc.failuresDay)
+		}
+	}
+}
+
+// writeBreakerOpenMetrics emits llmgateway_provider_breaker_open for each breaker
+// that can hold state: discovery for a discovery provider, request once tracked.
+func (g *Gateway) writeBreakerOpenMetrics(m *metricWriter, snaps []providerSnapshot) {
+	if !stateMetricsEnabled(g.cfg) {
+		return
+	}
+	const name = "llmgateway_provider_breaker_open"
+	headed := false
+	sample := func(provider, source string, open bool) {
+		if !headed {
+			headed = true
+			m.family(name, "gauge",
+				"1 while a provider's circuit breaker is open, else 0. source=\"request\" is the failover breaker on client traffic, source=\"discovery\" the model listing breaker."+aggregationNoteBreakerOpen)
+		}
+		m.sampleInt(name, []metricLabel{{"provider", provider}, {"source", source}}, gaugeBool(open))
+	}
+	for _, s := range snaps {
+		if open, known := g.failoverHealth.breakerState(s.name); known {
+			sample(s.name, "request", open)
+		}
+		if g.registry.states[s.name].discoveryEnabled {
+			sample(s.name, "discovery", !g.registry.discoveryHealthy(s.name))
 		}
 	}
 }
@@ -1378,6 +1426,64 @@ func (g *Gateway) writeStoreHealthMetrics(m *metricWriter) {
 	m.family("llmgateway_limit_store_up", "gauge",
 		"1 when this replica's own connection to the configured limit store (Redis) is currently healthy, 0 when it is latched down after a recent failure (limiter.storeLatched, limits.go). A store-backed family (llmgateway_requests_total and the rest) going silent for one or more scrapes in a row, with this gauge at 0, is the store outage those families' own storeDown skip is deliberately quiet about."+aggregationNoteStoreHealth)
 	m.sampleInt("llmgateway_limit_store_up", nil, up)
+}
+
+// writeStoreFailureMetrics emits the limit-store failure counters, only when a store is configured.
+func (g *Gateway) writeStoreFailureMetrics(m *metricWriter) {
+	if configured, _, _ := g.limiter.redisStatus(); !configured || !stateMetricsEnabled(g.cfg) {
+		return
+	}
+	c := g.limiter.storeFailureCounts()
+	m.family("llmgateway_limit_fail_open_total", "counter",
+		"Requests admitted on this replica's own in-process counters because the limit store failed (redis.failOpen)."+aggregationNotePerProcess)
+	m.sampleInt("llmgateway_limit_fail_open_total", nil, c.failOpen)
+	m.family("llmgateway_limit_store_errors_total", "counter",
+		"Failed limit store operations, by op. Calls skipped while the failure latch is open are not counted."+aggregationNotePerProcess)
+	m.sampleInt("llmgateway_limit_store_errors_total", []metricLabel{{"op", storeOpGet}}, c.get)
+	m.sampleInt("llmgateway_limit_store_errors_total", []metricLabel{{"op", storeOpIncr}}, c.incr)
+	m.sampleInt("llmgateway_limit_store_errors_total", []metricLabel{{"op", storeOpIncrGet}}, c.incrGet)
+}
+
+// writeRouterOutcomeMetrics emits the router outcome counter; absent until the first observation.
+func (g *Gateway) writeRouterOutcomeMetrics(m *metricWriter) {
+	if !stateMetricsEnabled(g.cfg) {
+		return
+	}
+	note := aggregationNotePerProcess
+	_, outcomes := g.routerStats.extraSnapshot()
+	if g.routerSharedEnabled() {
+		c, ok := g.readRouterShared(g.limiter.now())
+		if !ok {
+			return
+		}
+		outcomes, note = c.outcomes, aggregationNoteStoreBacked
+	}
+	if len(outcomes) == 0 {
+		return
+	}
+	keys := make([]routerOutcomeKey, 0, len(outcomes))
+	for k := range outcomes {
+		keys = append(keys, k)
+	}
+	sort.Slice(keys, func(a, b int) bool {
+		x, y := keys[a], keys[b]
+		if x.router != y.router {
+			return x.router < y.router
+		}
+		if x.tier != y.tier {
+			return x.tier < y.tier
+		}
+		if x.reason != y.reason {
+			return x.reason < y.reason
+		}
+		return x.outcome < y.outcome
+	})
+	m.family("llmgateway_router_outcomes_total", "counter",
+		"Finished smart router requests by router, first attempted tier, routing reason and outcome (ok, error, escalated, bad, slow)."+note)
+	for _, k := range keys {
+		m.sampleInt("llmgateway_router_outcomes_total",
+			[]metricLabel{{"router", k.router}, {"tier", k.tier}, {"reason", k.reason}, {"outcome", k.outcome}}, outcomes[k])
+	}
 }
 
 // pruneRejectionsAfterReload evicts every "user"-kind rejection scope

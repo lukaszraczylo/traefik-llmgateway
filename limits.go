@@ -945,8 +945,10 @@ type limiter struct {
 	// not "is the store currently failing" (storeLatched already answers
 	// that question for the enforcement path).
 	lastErrMsg string
-	logMu      sync.Mutex
-	failOpen   bool // store-error policy: true falls back to fallback, false refuses the request
+	// failures is guarded by logMu.
+	failures storeFailureCounts
+	logMu    sync.Mutex
+	failOpen bool // store-error policy: true falls back to fallback, false refuses the request
 	// statsAdmin, statsUserModel, statsLatency gate the admin-redesign
 	// counter families this task adds (DECISIONS: "Always-on-with-admin"
 	// vs the two opt-in sub-flags) — set once, by newConfiguredLimiter,
@@ -1284,6 +1286,44 @@ func (l *limiter) recordStoreFailure(err error) {
 	l.logMu.Unlock()
 }
 
+// Values of the op label on llmgateway_limit_store_errors_total.
+const (
+	storeOpGet     = "get"
+	storeOpIncr    = "incr"
+	storeOpIncrGet = "incr_get"
+)
+
+// storeFailureCounts are the process-lifetime limit store failure counters.
+type storeFailureCounts struct {
+	failOpen, get, incr, incrGet int64
+}
+
+func (l *limiter) storeFailureCounts() storeFailureCounts {
+	l.logMu.Lock()
+	defer l.logMu.Unlock()
+	return l.failures
+}
+
+func (l *limiter) countStoreError(op string) {
+	l.logMu.Lock()
+	defer l.logMu.Unlock()
+	switch op {
+	case storeOpGet:
+		l.failures.get++
+	case storeOpIncr:
+		l.failures.incr++
+	default:
+		l.failures.incrGet++
+	}
+}
+
+// countFailOpen counts one request admitted without the configured store.
+func (l *limiter) countFailOpen() {
+	l.logMu.Lock()
+	defer l.logMu.Unlock()
+	l.failures.failOpen++
+}
+
 // redisStatus reports whether l has a configured (non-fallback-only)
 // store, that store's most recent operation failure message, and when
 // that failure happened — the admin dashboard's redis status line (spec
@@ -1317,6 +1357,7 @@ func (l *limiter) storeGetMulti(keys []string) (v []int64, ok bool) {
 	if err == nil {
 		return v, true
 	}
+	l.countStoreError(storeOpGet)
 	l.recordStoreFailure(err)
 	return l.failPolicyGetMulti(keys)
 }
@@ -1355,6 +1396,7 @@ func (l *limiter) storeIncrMulti(entries []counterIncr) (v []int64, ok bool) {
 	if err == nil {
 		return v, true
 	}
+	l.countStoreError(storeOpIncr)
 	l.recordStoreFailure(err)
 	return l.failPolicyIncrMulti(entries)
 }
@@ -1375,21 +1417,24 @@ func (l *limiter) failPolicyIncrMulti(entries []counterIncr) ([]int64, bool) {
 // fail-open/fail-closed/latched policy storeIncrMulti/storeGetMulti already
 // apply to their own separate batches. ok is false only in the fail-closed
 // case — checkAndCount must refuse the request for that, rather than
-// treating a nil/short slice as real counter readings.
-func (l *limiter) storeIncrAndGetMulti(entries []counterIncr, reads []string) (incrVals, readVals []int64, ok bool) {
+// treating a nil/short slice as real counter readings. degraded is true when
+// the fallback answered in place of the configured store.
+func (l *limiter) storeIncrAndGetMulti(entries []counterIncr, reads []string) (incrVals, readVals []int64, ok, degraded bool) {
 	if l.store == nil {
 		incrVals, readVals, _ = l.fallback.incrAndGetMulti(entries, reads) // fallback never errors
-		return incrVals, readVals, true
+		return incrVals, readVals, true, false
 	}
-	if l.storeLatched() {
-		return l.failPolicyIncrAndGetMulti(entries, reads)
+	if !l.storeLatched() {
+		var err error
+		incrVals, readVals, err = l.store.incrAndGetMulti(entries, reads)
+		if err == nil {
+			return incrVals, readVals, true, false
+		}
+		l.countStoreError(storeOpIncrGet)
+		l.recordStoreFailure(err)
 	}
-	incrVals, readVals, err := l.store.incrAndGetMulti(entries, reads)
-	if err == nil {
-		return incrVals, readVals, true
-	}
-	l.recordStoreFailure(err)
-	return l.failPolicyIncrAndGetMulti(entries, reads)
+	incrVals, readVals, ok = l.failPolicyIncrAndGetMulti(entries, reads)
+	return incrVals, readVals, ok, ok
 }
 
 // failPolicyIncrAndGetMulti mirrors failPolicyIncrMulti for the fused
@@ -1733,7 +1778,7 @@ func (l *limiter) checkAndCountInfo(scopes []limitScope, reserve int64) (*limitV
 		}
 	}
 
-	incrVals, readVals, ok := l.storeIncrAndGetMulti(entries, reads)
+	incrVals, readVals, ok, degraded := l.storeIncrAndGetMulti(entries, reads)
 	if !ok || len(incrVals) != len(entries) || len(readVals) != len(reads) {
 		for i := range scopes {
 			scopes[i].resv = nil
@@ -1828,6 +1873,9 @@ func (l *limiter) checkAndCountInfo(scopes []limitScope, reserve int64) (*limitV
 			}
 			return v, infoFor(v, i)
 		}
+	}
+	if degraded {
+		l.countFailOpen()
 	}
 	return nil, infoFor(nil, -1)
 }

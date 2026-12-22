@@ -1165,6 +1165,7 @@ gates only the background probe sweep.
 | `path` | `string` | `/metrics` | Overrides the served path. Must start with `/`, or construction fails. A path at or under a reserved route prefix (the admin dashboard, `/v1`, `/mcp`, `/a2a`) is accepted with a construction warning — see [Metrics](#metrics). |
 | `allowedCIDRs` | `[]string` | `[]` (no bypass) | CIDR blocks whose source address may scrape without an admin key — e.g. `10.42.0.0/16` for a cluster's pod network. **Never use a whole RFC1918 range like `10.0.0.0/8`** — see [Metrics](#metrics)'s own warning for why that specific mistake is live-reproducible, not theoretical. |
 | `modelLabel` | `bool` | `false` | Adds a `model` label to the provider attempt/failure counters, breaking them out per `(provider, model)` pair. Off by default: a deployment with hundreds of discovered model ids is a series-count explosion waiting to happen. |
+| `stateMetrics` | `bool` | `true` | Emits `llmgateway_provider_breaker_open`, `llmgateway_limit_fail_open_total`, `llmgateway_limit_store_errors_total` and `llmgateway_router_outcomes_total`. `false` removes these four families. |
 
 ### `ModelPricing`
 
@@ -1311,7 +1312,14 @@ kept — a bad edit to the file never breaks already-authenticated traffic.
   consequences worth knowing:
 
   - **An idle gateway never refreshes.** With no traffic at all, the
-    discovered set stays as it was, indefinitely.
+    discovered set stays as it was, indefinitely. The retries in the next
+    bullet are the only exception.
+  - **A provider with no discovered model is retried in the background.**
+    This applies when the first listing fails or returns no model. The first
+    retry runs after 10s. The delay then doubles, up to 5 minutes. The retries
+    stop when the provider returns a model. They pause after 10 minutes
+    without a request and start again with the next request. Only the first
+    retry can add a failure to the discovery circuit breaker.
   - **A new model upstream takes up to `discoveryInterval` to appear** —
     an hour by default. Lower `discoveryInterval` on the providers whose
     catalogues actually change if you want it sooner; it costs one extra
@@ -1855,7 +1863,7 @@ The response body keeps the real model that served the request.
 
 ### Observability
 
-- **Metrics**: `llmgateway_router_requests_total{router,tier,reason}` counts each request once. `llmgateway_router_escalations_total{router,from_tier,to_tier}` counts each move to a higher tier. Same-tier failover does not count. `llmgateway_router_calibration_delta{router,tier,mode}` is a gauge of the calibration offsets. Labels come only from configured names.
+- **Metrics**: `llmgateway_router_requests_total{router,tier,reason}` counts each request once. `llmgateway_router_escalations_total{router,from_tier,to_tier}` counts each move to a higher tier. Same-tier failover does not count. `llmgateway_router_outcomes_total{router,tier,reason,outcome}` counts the finished requests by outcome. `llmgateway_router_calibration_delta{router,tier,mode}` is a gauge of the calibration offsets. Labels come only from configured names.
 - **Events**: the admin events feed records a `router_escalation` event on a cross-tier escalation or when a router exhausts its attempts. A rate gate allows one event per 30 seconds on each instance. The next event reports how many it suppressed. The event names the slow model after a first-byte miss.
 - **Admin API**: `GET /admin/api/overview` and `GET /admin/api/catalog` list routers. Each router row shows its tiers, keyword rules, `selection`, `classifier`, `shadowClassifier`, `riskZ`, `toolsMinTier`, `firstByteTimeout`, `maxAttempts`, `saturationDowngrade`, `downgradeBand`, `downgraded`, `timeoutFallback`, and `fellBack`. It also shows `calibration` (mode and offset per tier), the `adaptive` settings, the effective `maxTokensHints` value, `askTextCap` when nonzero, and `mathStrict` when enabled.
 - **Admin stats**: each row has `stats` with request counts per tier and reason, escalations, the shadow matrix, and the outcome counts. `stats.scope` is `shared` when the counters come from Redis, summed over all instances this month. It is `instance` when they come from this process since start.
@@ -3960,6 +3968,23 @@ plugin's config.
   - `llmgateway_provider_healthy{provider}` — `1`/`0` gauge from the
     discovery circuit breaker (`healthState` in the admin API); see
     [Provider health](#provider-health-discovery-circuit-breaker).
+  - `llmgateway_provider_breaker_open{provider,source}`: `1` while a circuit
+    breaker is open, else `0`. With `source="request"` it is the
+    [failover](#failover) breaker on client traffic. It stays `1` after the
+    cooldown until a request succeeds. The series appears after failover has
+    used the provider. With `source="discovery"` it is the model listing
+    breaker, for providers with `discovery`. Both include the shared breaker
+    when `redis.sharedState` is on. Take `max()` across replicas.
+  - `llmgateway_limit_fail_open_total`: requests that this replica admitted
+    on its own counters because the limit store failed. Each request counts
+    one time. Present only with a limit store. Take `sum()`.
+  - `llmgateway_limit_store_errors_total{op}`: failed limit store operations,
+    where `op` is `get`, `incr` or `incr_get`. Calls that the 5s failure
+    latch skips do not count. Present only with a limit store. Take `sum()`.
+  - `llmgateway_router_outcomes_total{router,tier,reason,outcome}`: finished
+    smart router requests. `outcome` is `ok`, `error`, `escalated`, `bad` or
+    `slow`. It reads the same counters as
+    `llmgateway_router_requests_total`.
   - `llmgateway_target_healthy{kind,target}` — `1`/`0` gauge for an MCP
     server or A2A agent's tracked health; `kind` is `"mcp"` or `"agent"`.
     No sample at all for a target this tracker has never observed — see
