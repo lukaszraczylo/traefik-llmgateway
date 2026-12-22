@@ -2333,7 +2333,10 @@ never a second candidate to try.
   and body are committed and the request is never retried elsewhere.
 - **Cut streams fail**: an OpenAI-compatible stream that ends with neither
   a `finish_reason` nor `data: [DONE]` (for example, the model server died
-  mid-reply) counts as an upstream failure, not a finished answer. Before
+  mid-reply) counts as an upstream failure, not a finished answer. The same
+  applies to an Anthropic stream with no stop reason and no `message_stop`,
+  to a Gemini stream with no `finishReason`, and to an `error` object in
+  either stream. Before
   any output it fails over like any other failure. After output, the
   client gets an error event instead of `[DONE]`: on `/v1/chat/completions`
   `data: {"error":{"message":"upstream stream ended before the response
@@ -2520,7 +2523,8 @@ cached bodies for the same request.
   the resolved upstream model id, the client's own exactly-as-sent
   `model` string (`requestedModel`), the endpoint (`chat`,
   `messages` or `embeddings`), and the canonical JSON of the request body with
-  `stream_options` and `user` removed. For `/v1/messages`, the forwarded
+  `stream_options` and `user` removed. Numbers keep the text that the client
+  sent, so `1` and `1.0` give two keys. For `/v1/messages`, the forwarded
   `anthropic-beta` set (split on commas, case preserved, sorted, de-duplicated)
   is also hashed in when present (a header made only of commas and spaces counts as absent and is not forwarded); with `stripClientAnthropicBeta: true` the
   header is ignored. Entries are shared across users and groups. `requestedModel` and the endpoint
@@ -2623,7 +2627,7 @@ providers:
     promptCache: {key: true}
 ```
 
-- `inject: true` (`anthropic` type only). The gateway adds up to 4 rolling `cache_control: {type: ephemeral}` breakpoints: the last tool, the last system block, and the last content block of the second-to-last and last user messages. If the request already carries any `cache_control`, the gateway adds none. It applies to translated chat requests and to `/v1/messages`.
+- `inject: true` (`anthropic` type only). The gateway adds up to 4 rolling `cache_control: {type: ephemeral}` breakpoints: the last tool, the last system block, and the last content block of the second-to-last and last user messages. If the request already carries any `cache_control`, top-level too, the gateway adds none. It applies to translated chat requests and to `/v1/messages`.
 - `key: true` (`openai` type only). When the client sent no `prompt_cache_key`, the gateway sets one: a 32-character hex hash of the caller and the conversation id. A client value, even an empty one, always wins. The key never contains a raw id or prompt text. It does not change the response-cache key.
 
 The chat-to-Anthropic translation always keeps a `cache_control` marker that the client put on a system message.
@@ -2736,12 +2740,26 @@ one.
 |---|---|---|
 | Wire format | Always OpenAI-shaped in, OpenAI-shaped out. | The provider's own native format, untouched. |
 | Authorization | `group.allowsProviderModel` AND `group.allowsProvider`, both checked against the resolved provider (`modelRegistry.resolve` — see [Model routing](#model-routing)). | `group.allowsProvider`, always. `group.allowsProviderModel` (or, for a multi-group/personal-grant caller, `group.allowsPassthroughModelForPath`) too, but ONLY when the group's `models` list is non-empty — see the model-enforcement note below the table. `passthroughPaths`, when set, also gates the REST path, coupled to the same grant as the model check for a multi-group caller. |
-| Translation | `openai`-type: body forwarded verbatim (model id rewritten). `anthropic`/`gemini`: full bidirectional translation, including streaming, chunk by chunk. | None — a raw reverse proxy. |
+| Translation | `openai`-type: body forwarded verbatim (model id rewritten, Gemini thought signature removed from tool call ids). `anthropic`/`gemini`: full bidirectional translation, including streaming, chunk by chunk. See [Translation details](#translation-details). | None — a raw reverse proxy. |
 | Model alias in the response | Translated providers (`anthropic`, `gemini`) echo back the client's exact requested model string in the response's `model` field, even though the upstream call used the resolved provider model id. An `openai`-type response is a verbatim passthrough of the upstream body, so it carries whatever model id the upstream itself returned — this asymmetry is intentional, not a bug. | The upstream's own `model` field, verbatim — there is no alias to echo. |
 | Embeddings | `openai`-type: passthrough. `gemini`: mapped to `:embedContent`/`:batchEmbedContents`. `anthropic`: **501** — Anthropic's API has no embeddings endpoint. | Whatever the provider itself supports at that path, subject to the same `models`/`passthroughPaths` authorization as every other native passthrough request. |
 | Rerank | `openai`-type: passthrough to `/v1/rerank`, or translated to Workers AI's run endpoint when `rerankDialect: workers-ai`. `anthropic` and `gemini`: **501** — neither has a rerank API. | Whatever the provider itself supports at that path, subject to the same `models`/`passthroughPaths` authorization as every other native passthrough request. |
-| Unsupported parameters | A semantically meaningful field the target provider cannot express (e.g. `n > 1`, `logit_bias`, `logprobs` on Anthropic) is a **400**, never silently dropped. | Not applicable — the request reaches the provider exactly as sent. |
+| Unsupported parameters | A semantically meaningful field the target provider cannot express (for example `n > 1`, `logit_bias` or `logprobs` on Anthropic) is a **400**, never silently dropped. | Not applicable — the request reaches the provider exactly as sent. |
 | Non-2xx upstream response | Wrapped in the gateway's own error envelope, with the provider's own body embedded under `error.upstream`. | Forwarded to the client exactly as the upstream sent it — status, headers, and body. |
+
+### Translation details
+
+These rules apply to translated chat requests.
+
+- **Gemini thought signatures.** Gemini returns a `thoughtSignature` with a function call and requires it on the next request. The gateway appends it to the tool call id, after the marker `__tsig__`, in base64url. Send the id back unchanged. An id can be some kilobytes long, so a client must not shorten it. The gateway removes the signature before it sends the id to another provider type. A call of the current turn with no signature gets Google's `skip_thought_signature_validator` value.
+- **Call ids.** A call id that the gateway makes for Gemini has a random part, so it does not repeat between turns.
+- **Large integers.** The gateway keeps number literals as the client sent them, above 2^53 too.
+- **Tool schemas.** Gemini gets `parametersJsonSchema`. A tool without parameters gets an empty object schema on Anthropic.
+- **`response_format`.** Gemini gets `responseMimeType` and `responseJsonSchema`. Anthropic gets `output_config.format` for `json_schema`, and returns a **400** for `json_object`. Anthropic accepts a limited set of JSON Schema and refuses the rest. `text` is accepted on both.
+- **`parallel_tool_calls: false`.** Anthropic gets `disable_parallel_tool_use`. Gemini returns a **400** when the request has tools. `true` is accepted on both.
+- **Stop reasons.** `model_context_window_exceeded` gives `length`. A Gemini `MALFORMED_FUNCTION_CALL` is an upstream error.
+- **Empty assistant turns.** The gateway sends the `refusal` text. It leaves out a turn with no content, refusal or tool call.
+- **Cached tokens.** A response reports them in `usage.prompt_tokens_details.cached_tokens`.
 
 ### Native passthrough model authorization
 
@@ -2856,7 +2874,7 @@ Behavior depends entirely on the resolved provider's configured `type`:
 
 | Resolved provider `type` | Behavior |
 |---|---|
-| `anthropic` | **Passthrough.** The request reaches that provider's own `/v1/messages` endpoint untranslated — no message-body translation of any kind. The response reaches the client BYTE-FOR-BYTE identical, with one exception: `"model"` is rewritten to the client's own requested alias, the same routing rewrite every route applies before any adapter call — not a translation of the response body. This is a real byte-level guarantee, not an approximation: every other field's value is copied from the upstream's raw bytes without ever passing through a Go value, so a JSON integer beyond `float64`'s exact range (inside, say, a `tool_use` block's arbitrary `input`) survives intact instead of being silently rounded. |
+| `anthropic` | **Passthrough.** The request reaches that provider's own `/v1/messages` endpoint untranslated. The gateway changes only `model` and removes a Gemini thought signature from tool ids. The response reaches the client BYTE-FOR-BYTE identical, with one exception: `"model"` is rewritten to the client's own requested alias, the same routing rewrite every route applies before any adapter call — not a translation of the response body. This is a real byte-level guarantee, not an approximation: every other field's value is copied from the upstream's raw bytes without ever passing through a Go value, so a JSON integer beyond `float64`'s exact range (inside, say, a `tool_use` block's arbitrary `input`) survives intact instead of being silently rounded. |
 | `openai` or `gemini` | **Full bidirectional translation**, through the same `providerAdapter.chatCompletion` a `/v1/chat/completions` request against that provider already uses — its contract is OpenAI-shape in, OpenAI-shape out regardless of provider type. The Anthropic-shaped request is translated to OpenAI's shape before the call; that provider's OpenAI-shaped response is translated back to Anthropic's shape before it reaches the client. |
 
 A few translation specifics worth knowing:
@@ -2867,6 +2885,15 @@ A few translation specifics worth knowing:
   injection always overrides whatever the allowlist copied), so Claude
   Code and the SDKs can still opt into 1M context, token-efficient
   tools, computer use, and other beta features through this route.
+- **Images in a `tool_result`** follow all the tool messages, in one
+  `user` message.
+- **Anthropic server tools** (a `type` other than `custom`) have no
+  OpenAI equivalent. The gateway drops them and logs a warning.
+- **Stop reasons.** A `content_filter` finish gives `refusal`. A `length`
+  finish with incomplete tool arguments gives `max_tokens` without that
+  tool call.
+- **Cache reads** of a translated provider appear in
+  `cache_read_input_tokens`. `input_tokens` then excludes them.
 - **Prompt-cache tokens are billed.** Anthropic's
   `cache_creation_input_tokens` and `cache_read_input_tokens` fold into
   the same combined prompt-token count every other route's budgets
