@@ -94,6 +94,12 @@ type Config struct {
 	// discovery/builtin/absent, same as before this feature existed.
 	// Validated at construction (validateModelMeta, modelmeta.go).
 	ModelMeta map[string]*ModelMetaConfig `json:"modelMeta,omitempty"`
+	// RequestIDHeader names the request id header; "off" disables it.
+	RequestIDHeader string `json:"requestIdHeader,omitempty"`
+	// MaxTotalDuration bounds one whole request; empty means no deadline.
+	MaxTotalDuration string `json:"maxTotalDuration,omitempty"`
+	// BodyReadTimeout bounds the request body read; "0" disables it.
+	BodyReadTimeout string `json:"bodyReadTimeout,omitempty"`
 	// Breaker configures the discovery circuit breaker (feat/provider-
 	// health): how many consecutive discovery-refresh failures open a
 	// provider's breaker, and how long it then backs off before probing
@@ -125,15 +131,9 @@ type Config struct {
 	// construction error — zero or negative never means "no timeout" here,
 	// since that would silently reintroduce the exact hang this feature
 	// fixes.
-	// RequestIDHeader names the request id header; "off" disables it.
-	RequestIDHeader string `json:"requestIdHeader,omitempty"`
-	// MaxTotalDuration bounds one whole request; empty means no deadline.
-	MaxTotalDuration string `json:"maxTotalDuration,omitempty"`
-	// BodyReadTimeout bounds the request body read; "0" disables it.
-	BodyReadTimeout string         `json:"bodyReadTimeout,omitempty"`
-	RequestTimeout  string         `json:"requestTimeout,omitempty"`
-	Failover        FailoverConfig `json:"failover"`
-	Breaker         BreakerConfig  `json:"breaker"`
+	RequestTimeout string         `json:"requestTimeout,omitempty"`
+	Failover       FailoverConfig `json:"failover"`
+	Breaker        BreakerConfig  `json:"breaker"`
 	// Retry is a struct value, not a pointer, because its own Enabled
 	// field is the on/off signal (unlike Redis/Users, where the block's
 	// mere presence is the signal) — so its tag omits "omitempty":
