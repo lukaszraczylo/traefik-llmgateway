@@ -2758,8 +2758,22 @@ The gateway writes one JSON line to stderr for each request that it answers. It 
 | `promptTokens`, `completionTokens`, `costMicroUsd` | Usage that the gateway accounted |
 | `firstByteMs`, `durationMs` | Time to the first response byte, and total time |
 | `reason` | Why the gateway refused the request, when it has one |
+| `upstreamError` | The last attempt that a provider refused, on the chat completions, messages, embeddings and rerank routes. See [Upstream errors](#upstream-errors) |
 | `headers` | The request headers that `requestLog.headers` names |
 | `router` | Routing facts of a smart router request, only with `requestLog.router: true` |
+
+#### Upstream errors
+
+`upstreamError` can be there with status `200`, when another provider answered. It can also name a different provider than the `provider` field, when the next attempt failed without a response.
+
+| Field | Content |
+|---|---|
+| `provider`, `status` | The provider that refused the attempt, and its HTTP status |
+| `type`, `code` | The error type and code of the provider, or `other` when the gateway does not know the value |
+| `param` | The request field that the provider names, without indexes. An unknown part is `other` |
+| `cause` | A guess from the message of a 400, 413 or 422, for example `contextOverflow` or `systemOrder` |
+
+A provider can repeat the prompt or a key in its error. Thus the log holds only values from fixed lists, and never the message.
 
 `requestLog.router` is off by default. With it on, a routed request gets a `router` object. Use it to join the steps of one conversation.
 

@@ -749,6 +749,7 @@ func (g *Gateway) runMeteredCall(sw *statusTrackingWriter, r *http.Request, scop
 				result = withAnswerFlags(result, chatFinishReason(sw.finish), probe == nil || probe.seen)
 			}
 		}
+		rec.setUpstreamError(providerName, callErr)
 		bad := plan != nil && plan.badResult(result, callErr, sw.wroteHeader)
 		if plan != nil {
 			plan.clientEnded = callErr != nil && !routerEscalatable(callErr, true)

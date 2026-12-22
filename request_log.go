@@ -60,16 +60,18 @@ type requestRecord struct {
 	tier         string
 	routerReason string
 	denyReason   string
-	priorID      []string
-	attempts     int
-	promptTokens int64
-	outputTokens int64
-	costMicroUSD int64
-	cachedTokens int64
-	stream       bool
-	streamCut    bool
-	cacheHit     bool
-	answered     bool
+	// upstreamError describes the last refused attempt, nil when none was refused.
+	upstreamError *requestLogUpstreamError
+	priorID       []string
+	attempts      int
+	promptTokens  int64
+	outputTokens  int64
+	costMicroUSD  int64
+	cachedTokens  int64
+	stream        bool
+	streamCut     bool
+	cacheHit      bool
+	answered      bool
 	// relayed means the status is the upstream's, so a 401 or 403 is not this gateway's denial.
 	relayed bool
 	// returned stays false when a panic unwinds the router.
@@ -308,36 +310,37 @@ func (g *Gateway) beginRequest(w http.ResponseWriter, r *http.Request) (*request
 }
 
 type requestLogLine struct {
-	Headers        map[string]string `json:"headers,omitempty"`
-	Router         *requestLogRouter `json:"router,omitempty"`
-	Time           string            `json:"time"`
-	Log            string            `json:"log"`
-	Gateway        string            `json:"gateway"`
-	RequestID      string            `json:"requestId"`
-	Method         string            `json:"method"`
-	Path           string            `json:"path"`
-	Route          string            `json:"route"`
-	User           string            `json:"user,omitempty"`
-	Group          string            `json:"group,omitempty"`
-	Model          string            `json:"model,omitempty"`
-	ServedModel    string            `json:"servedModel,omitempty"`
-	Provider       string            `json:"provider,omitempty"`
-	Tier           string            `json:"tier,omitempty"`
-	RouterReason   string            `json:"routerReason,omitempty"`
-	Outcome        string            `json:"outcome"`
-	Reason         string            `json:"reason,omitempty"`
-	Attempts       int               `json:"attempts"`
-	Status         int               `json:"status"`
-	PromptTokens   int64             `json:"promptTokens"`
-	OutputTokens   int64             `json:"completionTokens"`
-	CostMicroUSD   int64             `json:"costMicroUsd"`
-	FirstByteMs    int64             `json:"firstByteMs"`
-	FirstOutputMs  int64             `json:"firstOutputMs,omitempty"`
-	DurationMs     int64             `json:"durationMs"`
-	Stream         bool              `json:"stream"`
-	StreamCut      bool              `json:"streamCut,omitempty"`
-	CacheHit       bool              `json:"cacheHit,omitempty"`
-	ClientCanceled bool              `json:"clientCanceled"`
+	Headers        map[string]string        `json:"headers,omitempty"`
+	Router         *requestLogRouter        `json:"router,omitempty"`
+	UpstreamError  *requestLogUpstreamError `json:"upstreamError,omitempty"`
+	Time           string                   `json:"time"`
+	Log            string                   `json:"log"`
+	Gateway        string                   `json:"gateway"`
+	RequestID      string                   `json:"requestId"`
+	Method         string                   `json:"method"`
+	Path           string                   `json:"path"`
+	Route          string                   `json:"route"`
+	User           string                   `json:"user,omitempty"`
+	Group          string                   `json:"group,omitempty"`
+	Model          string                   `json:"model,omitempty"`
+	ServedModel    string                   `json:"servedModel,omitempty"`
+	Provider       string                   `json:"provider,omitempty"`
+	Tier           string                   `json:"tier,omitempty"`
+	RouterReason   string                   `json:"routerReason,omitempty"`
+	Outcome        string                   `json:"outcome"`
+	Reason         string                   `json:"reason,omitempty"`
+	Attempts       int                      `json:"attempts"`
+	Status         int                      `json:"status"`
+	PromptTokens   int64                    `json:"promptTokens"`
+	OutputTokens   int64                    `json:"completionTokens"`
+	CostMicroUSD   int64                    `json:"costMicroUsd"`
+	FirstByteMs    int64                    `json:"firstByteMs"`
+	FirstOutputMs  int64                    `json:"firstOutputMs,omitempty"`
+	DurationMs     int64                    `json:"durationMs"`
+	Stream         bool                     `json:"stream"`
+	StreamCut      bool                     `json:"streamCut,omitempty"`
+	CacheHit       bool                     `json:"cacheHit,omitempty"`
+	ClientCanceled bool                     `json:"clientCanceled"`
 }
 
 // releaseResponseID puts back what the response held before beginRequest, for a request that is
@@ -403,7 +406,7 @@ func (g *Gateway) finishRequest(rec *requestRecord, client context.Context) {
 		Headers: rec.headers, Attempts: rec.attempts, Status: status,
 		PromptTokens: rec.promptTokens, OutputTokens: rec.outputTokens, CostMicroUSD: rec.costMicroUSD,
 		DurationMs: elapsed.Milliseconds(), Stream: stream, StreamCut: cut, CacheHit: rec.cacheHit,
-		ClientCanceled: canceled,
+		ClientCanceled: canceled, UpstreamError: rec.upstreamError,
 	}
 	if !rec.firstOutput.IsZero() {
 		line.FirstOutputMs = rec.firstOutput.Sub(rec.start).Milliseconds()
