@@ -527,7 +527,8 @@ type authEntry struct {
 	// expires is zero for a key that does not expire.
 	expires time.Time
 	// more holds the user's further keys, set on the entry buildEntry returns.
-	more   []*authEntry
+	// Its type is not authEntry: Yaegi v0.16.1 cannot load a self-referencing slice here.
+	more   []userKey
 	digest [32]byte
 }
 
@@ -1095,7 +1096,7 @@ func (a *authStore) buildEntry(uc *UserConfig) (*authEntry, error) {
 	if err := uc.Limits.validate(); err != nil {
 		return nil, fmt.Errorf("llmgateway: user %q: %w", uc.Name, err)
 	}
-	entries, err := resolveUserEntries(uc)
+	keys, err := resolveUserKeys(uc)
 	if err != nil {
 		return nil, err
 	}
@@ -1108,13 +1109,7 @@ func (a *authStore) buildEntry(uc *UserConfig) (*authEntry, error) {
 		groupName:    groupNames[0],
 		admin:        uc.Admin,
 	}
-	for _, entry := range entries {
-		entry.user = owner
-		entry.group = effective
-	}
-	primary := entries[0]
-	primary.more = entries[1:]
-	return primary, nil
+	return &authEntry{user: owner, group: effective, digest: keys[0].digest, expires: keys[0].expires, more: keys[1:]}, nil
 }
 
 // replaceFileUsers rebuilds the file-sourced portion of the store from us. A

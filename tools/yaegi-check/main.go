@@ -1071,6 +1071,9 @@ func run() error {
 	if err := exerciseMemberLimits(handler); err != nil {
 		return err
 	}
+	if err := exerciseAPIKeys(i, pkgName); err != nil {
+		return err
+	}
 	if err := exerciseLimitExempt(handler); err != nil {
 		return err
 	}

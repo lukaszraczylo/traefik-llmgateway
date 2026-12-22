@@ -6,16 +6,22 @@ import (
 	"time"
 )
 
-// resolveUserEntries returns one authEntry per key of uc, apiKey first, each
-// with its digest and expiry only. Errors never contain a key.
-func resolveUserEntries(uc *UserConfig) ([]*authEntry, error) {
-	var out []*authEntry
+// userKey is one resolved key of a user.
+type userKey struct {
+	expires time.Time
+	digest  [32]byte
+}
+
+// resolveUserKeys returns the keys of uc, apiKey first. Errors never contain a
+// key.
+func resolveUserKeys(uc *UserConfig) ([]userKey, error) {
+	var out []userKey
 	if uc.APIKey != "" || len(uc.APIKeys) == 0 {
-		entry, err := keyEntry(uc.Name, uc.APIKey, time.Time{})
+		key, err := resolveUserKey(uc.Name, uc.APIKey, time.Time{})
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, entry)
+		out = append(out, key)
 	}
 	for i, k := range uc.APIKeys {
 		if k == nil {
@@ -25,24 +31,24 @@ func resolveUserEntries(uc *UserConfig) ([]*authEntry, error) {
 		if err != nil {
 			return nil, fmt.Errorf("llmgateway: user %q: apiKeys[%d].%w", uc.Name, i, err)
 		}
-		entry, err := keyEntry(uc.Name, k.Key, expires)
+		key, err := resolveUserKey(uc.Name, k.Key, expires)
 		if err != nil {
 			return nil, err
 		}
-		out = append(out, entry)
+		out = append(out, key)
 	}
 	return out, nil
 }
 
-func keyEntry(userName, configured string, expires time.Time) (*authEntry, error) {
+func resolveUserKey(userName, configured string, expires time.Time) (userKey, error) {
 	key, err := resolveSecret(configured)
 	if err != nil {
-		return nil, fmt.Errorf("llmgateway: user %q: %w", userName, err)
+		return userKey{}, fmt.Errorf("llmgateway: user %q: %w", userName, err)
 	}
 	if key == "" {
-		return nil, fmt.Errorf("llmgateway: user %q has an empty API key", userName)
+		return userKey{}, fmt.Errorf("llmgateway: user %q has an empty API key", userName)
 	}
-	return &authEntry{digest: sha256.Sum256([]byte(key)), expires: expires}, nil
+	return userKey{digest: sha256.Sum256([]byte(key)), expires: expires}, nil
 }
 
 // expandKeys indexes every key of every user. A digest is unique across all
@@ -50,7 +56,10 @@ func keyEntry(userName, configured string, expires time.Time) (*authEntry, error
 func expandKeys(users map[[32]byte]*authEntry) (map[[32]byte]*authEntry, error) {
 	out := make(map[[32]byte]*authEntry, len(users))
 	for _, primary := range users {
-		entries := append([]*authEntry{primary}, primary.more...)
+		entries := []*authEntry{primary}
+		for _, k := range primary.more {
+			entries = append(entries, &authEntry{user: primary.user, group: primary.group, digest: k.digest, expires: k.expires})
+		}
 		for _, entry := range entries {
 			if _, dup := out[entry.digest]; dup {
 				return nil, fmt.Errorf("llmgateway: duplicate API key for user %q", entry.user.name)
