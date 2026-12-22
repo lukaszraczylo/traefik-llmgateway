@@ -400,6 +400,38 @@ func anthropicToolsFromOpenAI(toolsRaw []any) []any {
 	return out
 }
 
+// disableParallelToolUse sets Anthropic's flag, which lives in tool_choice. The "none" type calls no tool.
+func disableParallelToolUse(out map[string]any) {
+	choice, ok := out["tool_choice"].(map[string]any)
+	if !ok {
+		choice = map[string]any{"type": "auto"}
+		out["tool_choice"] = choice
+	}
+	if choice["type"] != "none" {
+		choice["disable_parallel_tool_use"] = true
+	}
+}
+
+// responseFormatFrom reads OpenAI's response_format. kind is "" for the default, else "json_object" or
+// "json_schema". supported is false for any other value.
+func responseFormatFrom(req map[string]any) (kind string, schema any, supported bool) {
+	v := req["response_format"]
+	if v == nil {
+		return "", nil, true
+	}
+	format, _ := v.(map[string]any)
+	switch format["type"] {
+	case "text":
+		return "", nil, true
+	case "json_object":
+		return "json_object", nil, true
+	case "json_schema":
+		js, _ := format["json_schema"].(map[string]any)
+		return "json_schema", js["schema"], true
+	}
+	return "", nil, false
+}
+
 // anthropicRequestFromOpenAI maps an OpenAI chat-completion request body
 // to an Anthropic Messages API request body, per this file's request
 // mapping table. It returns a *translateError — never wrapped — for a
@@ -513,14 +545,10 @@ func anthropicRequestFromOpenAI(req map[string]any) (map[string]any, error) {
 	out["messages"] = anthMsgs
 
 	maxTokens := int64(anthropicDefaultMaxTokens)
-	if v, ok := req["max_completion_tokens"]; ok {
-		if n, ok2 := toInt64(v); ok2 {
-			maxTokens = n
-		}
-	} else if v, ok := req["max_tokens"]; ok {
-		if n, ok2 := toInt64(v); ok2 {
-			maxTokens = n
-		}
+	if n, ok := toInt64(req["max_completion_tokens"]); ok {
+		maxTokens = n
+	} else if n, ok := toInt64(req["max_tokens"]); ok {
+		maxTokens = n
 	}
 	out["max_tokens"] = maxTokens
 
@@ -568,6 +596,18 @@ func anthropicRequestFromOpenAI(req map[string]any) (map[string]any, error) {
 	}
 	if hasTools && !dropTools {
 		out["tools"] = anthropicToolsFromOpenAI(toolsRaw)
+		if req["parallel_tool_calls"] == false {
+			disableParallelToolUse(out)
+		}
+	}
+
+	kind, schema, supported := responseFormatFrom(req)
+	// Anthropic's structured output needs a schema, so json_object has no equivalent.
+	if !supported || (kind != "" && schema == nil) {
+		return nil, unsupportedFieldError("response_format")
+	}
+	if schema != nil {
+		out["output_config"] = map[string]any{"format": map[string]any{"type": "json_schema", "schema": schema}}
 	}
 
 	if v, ok := req["user"]; ok {

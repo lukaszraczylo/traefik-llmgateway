@@ -430,8 +430,8 @@ func requestedOutputTokens(req map[string]any, endpoint string) int64 {
 		keys = keys[1:]
 	}
 	for _, k := range keys {
-		v, present := req[k]
-		if !present {
+		v := req[k]
+		if v == nil {
 			continue
 		}
 		n, ok := toInt64(v)

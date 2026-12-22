@@ -422,11 +422,9 @@ func geminiRequestFromOpenAI(req map[string]any) (map[string]any, error) {
 	// branch below is exercised by the integration suite's gemini chat
 	// request (integration/integration_test.go, TestUnifiedChatAllProviders,
 	// which sets "max_tokens") under real Traefik + Yaegi.
-	if v, ok := req["max_completion_tokens"]; ok {
-		if n, ok2 := toInt64(v); ok2 {
-			maxTokens = n
-			hasMaxTokens = true
-		}
+	if n, ok := toInt64(req["max_completion_tokens"]); ok {
+		maxTokens = n
+		hasMaxTokens = true
 	} else if v, ok := req["max_tokens"]; ok {
 		if n, ok2 := toInt64(v); ok2 {
 			maxTokens = n
@@ -451,12 +449,26 @@ func geminiRequestFromOpenAI(req map[string]any) (map[string]any, error) {
 			genConfig["stopSequences"] = seqs
 		}
 	}
+	kind, schema, supported := responseFormatFrom(req)
+	if !supported {
+		return nil, geminiUnsupportedFieldError("response_format")
+	}
+	if kind != "" {
+		genConfig["responseMimeType"] = "application/json"
+	}
+	if schema != nil {
+		genConfig["responseJsonSchema"] = schema
+	}
 	if len(genConfig) > 0 {
 		out["generationConfig"] = genConfig
 	}
 
 	if toolsRaw, ok := req["tools"].([]any); ok && len(toolsRaw) > 0 {
 		out["tools"] = geminiToolsFromOpenAI(toolsRaw)
+	}
+	// Gemini has no switch for parallel calls. Without tools there is nothing to disable.
+	if toolsRaw, _ := req["tools"].([]any); len(toolsRaw) > 0 && req["parallel_tool_calls"] == false {
+		return nil, geminiUnsupportedFieldError("parallel_tool_calls")
 	}
 	if tc, ok := req["tool_choice"]; ok {
 		if toolConfig := geminiToolConfigFromOpenAI(tc); toolConfig != nil {
