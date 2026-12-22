@@ -298,7 +298,7 @@ func TestReloaderAppliesOnlyChangedValidConfig(t *testing.T) {
 	}
 	for _, s := range steps {
 		write(s.content)
-		r.check(s.force)
+		r.check(context.Background(), s.force)
 		if got := serveBody(t, sw); got != s.wantBody {
 			t.Errorf("%s: served %q, want %q", s.name, got, s.wantBody)
 		}
@@ -315,7 +315,7 @@ func TestReloaderMissingFileKeepsServing(t *testing.T) {
 	sw := &swapHandler{}
 	sw.cur.Store(newGeneration(h0, func() {}))
 	r := newReloader(path, []byte("one"), fb.build, sw, time.Hour, newLogger("error"))
-	r.check(false)
+	r.check(context.Background(), false)
 	if got := serveBody(t, sw); got != "one" {
 		t.Errorf("served %q after the file vanished, want one", got)
 	}
@@ -375,7 +375,7 @@ users:
 	if err := os.WriteFile(path, cfgFor("model-b"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	r.check(false)
+	r.check(context.Background(), false)
 	body := models()
 	if !strings.Contains(body, "model-b") || strings.Contains(body, "model-a") {
 		t.Fatalf("models after reload = %s, want model-b only", body)

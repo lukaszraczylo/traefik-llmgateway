@@ -31,6 +31,7 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
 	"net/http"
 	"os"
 	"os/signal"
@@ -248,6 +249,11 @@ func run() error {
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
+	// Registered before the build: an unhandled SIGHUP ends the process.
+	hup := make(chan os.Signal, 1)
+	signal.Notify(hup, syscall.SIGHUP)
+	defer signal.Stop(hup)
+
 	build := gatewayBuilder(ctx, opts.configPath, opts.name, log)
 	handler, err := build(raw)
 	if err != nil {
@@ -317,9 +323,6 @@ func run() error {
 	go func() { errCh <- srv.ListenAndServe() }()
 	log.info("listening on %s (health %s, ready %s)", opts.listenAddr, opts.healthPath, opts.readyPath)
 
-	hup := make(chan os.Signal, 1)
-	signal.Notify(hup, syscall.SIGHUP)
-	defer signal.Stop(hup)
 	reloadDone := make(chan struct{})
 	go func() {
 		defer close(reloadDone)
@@ -539,6 +542,9 @@ func decodeConfig(path string, raw []byte) (*traefikllmgateway.Config, error) {
 	if err := dec.Decode(cfg); err != nil {
 		return nil, fmt.Errorf("config %s: %w", path, err)
 	}
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		return nil, fmt.Errorf("config %s: data after the JSON value", path)
+	}
 	return cfg, nil
 }
 
@@ -563,8 +569,14 @@ func decodeConfig(path string, raw []byte) (*traefikllmgateway.Config, error) {
 // can reintroduce it quietly.
 func yamlToJSON(raw []byte) ([]byte, error) {
 	var doc map[string]any
-	if err := yaml.Unmarshal(raw, &doc); err != nil {
+	dec := yaml.NewDecoder(bytes.NewReader(raw))
+	// io.EOF here is an empty file, which decodes to the zero Config.
+	if err := dec.Decode(&doc); err != nil && !errors.Is(err, io.EOF) {
 		return nil, fmt.Errorf("parse yaml: %w", err)
+	}
+	var rest yaml.Node
+	if err := dec.Decode(&rest); !errors.Is(err, io.EOF) {
+		return nil, errors.New("parse yaml: the file holds more than one document")
 	}
 	j, err := json.Marshal(doc)
 	if err != nil {

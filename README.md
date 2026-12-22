@@ -172,6 +172,8 @@ stderr by the root package (`logger.go`) and is never filtered.
 The config file is the same structure as the plugin's `plugin.llmgateway`
 block, hoisted to the top level — so a `Middleware` CR's `spec.plugin.llmgateway`
 can be lifted into a `ConfigMap` unchanged. `.json` is accepted directly.
+The file must hold one document. The binary refuses data after the JSON value
+and a second YAML document, which includes a closing `---` line.
 
 ### Config reload in the binary
 
@@ -191,7 +193,9 @@ must be positive.
   the cause can be outside the file, such as a secret file that is not
   mounted yet. It logs each distinct error once.
 - **`SIGHUP` always rebuilds**, even when the content is unchanged. Use it
-  after you rotate a secret that a `file:/path` reference reads.
+  after you rotate a secret that a `file:/path` reference reads. A `SIGHUP`
+  during startup rebuilds once the binary serves. A shutdown signal during a
+  rebuild discards the new gateway.
 - **The check compares content, not timestamps.** A Kubernetes `ConfigMap`
   mount, which swaps a symlink, reloads within one interval.
 - **A rebuilt gateway starts with fresh in-process state.** Without Redis,

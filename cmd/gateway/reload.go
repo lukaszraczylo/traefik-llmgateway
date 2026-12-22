@@ -208,9 +208,9 @@ func newReloader(path string, raw []byte, build func([]byte) (http.Handler, erro
 }
 
 // check rebuilds when the file content differs from the serving config, or always when force is set.
-// A rejected config keeps the old gateway serving. It is retried on every check, because the cause can be outside
+// A gateway built after ctx ended is closed, never swapped in. A rejected config keeps the old gateway serving. It is retried on every check, because the cause can be outside
 // the file (a secret file not mounted yet); each distinct error is logged once.
-func (r *reloader) check(force bool) {
+func (r *reloader) check(ctx context.Context, force bool) {
 	raw, err := os.ReadFile(r.path)
 	if err != nil {
 		r.readErr = r.logOnce(r.readErr, fmt.Sprintf("reload: read %s: %v; still serving the previous config", r.path, err))
@@ -224,6 +224,10 @@ func (r *reloader) check(force bool) {
 	h, err := r.build(raw)
 	if err != nil {
 		r.buildErr = r.logOnce(r.buildErr, fmt.Sprintf("reload: config %s rejected; still serving the previous config: %v", r.path, err))
+		return
+	}
+	if ctx.Err() != nil {
+		closeGateway(h, r.log)
 		return
 	}
 	r.buildErr = ""
@@ -261,10 +265,13 @@ func (r *reloader) run(ctx context.Context, interval time.Duration, hup <-chan o
 			if ctx.Err() != nil {
 				return
 			}
-			r.check(false)
+			r.check(ctx, false)
 		case <-hup:
+			if ctx.Err() != nil {
+				return
+			}
 			r.log.info("reload: SIGHUP, rebuilding from %s", r.path)
-			r.check(true)
+			r.check(ctx, true)
 		}
 	}
 }
