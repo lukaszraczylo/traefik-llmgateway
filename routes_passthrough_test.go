@@ -3487,3 +3487,45 @@ func TestTargetProxy_TransportErrorRedactsTargetHeaders(t *testing.T) {
 	assert.Contains(t, logs, "upstream connection error")
 	assert.NotContains(t, logs, token)
 }
+
+func TestProxy_RefusedMCPReplyIsAnUpstreamFault(t *testing.T) {
+	document := `{"jsonrpc":"2.0","id":1,"result":{"tools":[],"pad":"` + strings.Repeat("a", int(mcpBackendCallResponseMaxBytes)) + `"}}`
+	cases := map[string]struct {
+		contentType, reply, metric string
+	}{
+		"event stream": {"text/event-stream", oversizeToolsEvent(), `llmgateway_responses_total{endpoint="mcp",code_class="stream_cut",stream="true"} 1`},
+		"document":     {"application/json", document, `llmgateway_responses_total{endpoint="mcp",code_class="5xx",stream="false"} 1`},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			backend := newToolBackend(t, c.contentType, c.reply)
+			cfg := newToolConfig(backend.srv.URL, "http://beta.invalid")
+			cfg.Metrics = &MetricsConfig{Enabled: true}
+			gw, ok := newToolGateway(t, cfg).(*Gateway)
+			if !ok {
+				t.Fatal("handler is not *Gateway")
+			}
+			sink := &logSink{}
+			gw.requestOut = sink
+			logged := captureStderr(t, func() {
+				mcpDoRequest(gw, http.MethodPost, "/mcp/alpha", "sk-alice", `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`)
+			})
+			if strings.Contains(logged, "client went away") {
+				t.Error("the refusal was logged as a client fault")
+			}
+			if !strings.Contains(logged, "ERROR mcp target (name alpha): the gateway refused the upstream reply") {
+				t.Errorf("no upstream fault in the log: %s", logged)
+			}
+			events := gw.events.ring.snapshot(eventRingCap)
+			if len(events) != 1 || events[0].Kind != eventKindUpstream || events[0].Status != http.StatusBadGateway {
+				t.Errorf("events = %+v, want one upstream 502", events)
+			}
+			if line := sink.one(t); line["outcome"] != "error" {
+				t.Errorf("line = %v", line)
+			}
+			if !strings.Contains(string(gw.renderMetrics()), c.metric) {
+				t.Errorf("metrics lack %s", c.metric)
+			}
+		})
+	}
+}

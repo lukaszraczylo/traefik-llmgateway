@@ -496,11 +496,15 @@ func (g *Gateway) recordProxyEvent(scopes []limitScope, provider, route string, 
 	if result.clientCanceled || (result.clientFault && result.status == 0) {
 		return
 	}
-	if result.status != 0 && result.status != http.StatusTooManyRequests && result.status < http.StatusInternalServerError {
+	if !result.refused && result.status != 0 && result.status != http.StatusTooManyRequests && result.status < http.StatusInternalServerError {
 		return
 	}
 	status := result.status
 	message := fmt.Sprintf("%s upstream returned status %d", route, result.status)
+	if result.refused {
+		status = http.StatusBadGateway
+		message = "upstream reply refused: it exceeds the size limit"
+	}
 	if status == 0 {
 		status = http.StatusBadGateway
 		message = "upstream connection error"

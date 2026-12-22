@@ -2677,7 +2677,7 @@ The admin event feed records a refusal with kind `denied`: a `401`, a `403`, or 
 
 ### Response metrics
 
-With `metrics.enabled`, the endpoint also gives `llmgateway_responses_total{endpoint,code_class,stream}` and the histogram `llmgateway_response_duration_seconds{endpoint,stream}`. `code_class` is `2xx`, `3xx`, `4xx`, `5xx`, `canceled` (the client left before a response) or `stream_cut` (a stream that failed after it started). Each label value comes from a fixed set. These counters are per process, so add them with `sum()`.
+With `metrics.enabled`, the endpoint also gives `llmgateway_responses_total{endpoint,code_class,stream}` and the histogram `llmgateway_response_duration_seconds{endpoint,stream}`. `code_class` is `2xx`, `3xx`, `4xx`, `5xx`, `canceled` (the client left before a response) or `stream_cut` (a stream that failed after it started). Each label value comes from a fixed set. These counters are per process, so add them with `sum()`. An MCP reply that the gateway refuses for its size is an upstream fault: it gets an upstream event and an error log line, and it counts against the target health.
 
 ## Total request duration
 

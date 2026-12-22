@@ -2034,6 +2034,8 @@ type proxyResult struct {
 	// instead of never accounting a streamed passthrough response at
 	// all.
 	isSSE bool
+	// refused means the gateway rejected the upstream's reply, so the upstream is at fault.
+	refused bool
 	// clientCanceled is true exactly when either of proxyUpstream's own
 	// errors.Is(err, context.Canceled) branches fired — the CLIENT, not
 	// the upstream, ended the request, whether before the upstream call
@@ -2362,6 +2364,9 @@ func (g *Gateway) proxyUpstream(w http.ResponseWriter, r *http.Request, upstream
 	record := recordOf(r.Context())
 	record.markRelayed()
 	if record != nil {
+		if record.attempts == 0 {
+			record.attempts = 1
+		}
 		keepRequestID(w.Header(), record.idHeader, record.id)
 	}
 	stripHeaderPrefixes(w.Header(), dangerousResponseHeaderPrefixes)
@@ -2424,14 +2429,19 @@ func (g *Gateway) proxyUpstream(w http.ResponseWriter, r *http.Request, upstream
 			g.logf("%s: client canceled request: %v", logPrefix, scrub(err))
 			return proxyResult{isJSON: isJSON, isSSE: isSSE, tee: tee, sseTee: sseTee, status: resp.StatusCode, clientCanceled: true, requestBytes: requestBytes}, false
 		}
-		clientFault := fw.err != nil
-		if clientFault {
+		refused := errors.Is(fw.err, errMCPReplyRefused)
+		clientFault := fw.err != nil && !refused
+		switch {
+		case refused:
+			g.errorf("%s: the gateway refused the upstream reply: %v", logPrefix, fw.err)
+			record.markStreamCut()
+		case clientFault:
 			g.logf("%s: client went away during the response: %v", logPrefix, scrub(fw.err))
-		} else {
+		default:
 			g.errorf("%s: stream response body: %v", logPrefix, scrub(err))
 			record.markStreamCut()
 		}
-		return proxyResult{isJSON: isJSON, isSSE: isSSE, tee: tee, sseTee: sseTee, status: resp.StatusCode, requestBytes: requestBytes, clientFault: clientFault}, false
+		return proxyResult{isJSON: isJSON, isSSE: isSSE, tee: tee, sseTee: sseTee, status: resp.StatusCode, requestBytes: requestBytes, clientFault: clientFault, refused: refused}, false
 	}
 	return proxyResult{isJSON: isJSON, isSSE: isSSE, tee: tee, sseTee: sseTee, status: resp.StatusCode, requestBytes: requestBytes}, true
 }
