@@ -27,17 +27,16 @@ const (
 	smartReasonLoop    = "loop"
 	smartReasonBump    = "bump"
 
-	sessionKeyPrefix   = "llmgw:rsess:"
-	sessionValueTag    = "v1"
-	sessionFieldCount  = 10
-	sessionValueMax    = 96
-	sessionLRUSize     = 4096
-	sessionHashBytes   = 16
-	sessionIDCap       = 512
-	sessionSystemKey   = 256
-	sessionDerivedSys  = 1024
-	sessionDerivedUser = 2048
-	sessionSep         = "\x00"
+	sessionKeyPrefix  = "llmgw:rsess:"
+	sessionValueTag   = "v1"
+	sessionFieldCount = 10
+	sessionValueMax   = 96
+	sessionLRUSize    = 4096
+	sessionHashBytes  = 16
+	sessionIDCap      = 512
+	sessionSystemKey  = 256
+	sessionDerivedSys = 1024
+	sessionSep        = "\x00"
 
 	defaultSessionTTL        = 21600
 	defaultSessionIdle       = 1800
@@ -142,13 +141,23 @@ type smartSession struct {
 	pin, loop, streak, calm, lastScore, msgCount, askHash int
 	// found is false for a miss and is never stored.
 	found bool
+	// answered marks that a request for askHash got a 2xx.
+	answered bool
 }
+
+// sessionAnsweredBit carries answered above the 31-bit ask hash, so the value keeps the
+// shape that older instances decode. They read a different hash, which counts as a new ask.
+const sessionAnsweredBit = int64(1) << 31
 
 // smartSessionEncode writes the value stored under a session key.
 func smartSessionEncode(s smartSession) []byte {
 	b := make([]byte, 0, sessionValueMax)
 	b = append(b, sessionValueTag...)
-	for _, n := range []int64{int64(s.pin), int64(s.loop), int64(s.streak), int64(s.calm), int64(s.lastScore), int64(s.msgCount), int64(s.askHash), s.askAt, s.seenAt} {
+	hash := int64(s.askHash)
+	if s.answered {
+		hash |= sessionAnsweredBit
+	}
+	for _, n := range []int64{int64(s.pin), int64(s.loop), int64(s.streak), int64(s.calm), int64(s.lastScore), int64(s.msgCount), hash, s.askAt, s.seenAt} {
 		b = append(b, '|')
 		b = strconv.AppendInt(b, n, 10)
 	}
@@ -174,7 +183,7 @@ func smartSessionDecode(b []byte) (smartSession, bool) {
 	}
 	return smartSession{
 		pin: int(n[0]), loop: int(n[1]), streak: int(n[2]), calm: int(n[3]), lastScore: int(n[4]),
-		msgCount: int(n[5]), askHash: int(n[6]), askAt: n[7], seenAt: n[8], found: true,
+		msgCount: int(n[5]), askHash: int(n[6] &^ sessionAnsweredBit), answered: n[6]&sessionAnsweredBit != 0, askAt: n[7], seenAt: n[8], found: true,
 	}, true
 }
 
@@ -185,7 +194,11 @@ func smartSessionMerge(a, b smartSession) smartSession {
 	case b.seenAt > a.seenAt:
 		return b
 	case b.seenAt == a.seenAt && b.pin > a.pin:
-		return b
+		a, b = b, a
+	}
+	// An answer recorded in the same second as the plan is not lost.
+	if a.seenAt == b.seenAt && a.askHash == b.askHash && b.answered {
+		a.answered = true
 	}
 	return a
 }
@@ -249,8 +262,9 @@ func smartSessionClientID(req map[string]any, hdr http.Header, header string) st
 	return ""
 }
 
-// smartFirstUserText returns the text of the first user message: stable across the turns of one conversation.
-func smartFirstUserText(req map[string]any) string {
+// smartFirstUserText returns the text of the first user message without the router's
+// stripped tags: stable across the turns of one conversation.
+func smartFirstUserText(req map[string]any, strip []string) string {
 	msgs, _ := req["messages"].([]any)
 	for i := 0; i < len(msgs); i++ {
 		msg, ok := msgs[i].(map[string]any)
@@ -260,7 +274,11 @@ func smartFirstUserText(req map[string]any) string {
 		if role, _ := msg["role"].(string); role != "user" {
 			continue
 		}
-		if text, _, _ := smartContentText(msg["content"]); text != "" {
+		text, _, _ := smartContentText(msg["content"])
+		if len(strip) > 0 {
+			text = smartStripTags(text, strip)
+		}
+		if text != "" {
 			return text
 		}
 	}
@@ -293,12 +311,12 @@ func smartCallerID(scopes []limitScope, hdr http.Header) string {
 	return "key" + sessionSep + hex.EncodeToString(sum[:sessionHashBytes])
 }
 
-// smartAskHash fingerprints the newest ask by its prose and paste sizes; 0 when no ask was found.
+// smartAskHash fingerprints the whole newest ask and its length; 0 when no ask was found.
 func smartAskHash(f *smartFeatures) int {
 	if !f.found {
 		return 0
 	}
-	return (smartTextHash(f.lower) + f.codeBytes*31 + f.logBytes*17) & 0x7fffffff
+	return (smartTextHash(strings.ToLower(f.wholeAsk)) + f.askBytes*31) & 0x7fffffff
 }
 
 // smartSessionIdle drops a session that sat unused past the idle limit.
@@ -340,6 +358,7 @@ func smartSessionRoute(cfg *smartSessionCfg, top int, f *smartFeatures, sess sma
 		if f.found && !sameAsk {
 			next.askHash = askHash
 			next.askAt = now
+			next.answered = false
 		}
 		return rank, reason, next
 	}
@@ -359,10 +378,12 @@ func smartSessionRoute(cfg *smartSessionCfg, top int, f *smartFeatures, sess sma
 		}
 	}
 	bumped := false
-	if sameAsk && f.msgCount <= sess.msgCount && now-sess.askAt <= int64(cfg.regen) {
+	// Only an answered ask can be regenerated: a retry after a failure is not one.
+	if sameAsk && sess.answered && f.msgCount <= sess.msgCount && now-sess.askAt <= int64(cfg.regen) {
 		pin = smartMinInt(smartMaxInt(pin, sess.loop)+1, top)
 		calm = 0
 		bumped = true
+		next.answered = false
 	}
 	if pin > rank {
 		rank, reason = pin, smartReasonSession
@@ -375,6 +396,7 @@ func smartSessionRoute(cfg *smartSessionCfg, top int, f *smartFeatures, sess sma
 		next.askHash = askHash
 		if newAsk || !sess.found {
 			next.askAt = now
+			next.answered = false
 		}
 	}
 	return rank, reason, next
@@ -389,7 +411,7 @@ func smartSessionOutcome(s smartSession, firstRank, servedRank, top int, served,
 		changed = true
 	}
 	if bad {
-		if p := smartMinInt(firstRank+1, top); p > s.pin {
+		if p := smartMinInt(servedRank+1, top); p > s.pin {
 			s.pin = p
 			changed = true
 		}
@@ -579,7 +601,7 @@ func (rs *routerSessions) open(rt *smartRouter, req map[string]any, f *smartFeat
 	now := rs.nowFn().Unix()
 	client := smartSessionClientID(req, hdr, rt.session.header)
 	if client == "" {
-		client = smartCut(f.system, sessionDerivedSys) + sessionSep + smartCut(smartFirstUserText(req), sessionDerivedUser)
+		client = smartCut(f.system, sessionDerivedSys) + sessionSep + smartFirstUserText(req, rt.askStrip)
 	}
 	key := sessionRedisKey(rt.name, smartSessionHash(rt.name, smartCallerID(scopes, hdr), client, f.system))
 	sess := smartSessionIdle(&rt.session, rs.get(key), now)
@@ -626,10 +648,11 @@ func (rt *smartRouter) rankOf(tier string) int {
 	return -1
 }
 
-// onRouterOutcome feeds a finished request back into its session.
+// onRouterOutcome feeds a finished request back into its session: an answer to the
+// ask always, the pin only for live sessions outside a timeout fallback.
 func (g *Gateway) onRouterOutcome(plan *routerPlan, attempt int, served, bad bool) {
 	sc := plan.sess
-	if sc == nil || !sc.dirty || g.routerSessions == nil || !sc.rt.session.live || plan.fallbackAt > 0 {
+	if sc == nil || !sc.dirty || g.routerSessions == nil {
 		return
 	}
 	rt := sc.rt
@@ -641,7 +664,14 @@ func (g *Gateway) onRouterOutcome(plan *routerPlan, attempt int, served, bad boo
 	if mem, ok := g.routerSessions.lru.get(sc.key); ok {
 		st = smartSessionRaisePin(mem, st)
 	}
-	st, changed := smartSessionOutcome(st, first, servedRank, len(rt.tiers)-1, served, bad)
+	changed := false
+	if rt.session.live && plan.fallbackAt == 0 {
+		st, changed = smartSessionOutcome(st, first, servedRank, len(rt.tiers)-1, served, bad)
+	}
+	if served && !st.answered && st.askHash == sc.next.askHash {
+		st.answered = true
+		changed = true
+	}
 	if changed {
 		g.routerSessions.put(sc.key, st, time.Duration(rt.session.ttl)*time.Second)
 	}

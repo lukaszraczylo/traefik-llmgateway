@@ -235,7 +235,7 @@ func TestLoopInherits(t *testing.T) {
 func TestRegenBump(t *testing.T) {
 	t.Parallel()
 	cfg := sessionCfgForTest()
-	sess := smartSession{found: true, pin: 0, loop: 0, seenAt: 1000, askAt: 1000, askHash: 9, msgCount: 3}
+	sess := smartSession{found: true, answered: true, pin: 0, loop: 0, seenAt: 1000, askAt: 1000, askHash: 9, msgCount: 3}
 	same := newAskFeatures(3)
 	rank, reason, next := smartSessionRoute(cfg, 2, same, sess, smartVerdict{rank: 0}, 1060, 9)
 	assert.Equal(t, 1, rank, "regenerating the same ask goes up a tier")
@@ -249,10 +249,10 @@ func TestRegenBump(t *testing.T) {
 	rank, _, _ = smartSessionRoute(cfg, 2, newAskFeatures(5), sess, smartVerdict{rank: 0}, 1060, 9)
 	assert.Equal(t, 0, rank, "a longer history is a continuation, not a regenerate")
 
-	served := smartSession{found: true, pin: 1, loop: 1, seenAt: 1000, askAt: 1000, askHash: 9, msgCount: 3}
+	served := smartSession{found: true, answered: true, pin: 1, loop: 1, seenAt: 1000, askAt: 1000, askHash: 9, msgCount: 3}
 	rank, _, _ = smartSessionRoute(cfg, 2, same, served, smartVerdict{rank: 0}, 1060, 9)
 	assert.Equal(t, 2, rank, "a regenerate lands above the tier that served the last answer")
-	rank, _, _ = smartSessionRoute(cfg, 2, same, smartSession{found: true, pin: 2, loop: 2, seenAt: 1000, askAt: 1000, askHash: 9, msgCount: 3}, smartVerdict{rank: 0}, 1060, 9)
+	rank, _, _ = smartSessionRoute(cfg, 2, same, smartSession{found: true, answered: true, pin: 2, loop: 2, seenAt: 1000, askAt: 1000, askHash: 9, msgCount: 3}, smartVerdict{rank: 0}, 1060, 9)
 	assert.Equal(t, 2, rank, "the bump stops at the top tier")
 }
 
@@ -660,6 +660,7 @@ func TestSessionShadowOutcomeLeavesShadowPin(t *testing.T) {
 	require.NotEqual(t, plan.entries[0].tier, plan.entries[1].tier)
 	before := onlySession(t, gw)
 	gw.onRouterOutcome(plan, 1, true, true)
+	before.answered = true
 	assert.Equal(t, before, onlySession(t, gw), "a live escalation or bad answer must not move the shadow pin")
 }
 

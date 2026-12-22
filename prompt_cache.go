@@ -203,6 +203,7 @@ const (
 	promptCacheKeyTag     = "pck\x00"
 	promptCacheKeyBytes   = 16
 	promptCacheSep        = "\x1f"
+	promptCacheUserCap    = 2048
 )
 
 // promptCacheSystemText returns the system prompt of an OpenAI or Anthropic body.
@@ -233,7 +234,7 @@ func promptCacheSessionID(req map[string]any, hdr http.Header) string {
 	if id := smartSessionClientID(req, hdr, ""); id != "" {
 		return id
 	}
-	return smartCut(promptCacheSystemText(req), sessionDerivedSys) + promptCacheSep + smartCut(smartFirstUserText(req), sessionDerivedUser)
+	return smartCut(promptCacheSystemText(req), sessionDerivedSys) + promptCacheSep + smartCut(smartFirstUserText(req, nil), promptCacheUserCap)
 }
 
 // hashPromptCacheKey hashes caller and session so the upstream never sees a raw id.

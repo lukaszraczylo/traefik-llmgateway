@@ -74,7 +74,9 @@ var (
 type smartFeatures struct {
 	// prose is the ask without fenced code and paste paragraphs; lower is its lowercase form.
 	prose, lower string
-	system       string
+	// wholeAsk is the stripped ask before any cap.
+	wholeAsk string
+	system   string
 	// sysHead and ask are raw heads of the system text and newest ask, for the decision model.
 	sysHead, ask string
 	// mathHits lists the math markers in the ask; set only when the math intent was noted.
@@ -170,6 +172,7 @@ func extractSmartV2Cap(req map[string]any, endpoint string, strip []string, pros
 	}
 	f.ask = smartRuneHead(ask, decisionAskCap)
 	f.askBytes = len(ask)
+	f.wholeAsk = ask
 	f.splitAsk(ask, proseCap, mathStrict)
 	f.classifyIntent(mathStrict)
 	return f
