@@ -35,6 +35,14 @@ func TestEventHasOutput(t *testing.T) {
 		"anthropic tool args":  `{"type":"content_block_delta","delta":{"type":"input_json_delta","partial_json":"{"}}`,
 		"gemini text":          `{"candidates":[{"content":{"parts":[{"text":"a"}],"role":"model"}}]}`,
 		"gemini call":          `{"candidates":[{"content":{"parts":[{"functionCall":{"name":"f","args":{}}}]}}]}`,
+		// The model has read the prompt, and may now think without a byte until the text.
+		"empty thinking block": `{"type":"content_block_start","content_block":{"type":"thinking","thinking":""}}`,
+		"images":               `{"choices":[{"delta":{"content":null,"images":[{"type":"image_url"}]}}]}`,
+		"audio":                `{"choices":[{"delta":{"audio":{"data":"AA=="}}}]}`,
+		"gemini code":          `{"candidates":[{"content":{"parts":[{"executableCode":{"code":"1"}}]}}]}`,
+		"mcp tool use":         `{"type":"content_block_start","content_block":{"type":"mcp_tool_use","id":"t","input":{}}}`,
+		"spaced colon":         `{"choices":[{"delta":{"content" : "a"}}]}`,
+		"spaced type":          `{"type" : "content_block_start","content_block":{"type" : "tool_use"}}`,
 	} {
 		assert.True(t, smartEventHasOutput([]byte(data)), name)
 	}
@@ -45,7 +53,7 @@ func TestEventHasOutput(t *testing.T) {
 		"ping":                    `{"type":"ping"}`,
 		"message_start":           `{"type":"message_start","message":{"role":"assistant","content":[]}}`,
 		"empty text block":        `{"type":"content_block_start","content_block":{"type":"text","text":""}}`,
-		"empty thinking block":    `{"type":"content_block_start","content_block":{"type":"thinking","thinking":""}}`,
+		"spaced empty content":    `{"choices":[{"delta":{"content" : ""}}]}`,
 		"gemini role only":        `{"candidates":[{"content":{"role":"model"}}]}`,
 		"error":                   `{"error":{"message":"boom"}}`,
 		"word inside a tool name": `{"choices":[{"delta":{"role":"assistant","name":"\"content\":\"x"}}]}`,
@@ -113,6 +121,8 @@ func firstOutputGateway(t *testing.T, a, b *timedUpstream, mut func(*SmartRouter
 	t.Cleanup(c.srv.Close)
 	cfg := routerTestConfig(&routerBackend{srv: a.srv}, &routerBackend{srv: b.srv}, c, twoCandidateTiers())
 	cfg.Metrics = &MetricsConfig{Enabled: true}
+	cfg.SmartRouters[routerName].FirstOutputDeadline = true
+	cfg.SmartRouters[routerName].FirstByteTimeout = "5s"
 	if mut != nil {
 		mut(cfg.SmartRouters[routerName])
 	}
@@ -154,7 +164,7 @@ func TestFirstOutputDeadlineFailsOverWithNothingSent(t *testing.T) {
 func TestFirstOutputOffKeepsTheFirstEventDeadline(t *testing.T) {
 	slow := newTimedUpstream(t, 0, 500*time.Millisecond, roleEvent, textEvent+finishEvent)
 	good := newTimedUpstream(t, 0, 0, roleEvent, textEvent+finishEvent)
-	h, gw := firstOutputGateway(t, slow, good, func(rc *SmartRouterConfig) { rc.FirstOutputSignal = new(bool) })
+	h, gw := firstOutputGateway(t, slow, good, func(rc *SmartRouterConfig) { rc.FirstOutputDeadline = false })
 	shortDeadline(gw, 200*time.Millisecond)
 	rec := streamChat(t, h, "/v1/chat/completions")
 	assert.Equal(t, "alpha/a1", rec.Header().Get(headerRoutedModel), "the role event satisfies the old deadline")

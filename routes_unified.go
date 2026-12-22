@@ -698,11 +698,18 @@ func (g *Gateway) runMeteredCall(sw *statusTrackingWriter, r *http.Request, scop
 			ctx = withFirstByteGuard(ctx, fbGuard)
 		}
 		var probe *outputProbe
-		if streaming && (plan == nil || plan.firstOutput) {
-			probe = &outputProbe{fb: fbGuard}
-			if budget := time.Until(holdUntil); fbGuard != nil && budget > 0 {
-				probe.hold = newHoldWriter(respWriter, budget, func(rec any) { g.errorf("%s: held response write panicked: %v", logPrefix, rec) })
-				respWriter = probe.hold
+		measure := streaming && (plan == nil || plan.firstOutput)
+		await := streaming && plan != nil && plan.outputDeadline && fbGuard != nil
+		var hold *holdWriter
+		if measure || await {
+			probe = &outputProbe{}
+			if await {
+				probe.fb = fbGuard
+				if budget := time.Until(holdUntil); budget > 0 {
+					hold = newHoldWriter(respWriter, budget, func(rec any) { g.errorf("%s: held response write panicked: %v", logPrefix, rec) }, rec.holdDeadline)
+					probe.hold = hold
+					respWriter = hold
+				}
 			}
 			ctx = withOutputProbe(ctx, probe)
 		}
@@ -712,19 +719,20 @@ func (g *Gateway) runMeteredCall(sw *statusTrackingWriter, r *http.Request, scop
 			lease = g.failoverHealth.claimProbe(providerName)
 		}
 		rec.setAttempt(providerName, upstreamModel)
-		result, callErr := call(cand.adapter, ctx, respWriter, attemptReq)
-		endUpstream()
-		if probe != nil && probe.hold != nil {
-			probe.hold.stopTimer()
-		}
+		timers := attemptTimers{hold: hold, guard: fbGuard, cancel: fbCancel, end: endUpstream}
+		result, callErr := timers.run(call, cand.adapter, ctx, respWriter, attemptReq)
 		if fbGuard != nil {
-			callErr = g.finishFirstByteAttempt(fbGuard, probe != nil, fbCancel, ctx, r, sw, plan, i, endpoint, scopes, cand, callErr)
+			callErr = g.finishFirstByteAttempt(fbGuard, await, fbCancel, ctx, r, sw, plan, i, endpoint, scopes, cand, callErr)
 		}
-		if probe != nil && probe.hold != nil {
-			// Any failure another model could answer drops an attempt that sent nothing.
-			probe.hold.finish(!sw.wroteHeader && failoverEligible(callErr))
+		// Any failure another model could answer drops an attempt that sent nothing, and it costs nothing.
+		dropped := await && !sw.wroteHeader && failoverEligible(callErr)
+		if hold != nil {
+			hold.finish(dropped)
 		}
-		if probe != nil && probe.seen {
+		if dropped {
+			rec.resumeDeadline()
+		}
+		if measure && probe.seen {
 			latSample.firstOutput, latSample.hasFirstOutput = probe.after, true
 			rec.setFirstOutput(probe.at)
 			if metricsEnabled(g.cfg) {
@@ -805,6 +813,9 @@ func (g *Gateway) runMeteredCall(sw *statusTrackingWriter, r *http.Request, scop
 		// only when it is genuinely zero (a non-streaming failure), never
 		// skipped, so a later successful candidate's real usage is never
 		// silently doubled with a phantom first entry either.
+		if dropped {
+			result = usage{}
+		}
 		completionEstimated := result.estimated && result.completion > 0
 		promptEstimated := false
 		inputEstimated := result.estimated && result.completion == 0 && result.prompt > 0
@@ -816,6 +827,7 @@ func (g *Gateway) runMeteredCall(sw *statusTrackingWriter, r *http.Request, scop
 		}
 		if result.total() == 0 {
 			switch {
+			case dropped:
 			case streaming && billErr != nil && sw.wroteHeader:
 				// Finding 1 fix (review-routes.md): a streaming response
 				// that fails or is canceled before its usage chunk
@@ -1033,6 +1045,38 @@ func (g *Gateway) runMeteredCall(sw *statusTrackingWriter, r *http.Request, scop
 		}
 		// Falls through to the next candidate.
 	}
+}
+
+// attemptTimers is what one upstream attempt must end on every way out, a panic included.
+type attemptTimers struct {
+	hold   *holdWriter
+	guard  *firstByteGuard
+	cancel context.CancelFunc
+	end    func()
+}
+
+// run calls the adapter. A panic drops what is held, so that no timer writes after the handler.
+func (t attemptTimers) run(call adapterCall, adapter providerAdapter, ctx context.Context, w http.ResponseWriter, req map[string]any) (usage, error) {
+	returned := false
+	defer func() {
+		t.end()
+		if returned {
+			if t.hold != nil {
+				t.hold.stopTimer()
+			}
+			return
+		}
+		if t.hold != nil {
+			t.hold.abandon()
+		}
+		if t.guard != nil {
+			t.guard.stop()
+			t.cancel()
+		}
+	}()
+	result, err := call(adapter, ctx, w, req)
+	returned = true
+	return result, err
 }
 
 // buildLimitScopes returns the limitScope slice runUnified passes to the

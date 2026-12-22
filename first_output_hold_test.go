@@ -16,7 +16,7 @@ import (
 func TestHoldTimerNeverRacesTheAdapterHeaders(t *testing.T) {
 	for i := 0; i < 300; i++ {
 		dst := httptest.NewRecorder()
-		h := newHoldWriter(dst, time.Duration(i%20)*time.Microsecond, func(any) {})
+		h := newHoldWriter(dst, time.Duration(i%20)*time.Microsecond, func(any) {}, nil)
 		header := h.Header()
 		for j := 0; j < 50; j++ {
 			header.Set("X-Attempt", "a")
@@ -35,7 +35,7 @@ func TestHoldTimerNeverRacesTheAdapterHeaders(t *testing.T) {
 func TestHoldBudgetBeforeWriteHeaderLosesNoHeader(t *testing.T) {
 	t.Parallel()
 	dst := httptest.NewRecorder()
-	h := newHoldWriter(dst, time.Hour, func(any) {})
+	h := newHoldWriter(dst, time.Hour, func(any) {}, nil)
 	header := h.Header()
 	h.expire()
 	assert.Empty(t, dst.Header(), "the timer touches no header map before the adapter committed")
@@ -47,7 +47,7 @@ func TestHoldBudgetBeforeWriteHeaderLosesNoHeader(t *testing.T) {
 
 func TestHoldStopTimerBeatsAParkedCallback(t *testing.T) {
 	dst := httptest.NewRecorder()
-	h := newHoldWriter(dst, time.Hour, func(any) {})
+	h := newHoldWriter(dst, time.Hour, func(any) {}, nil)
 	_, err := h.Write([]byte("data: a\n\n"))
 	require.NoError(t, err)
 
@@ -72,7 +72,7 @@ func (panicResponse) Write([]byte) (int, error) { panic("client writer") }
 func TestHoldTimerPanicLeavesTheWriterUsable(t *testing.T) {
 	t.Parallel()
 	var got any
-	h := newHoldWriter(panicResponse{httptest.NewRecorder()}, time.Hour, func(rec any) { got = rec })
+	h := newHoldWriter(panicResponse{httptest.NewRecorder()}, time.Hour, func(rec any) { got = rec }, nil)
 	_, err := h.Write([]byte("data: a\n\n"))
 	require.NoError(t, err)
 	h.expire()

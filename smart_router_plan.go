@@ -94,6 +94,8 @@ type routerPlan struct {
 	capCut bool
 	// firstOutput times each attempt to its first output instead of its first byte.
 	firstOutput bool
+	// outputDeadline makes firstByteTimeout wait for first output and holds the stream until then.
+	outputDeadline bool
 	// cacheHit is set when the response cache answered, so no model gave a sample.
 	cacheHit bool
 	hasImage bool
@@ -179,6 +181,7 @@ func (g *Gateway) planSmartRouter(ctx context.Context, rt *smartRouter, req map[
 	}
 	plan := &routerPlan{router: rt.name, reason: reason, floorCause: cls.floorCause, scoreBand: smartScoreBand(cls.score), startTier: rt.tiers[start].name, promptBytes: promptBytes, hasImage: hasImage, maxTokensSet: facts.outputTokens > 0, sess: sess, calibrate: rt.calibState != nil, bandit: rt.bandit, firstByte: rt.firstByte}
 	plan.firstOutput = rt.firstOutput
+	plan.outputDeadline = rt.outputDeadline
 	if rt.capCutNeutral {
 		plan.clientCap = clientOutputCap(req, endpoint, facts.outputTokens)
 	}

@@ -136,6 +136,7 @@ type adminRouterView struct {
 	ToolFailAnchored    bool  `json:"toolFailAnchored"`
 	CapCutNeutral       bool  `json:"capCutNeutral"`
 	FirstOutputSignal   bool  `json:"firstOutputSignal"`
+	FirstOutputDeadline bool  `json:"firstOutputDeadline"`
 	MathStrict          bool  `json:"mathStrict,omitempty"`
 	SaturationDowngrade bool  `json:"saturationDowngrade"`
 	TimeoutFallback     bool  `json:"timeoutFallback"`
@@ -161,6 +162,7 @@ func (g *Gateway) buildAdminRouterViews() []adminRouterView {
 			ToolFailAnchored:    rt.toolFailAnchored,
 			CapCutNeutral:       rt.capCutNeutral,
 			FirstOutputSignal:   rt.firstOutput,
+			FirstOutputDeadline: rt.outputDeadline,
 			MathStrict:          rt.mathStrict,
 			RelaxMarkerFloor:    rt.relaxMarkerFloor,
 			AskStripTags:        rt.askStrip,

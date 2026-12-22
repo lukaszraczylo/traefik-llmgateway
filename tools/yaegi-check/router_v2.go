@@ -55,6 +55,9 @@ const (
 	rv2EmptyBody    = `{"id":"c","object":"chat.completion","model":"m","choices":[{"index":0,"message":{"role":"assistant","content":""},"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":0}}`
 	rv2CutBody      = `{"id":"c","object":"chat.completion","model":"m","choices":[{"index":0,"message":{"role":"assistant","content":"part"},"finish_reason":"length"}],"usage":{"prompt_tokens":3,"completion_tokens":1500}}`
 	rv2HoldProvider = "rv2-hold"
+	rv2Measure      = "rv2-measure"
+	rv2Think        = "rv2-think"
+	rv2Silence      = 1500 * time.Millisecond
 )
 
 // rv2Upstream answers every request with body.
@@ -180,8 +183,10 @@ func rv2Config(urls map[string]string) string {
 		`"` + rv2Aff + `":{"selection":"adaptive","adaptive":{"explorePct":0},"classifier":"v2","session":{"enabled":true},"tiers":[{"name":"t0","minScore":0,"models":["rv2-fast/m","rv2-hi/m"]}]},` +
 		`"` + rv2Fail + `":{"classifier":"v2","session":{"enabled":true},"tiers":[{"name":"t0","minScore":0,"models":["rv2-fast/m"]},{"name":"t1","minScore":900,"models":["rv2-hi/m"]}]},` +
 		`"` + rv2Cap + `":{"classifier":"v2","session":{"enabled":true},"tiers":[{"name":"t0","minScore":0,"models":["rv2-cut/m"]},{"name":"t1","minScore":900,"models":["rv2-hi/m"]}]},` +
-		`"` + rv2First + `":{"firstByteTimeout":"1s","tiers":[{"name":"t0","minScore":0,"models":["rv2-stuck/m","rv2-hi/m"]}]},` +
-		`"` + rv2Drop + `":{"firstByteTimeout":"5s","tiers":[{"name":"t0","minScore":0,"models":["rv2-drop/m","rv2-hi/m"]}]},` +
+		`"` + rv2First + `":{"firstByteTimeout":"1s","firstOutputDeadline":true,"tiers":[{"name":"t0","minScore":0,"models":["rv2-stuck/m","rv2-hi/m"]}]},` +
+		`"` + rv2Measure + `":{"firstByteTimeout":"1s","tiers":[{"name":"t0","minScore":0,"models":["rv2-stuck/m","rv2-hi/m"]}]},` +
+		`"` + rv2Think + `":{"firstByteTimeout":"1s","firstOutputDeadline":true,"tiers":[{"name":"t0","minScore":0,"models":["rv2-think/m","rv2-hi/m"]}]},` +
+		`"` + rv2Drop + `":{"firstByteTimeout":"5s","firstOutputDeadline":true,"tiers":[{"name":"t0","minScore":0,"models":["rv2-drop/m","rv2-hi/m"]}]},` +
 		`"` + rv2Leave + `":{"tiers":[{"name":"t0","minScore":0,"models":["rv2-leave/m"]}]},` +
 		`"` + rv2Sat + `":{"saturationDowngrade":true,"tiers":[{"name":"t0","minScore":0,"models":["rv2-fast/m"]},{"name":"t1","minScore":100,"models":["` + rv2HoldProvider + `/m"]}]}}}`
 }
@@ -195,6 +200,8 @@ func exerciseRouterV2(i *interp.Interpreter, pkgName string) error {
 	defer stuck.Close()
 	drop := rv2DroppingStream()
 	defer drop.Close()
+	think := rv2ThinkingStream()
+	defer think.Close()
 	finished := rv2FinishedStream()
 	defer finished.Close()
 	hold := newRV2Hold()
@@ -205,7 +212,7 @@ func exerciseRouterV2(i *interp.Interpreter, pkgName string) error {
 
 	handler, err := newRouterV2Handler(i, pkgName, rv2Config(map[string]string{
 		"rv2-low": empty.URL, "rv2-hi": good.URL, "rv2-good": good.URL, "rv2-flaky": empty.URL,
-		"rv2-fast": good.URL, "rv2-cut": cut.URL, "rv2-stuck": stuck.URL, "rv2-drop": drop.URL, "rv2-leave": finished.URL, rv2HoldProvider: hold.srv.URL,
+		"rv2-fast": good.URL, "rv2-cut": cut.URL, "rv2-stuck": stuck.URL, "rv2-drop": drop.URL, "rv2-think": think.URL, "rv2-leave": finished.URL, rv2HoldProvider: hold.srv.URL,
 	}))
 	if err != nil {
 		return err
@@ -222,7 +229,13 @@ func exerciseRouterV2(i *interp.Interpreter, pkgName string) error {
 	if err := exerciseRouterFirstOutput(handler); err != nil {
 		return err
 	}
-	if err := exerciseRouterDroppedStream(handler); err != nil {
+	if err := exerciseRouterDroppedStream(i, handler); err != nil {
+		return err
+	}
+	if err := exerciseRouterDeadlineOff(handler); err != nil {
+		return err
+	}
+	if err := exerciseRouterSilentThinking(handler); err != nil {
 		return err
 	}
 	if err := exerciseRouterClientLeaves(handler); err != nil {
@@ -414,7 +427,7 @@ func rv2DroppingStream() *httptest.Server {
 	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.Copy(io.Discard, r.Body)
 		w.Header().Set("Content-Type", "text/event-stream")
-		_, _ = io.WriteString(w, "data: {\"id\":\"dropped\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\"}}]}\n\n")
+		_, _ = io.WriteString(w, "data: {\"id\":\"dropped\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\",\"content\":\"\"}}]}\n\n")
 		if f, ok := w.(http.Flusher); ok {
 			f.Flush()
 		}
@@ -422,18 +435,67 @@ func rv2DroppingStream() *httptest.Server {
 	}))
 }
 
-// exerciseRouterDroppedStream checks that a stream that drops before any output fails over.
-func exerciseRouterDroppedStream(handler http.Handler) error {
-	body := `{"model":"` + rv2Drop + `","stream":true,"messages":[{"role":"user","content":"hi"}]}`
-	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(body))
-	req.Header.Set("Authorization", "Bearer "+rv2UserKey)
-	rec := httptest.NewRecorder()
-	handler.ServeHTTP(rec, req)
+// exerciseRouterDroppedStream checks that a stream that drops before any output fails over and is not billed.
+func exerciseRouterDroppedStream(i *interp.Interpreter, handler http.Handler) error {
+	var rec *httptest.ResponseRecorder
+	line, err := rv2Logged(i, func() { rec = rv2Stream(handler, rv2Drop) })
+	if err != nil {
+		return err
+	}
 	if got := rec.Header().Get("X-Llmgw-Routed-Model"); rec.Code != http.StatusOK || got != "rv2-hi/m" || strings.Contains(rec.Body.String(), "dropped") {
 		return fmt.Errorf("router %q: status=%d routed=%q body=%q, want 200 from rv2-hi/m without the first attempt", rv2Drop, rec.Code, got, rec.Body.String())
 	}
-	fmt.Println("yaegi-check: a stream that dropped before any output failed over under the interpreter")
+	// The second model answers without a stream and reports 3 prompt tokens.
+	if !strings.Contains(line, `"promptTokens":3,`) {
+		return fmt.Errorf("router %q: %q bills more than the answer's 3 prompt tokens", rv2Drop, line)
+	}
+	fmt.Println("yaegi-check: a stream that dropped before any output failed over and cost nothing, under the interpreter")
 	return nil
+}
+
+// exerciseRouterDeadlineOff checks that without firstOutputDeadline the role event goes out as before.
+func exerciseRouterDeadlineOff(handler http.Handler) error {
+	rec := rv2Stream(handler, rv2Measure)
+	if got := rec.Header().Get("X-Llmgw-Routed-Model"); rec.Code != http.StatusOK || got != "rv2-stuck/m" || !strings.Contains(rec.Body.String(), "stuck") {
+		return fmt.Errorf("router %q: status=%d routed=%q body=%q, want the role event of rv2-stuck/m", rv2Measure, rec.Code, got, rec.Body.String())
+	}
+	fmt.Println("yaegi-check: without firstOutputDeadline a role-only stream reached the client, under the interpreter")
+	return nil
+}
+
+// rv2ThinkingStream opens a thinking block and stays silent for longer than the deadline.
+func rv2ThinkingStream() *httptest.Server {
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, "data: {\"type\":\"content_block_start\",\"content_block\":{\"type\":\"thinking\",\"thinking\":\"\"}}\n\n")
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
+		select {
+		case <-r.Context().Done():
+		case <-time.After(rv2Silence):
+			_, _ = io.WriteString(w, "data: [DONE]\n\n")
+		}
+	}))
+}
+
+func exerciseRouterSilentThinking(handler http.Handler) error {
+	rec := rv2Stream(handler, rv2Think)
+	if got := rec.Header().Get("X-Llmgw-Routed-Model"); rec.Code != http.StatusOK || got != "rv2-think/m" {
+		return fmt.Errorf("router %q: status=%d routed=%q, want 200 from rv2-think/m", rv2Think, rec.Code, got)
+	}
+	fmt.Println("yaegi-check: a silent thinking block met the first-output deadline, under the interpreter")
+	return nil
+}
+
+func rv2Stream(handler http.Handler, model string) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(
+		`{"model":"`+model+`","stream":true,"messages":[{"role":"user","content":"hi"}]}`))
+	req.Header.Set("Authorization", "Bearer "+rv2UserKey)
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	return rec
 }
 
 // rv2FinishedStream sends an answer and its finish reason, then holds the stream open.
@@ -485,6 +547,11 @@ func exerciseRouterClientLeaves(handler http.Handler) error {
 
 // rv2LogLine sends one request to model and returns what the interpreted gateway wrote to stderr.
 func rv2LogLine(i *interp.Interpreter, handler http.Handler, model string) (string, error) {
+	return rv2Logged(i, func() { rv2Post(handler, model, "hi") })
+}
+
+// rv2Logged returns what the interpreted gateway wrote to stderr while send ran.
+func rv2Logged(i *interp.Interpreter, send func()) (string, error) {
 	logs, err := os.CreateTemp("", "llmgw-rv2-*.log")
 	if err != nil {
 		return "", err
@@ -492,7 +559,8 @@ func rv2LogLine(i *interp.Interpreter, handler http.Handler, model string) (stri
 	defer os.Remove(logs.Name()) //nolint:errcheck // best-effort cleanup of a temp file
 
 	// The interpreter holds its own os.Stderr, so the swap must happen inside it.
-	if _, err = i.Eval(`import rv2os "os"`); err != nil {
+	// A second call finds the import in place.
+	if _, err = i.Eval(`import rv2os "os"`); err != nil && !strings.Contains(err.Error(), "redeclared") {
 		return "", err
 	}
 	stderr, err := i.Eval("rv2os.Stderr")
@@ -501,7 +569,7 @@ func rv2LogLine(i *interp.Interpreter, handler http.Handler, model string) (stri
 	}
 	previous := reflect.ValueOf(stderr.Interface())
 	stderr.Set(reflect.ValueOf(logs))
-	rv2Post(handler, model, "hi")
+	send()
 	stderr.Set(previous)
 	if err = logs.Close(); err != nil {
 		return "", err

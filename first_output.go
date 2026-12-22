@@ -21,12 +21,22 @@ const (
 )
 
 var (
-	outputTextKeys  = [][]byte{[]byte(`"content":`), []byte(`"reasoning_content":`), []byte(`"reasoning":`), []byte(`"refusal":`), []byte(`"text":`), []byte(`"thinking":`), []byte(`"partial_json":`)}
-	outputArrayKeys = [][]byte{[]byte(`"content":`), []byte(`"tool_calls":`), []byte(`"reasoning_details":`)}
-	outputCallKeys  = [][]byte{[]byte(`"function_call":`), []byte(`"functionCall":`), []byte(`"inlineData":`)}
-	outputTypeKey   = []byte(`"type":`)
-	outputTypes     = [][]byte{[]byte(`"tool_use"`), []byte(`"server_tool_use"`), []byte(`"redacted_thinking"`)}
+	outputTextKeys  = [][]byte{[]byte(`"content"`), []byte(`"reasoning_content"`), []byte(`"reasoning"`), []byte(`"refusal"`), []byte(`"text"`), []byte(`"thinking"`), []byte(`"partial_json"`)}
+	outputArrayKeys = [][]byte{[]byte(`"content"`), []byte(`"tool_calls"`), []byte(`"reasoning_details"`), []byte(`"images"`)}
+	outputCallKeys  = [][]byte{[]byte(`"function_call"`), []byte(`"functionCall"`), []byte(`"inlineData"`), []byte(`"executableCode"`), []byte(`"audio"`)}
+	outputTypeKey   = []byte(`"type"`)
+	// A thinking block can open empty and stay silent, but the model has read the prompt by then.
+	outputTypes = [][]byte{[]byte(`"tool_use"`), []byte(`"server_tool_use"`), []byte(`"mcp_tool_use"`), []byte(`"thinking"`), []byte(`"redacted_thinking"`)}
 )
+
+// jsonValueAt returns where the value of a key that ends at i starts, or -1 when no colon follows.
+func jsonValueAt(data []byte, i int) int {
+	i = skipJSONSpace(data, i)
+	if i >= len(data) || data[i] != ':' {
+		return -1
+	}
+	return skipJSONSpace(data, i+1)
+}
 
 // keyOpens reports whether key is followed by a value that starts with open and is not empty.
 func keyOpens(data, key []byte, open, closing byte) bool {
@@ -36,8 +46,8 @@ func keyOpens(data, key []byte, open, closing byte) bool {
 		if at < 0 {
 			return false
 		}
-		i := skipJSONSpace(data, from+at+len(key))
-		if i < len(data) && data[i] == open {
+		i := jsonValueAt(data, from+at+len(key))
+		if i >= 0 && i < len(data) && data[i] == open {
 			j := skipJSONSpace(data, i+1)
 			if open == '"' {
 				j = i + 1
@@ -70,9 +80,9 @@ func smartEventHasOutput(data []byte) bool {
 	}
 	at := bytes.Index(data, outputTypeKey)
 	for at >= 0 {
-		rest := data[skipJSONSpace(data, at+len(outputTypeKey)):]
-		for i := 0; i < len(outputTypes); i++ {
-			if bytes.HasPrefix(rest, outputTypes[i]) {
+		value := jsonValueAt(data, at+len(outputTypeKey))
+		for i := 0; value >= 0 && i < len(outputTypes); i++ {
+			if bytes.HasPrefix(data[value:], outputTypes[i]) {
 				return true
 			}
 		}
@@ -164,6 +174,10 @@ func outputProbeFromContext(ctx context.Context) *outputProbe {
 type holdWriter struct {
 	dst http.ResponseWriter
 	hdr http.Header
+	// base is what hdr started as, so that release applies only the adapter's own changes.
+	base http.Header
+	// onCommit runs when the adapter commits, where the response used to start.
+	onCommit func()
 	// snap is hdr at the adapter's WriteHeader or first Write; nil before that.
 	snap    http.Header
 	timer   *time.Timer
@@ -174,12 +188,15 @@ type holdWriter struct {
 	done    bool
 	// due means the hold ended before the adapter committed, so the commit releases.
 	due bool
+	// gone drops the attempt for good: nothing of it may reach dst.
+	gone bool
 	// stopped makes every later timer callback a no-op, also one that already waits for mu.
-	stopped atomic.Bool
+	stopped int32
 }
 
-func newHoldWriter(dst http.ResponseWriter, budget time.Duration, onPanic func(rec any)) *holdWriter {
-	h := &holdWriter{dst: dst, hdr: dst.Header().Clone(), onPanic: onPanic}
+func newHoldWriter(dst http.ResponseWriter, budget time.Duration, onPanic func(rec any), onCommit func()) *holdWriter {
+	base := dst.Header().Clone()
+	h := &holdWriter{dst: dst, base: base, hdr: base.Clone(), onPanic: onPanic, onCommit: onCommit}
 	h.timer = time.AfterFunc(budget, h.expire)
 	return h
 }
@@ -192,7 +209,7 @@ func (h *holdWriter) expire() {
 	}()
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	if !h.stopped.Load() {
+	if atomic.LoadInt32(&h.stopped) == 0 {
 		h.releaseLocked()
 	}
 }
@@ -224,6 +241,9 @@ func (h *holdWriter) WriteHeader(status int) {
 func (h *holdWriter) commitLocked() {
 	if h.snap == nil {
 		h.snap = h.hdr.Clone()
+		if h.onCommit != nil {
+			h.onCommit()
+		}
 	}
 }
 
@@ -232,6 +252,9 @@ func (h *holdWriter) Write(b []byte) (int, error) {
 	defer h.mu.Unlock()
 	if h.done {
 		return h.dst.Write(b)
+	}
+	if h.gone {
+		return len(b), nil
 	}
 	h.buf = append(h.buf, b...)
 	h.commitLocked()
@@ -263,7 +286,7 @@ func (h *holdWriter) release() {
 }
 
 func (h *holdWriter) releaseLocked() {
-	if h.done {
+	if h.done || h.gone {
 		return
 	}
 	if h.snap == nil {
@@ -272,10 +295,7 @@ func (h *holdWriter) releaseLocked() {
 	}
 	h.done = true
 	h.timer.Stop()
-	header := h.dst.Header()
-	for k, v := range h.snap {
-		header[k] = v
-	}
+	applyHeaderChanges(h.dst.Header(), h.base, h.snap)
 	if h.status != 0 {
 		h.dst.WriteHeader(h.status)
 	}
@@ -290,10 +310,46 @@ func (h *holdWriter) releaseLocked() {
 // stopTimer ends the timer's part: after it returns, the committed state changes only on the
 // caller's goroutine.
 func (h *holdWriter) stopTimer() {
-	h.stopped.Store(true)
+	atomic.StoreInt32(&h.stopped, 1)
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.timer.Stop()
+}
+
+// applyHeaderChanges writes what changed from base to snap, so a newer value in dst stays.
+func applyHeaderChanges(dst, base, snap http.Header) {
+	for k, v := range snap {
+		if !sameValues(base[k], v) {
+			dst[k] = v
+		}
+	}
+	for k := range base {
+		if _, ok := snap[k]; !ok {
+			delete(dst, k)
+		}
+	}
+}
+
+func sameValues(a, b []string) bool {
+	if len(a) != len(b) {
+		return false
+	}
+	for i := 0; i < len(a); i++ {
+		if a[i] != b[i] {
+			return false
+		}
+	}
+	return true
+}
+
+// abandon drops the held attempt after its adapter panicked.
+func (h *holdWriter) abandon() {
+	atomic.StoreInt32(&h.stopped, 1)
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	h.gone = true
+	h.timer.Stop()
+	h.buf = nil
 }
 
 // finish releases what is held, unless discard drops an attempt that sent nothing.

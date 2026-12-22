@@ -105,7 +105,6 @@ func (rec *requestRecord) setModel(model string, stream bool) {
 	rec.stream = stream
 }
 
-// setAttempt names the provider and model of one upstream attempt.
 // setFirstOutput records when the first event with output arrived from the upstream.
 func (rec *requestRecord) setFirstOutput(at time.Time) {
 	if rec != nil {
@@ -120,6 +119,7 @@ func (rec *requestRecord) markAnswered() {
 	}
 }
 
+// setAttempt names the provider and model of one upstream attempt.
 func (rec *requestRecord) setAttempt(provider, model string) {
 	if rec == nil {
 		return
@@ -144,6 +144,20 @@ func (rec *requestRecord) setRoute(tier, reason string) {
 	}
 	rec.tier = tier
 	rec.routerReason = bounded(reason)
+}
+
+// holdDeadline disarms maxTotalDuration for a held stream, as its first write did without the hold.
+func (rec *requestRecord) holdDeadline() {
+	if rec != nil && rec.writer != nil {
+		rec.writer.guard.commit()
+	}
+}
+
+// resumeDeadline arms it again when the held attempt is dropped.
+func (rec *requestRecord) resumeDeadline() {
+	if rec != nil && rec.writer != nil {
+		rec.writer.guard.resume()
+	}
 }
 
 // errTotalDeadline replaces the context error in the log when maxTotalDuration ended the request.

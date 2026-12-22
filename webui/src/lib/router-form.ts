@@ -32,6 +32,7 @@ export interface RouterFormState {
   toolFailAnchored: boolean
   capCutNeutral: boolean
   firstOutputSignal: boolean
+  firstOutputDeadline: boolean
   /** Edited only when the router keeps a session. */
   pinIgnoresMargin: boolean
   /** Percent; blank means off. */
@@ -56,6 +57,7 @@ export function emptyRouterForm(): RouterFormState {
     toolFailAnchored: true,
     capCutNeutral: true,
     firstOutputSignal: true,
+    firstOutputDeadline: false,
     pinIgnoresMargin: true,
     targetTopShare: '',
     shadowClassifier: '',
@@ -99,6 +101,7 @@ export function routerFormFromConfig(config: unknown): RouterFormState {
     toolFailAnchored: base.toolFailAnchored !== false,
     capCutNeutral: base.capCutNeutral !== false,
     firstOutputSignal: base.firstOutputSignal !== false,
+    firstOutputDeadline: base.firstOutputDeadline === true,
     pinIgnoresMargin: record(base.session).pinIgnoresMargin !== false,
     targetTopShare: base.targetTopShare ? String(base.targetTopShare) : '',
     shadowClassifier: String(base.shadowClassifier ?? ''),
@@ -118,6 +121,7 @@ function editedBase(form: RouterFormState): Record<string, unknown> {
   if (form.toolFailAnchored !== (base.toolFailAnchored !== false)) base.toolFailAnchored = form.toolFailAnchored
   if (form.capCutNeutral !== (base.capCutNeutral !== false)) base.capCutNeutral = form.capCutNeutral
   if (form.firstOutputSignal !== (base.firstOutputSignal !== false)) base.firstOutputSignal = form.firstOutputSignal
+  if (form.firstOutputDeadline !== (base.firstOutputDeadline === true)) base.firstOutputDeadline = form.firstOutputDeadline
   const session = record(base.session)
   if (keepsSession(form) && form.pinIgnoresMargin !== (session.pinIgnoresMargin !== false)) {
     base.session = { ...session, pinIgnoresMargin: form.pinIgnoresMargin }

@@ -14,6 +14,7 @@ function view(over: Partial<AdminRouterView> = {}): AdminRouterView {
     toolFailAnchored: true,
     capCutNeutral: true,
     firstOutputSignal: true,
+    firstOutputDeadline: false,
     selection: 'ordered',
     calibration: { mode: 'off', delta: [], maxLower: 0, maxRaise: 0, freeze: false },
     saturationDowngrade: false,

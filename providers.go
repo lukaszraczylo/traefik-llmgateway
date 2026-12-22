@@ -504,11 +504,13 @@ func upstreamBytes(ctx context.Context, client *http.Client, method, url string,
 			wb.fb = fb
 			wb.streaming = isEventStreamResponse(resp)
 		}
-		// A stream satisfies the deadline by its first output, not by its first data event.
+		// With a probe deadline, first output satisfies it, not the first data event.
 		if probe != nil && resp.StatusCode >= http.StatusOK && resp.StatusCode < http.StatusMultipleChoices && isEventStreamResponse(resp) {
 			probe.begin(start)
 			wb.probe = probe
-			wb.fb = nil
+			if probe.fb != nil {
+				wb.fb = nil
+			}
 		}
 		if latRec != nil {
 			// streaming: derived from resp's own Content-Type, the SAME

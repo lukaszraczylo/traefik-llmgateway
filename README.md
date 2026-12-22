@@ -1572,7 +1572,8 @@ All keys sit under `smartRouters.<name>`. The gateway refuses the config when a 
 | `askTextTail` | `true` | `v2` scores the start and the end of an ask longer than `askTextCap`. `false` scores the start only. See [The shape of the ask](#the-shape-of-the-ask). |
 | `toolFailAnchored` | `true` | `v2` and `v3` judge a failed tool result by `is_error` and by the shape of its lines. `false` matches words anywhere. See [Tool failures](#tool-failures). |
 | `capCutNeutral` | `true` | A length cut at the client's own output cap is no evidence about the model. `false` judges it by size. See [Outcomes](#outcomes). |
-| `firstOutputSignal` | `true` | Time a stream to its first output, not to its first byte. See [First output](#first-output). |
+| `firstOutputSignal` | `true` | Measure a stream to its first output, not to its first byte. See [First output](#first-output). |
+| `firstOutputDeadline` | `false` | Make `firstByteTimeout` wait for first output, and hold a stream until then. Needs `firstByteTimeout`. See [First output](#first-output). |
 | `mathStrict` | `false` | Tighten math matching in classifier v2. See [Strict math intent](#strict-math-intent). |
 | `intentTiers` | none | Pin a v2 intent to a tier by name. |
 | `shadowWeights` | none | Second v1 scoring for comparison. Never changes routing. |
@@ -1819,25 +1820,34 @@ A failed tool result raises the score of a tool loop. `toolFailStreak` failed re
 
 ### First output
 
-Some servers send a role-only event before they read the prompt. The first byte then comes after some milliseconds, while the first token can take minutes. First output is the first stream event with text, reasoning text, a refusal or a tool call. A role delta, an empty content, a comment, a ping, `message_start` and an empty block do not count.
+Some servers send a role-only event before they read the prompt. The first byte then comes after some milliseconds, while the first token can take minutes. First output is the first stream event with text, reasoning text, a refusal, an image, audio or a tool call. The start of a thinking block also counts, even when the block is empty. A role delta, an empty content, a comment, a ping, `message_start` and an empty text block do not count.
 
-With `firstOutputSignal: true`, the default, a router does these things for a stream:
+Two keys use first output. `firstOutputSignal` only measures it. `firstOutputDeadline` changes how a stream is delivered.
+
+With `firstOutputSignal: true`, the default, a router does these things for a stream. It does not change what the client receives, or when.
+
+- **Adaptive selection**: the reward uses first output, and the generation time per output token for answers of 32 tokens or more. The slower of the two ratios sets the penalty. These samples use new counters, so each arm starts again after the upgrade. The reward counts an empty thinking block as first output, because the model has read the prompt by then. The output token count includes thinking, so the generation time must start there too.
+- **Affinity**: a conversation leaves its model when that model's average first output is more than 3 times, and more than 2 seconds, above the best eligible model. The averages live in each instance.
+
+With `firstOutputDeadline: true`, the default is `false`, the router also does these things. The key needs `firstByteTimeout`.
 
 - **Deadline**: `firstByteTimeout` waits for first output, not for the first `data:` line.
-- **Hold-back**: with `firstByteTimeout` set, the gateway keeps the response headers and events until first output. Then it sends them in order and byte for byte. A deadline that fires while nothing went out tries the next model.
+- **Hold-back**: the gateway keeps the response headers and events until first output. Then it sends them in order and byte for byte. A deadline that fires while nothing went out tries the next model.
+- **Cost**: an attempt that is dropped costs the user nothing. It adds no tokens or cost to limits, budgets or the request log. The provider counters still count the attempt and the failure.
 - **Hold limit**: the hold ends 90 seconds after the request started, or at 64 KiB for one attempt. A proxy in front, for example Cloudflare at 100 seconds, would cut a silent request. After the hold ends, the deadline still applies. It ends the stream with a `timeout_error` event, and the gateway cannot try another model.
+- **Total duration**: `maxTotalDuration` stops counting against a held stream when the upstream answers, as without the hold.
 - **Pings**: the gateway sends no ping of its own while it holds. An early ping would commit the response.
-- **Early headers**: a client that needs response headers before the first token must wait up to the hold limit. Set `firstOutputSignal: false` for such a client.
-- **Adaptive selection**: the reward uses first output, and the generation time per output token for answers of 32 tokens or more. The slower of the two ratios sets the penalty. These samples use new counters, so each arm starts again after the upgrade.
-- **Affinity**: a conversation leaves its model when that model's average first output is more than 3 times, and more than 2 seconds, above the best eligible model. The averages live in each instance.
+- **Early headers**: a client that needs response headers before the first token must wait up to the hold limit.
+
+Use `firstOutputDeadline` for models that can stall after the first event, when a second model can answer. A model that thinks without showing it sends no output while it thinks. `firstByteTimeout` must then be longer than its thinking time. If it is shorter, the router drops a working request and starts it again on another model.
 
 A stream without output gives no first-output sample. A non-stream request does not change.
 
-The request log adds `firstOutputMs` for each stream with output, on routed and direct requests. `firstByteMs` keeps its meaning, the first byte to the client. With the hold-back, `firstByteMs` of a routed stream is close to `firstOutputMs`. The metrics `llmgateway_upstream_first_output_seconds` and, with `metrics.modelLabel`, `llmgateway_upstream_model_first_output_seconds` have the labels of the TTFB families. They live in memory on each instance and cost Redis nothing. `llmgateway_upstream_ttfb_seconds` does not change.
+The request log adds `firstOutputMs` for each stream with output, on routed and direct requests. `firstByteMs` keeps its meaning, the first byte to the client. With `firstOutputDeadline`, `firstByteMs` of a routed stream is close to `firstOutputMs`. The metrics `llmgateway_upstream_first_output_seconds` and, with `metrics.modelLabel`, `llmgateway_upstream_model_first_output_seconds` have the labels of the TTFB families. They live in memory on each instance and cost Redis nothing. `llmgateway_upstream_ttfb_seconds` does not change.
 
 **Plugin mode**: the gateway reads the upstream stream as it arrives, so the signal and the deadline are correct. Traefik delivers the plugin response in larger blocks, so the client does not see each event at once. The hold-back thus adds little delay there.
 
-With `false`, the deadline, the reward and the affinity rule work as before.
+With `firstOutputSignal: false`, the reward and the affinity rule use the first byte.
 
 ### Sessions
 
@@ -2064,7 +2074,7 @@ The response body keeps the real model that served the request.
 
 - **Metrics**: `llmgateway_router_requests_total{router,tier,reason}` counts each request once. `llmgateway_router_escalations_total{router,from_tier,to_tier}` counts each move to a higher tier. Same-tier failover does not count. `llmgateway_router_outcomes_total{router,tier,reason,outcome}` counts the finished requests by outcome. `llmgateway_router_calibration_delta{router,tier,mode}` is a gauge of the calibration offsets. Labels come only from configured names.
 - **Events**: the admin events feed records a `router_escalation` event on a cross-tier escalation or when a router exhausts its attempts. A rate gate allows one event per 30 seconds on each instance. The next event reports how many it suppressed. The event names the slow model after a first-byte miss.
-- **Admin API**: `GET /admin/api/overview` and `GET /admin/api/catalog` list routers. Each router row shows its tiers, keyword rules, `selection`, `classifier`, `shadowClassifier`, `riskZ`, `toolsMinTier`, `firstByteTimeout`, `maxAttempts`, `saturationDowngrade`, `downgradeBand`, `downgraded`, `timeoutFallback`, and `fellBack`. It also shows `calibration` (mode and offset per tier), the `adaptive` settings, the effective `maxTokensHints` value, `askTextTail`, `toolFailAnchored`, `capCutNeutral`, `firstOutputSignal`, `pinIgnoresMargin` when the router keeps sessions, `targetTopShare` when set, `askTextCap` when nonzero, and `mathStrict` when enabled.
+- **Admin API**: `GET /admin/api/overview` and `GET /admin/api/catalog` list routers. Each router row shows its tiers, keyword rules, `selection`, `classifier`, `shadowClassifier`, `riskZ`, `toolsMinTier`, `firstByteTimeout`, `maxAttempts`, `saturationDowngrade`, `downgradeBand`, `downgraded`, `timeoutFallback`, and `fellBack`. It also shows `calibration` (mode and offset per tier), the `adaptive` settings, the effective `maxTokensHints` value, `askTextTail`, `toolFailAnchored`, `capCutNeutral`, `firstOutputSignal`, `firstOutputDeadline`, `pinIgnoresMargin` when the router keeps sessions, `targetTopShare` when set, `askTextCap` when nonzero, and `mathStrict` when enabled.
 - **Admin stats**: each row has `stats` with request counts per tier and reason, escalations, the shadow matrix, and the outcome counts. `stats.scope` is `shared` when the counters come from Redis, summed over all instances this month. It is `instance` when they come from this process since start.
 - **Admin UI**: the Smart routers page lists the routers and reads the counters again every 15 seconds while it is visible. It shows the time of the data and has a Refresh button. The panel of a router shows the tiers, the shadow agreement matrix, the outcomes, and `firstByteTimeout` when set. Each tier shows its configured `minScore` and, when calibration is on, the offset and the mode. The panel builds a snippet for that router. The snippet starts from the running config and keeps the keys that the form does not edit. The Config page has a Smart router helper that builds a snippet for a new router.
 
@@ -4195,7 +4205,7 @@ Page details:
   refuses the name of a configured provider. The smart router form starts
   from the running settings when you type the name of a configured router.
   For a tiered router, the form also edits `shadowClassifier`,
-  `targetTopShare`, `askTextTail`, `toolFailAnchored`, `capCutNeutral`, `firstOutputSignal` and, when sessions are on,
+  `targetTopShare`, `askTextTail`, `toolFailAnchored`, `capCutNeutral`, `firstOutputSignal`, `firstOutputDeadline` and, when sessions are on,
   `session.pinIgnoresMargin`. The router panel shows these settings.
   `targetTopShare` shows only for a router with classifier `v2` or `v3`.
   The limits, access grant, pricing and model metadata forms also start from

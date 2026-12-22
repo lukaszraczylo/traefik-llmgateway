@@ -116,6 +116,8 @@ type SmartRouterConfig struct {
 	TimeoutFallback bool `json:"timeoutFallback,omitempty"`
 	// RelaxMarkerFloor lowers the two-reasoning-words floor from the top tier to the one below it.
 	RelaxMarkerFloor bool `json:"relaxMarkerFloor,omitempty"`
+	// FirstOutputDeadline makes firstByteTimeout wait for first output and holds a stream until then; off by default.
+	FirstOutputDeadline bool `json:"firstOutputDeadline,omitempty"`
 }
 
 // SmartRouterTier is one rung of a router. Models must be disjoint across tiers.
@@ -191,6 +193,7 @@ type smartRouter struct {
 	toolFailAnchored  bool
 	capCutNeutral     bool
 	firstOutput       bool
+	outputDeadline    bool
 	tierless          bool
 }
 
@@ -458,6 +461,9 @@ func compileSmartRouter(name string, cfg *SmartRouterConfig, routers map[string]
 	if err != nil {
 		return nil, err
 	}
+	if cfg.FirstOutputDeadline && firstByte == 0 {
+		return nil, fmt.Errorf("llmgateway: smartRouters: router %q: firstOutputDeadline needs firstByteTimeout", name)
+	}
 	if err = validateSmartTimeoutFallback(name, cfg, len(tiers), firstByte); err != nil {
 		return nil, err
 	}
@@ -512,6 +518,7 @@ func compileSmartRouter(name string, cfg *SmartRouterConfig, routers map[string]
 		toolFailAnchored:  cfg.ToolFailAnchored == nil || *cfg.ToolFailAnchored,
 		capCutNeutral:     cfg.CapCutNeutral == nil || *cfg.CapCutNeutral,
 		firstOutput:       cfg.FirstOutputSignal == nil || *cfg.FirstOutputSignal,
+		outputDeadline:    cfg.FirstOutputDeadline,
 		mathStrict:        cfg.MathStrict,
 		relaxMarkerFloor:  cfg.RelaxMarkerFloor,
 		askStrip:          askStrip,
