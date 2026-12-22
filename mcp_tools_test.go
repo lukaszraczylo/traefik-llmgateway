@@ -9,6 +9,7 @@ import (
 	"strings"
 	"sync"
 	"testing"
+	"time"
 )
 
 // toolBackend is an MCP server that records what reaches it.
@@ -414,5 +415,46 @@ func TestMCPReply_StripsOneByteOrderMark(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+// A scan of the whole buffer on each write takes seconds here, and one pass takes milliseconds.
+func TestMCPReply_LargeEventIsScannedOnce(t *testing.T) {
+	const chunk, budget = 4 << 10, time.Second
+	_, m := eventReply()
+	part := []byte(strings.Repeat("a", chunk))
+	start := time.Now()
+	for range (9 << 20) / chunk {
+		if _, err := m.Write(part); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if took := time.Since(start); took > budget {
+		t.Errorf("9 MiB in 4 KiB writes took %v, want less than %v", took, budget)
+	}
+}
+
+// Every split of a stream with each line ending gives the unsplit result.
+func TestMCPReply_SplitsDoNotChangeTheResult(t *testing.T) {
+	const in = "event: message\r\ndata: {\"jsonrpc\":\"2.0\",\r\ndata: \"id\":1,\"result\":{\"k\":\"s3cretvalue\"}}\r\n\r\n: ping\r\rdata: {\"id\":2,\"result\":{}}\n\r\n"
+	run := func(chunks ...string) string {
+		rec, m := eventReply()
+		m.secrets = []string{"s3cretvalue"}
+		for _, c := range chunks {
+			_, _ = m.Write([]byte(c))
+		}
+		m.finish()
+		return rec.Body.String()
+	}
+	want := run(in)
+	if strings.Contains(want, "s3cret") || strings.Count(want, "data: ") != 2 {
+		t.Fatalf("unsplit result = %q", want)
+	}
+	for i := 0; i <= len(in); i++ {
+		for j := i; j <= len(in); j++ {
+			if got := run(in[:i], in[i:j], in[j:]); got != want {
+				t.Fatalf("split %d,%d: %q, want %q", i, j, got, want)
+			}
+		}
 	}
 }

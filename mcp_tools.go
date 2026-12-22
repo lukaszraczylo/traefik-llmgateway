@@ -333,6 +333,8 @@ type mcpReply struct {
 	size    int
 	status  int
 	mode    int
+	// scanned counts the bytes at the start of buf that hold no line ending.
+	scanned int
 	isJSON  bool
 	// begun is set once the start of an event stream is past its byte order mark.
 	begun bool
@@ -448,11 +450,18 @@ func (m *mcpReply) events(p []byte, last bool) error {
 		m.begun = true
 	}
 	for {
-		i := bytes.IndexAny(m.buf, "\r\n")
-		// A final CR can be the first half of a CRLF.
-		if i < 0 || (!last && m.buf[i] == '\r' && i+1 == len(m.buf)) {
+		i := bytes.IndexAny(m.buf[m.scanned:], "\r\n")
+		if i < 0 {
+			m.scanned = len(m.buf)
 			break
 		}
+		i += m.scanned
+		// A final CR can be the first half of a CRLF.
+		if !last && m.buf[i] == '\r' && i+1 == len(m.buf) {
+			m.scanned = i
+			break
+		}
+		m.scanned = 0
 		line := append([]byte(nil), m.buf[:i]...)
 		if m.buf[i] == '\r' && i+1 < len(m.buf) && m.buf[i+1] == '\n' {
 			i++
