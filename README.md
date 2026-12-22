@@ -225,7 +225,8 @@ The config file is the same structure as the plugin's `plugin.llmgateway`
 block, hoisted to the top level — so a `Middleware` CR's `spec.plugin.llmgateway`
 can be lifted into a `ConfigMap` unchanged. `.json` is accepted directly.
 The file must hold one document. The binary refuses data after the JSON value
-and a second YAML document, which includes a closing `---` line.
+and a second YAML document with content. An empty or `null` document, for
+example after a closing `---` line, is accepted.
 
 ### Config reload in the binary
 

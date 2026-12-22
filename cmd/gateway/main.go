@@ -582,9 +582,16 @@ func yamlToJSON(raw []byte) ([]byte, error) {
 	if err := dec.Decode(&doc); err != nil && !errors.Is(err, io.EOF) {
 		return nil, fmt.Errorf("parse yaml: %w", err)
 	}
-	var rest yaml.Node
-	if err := dec.Decode(&rest); !errors.Is(err, io.EOF) {
-		return nil, errors.New("parse yaml: the file holds more than one document")
+	// A closing "---" line makes an empty document, which holds no setting to lose.
+	for {
+		var rest any
+		err := dec.Decode(&rest)
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil || rest != nil {
+			return nil, errors.New("parse yaml: the file holds more than one document")
+		}
 	}
 	j, err := json.Marshal(doc)
 	if err != nil {
