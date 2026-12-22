@@ -814,12 +814,12 @@ type anthropicStreamState struct {
 	created         int64
 	nextToolOrdinal int
 	hasOutput       bool
-	// input holds the highest input-side counts reported so far.
-	input anthropicUsagePayload
 	// complete latches once the upstream reported a stop reason or message_stop.
 	complete bool
 	// outBytes counts forwarded delta text, for the estimate when the stream aborts before message_delta.
 	outBytes int64
+	// input holds the highest input-side counts reported so far.
+	input anthropicUsagePayload
 }
 
 // newAnthropicStreamState returns an anthropicStreamState for one
