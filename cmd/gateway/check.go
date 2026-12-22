@@ -59,7 +59,7 @@ func buildOffline(ctx context.Context, path, name string, raw []byte, log *logge
 	if err = os.Setenv(telemetryOptOutVars[0], "1"); err != nil {
 		return err
 	}
-	h, err := traefikllmgateway.New(ctx, terminalHandler(), cfg, name)
+	h, err := traefikllmgateway.New(traefikllmgateway.CheckContext(ctx), terminalHandler(), cfg, name)
 	if err != nil {
 		return fmt.Errorf("construct gateway: %w", err)
 	}

@@ -1284,6 +1284,8 @@ The gateway warns at startup, and in the admin warnings, about:
 - a group `providers` pattern that matches no configured provider. `-none-`
   gives no warning.
 - a smart router tier model that no provider serves after startup discovery.
+  `gateway -check` contacts no upstream, so it warns only for a model whose
+  provider prefix, after `modelAliases`, names no configured provider.
 
 A warning does not stop startup.
 

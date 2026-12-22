@@ -1403,7 +1403,7 @@ func newGateway(ctx context.Context, next http.Handler, config *Config, name str
 	g.wireSharedState(config)
 	g.warnRouterSessions()
 	g.warnRouterLearning()
-	g.warnConfigReferences()
+	g.warnConfigReferences(ctx)
 
 	// F10 (v0.3 dashboard task): construction is finished — every warnf
 	// call from here on is a runtime warning, not a config warning, and

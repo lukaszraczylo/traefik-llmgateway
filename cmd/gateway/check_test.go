@@ -107,3 +107,36 @@ func TestParseOptionsCheck(t *testing.T) {
 		t.Fatalf("parseOptions(-check) = %+v, %v", o, err)
 	}
 }
+
+func TestCheckConfigWarnsOnlyForAnUnknownProvider(t *testing.T) {
+	doc := `providers:
+  p:
+    type: openai
+    apiKey: sk-check
+    discovery: true
+groups:
+  default: {}
+modelAliases:
+  al/ok: p/discovered
+smartRouters:
+  auto:
+    tiers:
+      - name: low
+        models: ["p/discovered", "al/ok", "bare-model", "gone/model"]
+`
+	path := writeFile(t, "config.yaml", doc)
+	var out bytes.Buffer
+	logged := captureStderr(t, func() {
+		if err := checkConfig(context.Background(), path, "gateway", &out, newLogger("error")); err != nil {
+			t.Errorf("checkConfig: %v", err)
+		}
+	})
+	if !strings.Contains(logged, `"gone/model" names no configured provider`) {
+		t.Errorf("no warning for the unknown provider: %s", logged)
+	}
+	for _, model := range []string{"p/discovered", "al/ok", "bare-model"} {
+		if strings.Contains(logged, `"`+model+`"`) {
+			t.Errorf("warned for %s: %s", model, logged)
+		}
+	}
+}
