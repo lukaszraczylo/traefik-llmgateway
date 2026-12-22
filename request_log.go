@@ -45,6 +45,7 @@ type requestRecord struct {
 	writer       *responseRecorder
 	raw          http.ResponseWriter
 	headers      map[string]string
+	router       *requestLogRouter
 	id           string
 	idHeader     string
 	method       string
@@ -63,6 +64,7 @@ type requestRecord struct {
 	promptTokens int64
 	outputTokens int64
 	costMicroUSD int64
+	cachedTokens int64
 	stream       bool
 	streamCut    bool
 	cacheHit     bool
@@ -161,6 +163,7 @@ func (rec *requestRecord) addUsage(u usage, costMicroUSD int64) {
 	rec.promptTokens += u.prompt
 	rec.outputTokens += u.completion
 	rec.costMicroUSD += costMicroUSD
+	rec.cachedTokens += u.cached
 }
 
 func (rec *requestRecord) markStreamCut() {
@@ -276,6 +279,7 @@ func (g *Gateway) beginRequest(w http.ResponseWriter, r *http.Request) (*request
 
 type requestLogLine struct {
 	Headers        map[string]string `json:"headers,omitempty"`
+	Router         *requestLogRouter `json:"router,omitempty"`
 	Time           string            `json:"time"`
 	Log            string            `json:"log"`
 	Gateway        string            `json:"gateway"`
@@ -372,6 +376,10 @@ func (g *Gateway) finishRequest(rec *requestRecord, client context.Context) {
 	}
 	if !rw.firstByte.IsZero() {
 		line.FirstByteMs = rw.firstByte.Sub(rec.start).Milliseconds()
+	}
+	if rec.router != nil {
+		rec.router.CachedPromptTokens = rec.cachedTokens
+		line.Router = rec.router
 	}
 	b, err := json.Marshal(line)
 	if err != nil {

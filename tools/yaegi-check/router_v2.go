@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"reflect"
 	"strconv"
 	"strings"
@@ -165,7 +166,7 @@ func rv2Config(urls map[string]string) string {
 		`"groups":{"rv2g":{}},` +
 		`"users":{"inline":[{"name":"rv2-user","group":"rv2g","apiKey":"` + rv2UserKey + `"},{"name":"rv2-admin","group":"rv2g","apiKey":"` + rv2AdminKey + `","admin":true}]},` +
 		`"admin":{"enabled":true},"metrics":{"enabled":true},` +
-		`"concurrencyAutodetect":true,"maxConcurrency":1,` +
+		`"concurrencyAutodetect":true,"maxConcurrency":1,"requestLog":{"router":true},` +
 		`"smartRouters":{` +
 		`"` + rv2Calib + `":{"calibration":{"mode":"live","step":` + strconv.Itoa(rv2CalibDelta) + `,"minSamples":50},"tiers":[{"name":"t0","minScore":0,"models":["rv2-low/m"]},{"name":"t1","minScore":200,"models":["rv2-hi/m"]}]},` +
 		`"` + rv2Adapt + `":{"selection":"adaptive","adaptive":{"explorePct":0},"tiers":[{"name":"t0","minScore":0,"models":["rv2-good/m","rv2-flaky/m"]}]},` +
@@ -192,7 +193,7 @@ func exerciseRouterV2(i *interp.Interpreter, pkgName string) error {
 	if err := exerciseRouterSaturation(handler, hold); err != nil {
 		return err
 	}
-	if err := exerciseRouterAffinity(handler); err != nil {
+	if err := exerciseRouterAffinity(i, handler); err != nil {
 		return err
 	}
 	return exerciseRouterLearning(handler)
@@ -200,7 +201,7 @@ func exerciseRouterV2(i *interp.Interpreter, pkgName string) error {
 
 // exerciseRouterAffinity runs tool loops over two equal candidates: each loop stays on one of them, and
 // the first requests reach both.
-func exerciseRouterAffinity(handler http.Handler) error {
+func exerciseRouterAffinity(i *interp.Interpreter, handler http.Handler) error {
 	first := make(map[string]int)
 	for loop := 0; loop < rv2AffLoops; loop++ {
 		msgs := `{"role":"user","content":"list the files"}`
@@ -224,6 +225,16 @@ func exerciseRouterAffinity(handler http.Handler) error {
 	if len(first) != 2 {
 		return fmt.Errorf("router %q: first requests reached %v, want both candidates", rv2Aff, first)
 	}
+	line, err := rv2LogLine(i, handler, rv2Aff)
+	if err != nil {
+		return err
+	}
+	for _, want := range []string{`"router":{"sessionHash":"`, `"askHash":"`, `"margin":`, `"score":`, `"cachedPromptTokens":0`} {
+		if !strings.Contains(line, want) {
+			return fmt.Errorf("router %q request log: %q lacks %q", rv2Aff, line, want)
+		}
+	}
+	fmt.Println("yaegi-check: requestLog.router added the routing facts to the log line under the interpreter")
 	fmt.Printf("yaegi-check: loop affinity kept %d tool loops of %d steps on one candidate each, over both candidates, under the interpreter\n", rv2AffLoops, rv2AffSteps)
 	return nil
 }
@@ -269,6 +280,33 @@ func exerciseRouterSaturation(handler http.Handler, hold *rv2Hold) error {
 	}
 	fmt.Println("yaegi-check: saturated tier t1 downgraded a score-routed request to t0 with the downgrade header and counter, and routed back to t1 once the slot freed under the interpreter")
 	return nil
+}
+
+// rv2LogLine sends one request to model and returns what the interpreted gateway wrote to stderr.
+func rv2LogLine(i *interp.Interpreter, handler http.Handler, model string) (string, error) {
+	logs, err := os.CreateTemp("", "llmgw-rv2-*.log")
+	if err != nil {
+		return "", err
+	}
+	defer os.Remove(logs.Name()) //nolint:errcheck // best-effort cleanup of a temp file
+
+	// The interpreter holds its own os.Stderr, so the swap must happen inside it.
+	if _, err = i.Eval(`import rv2os "os"`); err != nil {
+		return "", err
+	}
+	stderr, err := i.Eval("rv2os.Stderr")
+	if err != nil || !stderr.CanSet() {
+		return "", fmt.Errorf("router v2 probe: cannot redirect the interpreted os.Stderr: %v", err)
+	}
+	previous := reflect.ValueOf(stderr.Interface())
+	stderr.Set(reflect.ValueOf(logs))
+	rv2Post(handler, model, "hi")
+	stderr.Set(previous)
+	if err = logs.Close(); err != nil {
+		return "", err
+	}
+	out, err := os.ReadFile(logs.Name())
+	return string(out), err
 }
 
 // exerciseRouterLearning seeds calibration counters (tier t0 answers empty, which counts as bad) and bandit

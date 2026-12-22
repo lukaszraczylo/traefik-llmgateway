@@ -505,7 +505,7 @@ config accepts them as YAML, which decodes to the same JSON shape.
 | `limitExemptKinds` | `[]string` | `[]` | Request kinds that skip every limit but still count in usage. See [Exempt kinds](#exempt-kinds). A blank entry fails construction. |
 | `passthroughUnknown` | `bool` | `false` | `false`: a request matching none of the plugin's routes gets a 404 JSON envelope. `true`: it falls through to the router's own backing service. **Does not cover the three media routes** — see the upgrade note below. |
 | `maxRequestBytes` | `int` | `0` (4 MiB) | Raises the unified chat/embeddings request-body cap. `0` or negative keeps 4 MiB; a positive value is clamped to 64 MiB. Pair with `maxInFlightBodyRequests` and the pod memory limit: an adversarial body decodes to ~12x live heap. |
-| `requestLog` | `object` | enabled, no headers | `enabled` and `headers` — see [Request log](#request-log). |
+| `requestLog` | `object` | enabled, no headers | `enabled`, `headers` and `router` — see [Request log](#request-log). |
 | `requestIdHeader` | `string` | `X-Request-Id` | Header of the request ID, or `off` — see [Request ID](#request-id). |
 | `maxTotalDuration` | `string` (Go duration) | empty | Limit for one request before its first response byte — see [Total request duration](#total-request-duration). |
 | `bodyReadTimeout` | `string` (Go duration) | `5m` | Limit for a slow request body — see [Body-admission limit](#body-admission-limit). `0` turns it off. |
@@ -2688,6 +2688,20 @@ The gateway writes one JSON line to stderr for each request that it answers. It 
 | `firstByteMs`, `durationMs` | Time to the first response byte, and total time |
 | `reason` | Why the gateway refused the request, when it has one |
 | `headers` | The request headers that `requestLog.headers` names |
+| `router` | Routing facts of a smart router request, only with `requestLog.router: true` |
+
+`requestLog.router` is off by default. With it on, a routed request gets a `router` object. Use it to join the steps of one conversation.
+
+| Field | Content |
+|---|---|
+| `sessionHash` | The conversation, only for a router with sessions |
+| `askHash` | The newest ask of the conversation, only for a router with sessions |
+| `score`, `margin` | The score before the risk margin and the points that the margin added, only for a router with tiers |
+| `floorCause` | Why the tier is above the score tier, or `none` |
+| `bumpCause` | `toolFail` or `regenerate` when the session raised the tier |
+| `cachedPromptTokens` | Prompt tokens that the provider served from its prompt cache |
+
+The two hashes are HMAC-SHA-256 values with `redis.password` as the key. All instances with the same password write the same hashes. A change of the password changes the hashes. Without a Redis password, the hashes are plain SHA-256 values. Then a person with the log can test a guess. The session input holds the router, the caller, the client id and the start of the system prompt. The ask hash comes from a 31-bit fingerprint, so a test of short asks is easy and two asks can share a value. Set a long random Redis password before you turn this key on, if the log readers must not test guesses.
 
 The line never holds a prompt, an answer, a key, an `Authorization` value or a query string. The gateway cuts each value that a client controls to 256 bytes and JSON escapes it. `requestLog.enabled: false` turns the log off. `requestLog.headers` is empty by default. The gateway refuses a credential header in that list at start.
 

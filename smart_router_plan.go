@@ -47,6 +47,8 @@ type routerPlan struct {
 	startTier string
 	// floorCause is the closed-set reason the request sits above its score tier; empty for tierless routers.
 	floorCause string
+	// bumpCause is why the session raised the tier; empty when it did not.
+	bumpCause string
 	// scoreBand is the 50-point step of the score before the risk margin; empty for tierless routers.
 	scoreBand string
 	// askSize and askIntent label the ask counter; askSize is empty for tierless routers.
@@ -68,6 +70,8 @@ type routerPlan struct {
 	// fallbackFrom is the first attempted tier once the extra attempt was added; empty before.
 	fallbackFrom string
 	entries      []routerPlanEntry
+	// margin is the score points that the risk margin added.
+	margin int
 	// promptBytes is the size estimate that calibration compares with reported usage.
 	promptBytes int64
 	// firstByte is the router's per-attempt first-byte deadline; 0 means none.
@@ -168,6 +172,7 @@ func (g *Gateway) planSmartRouter(ctx context.Context, rt *smartRouter, req map[
 		costBudget:   !g.cfg.AllowUnpricedWithCostBudget && scopesHaveCostBudget(scopes),
 	}
 	plan := &routerPlan{router: rt.name, reason: reason, floorCause: cls.floorCause, scoreBand: smartScoreBand(cls.score), startTier: rt.tiers[start].name, promptBytes: promptBytes, hasImage: hasImage, maxTokensSet: facts.outputTokens > 0, sess: sess, calibrate: rt.calibState != nil, bandit: rt.bandit, firstByte: rt.firstByte}
+	plan.margin, plan.bumpCause = cls.margin, cls.bumpCause
 	if !rt.tierless {
 		plan.askSize, plan.askIntent, plan.mathHits = smartAskSize(cls.askBytes), smartAskIntent(cls.intent), cls.mathHits
 		plan.score, plan.newAsk = strconv.Itoa(cls.score), smartIsNewAsk(req, rt.askStrip)

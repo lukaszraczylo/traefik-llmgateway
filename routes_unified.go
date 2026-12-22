@@ -313,6 +313,7 @@ func (g *Gateway) runMeteredCall(sw *statusTrackingWriter, r *http.Request, scop
 			return
 		}
 		candidates = plan.candidates()
+		g.logRouterDetail(rec, plan)
 	} else {
 		var primary resolveCandidate
 		var extra []resolveCandidate
