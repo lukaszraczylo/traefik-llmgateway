@@ -350,7 +350,7 @@ func (g *Gateway) orderedFailoverCandidates(primary resolveCandidate, extra []re
 			deprioritized = append(deprioritized, c)
 		}
 	}
-	return append(ordered, deprioritized...)
+	return g.failoverHealth.gateProbes(append(ordered, deprioritized...))
 }
 
 // resolveUnifiedPricing resolves (canonical, bare)'s price using the
@@ -595,7 +595,9 @@ const (
 // survives — the same convention providerState's own doc comment
 // explains, registry.go).
 type requestHealthState struct {
-	openUntil           time.Time
+	openUntil time.Time
+	// probeUntil is when the current probe lease ends; zero means no request holds it.
+	probeUntil          time.Time
 	backoff             time.Duration
 	consecutiveFailures int
 	mu                  sync.Mutex
@@ -624,7 +626,9 @@ type requestHealthTracker struct {
 	nowFn  func() time.Time
 	// shared layers the fleet view over the local breaker; nil means local only.
 	shared *sharedBreaker
-	mu     sync.Mutex
+	// probeLease bounds the probes of a half-open breaker to one at a time; 0 admits every request.
+	probeLease time.Duration
+	mu         sync.Mutex
 }
 
 // share attaches the fleet breaker. Call it before the tracker serves requests.
@@ -635,7 +639,7 @@ func (t *requestHealthTracker) share(b *sharedBreaker) {
 // newRequestHealthTracker returns an empty tracker — every provider name
 // reads healthy until its first recorded failure.
 func newRequestHealthTracker() *requestHealthTracker {
-	return &requestHealthTracker{states: make(map[string]*requestHealthState), nowFn: time.Now}
+	return &requestHealthTracker{states: make(map[string]*requestHealthState), nowFn: time.Now, probeLease: requestBreakerProbeLease}
 }
 
 // stateFor returns provider's requestHealthState, creating it on first
@@ -702,14 +706,7 @@ func (t *requestHealthTracker) stateFor(provider string) *requestHealthState {
 // narrow post-cooldown probe path the doc comment claimed was the only
 // place it did.
 //
-// Deliberately no single-flight guard on the probe window (unlike
-// registry.go's tryBeginRefresh inFlight flag for its own, much lower-
-// volume, background-goroutine probe): this signal sits on the live
-// request path, where many concurrent requests can observe the same
-// post-cooldown window at once. Serializing them would need its own
-// lock-and-CAS dance for a benefit — one broken provider getting at most
-// one real probe instead of a short burst of them right as its backoff
-// expires — this per-pod, best-effort signal does not need to pay for.
+// gateProbes (breaker_probe.go) limits the probes after a cooldown.
 func (t *requestHealthTracker) record(provider string, success bool) {
 	if t == nil || provider == "" {
 		return
@@ -718,6 +715,9 @@ func (t *requestHealthTracker) record(provider string, success bool) {
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	now := t.nowFn()
+
+	// Every outcome ends the probe lease.
+	st.probeUntil = time.Time{}
 
 	sb := t.shared
 	if success {

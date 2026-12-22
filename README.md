@@ -2577,6 +2577,15 @@ never a second candidate to try.
   one outcome, not one each) — everything except HTTP 400 counts as a
   failure for this gate, including 401/403/404, so a provider with a dead
   API key is eventually routed around instead of retried forever.
+- **One probe after a cooldown**: the skip lasts 30 seconds, and it doubles
+  to 5 minutes. After it, one request at a time tries the provider first on
+  each replica. Other requests try the other providers first, and this
+  provider last. A success lets every request in. This applies also when the
+  shared breaker was open (see [Shared state across
+  replicas](#shared-state-across-replicas)). A probe holds its place for 30
+  seconds at most. If it sends no result in that time, every request can try
+  the provider again. A model with one provider behaves as before. This limit
+  is on by default and has no configuration key in this release.
 - **Accounting**: a failover chain still counts as exactly one client
   request against `requestsPerMinute`/`requestsPerDay` — never once per
   attempt. Per-provider attempt/failure counters (the admin dashboard's
