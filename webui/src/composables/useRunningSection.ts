@@ -5,11 +5,12 @@ import { useConfigStore } from '@/stores/config'
 type Lookup = (name: string) => unknown
 
 /**
- * useRunningSection loads one map of the running config for a snippet form.
+ * useRunningSection loads one map of the running config for a snippet form, or
+ * the whole config when `section` is null, so a form reads it only once.
  * `ready` stays false when the config cannot be read, so no snippet can
  * replace an entry the form never saw. `onLoaded` returns an error or ''.
  */
-export function useRunningSection(section: 'providers' | 'smartRouters', onLoaded?: (entry: Lookup) => string) {
+export function useRunningSection(section: 'providers' | 'smartRouters' | 'pricing' | 'modelMeta' | null, onLoaded?: (entry: Lookup) => string) {
   const config = useConfigStore()
   const entries = ref<Record<string, unknown>>({})
   const ready = ref(false)
@@ -22,7 +23,7 @@ export function useRunningSection(section: 'providers' | 'smartRouters', onLoade
       loadError.value = config.error || 'The running config could not be read.'
       return
     }
-    entries.value = (config.data.config[section] ?? {}) as Record<string, unknown>
+    entries.value = ((section ? config.data.config[section] : config.data.config) ?? {}) as Record<string, unknown>
     loadError.value = onLoaded?.(entry) ?? ''
     ready.value = !loadError.value
   })

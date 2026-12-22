@@ -43,6 +43,22 @@ export function parseList(raw: string): string[] {
   return Array.from(seen)
 }
 
+/** listValue parses an edited list field. An untouched entry of `original` stays whole, even when it holds a comma. */
+export function listValue(text: string, original: string[] | undefined): string[] {
+  if (!original) return parseList(text)
+  if (text === original.join(', ')) return original
+  const known = original.filter(Boolean).sort((a, b) => b.length - a.length)
+  const out = new Set<string>()
+  let rest = text.replace(/^[\s,]+/, '')
+  while (rest) {
+    const hit = known.find((k) => rest.startsWith(k) && /^\s*(,|$)/.test(rest.slice(k.length)))
+    const taken = hit ?? rest.split(',')[0]
+    out.add(hit ?? taken.trim())
+    rest = rest.slice(taken.length).replace(/^[\s,]+/, '')
+  }
+  return Array.from(out)
+}
+
 /**
  * isValidUserName mirrors auth.go's own buildEntry check (~955-975,
  * ground truth): a user name only needs to be non-empty. Go deliberately
@@ -129,18 +145,44 @@ function limitsEntries(limits: LimitsConfig): [string, number][] {
   return out
 }
 
-/** groupLimitsSnippet builds a group's YAML limits block, nested at spec.plugin.llmgateway.groups.<name>.limits — LimitsForm's group-target output. */
-export function groupLimitsSnippet(groupName: string, limits: LimitsConfig): string {
+type Entry = Record<string, unknown>
+
+const isLimitKey = (key: string): boolean => (LIMITS_FIELD_ORDER as string[]).includes(key)
+
+/** limitsToForm is the text a limits form starts with for a running limits block. */
+export function limitsToForm(base: Entry | undefined): Record<LimitKey, string> {
+  return Object.fromEntries(LIMITS_FIELD_ORDER.map((key) => [key, base?.[key] === undefined ? '' : String(base[key])])) as Record<LimitKey, string>
+}
+
+/** limitsFromForm reads the fields back: blank is cleared, and 0 stays only where the running block holds 0. */
+export function limitsFromForm(raw: Record<LimitKey, string>, base: Entry | undefined): LimitsConfig {
+  const out: LimitsConfig = {}
+  for (const key of LIMITS_FIELD_ORDER) {
+    const value = Number(raw[key])
+    if (String(raw[key]).trim() !== '' && (value > 0 || (value === 0 && base?.[key] === 0))) out[key] = value
+  }
+  return out
+}
+
+// The form's limits, then the keys of the running block that have no field.
+function limitsBody(limits: LimitsConfig, base: Entry | undefined): { [key: string]: YamlValue | undefined } {
   const body: { [key: string]: YamlValue | undefined } = {}
-  for (const [key, value] of limitsEntries(limits)) body[key] = value
-  return emitConfigSnippet(['groups', groupName], { limits: body })
+  for (const key of LIMITS_FIELD_ORDER) {
+    const value = limits[key]
+    if (value || (value === 0 && base?.[key] === 0)) body[key] = value
+  }
+  for (const [key, value] of Object.entries(base ?? {})) if (!isLimitKey(key)) body[key] = configValue(value)
+  return body
+}
+
+/** groupLimitsSnippet builds a group's YAML limits block, nested at spec.plugin.llmgateway.groups.<name>.limits — LimitsForm's group-target output. `base` is the running block. */
+export function groupLimitsSnippet(groupName: string, limits: LimitsConfig, base?: Entry): string {
+  return emitConfigSnippet(['groups', groupName], { limits: limitsBody(limits, base) })
 }
 
 /** groupMemberLimitsSnippet builds a group's per-member YAML block at spec.plugin.llmgateway.groups.<name>.memberLimits — each member user gets their own counter with these values. */
-export function groupMemberLimitsSnippet(groupName: string, limits: LimitsConfig): string {
-  const body: { [key: string]: YamlValue | undefined } = {}
-  for (const [key, value] of limitsEntries(limits)) body[key] = value
-  return emitConfigSnippet(['groups', groupName], { memberLimits: body })
+export function groupMemberLimitsSnippet(groupName: string, limits: LimitsConfig, base?: Entry): string {
+  return emitConfigSnippet(['groups', groupName], { memberLimits: limitsBody(limits, base) })
 }
 
 function jsonString(s: string): string {
@@ -158,11 +200,12 @@ function jsonLimitsObject(limits: LimitsConfig): string {
 }
 
 /** userLimitsJsonFragment builds the bare `"limits": {...}` field to paste into an EXISTING user's users.json line — LimitsForm's user-target output (a user's own limits live inside their JSON object, not a separate YAML block). */
-export function userLimitsJsonFragment(limits: LimitsConfig): string {
-  return `"limits": ${jsonLimitsObject(limits)}`
+export function userLimitsJsonFragment(limits: LimitsConfig, base?: Entry): string {
+  const parts = Object.entries(limitsBody(limits, base)).map(([key, value]) => `${jsonString(key)}: ${JSON.stringify(value)}`)
+  return `"limits": {${parts.join(', ')}}`
 }
 
-/** GroupGrant is the four access lists GroupConfig carries (llmgateway.go) — GrantForm's group-target input. Every field is always emitted, even empty (middleware.yaml's own "every field explicit and empty, not a bare {}" convention, groups.home). */
+/** GroupGrant is the four access lists GroupConfig carries (llmgateway.go) — GrantForm's group-target input. */
 export interface GroupGrant {
   providers: string[]
   models: string[]
@@ -170,21 +213,34 @@ export interface GroupGrant {
   agents: string[]
 }
 
-/** groupGrantSnippet builds a group's YAML access-list block, nested at spec.plugin.llmgateway.groups.<name> — GrantForm's group-target output. */
-export function groupGrantSnippet(groupName: string, grant: GroupGrant): string {
-  return emitConfigSnippet(['groups', groupName], {
-    providers: grant.providers,
-    models: grant.models,
-    mcpServers: grant.mcpServers,
-    agents: grant.agents,
-  })
+export const GRANT_KEYS = ['providers', 'models', 'mcpServers', 'agents'] as const
+
+/** emptiedGrants names the lists that the snippet makes allow everything: blank in a new group, or emptied by the edit. */
+export function emptiedGrants(grant: GroupGrant, base: Entry | undefined): string[] {
+  return GRANT_KEYS.filter((key) => grant[key].length === 0 && (!base || (Array.isArray(base[key]) && base[key].length > 0)))
 }
 
-/** userGrantJsonFragment builds the bare `"providers": [...], "models": [...]` fields to paste into an EXISTING user's users.json line — GrantForm's user-target (personal grant) output. Only non-empty lists are emitted (an omitted personal-grant field means "nothing extra beyond the user's group", the same "0/omitted means unset" convention every other optional field in this file follows) — callers MUST reject the grant first via validatePersonalGrant. */
-export function userGrantJsonFragment(grant: { providers: string[]; models: string[] }): string {
+/**
+ * groupGrantSnippet builds a group's YAML entry at spec.plugin.llmgateway.groups.<name>.
+ * A new group gets all four lists. A running group (`base`) keeps every other key, and
+ * a list it does not set stays absent.
+ */
+export function groupGrantSnippet(groupName: string, grant: GroupGrant, base?: Entry): string {
+  if (!base) return emitConfigSnippet(['groups', groupName], { ...grant })
+  const body = configValue(base) as { [key: string]: YamlValue | undefined }
+  const emptied = emptiedGrants(grant, base)
+  for (const key of GRANT_KEYS) {
+    if (grant[key].length > 0 || emptied.includes(key)) body[key] = grant[key]
+  }
+  return emitConfigSnippet(['groups', groupName], body)
+}
+
+/** userGrantJsonFragment builds the bare `"providers": [...], "models": [...]` fields to paste into an EXISTING user's users.json line — GrantForm's user-target (personal grant) output. An empty list is written only when the running user (`base`) has that list — callers MUST reject the grant first via validatePersonalGrant. */
+export function userGrantJsonFragment(grant: { providers: string[]; models: string[] }, base?: Entry): string {
   const parts: string[] = []
-  if (grant.providers.length > 0) parts.push(`"providers": ${jsonStringArray(grant.providers)}`)
-  if (grant.models.length > 0) parts.push(`"models": ${jsonStringArray(grant.models)}`)
+  for (const key of ['providers', 'models'] as const) {
+    if (grant[key].length > 0 || base?.[key] !== undefined) parts.push(`"${key}": ${jsonStringArray(grant[key])}`)
+  }
   return parts.join(', ')
 }
 
@@ -209,28 +265,18 @@ export interface ModelMeta {
 }
 
 /**
- * modelMetaSnippet builds a model's modelMeta YAML entry as a single-line
- * flow map, matching middleware.yaml's own convention EXACTLY (golden
- * strings, e.g. `"gx10-embed/text-embedding-qwen3-0.6b": { contextTokens:
- * 16384, free: true }`): field order contextTokens, free — only the
- * fields the caller actually set, in that fixed order, every other field
- * entirely absent from the flow map (never a fabricated 0/false). modelId
- * is ALWAYS quoted (JSON.stringify, not lib/yaml-emit.ts's conditional
- * emitYamlKey — production quotes every modelMeta id, P2 item 11), and
- * the flow map itself via emitYamlFlowMap — placed at modelMeta's own
- * fixed 4-level indent by hand rather than through the generic recursive
- * block renderer, since a flow map is a single line, not a further nested
- * block.
+ * modelMetaSnippet builds a model's modelMeta YAML entry as a single-line flow map,
+ * e.g. `"gx10-embed/x": { contextTokens: 16384, free: true }`. modelId is always
+ * quoted, as in production. Keys of `base` without a field are kept; a field the
+ * operator cleared goes, and an explicit 0 or false that was not touched stays.
  */
-export function modelMetaSnippet(modelId: string, meta: ModelMeta): string {
-  const entries: [string, boolean | number][] = []
-  if (meta.contextTokens !== undefined) entries.push(['contextTokens', meta.contextTokens])
-  if (meta.free !== undefined) entries.push(['free', meta.free])
-  const flow = emitYamlFlowMap(entries)
-  // Always quoted (JSON.stringify, not the conditional emitYamlKey) — the
-  // production file quotes every modelMeta id regardless of whether
-  // emitYamlKey's own general rule would require it (P2 item 11),
-  // matching pricingSnippet's identical convention below.
+export function modelMetaSnippet(modelId: string, meta: ModelMeta, base?: Entry): string {
+  const body = (configValue(base ?? {}) as { [key: string]: YamlValue | undefined })
+  if (meta.contextTokens !== undefined) body.contextTokens = meta.contextTokens
+  else if (body.contextTokens !== 0) delete body.contextTokens
+  if (meta.free !== undefined) body.free = meta.free
+  else if (body.free !== false) delete body.free
+  const flow = emitYamlFlowMap(Object.entries(body))
   return ['spec:', '  plugin:', '    llmgateway:', '      modelMeta:', `        ${JSON.stringify(modelId)}: ${flow}`].join('\n')
 }
 
@@ -251,11 +297,9 @@ export interface ModelPricingOverride {
  * not routed through emitConfigSnippet's generic recursive block
  * renderer.
  */
-export function pricingSnippet(modelId: string, pricing: ModelPricingOverride): string {
-  const flow = emitYamlFlowMap([
-    ['inputPerM', pricing.inputPerM],
-    ['outputPerM', pricing.outputPerM],
-  ])
+export function pricingSnippet(modelId: string, pricing: ModelPricingOverride, base?: Entry): string {
+  const kept = configValue(base ?? {}) as { [key: string]: YamlValue | undefined }
+  const flow = emitYamlFlowMap(Object.entries({ ...kept, inputPerM: pricing.inputPerM, outputPerM: pricing.outputPerM }))
   // Conditional (yaml-emit.ts's own emitYamlKey), NOT always-quoted —
   // unlike modelMetaSnippet's own convention above: examples/
   // kubernetes.yaml's real "pricing:" entry (line 146, read this session)
@@ -389,6 +433,9 @@ export function validateRouter(router: RouterInput): string[] {
   for (const rule of router.keywordRules) {
     if (!names.has(rule.tier)) errors.push(`Keyword rule tier "${rule.tier}" is not a tier of this router.`)
     if (rule.keywords.length === 0) errors.push(`Keyword rule for tier "${rule.tier}" needs at least one keyword.`)
+  }
+  if (router.base?.shadowWeights != null && ['v2', 'v3'].includes(String(router.base.shadowClassifier))) {
+    errors.push('Shadow classifier v2 or v3 and shadowWeights cannot both be set.')
   }
   if (!router.models) errors.push(...danglingTierRefs(router.base ?? {}, names))
   if (!Number.isInteger(router.maxAttempts) || router.maxAttempts < 0) errors.push('Max attempts must be a non-negative whole number.')

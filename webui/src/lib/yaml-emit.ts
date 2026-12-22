@@ -165,15 +165,21 @@ export function emitYamlScalar(value: YamlPrimitive): string {
 }
 
 /** emitYamlFlowList renders a primitive list as one flow-style line — "[]" empty, "[a, b, c]" otherwise — matching the production file's own short-list convention (middleware.yaml: `providers: []`, `models: ["qwen3.8-max", "qwen3.8-flash"]`). */
-export function emitYamlFlowList(values: YamlPrimitive[]): string {
+export function emitYamlFlowList(values: YamlValue[]): string {
   if (values.length === 0) return '[]'
-  return `[${values.map((v) => emitYamlScalar(v)).join(', ')}]`
+  return `[${values.map(emitYamlFlow).join(', ')}]`
 }
 
-/** emitYamlFlowMap renders a primitive-valued map as one flow-style line — "{}" empty, "{ k: v, k2: v2 }" otherwise (note the padding spaces inside the braces) — matching modelMeta's own production convention (`{ free: true }`, `{ contextTokens: 16384, free: true }`). */
-export function emitYamlFlowMap(entries: [string, YamlPrimitive][]): string {
-  if (entries.length === 0) return '{}'
-  return `{ ${entries.map(([k, v]) => `${emitYamlKey(k)}: ${emitYamlScalar(v)}`).join(', ')} }`
+function emitYamlFlow(value: YamlValue): string {
+  if (isPrimitive(value)) return emitYamlScalar(value)
+  if (Array.isArray(value)) return emitYamlFlowList(value)
+  return emitYamlFlowMap(Object.entries(value))
+}
+
+/** emitYamlFlowMap renders a map as one flow-style line — "{}" empty, "{ k: v, k2: v2 }" otherwise (note the padding spaces inside the braces) — matching modelMeta's own production convention (`{ free: true }`, `{ contextTokens: 16384, free: true }`). */
+export function emitYamlFlowMap(entries: [string, YamlValue | undefined][]): string {
+  const parts = entries.flatMap(([k, v]) => (v === undefined ? [] : [`${emitYamlKey(k)}: ${emitYamlFlow(v)}`]))
+  return parts.length === 0 ? '{}' : `{ ${parts.join(', ')} }`
 }
 
 function isPlainObject(value: YamlValue): value is { [key: string]: YamlValue | undefined } {

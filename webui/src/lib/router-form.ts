@@ -1,6 +1,8 @@
 // State of the router snippet form. It keeps the router's own config as `base`, so a key the form has no field for survives.
-import { parseList } from '@/lib/snippets'
+import { listValue } from '@/lib/snippets'
 import type { RouterInput, RouterSelection } from '@/lib/snippets'
+import { retarget } from '@/lib/retarget'
+import type { Target } from '@/lib/retarget'
 
 export interface RouterTierRow {
   name: string
@@ -115,11 +117,6 @@ function editedBase(form: RouterFormState): Record<string, unknown> {
   return base
 }
 
-// An untouched field keeps its array, so a value that holds a comma is not split.
-function listValue(text: string, original: string[] | undefined): string[] {
-  return original && text === original.join(', ') ? original : parseList(text)
-}
-
 /** routerFormInput turns the form into the snippet input. A fully blank tier or rule row is ignored. */
 export function routerFormInput(form: RouterFormState): RouterInput {
   const tiers = form.pool
@@ -146,14 +143,9 @@ export function routerFormInput(form: RouterFormState): RouterInput {
   }
 }
 
-export interface RouterTarget {
-  form: RouterFormState
-  /** What the form held before an existing router's settings replaced it. */
-  draft: RouterFormState | null
-}
+export type RouterTarget = Target<RouterFormState>
 
 /** retargetRouterForm follows the typed name: `current` is that router's config, or undefined for a new name. */
 export function retargetRouterForm(target: RouterTarget, current: unknown): RouterTarget {
-  if (current !== undefined) return { form: routerFormFromConfig(current), draft: target.draft ?? target.form }
-  return target.draft ? { form: target.draft, draft: null } : target
+  return retarget(target, current, routerFormFromConfig)
 }
