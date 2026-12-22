@@ -414,7 +414,7 @@ func (m *mcpReply) pass(p []byte) error {
 		}
 	}
 	m.buf = []byte(text[len(text)-hold:])
-	_, err := io.WriteString(m.w, text[:len(text)-hold])
+	_, err := io.WriteString(m.w, text[:len(text)-hold]) // #nosec G705 -- relays the reply of a configured MCP server
 	return err
 }
 
