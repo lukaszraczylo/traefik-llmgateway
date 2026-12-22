@@ -272,7 +272,7 @@ func (g *Gateway) handleTargetProxy(w http.ResponseWriter, r *http.Request, u *u
 	out := w
 	var reply *mcpReply
 	if allow != nil || len(headers) > 0 {
-		reply = &mcpReply{w: w, allow: allow, secrets: mcpSecrets(headers)}
+		reply = &mcpReply{w: w, allow: allow, secrets: mcpSecrets(headers), id: mcpRequestID(r)}
 		out = reply
 	}
 	result, ok := g.proxyUpstream(out, withConfiguredURL(r, targetURL), upstreamURL, g.targetClient, inject, nil, false, kind+" target (name "+name+")", g.targetTimeout, kind == targetKindMCP)

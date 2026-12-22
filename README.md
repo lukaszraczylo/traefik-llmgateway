@@ -4411,8 +4411,8 @@ plugin's config.
   - The gateway filters JSON and SSE replies. It drops an SSE event that it
     cannot read, and it answers 502 for a JSON reply that it cannot read.
   - An SSE event above 10 MiB ends the stream. In its place, the gateway
-    sends one JSON-RPC error event with the id `null`. It sends no part of
-    the refused event.
+    sends one JSON-RPC error event with the id of the request. The id is `null`
+    only when the request has no id. It sends no part of the refused event.
 - **Federated `POST /mcp`**: a single JSON-RPC 2.0 endpoint aggregating
   every MCP server the caller's group can reach — for clients built
   against a single aggregated endpoint (the earlier, pre-plugin gateway

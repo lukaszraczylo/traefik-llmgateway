@@ -379,10 +379,22 @@ func TestMCPReply_OversizeEventEndsTheStream(t *testing.T) {
 }
 
 func TestRestrictedDirectRoute_OversizeEvent(t *testing.T) {
+	cases := map[string]struct{ body, want string }{
+		"number id": {`{"jsonrpc":"2.0","id":42,"method":"tools/list"}`, "42"},
+		"string id": {`{"jsonrpc":"2.0","id":"req-a","method":"tools/list"}`, `"req-a"`},
+		"no id":     {`{"jsonrpc":"2.0","method":"tools/list"}`, "null"},
+	}
 	backend := newToolBackend(t, "text/event-stream", notificationEvent+oversizeToolsEvent())
 	h := newToolGateway(t, newToolConfig(backend.srv.URL, "http://beta.invalid"))
-	rec := mcpDoRequest(h, http.MethodPost, "/mcp/alpha", "sk-alice", listBody)
-	assertRefusedEventStream(t, rec.Body.String(), "null")
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			rec := mcpDoRequest(h, http.MethodPost, "/mcp/alpha", "sk-alice", c.body)
+			if !strings.HasPrefix(rec.Body.String(), `data: {"jsonrpc":"2.0","method":"notifications/progress"}`) {
+				t.Error("the event before the refused one was not relayed")
+			}
+			assertRefusedEventStream(t, rec.Body.String(), c.want)
+		})
+	}
 }
 
 func TestRestrictedMCPRequestKeepsID(t *testing.T) {
