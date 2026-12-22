@@ -47,8 +47,10 @@ type SmartRouterConfig struct {
 	// ReasoningHints lets a client reasoning_effort or thinking field floor the tier; nil means on. Off routes on request complexity only.
 	ReasoningHints *bool `json:"reasoningHints,omitempty"`
 	// MaxTokensHints lets the client max_tokens raise the score; nil means on. Off scores the ask alone.
-	MaxTokensHints *bool               `json:"maxTokensHints,omitempty"`
-	Weights        *SmartRouterWeights `json:"weights,omitempty"`
+	MaxTokensHints *bool `json:"maxTokensHints,omitempty"`
+	// AskTextTail makes v2 score the head and the end of an ask longer than askTextCap; nil means on, false the head alone.
+	AskTextTail *bool               `json:"askTextTail,omitempty"`
+	Weights     *SmartRouterWeights `json:"weights,omitempty"`
 	// ShadowWeights scores each request a second time for comparison; it never changes routing.
 	ShadowWeights *SmartRouterWeights `json:"shadowWeights,omitempty"`
 	// Classifier is "v1" (default) or "v2", which scores the prose of the newest ask with an uncertainty margin.
@@ -167,6 +169,7 @@ type smartRouter struct {
 	ignoreMaxTokens   bool
 	relaxMarkerFloor  bool
 	sessionEnabled    bool
+	askTextTail       bool
 	tierless          bool
 }
 
@@ -466,6 +469,7 @@ func compileSmartRouter(name string, cfg *SmartRouterConfig, routers map[string]
 		ignoreHints:       ignoreHints,
 		ignoreMaxTokens:   ignoreMaxTokens,
 		askTextCap:        cfg.AskTextCap,
+		askTextTail:       cfg.AskTextTail == nil || *cfg.AskTextTail,
 		mathStrict:        cfg.MathStrict,
 		relaxMarkerFloor:  cfg.RelaxMarkerFloor,
 		askStrip:          askStrip,

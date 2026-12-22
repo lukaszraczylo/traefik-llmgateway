@@ -1,0 +1,392 @@
+{
+ "longask-boiler-hard-bug": {
+  "deployed": [
+   250,
+   1
+  ],
+  "wide": [
+   450,
+   1
+  ]
+ },
+ "longask-boiler-hard-consensus": {
+  "deployed": [
+   312,
+   2
+  ],
+  "wide": [
+   540,
+   2
+  ]
+ },
+ "longask-boiler-hard-design": {
+  "deployed": [
+   312,
+   2
+  ],
+  "wide": [
+   540,
+   2
+  ]
+ },
+ "longask-boiler-hard-impl": {
+  "deployed": [
+   287,
+   2
+  ],
+  "wide": [
+   450,
+   1
+  ]
+ },
+ "longask-boiler-hard-proof": {
+  "deployed": [
+   350,
+   2
+  ],
+  "wide": [
+   600,
+   2
+  ]
+ },
+ "longask-boiler-hard-race": {
+  "deployed": [
+   312,
+   2
+  ],
+  "wide": [
+   540,
+   2
+  ]
+ },
+ "longask-boiler-trivial-capital": {
+  "deployed": [
+   62,
+   1
+  ],
+  "wide": [
+   62,
+   1
+  ]
+ },
+ "longask-boiler-trivial-date": {
+  "deployed": [
+   62,
+   1
+  ],
+  "wide": [
+   62,
+   1
+  ]
+ },
+ "longask-boiler-trivial-hi": {
+  "deployed": [
+   310,
+   2
+  ],
+  "wide": [
+   540,
+   2
+  ]
+ },
+ "longask-boiler-trivial-short": {
+  "deployed": [
+   310,
+   2
+  ],
+  "wide": [
+   540,
+   2
+  ]
+ },
+ "longask-boiler-trivial-typo": {
+  "deployed": [
+   62,
+   1
+  ],
+  "wide": [
+   62,
+   1
+  ]
+ },
+ "longask-boiler-trivial-yes": {
+  "deployed": [
+   310,
+   2
+  ],
+  "wide": [
+   540,
+   2
+  ]
+ },
+ "longask-nonenglish-de-debug": {
+  "deployed": [
+   310,
+   2
+  ],
+  "wide": [
+   540,
+   2
+  ]
+ },
+ "longask-nonenglish-de-design": {
+  "deployed": [
+   150,
+   1
+  ],
+  "wide": [
+   300,
+   1
+  ]
+ },
+ "longask-nonenglish-de-trivial": {
+  "deployed": [
+   150,
+   1
+  ],
+  "wide": [
+   300,
+   1
+  ]
+ },
+ "longask-nonenglish-pl-design": {
+  "deployed": [
+   150,
+   1
+  ],
+  "wide": [
+   300,
+   1
+  ]
+ },
+ "longask-nonenglish-pl-proof": {
+  "deployed": [
+   150,
+   1
+  ],
+  "wide": [
+   300,
+   1
+  ]
+ },
+ "longask-nonenglish-pl-trivial": {
+  "deployed": [
+   150,
+   1
+  ],
+  "wide": [
+   300,
+   1
+  ]
+ },
+ "longask-nonenglish-zh-proof": {
+  "deployed": [
+   310,
+   2
+  ],
+  "wide": [
+   540,
+   2
+  ]
+ },
+ "longask-nonenglish-zh-question-first": {
+  "deployed": [
+   310,
+   2
+  ],
+  "wide": [
+   540,
+   2
+  ]
+ },
+ "longask-nonenglish-zh-trivial": {
+  "deployed": [
+   150,
+   1
+  ],
+  "wide": [
+   300,
+   1
+  ]
+ },
+ "longask-paste-then-question-bug": {
+  "deployed": [
+   374,
+   2
+  ],
+  "wide": [
+   540,
+   2
+  ]
+ },
+ "longask-paste-then-question-capital": {
+  "deployed": [
+   62,
+   1
+  ],
+  "wide": [
+   62,
+   1
+  ]
+ },
+ "longask-paste-then-question-design": {
+  "deployed": [
+   312,
+   2
+  ],
+  "wide": [
+   540,
+   2
+  ]
+ },
+ "longask-paste-then-question-impl": {
+  "deployed": [
+   474,
+   2
+  ],
+  "wide": [
+   540,
+   2
+  ]
+ },
+ "longask-paste-then-question-proof": {
+  "deployed": [
+   350,
+   2
+  ],
+  "wide": [
+   600,
+   2
+  ]
+ },
+ "longask-paste-then-question-race": {
+  "deployed": [
+   310,
+   2
+  ],
+  "wide": [
+   540,
+   2
+  ]
+ },
+ "longask-paste-then-question-rename": {
+  "deployed": [
+   166,
+   1
+  ],
+  "wide": [
+   324,
+   1
+  ]
+ },
+ "longask-paste-then-question-thanks": {
+  "deployed": [
+   62,
+   1
+  ],
+  "wide": [
+   62,
+   1
+  ]
+ },
+ "longask-paste-then-question-typo": {
+  "deployed": [
+   62,
+   1
+  ],
+  "wide": [
+   62,
+   1
+  ]
+ },
+ "longask-question-then-paste-count": {
+  "deployed": [
+   62,
+   1
+  ],
+  "wide": [
+   62,
+   1
+  ]
+ },
+ "longask-question-then-paste-debug": {
+  "deployed": [
+   310,
+   2
+  ],
+  "wide": [
+   540,
+   2
+  ]
+ },
+ "longask-question-then-paste-design": {
+  "deployed": [
+   374,
+   2
+  ],
+  "wide": [
+   540,
+   2
+  ]
+ },
+ "longask-question-then-paste-impl": {
+  "deployed": [
+   474,
+   2
+  ],
+  "wide": [
+   540,
+   2
+  ]
+ },
+ "longask-question-then-paste-log": {
+  "deployed": [
+   267,
+   1
+  ],
+  "wide": [
+   475,
+   1
+  ]
+ },
+ "longask-question-then-paste-proof": {
+  "deployed": [
+   374,
+   2
+  ],
+  "wide": [
+   600,
+   2
+  ]
+ },
+ "longask-question-then-paste-summary": {
+  "deployed": [
+   60,
+   0
+  ],
+  "wide": [
+   120,
+   0
+  ]
+ },
+ "longask-question-then-paste-title": {
+  "deployed": [
+   310,
+   2
+  ],
+  "wide": [
+   540,
+   2
+  ]
+ },
+ "longask-question-then-paste-translate": {
+  "deployed": [
+   60,
+   0
+  ],
+  "wide": [
+   120,
+   0
+  ]
+ }
+}

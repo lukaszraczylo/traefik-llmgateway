@@ -1482,6 +1482,7 @@ All keys sit under `smartRouters.<name>`. The gateway refuses the config when a 
 | `askStripTags` | none | A list of tag names, for example `["system-reminder"]`. The router skips matching `<tag>...</tag>` blocks when it reads the user text for routing. See [Text that a client injects into the ask](#text-that-a-client-injects-into-the-ask). |
 | `maxTokensHints` | `true` | `false` stops the client `max_tokens` and `max_completion_tokens` from adding score. See [The shape of the ask](#the-shape-of-the-ask). |
 | `askTextCap` | `0` | Use `0` for the default text sampling, or set a byte limit from `256` to `8192`. See [The shape of the ask](#the-shape-of-the-ask). |
+| `askTextTail` | `true` | `v2` scores the start and the end of an ask longer than `askTextCap`. `false` scores the start only. See [The shape of the ask](#the-shape-of-the-ask). |
 | `mathStrict` | `false` | Tighten math matching in classifier v2. See [Strict math intent](#strict-math-intent). |
 | `intentTiers` | none | Pin a v2 intent to a tier by name. |
 | `shadowWeights` | none | Second v1 scoring for comparison. Never changes routing. |
@@ -1607,7 +1608,7 @@ smartRouters:
 
 ### The shape of the ask
 
-A client sets `max_tokens` for its own reasons, and an agent client often sets a large value on every request. That value says nothing about how hard the ask is. Long prose after the real question can also raise the score. Two keys let the router score the ask alone.
+A client sets `max_tokens` for its own reasons, and an agent client often sets a large value on every request. That value says nothing about how hard the ask is. Long prose after the real question can also raise the score. Two keys let the router score the ask alone. A third key, `askTextTail`, picks the part of a long ask that the cap keeps.
 
 ```yaml
 smartRouters:
@@ -1618,8 +1619,10 @@ smartRouters:
 
 - **Default**: `maxTokensHints` is `true`. Omitting `askTextCap` or setting it to `0` keeps the default 8192-byte text sampling, which takes text from both ends of oversized input.
 - **`maxTokensHints: false`**: the v2 scorer drops the output bonus and both score floors tied to a large requested output. This setting applies to v2 scoring only.
-- **`askTextCap`**: with a positive cap, v2 takes up to that many bytes from the start of the extracted prose and cuts at a UTF-8 character boundary. Pasted code and logs can still contribute their own signals. The v1 classifier uses the cap to sample both ends of oversized user text.
-- **Limits**: the gateway accepts `0` or `256` through `8192` for `askTextCap`. A router with `models` and no `tiers` refuses either value of `maxTokensHints` and any nonzero `askTextCap`.
+- **`askTextCap`**: with a positive cap, v2 reads up to that many bytes of the extracted prose and cuts at UTF-8 character boundaries. `askTextTail` picks the part. Pasted code and logs can still contribute their own signals. The v1 classifier uses the cap to sample both ends of oversized user text.
+- **`askTextTail`**: the default is `true`. v2 reads half of the cap from the start of the prose and the rest from its end, because the question often follows pasted or injected text. Set `false` to restore the earlier behaviour, which reads the start only. The key has no effect on the v1 classifier or when `askTextCap` is `0`.
+- **Measured trade**: the test measures a cap of `1024` with the layout `0/150/350`. On older labelled asks wrapped in filler prose, under-routing falls from 2.7% to 0.2%, over-routing moves from 43.2% to 43.5%, and the top tier share rises from 46.1% to 55.6%. On 39 long asks written for this key, under-routing falls from 25.6% to 7.7%, over-routing rises from 2.6% to 10.3%, and the top tier share rises from 23.1% to 53.8%. A trivial ask after a long boilerplate block can reach the top tier, because the end of that block now counts.
+- **Limits**: the gateway accepts `0` or `256` through `8192` for `askTextCap`. A router with `models` and no `tiers` refuses either value of `maxTokensHints` or `askTextTail`, and any nonzero `askTextCap`.
 - **Observe**: tiered routers emit `llmgateway_router_ask_total{router,tier,intent,size}` on the first attempt. The `tier` label is the first tier attempted. The `size` label buckets the newest user ask after `askStripTags` and before `askTextCap` into `lt200`, `lt1k`, `lt4k`, `lt16k` or `ge16k` bytes. The `intent` label gives the v2 intent, or `none` for v1 and requests without a scored ask. The counter is per process and does not use the shared store.
 
 ### Strict math intent
@@ -1788,7 +1791,7 @@ The example shows both forms. `embed` balances every request across two provider
 - **Embeddings and rerank**: a router with `models` serves `POST /v1/embeddings`, `POST /v1/rerank`, `POST /v1/chat/completions` and `POST /v1/messages`. A router with `tiers` answers `400` on `/v1/embeddings` and `/v1/rerank`.
 - **Failover**: a retryable failure moves to the next model of the list, up to `maxAttempts`.
 - **Allowed keys**: `models`, `selection`, `adaptive`, `maxAttempts`, `firstByteTimeout` and `contextEscalation`.
-- **Refused keys**: every key that needs tiers or the classifier. The gateway refuses the config when one is set: `keywordRules`, `defaultTier`, `toolsMinTier`, `weights`, `shadowWeights`, `classifier`, `shadowClassifier`, `riskZ`, `intentTiers`, `session`, `decision`, `calibration`, `downgradeBand`, `sizeBonus`, `reasoningHints` (either value), `relaxMarkerFloor: true`, nonempty `askStripTags`, `maxTokensHints` (either value), nonzero `askTextCap`, `mathStrict: true`, `saturationDowngrade` and `timeoutFallback`.
+- **Refused keys**: every key that needs tiers or the classifier. The gateway refuses the config when one is set: `keywordRules`, `defaultTier`, `toolsMinTier`, `weights`, `shadowWeights`, `classifier`, `shadowClassifier`, `riskZ`, `intentTiers`, `session`, `decision`, `calibration`, `downgradeBand`, `sizeBonus`, `reasoningHints` (either value), `relaxMarkerFloor: true`, nonempty `askStripTags`, `maxTokensHints` (either value), nonzero `askTextCap`, `askTextTail` (either value), `mathStrict: true`, `saturationDowngrade` and `timeoutFallback`.
 - **Reporting**: the tier name is `pool` in `X-Llmgw-Router-Tier`, the metrics and the admin view. The routing reason is `default`.
 - **Context check**: the gateway does not estimate the size of an embeddings `input`, so `contextEscalation` skips no model for an embeddings request.
 

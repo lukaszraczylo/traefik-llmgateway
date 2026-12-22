@@ -635,7 +635,7 @@ func classifySmartV2With(rt *smartRouter, req map[string]any, endpoint string, f
 
 // extractV2 extracts the v2 features with the router's strip tags and ask text cap.
 func (rt *smartRouter) extractV2(req map[string]any, endpoint string) smartFeatures {
-	return extractSmartV2Cap(req, endpoint, rt.askStrip, rt.askTextCap, rt.mathStrict)
+	return extractSmartV2Sample(req, endpoint, rt.askStrip, rt.askTextCap, rt.mathStrict, rt.askTextTail)
 }
 
 // textCap is the byte cap on the text the v1 scorer reads.
