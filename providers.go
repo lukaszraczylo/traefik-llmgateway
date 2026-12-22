@@ -498,7 +498,8 @@ func upstreamBytes(ctx context.Context, client *http.Client, method, url string,
 			return nil, fmt.Errorf("%w: %w", errUpstream, err)
 		}
 		wb := newWatchdogBody(resp.Body, cancel, timeout, fmt.Sprintf("provider %q", providerName), rec)
-		if fb != nil {
+		// Draining a retried error response must not count as the first byte.
+		if fb != nil && resp.StatusCode >= http.StatusOK && resp.StatusCode < http.StatusMultipleChoices {
 			wb.fb = fb
 			wb.streaming = isEventStreamResponse(resp)
 		}

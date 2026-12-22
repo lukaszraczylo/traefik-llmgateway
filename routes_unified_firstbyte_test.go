@@ -416,3 +416,36 @@ func TestFirstByteTimeoutShownInAdminRouterView(t *testing.T) {
 	require.NoError(t, err)
 	assert.Contains(t, string(raw), `"firstByteTimeout":"40s"`)
 }
+
+func TestFirstByte_RetriedErrorBodyDoesNotDisarm(t *testing.T) {
+	a := &routerBackend{}
+	a.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		if atomic.AddInt64(&a.calls, 1) == 1 {
+			w.WriteHeader(http.StatusServiceUnavailable)
+			_, _ = w.Write([]byte(`{"error":"busy"}`))
+			return
+		}
+		select {
+		case <-time.After(fbSlow):
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = w.Write([]byte(successRespBody))
+		case <-r.Context().Done():
+		}
+	}))
+	b := newRouterBackend(200, successRespBody)
+	c := newRouterBackend(200, successRespBody)
+	defer closeBackends(a, b, c)
+	cfg := routerTestConfig(a, b, c, threeTiers())
+	cfg.Retry = RetryConfig{Enabled: true, Backoff: "1ms"}
+	h, gw := buildRouterGateway(t, cfg)
+	gw.registry.routers[routerName].firstByte = fbTimeout
+
+	start := time.Now()
+	rec := routerChat(t, h, routerName, "hi", nil)
+
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Equal(t, "beta/b1", rec.Header().Get("X-Llmgw-Routed-Model"))
+	assert.Less(t, time.Since(start), fbSlow/2)
+	assert.Equal(t, int64(2), a.count(), "the 503 was retried")
+}
