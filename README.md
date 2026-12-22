@@ -149,6 +149,57 @@ make docker-build IMAGE=registry.example/llmgateway:v1 PLATFORMS=linux/amd64,lin
 ./bin/llmgateway -config /etc/llmgateway/config.yaml
 ```
 
+#### Binary quickstart
+
+This starts one gateway with the dashboard on. It needs an OpenAI key in
+`OPENAI_API_KEY`.
+
+```sh
+export LLMGW_ADMIN_KEY="sk-llmgw-$(openssl rand -hex 24)"
+cat > config.yaml <<'EOF'
+providers:
+  openai:
+    type: openai
+    apiKey: env:OPENAI_API_KEY
+    discovery: true
+groups:
+  admins:
+    providers: []
+users:
+  inline:
+    - name: admin
+      group: admins
+      apiKey: env:LLMGW_ADMIN_KEY
+      admin: true
+admin:
+  enabled: true
+EOF
+./bin/llmgateway -config config.yaml -check
+./bin/llmgateway -config config.yaml -listen 127.0.0.1:8080
+```
+
+Build the binary first with `make build-binary`, or take one from a release.
+Open `http://127.0.0.1:8080/admin` and sign in with the value of
+`LLMGW_ADMIN_KEY`. The listen address is local only, because the binary
+serves plain HTTP. Put a TLS proxy in front of it before you expose it.
+
+#### Check a config
+
+`-check` decodes the file with the strict decoder, runs the construction
+checks, prints the result and exits with `0` or `1`. It serves nothing. It
+contacts no provider, Redis, identity provider or telemetry endpoint. It
+reads every `env:` and `file:` reference and the users file, so run it where
+those exist. It does not print secret values in its errors.
+
+Plugin users can use it too. Traefik ignores unknown keys, and `-check`
+reports them. Save the `spec.plugin.llmgateway` block to a file and check it:
+
+```sh
+kubectl get middleware llmgateway -n traefik \
+  -o jsonpath='{.spec.plugin.llmgateway}' > llmgateway.json
+llmgateway -config llmgateway.json -check
+```
+
 Every flag has a matching `LLMGW_*` environment variable. An explicitly
 passed flag always beats the environment.
 
@@ -164,6 +215,7 @@ passed flag always beats the environment.
 | `-ready-path` | `LLMGW_READY_PATH` | `/readyz` |
 | `-reload-interval` | `LLMGW_RELOAD_INTERVAL` | `5s` (`0` turns polling off) |
 | `-reload-drain-timeout` | `LLMGW_RELOAD_DRAIN_TIMEOUT` | `10m` |
+| `-check` | none | off (see [Check a config](#check-a-config)) |
 
 `-log-level` filters **only the binary's own lifecycle lines**. The
 gateway's own `INFO`/`WARN`/`ERROR` output is written unconditionally to
@@ -178,7 +230,13 @@ and a second YAML document, which includes a closing `---` line.
 ### Config reload in the binary
 
 The binary reads the config file every `-reload-interval` and on `SIGHUP`.
-When the content changes, it builds a new gateway from the file. If that
+When the content changes, it builds a new gateway from the file. A polled
+change applies after two identical reads one interval apart, so it takes up
+to two intervals. Startup and `SIGHUP` read the file twice with a 200ms
+pause, and repeat until two reads agree. They refuse a file that keeps
+changing. A writer that stops for longer than the pause can still leave a
+partial file that loads. Only an atomic rename over the config file gives
+full protection. If the build
 succeeds, new requests go to the new gateway at once. Requests already
 running finish on the old gateway, which then closes. The old gateway
 stays open, with its Redis client, until its last request ends, however
@@ -197,7 +255,7 @@ must be positive.
   during startup rebuilds once the binary serves. A shutdown signal during a
   rebuild discards the new gateway.
 - **The check compares content, not timestamps.** A Kubernetes `ConfigMap`
-  mount, which swaps a symlink, reloads within one interval.
+  mount, which swaps a symlink, reloads within two intervals.
 - **A rebuilt gateway starts with fresh in-process state.** Without Redis,
   this resets the counters, breakers and learned limits. With Redis, they
   are shared and survive. The users file (`usersFile`) reloads by itself
@@ -292,10 +350,12 @@ rollout.
 
 Shutdown fails readiness first, waits `-drain-delay` so the load balancer
 drops the endpoint, then stops accepting and waits up to
-`-shutdown-timeout` for in-flight requests. `Shutdown` *waits for*
-handlers rather than interrupting them, so that timeout is really "how
-long before a long generation is abandoned" — raise it and
-`terminationGracePeriodSeconds` together where long streams matter.
+`-shutdown-timeout` for in-flight requests. When that time ends, the binary
+cancels the requests that still run and logs how many it cut. It gives them
+5 seconds to record their usage, then closes their connections. Raise
+`-shutdown-timeout` and `terminationGracePeriodSeconds` together where long
+streams matter. The grace period must cover the drain delay, the shutdown
+timeout and these 5 seconds.
 
 Neither probe path should be routed from a public Traefik entrypoint. If a
 provider is ever named `healthz`, rename it or move the probe with
