@@ -605,6 +605,7 @@ func classifySmartV2With(rt *smartRouter, req map[string]any, endpoint string, f
 		rank, reason, next = smartSessionRoute(&rt.session, top, f, sc.sess, verdict, sc.now, askHash)
 		out.hardRank = smartMaxInt(out.hardRank, next.pin)
 	}
+	routeRank, routeReason := rank, reason
 	if assist != nil && reason == smartReasonScore && f.found && smartNearBoundary(rt, verdict.score) &&
 		(!rt.decision.live || smartMaxInt(floorRank, kwRank) < smartMinInt(rank+1, top)) {
 		ans := assist(f)
@@ -618,15 +619,19 @@ func classifySmartV2With(rt *smartRouter, req map[string]any, endpoint string, f
 		}
 	}
 	out.rank, out.reason = smartRaiseRank(rank, reason, kwRank, floorRank)
+	if sc != nil {
+		out.rank, out.reason = smartKeepLoop(&rt.session, f, sc.sess, askHash, out.rank, out.reason)
+	}
 	out.floorCause = smartCauseFor(rt, out, floorCause)
 	if sc != nil {
-		sc.finish(next, out.rank)
+		sc.finish(next, out.rank, smartPinRank(&rt.session, f, verdict, routeRank, routeReason, smartMaxInt(floorRank, kwRank), out.rank))
 	}
 	if rt.shadow != nil {
 		shadow := scoreSmartV2(rt, f, *rt.shadow, hint)
 		shadowRank := shadow.rank
 		if sc != nil {
 			shadowRank, _, _ = smartSessionRoute(&rt.session, top, f, sc.sess, shadow, sc.now, askHash)
+			shadowRank, _ = smartKeepLoop(&rt.session, f, sc.sess, askHash, shadowRank, smartReasonScore)
 		}
 		out.shadowRank, _ = smartRaiseRank(shadowRank, smartReasonScore, kwRank, floorRank)
 	}

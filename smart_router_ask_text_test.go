@@ -69,28 +69,31 @@ var longAskFillers = []struct{ name, text string }{
 
 type longAskTally struct{ n, t0, t1, t2, under, over int }
 
+func (m *longAskTally) add(rank, minTier, maxTier int) {
+	m.n++
+	switch rank {
+	case 0:
+		m.t0++
+	case 1:
+		m.t1++
+	default:
+		m.t2++
+	}
+	if rank < minTier {
+		m.under++
+	}
+	if rank > maxTier {
+		m.over++
+	}
+}
+
 func longAskMeasure(rt *smartRouter, fixtures []routerFixture) longAskTally {
 	var out longAskTally
 	for _, fx := range fixtures {
 		if strings.Contains(fx.Notes, evalSessionNote) {
 			continue
 		}
-		rank := classifySmart(rt, fx.Request, fx.endpoint()).rank
-		out.n++
-		switch rank {
-		case 0:
-			out.t0++
-		case 1:
-			out.t1++
-		default:
-			out.t2++
-		}
-		if rank < fx.MinTier {
-			out.under++
-		}
-		if rank > fx.MaxTier {
-			out.over++
-		}
+		out.add(classifySmart(rt, fx.Request, fx.endpoint()).rank, fx.MinTier, fx.MaxTier)
 	}
 	return out
 }

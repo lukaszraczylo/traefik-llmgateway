@@ -56,6 +56,8 @@ const (
 
 // SmartRouterSessionConfig tunes the per-conversation tier pin. Zero values mean the default.
 type SmartRouterSessionConfig struct {
+	// PinIgnoresMargin keeps the risk margin out of the pin; nil means on, false pins the served tier.
+	PinIgnoresMargin *bool `json:"pinIgnoresMargin,omitempty"`
 	// Header names the request header that carries a client session id.
 	Header string `json:"header,omitempty"`
 	// TTLSeconds is how long an idle session record lives; each turn renews it.
@@ -76,7 +78,8 @@ type smartSessionCfg struct {
 	header                                  string
 	ttl, idle, decayAsks, regen, toolStreak int
 	// live: the pin changes routing. shadow: it changes only the shadow rank.
-	live, shadow bool
+	live, shadow     bool
+	pinIgnoresMargin bool
 }
 
 func (c *smartSessionCfg) active() bool { return c.live || c.shadow }
@@ -110,6 +113,8 @@ func compileSmartSession(router string, cfg *SmartRouterSessionConfig, classifie
 		decayAsks:  sessionOrDefault(cfg.DecayAsks, defaultSessionDecayAsks),
 		regen:      sessionOrDefault(cfg.RegenWindowSeconds, defaultSessionRegen),
 		toolStreak: sessionOrDefault(cfg.ToolFailStreak, defaultSessionToolStreak),
+
+		pinIgnoresMargin: cfg.PinIgnoresMargin == nil || *cfg.PinIgnoresMargin,
 	}
 	if cfg.IdleResetSeconds == 0 && c.idle > c.ttl {
 		c.idle = c.ttl
@@ -586,11 +591,42 @@ func (r *smartSessionRun) hint() smartSessionHint {
 	return smartSessionHint{lastScore: r.sess.lastScore, found: r.sess.found}
 }
 
-// finish records the state the request leaves behind: the pin only rises to the final rank here.
-func (r *smartSessionRun) finish(next smartSession, rank int) {
+// smartKeepLoop stops a turn that brings no new ask from falling below the running tool loop. It only
+// acts with pinIgnoresMargin: without it the pin already holds that tier.
+func smartKeepLoop(cfg *smartSessionCfg, f *smartFeatures, sess smartSession, askHash, rank int, reason string) (int, string) {
+	newAsk := f.found && (!sess.found || askHash != sess.askHash)
+	if !cfg.pinIgnoresMargin || newAsk || sess.loop <= rank {
+		return rank, reason
+	}
+	if f.toolLoopTurn {
+		return sess.loop, smartReasonLoop
+	}
+	return sess.loop, smartReasonSession
+}
+
+// smartPinRank is the tier a turn may pin. With pinIgnoresMargin it is the served rank, cut to what the
+// score without the margin, a floor or a tool-fail bump asks for. routeRank and routeReason are smartSessionRoute's.
+func smartPinRank(cfg *smartSessionCfg, f *smartFeatures, v smartVerdict, routeRank int, routeReason string, hard, rank int) int {
+	if !cfg.pinIgnoresMargin {
+		return rank
+	}
+	lift := v.freeRank
+	if f.toolLoopTurn {
+		switch routeReason {
+		case smartReasonLoop:
+			lift = 0
+		case smartReasonBump:
+			lift = routeRank
+		}
+	}
+	return smartMinInt(rank, smartMaxInt(lift, hard))
+}
+
+// finish records the state the request leaves behind: rank is served, and the pin rises to pinRank.
+func (r *smartSessionRun) finish(next smartSession, rank, pinRank int) {
 	next.loop = rank
-	if rank > next.pin {
-		next.pin = rank
+	if pinRank > next.pin {
+		next.pin = pinRank
 	}
 	r.next = next
 	r.dirty = true
