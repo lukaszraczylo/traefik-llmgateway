@@ -1747,6 +1747,11 @@ func (g *Gateway) handlePassthrough(w http.ResponseWriter, r *http.Request, u *u
 		if adapter.typeName() != providerTypeGemini && g.refuseUnpriced(w, scopes, providerName, pathModel) {
 			return
 		}
+	case gated && pathSource == modelAmbiguous && adapter.typeName() != providerTypeGemini:
+		g.recordUnpricedRefusal(scopes, "", undeterminedModelLabel, providerName, routePassthrough)
+		writeOAIError(w, http.StatusPaymentRequired, "invalid_request_error",
+			"the model cannot be determined from the request path, so the cost budget that applies to this request cannot be enforced; send a path that names one model, or set allowUnpricedWithCostBudget to serve it unbounded")
+		return
 	case gated:
 		model, hasModel, truncated, duplicate, unparseable, isObject, peekErr := peekPassthroughModelUpTo(r, maxModelPeekBytes)
 		widened := peekErr == nil && truncated

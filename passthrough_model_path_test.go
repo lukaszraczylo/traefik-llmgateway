@@ -158,6 +158,9 @@ func TestPassthroughPathModel_CostGate(t *testing.T) {
 	assert.Equal(t, http.StatusPaymentRequired, w.Code, "the body model cannot price the path model")
 	w = pathModelDo(h, "/o/openai/deployments/priced/chat/completions", `{}`, nil)
 	assert.Equal(t, 200, w.Code, w.Body.String())
+	// The upstream can run the path's model, so the body's price must not admit it.
+	w = pathModelDo(h, "/o/openai//deployments/unpriced-dep/chat/completions", `{"model":"priced"}`, nil)
+	assert.Equal(t, http.StatusPaymentRequired, w.Code, "an ambiguous path is not gated on the body model")
 	// Gemini passthrough with the model in the URL stays ungated, as documented.
 	w = pathModelDo(h, "/g/v1beta/models/unpriced:generateContent", `{}`, nil)
 	assert.Equal(t, 200, w.Code, w.Body.String())
