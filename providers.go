@@ -266,7 +266,7 @@ type attemptRecorder func(resp *http.Response, err error)
 // withAttemptRecorder/attemptRecorderFromContext share. An unexported
 // struct type, not a string, so no other package's context.WithValue call
 // can ever collide with it by accident.
-type attemptRecorderCtxKey struct{}
+type attemptRecorderCtxKey struct{ _ [4]byte }
 
 // withAttemptRecorder returns a context carrying rec, so a chokepoint
 // shared across call sites that must NOT all record provider accounting —

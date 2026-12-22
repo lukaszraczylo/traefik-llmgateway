@@ -4,6 +4,7 @@ import (
 	"go/ast"
 	"go/parser"
 	"go/token"
+	"go/types"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -67,4 +68,94 @@ func TestNoParallelNilAssignInPlugin(t *testing.T) {
 		require.NoError(t, err)
 		assert.Empty(t, parallelNilAssigns(fset, file), "split the assignment, one statement per value")
 	}
+}
+
+// contextKeyProblems lists the context keys that Yaegi v0.16.1 can confuse: it matches key types by
+// their fields, not by their names, so each key needs fields that no other key has.
+func contextKeyProblems(fset *token.FileSet, files []*ast.File) []string {
+	forms := map[string]string{}
+	for _, file := range files {
+		ast.Inspect(file, func(n ast.Node) bool {
+			if spec, ok := n.(*ast.TypeSpec); ok {
+				if st, ok := spec.Type.(*ast.StructType); ok {
+					var form []string
+					for _, f := range st.Fields.List {
+						form = append(form, types.ExprString(f.Type))
+					}
+					forms[spec.Name.Name] = strings.Join(form, ";")
+				}
+			}
+			return true
+		})
+	}
+	var found []string
+	used := map[string]string{}
+	for _, file := range files {
+		ast.Inspect(file, func(n ast.Node) bool {
+			call, ok := n.(*ast.CallExpr)
+			if !ok {
+				return true
+			}
+			sel, ok := call.Fun.(*ast.SelectorExpr)
+			var key ast.Expr
+			switch {
+			case ok && sel.Sel.Name == "WithValue" && len(call.Args) == 3:
+				key = call.Args[1]
+			case ok && sel.Sel.Name == "Value" && len(call.Args) == 1:
+				key = call.Args[0]
+			default:
+				return true
+			}
+			lit, ok := key.(*ast.CompositeLit)
+			if !ok {
+				return true
+			}
+			name := types.ExprString(lit.Type)
+			form, known := forms[name]
+			switch other, taken := used[form]; {
+			case !known || form == "":
+				found = append(found, fset.Position(call.Pos()).String()+": "+name+" is an empty or unknown struct")
+			case taken && other != name:
+				found = append(found, fset.Position(call.Pos()).String()+": "+name+" has the fields of "+other)
+			default:
+				used[form] = name
+			}
+			return true
+		})
+	}
+	return found
+}
+
+func TestContextKeyDetector(t *testing.T) {
+	for _, tc := range []struct {
+		name, decls string
+		want        int
+	}{
+		{"distinct", "type a struct{ _ [1]byte }\ntype b struct{ _ [2]byte }", 0},
+		{"empty", "type a struct{}\ntype b struct{ _ [2]byte }", 1},
+		{"same fields", "type a struct{ _ [2]byte }\ntype b struct{ _ [2]byte }", 1},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			fset := token.NewFileSet()
+			file, err := parser.ParseFile(fset, "x.go", "package x\n"+tc.decls+"\nfunc f() {\nc = context.WithValue(c, a{}, 1)\n_ = c.Value(b{})\n}", 0)
+			require.NoError(t, err)
+			assert.Len(t, contextKeyProblems(fset, []*ast.File{file}), tc.want)
+		})
+	}
+}
+
+func TestContextKeysAreDistinctUnderYaegi(t *testing.T) {
+	names, err := filepath.Glob("*.go")
+	require.NoError(t, err)
+	fset := token.NewFileSet()
+	var files []*ast.File
+	for _, name := range names {
+		if strings.HasSuffix(name, "_test.go") {
+			continue
+		}
+		file, err := parser.ParseFile(fset, name, nil, 0)
+		require.NoError(t, err)
+		files = append(files, file)
+	}
+	assert.Empty(t, contextKeyProblems(fset, files), "give each context key a struct with its own [N]byte field")
 }

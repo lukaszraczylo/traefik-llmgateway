@@ -181,7 +181,8 @@ func parseRestrictedMessage(raw []byte) (mcpMessage, error) {
 	return msg, nil
 }
 
-type mcpRequestIDKey struct{}
+// Sized on purpose: Yaegi treats distinct empty struct types as one context key.
+type mcpRequestIDKey struct{ _ [6]byte }
 
 // mcpRequestID is the JSON-RPC id of a restricted request, nil when there is none.
 func mcpRequestID(r *http.Request) json.RawMessage {
