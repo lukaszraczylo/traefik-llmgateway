@@ -3,7 +3,10 @@ package traefikllmgateway
 import (
 	"context"
 	"errors"
+	"fmt"
+	"math/rand"
 	"net/http"
+	"os"
 	"reflect"
 	"regexp"
 	"strings"
@@ -235,7 +238,7 @@ func TestLoopInherits(t *testing.T) {
 func TestRegenBump(t *testing.T) {
 	t.Parallel()
 	cfg := sessionCfgForTest()
-	sess := smartSession{found: true, pin: 0, loop: 0, seenAt: 1000, askAt: 1000, askHash: 9, msgCount: 3}
+	sess := smartSession{found: true, answered: true, pin: 0, loop: 0, seenAt: 1000, askAt: 1000, askHash: 9, msgCount: 3}
 	same := newAskFeatures(3)
 	rank, reason, next := smartSessionRoute(cfg, 2, same, sess, smartVerdict{rank: 0}, 1060, 9)
 	assert.Equal(t, 1, rank, "regenerating the same ask goes up a tier")
@@ -249,10 +252,10 @@ func TestRegenBump(t *testing.T) {
 	rank, _, _ = smartSessionRoute(cfg, 2, newAskFeatures(5), sess, smartVerdict{rank: 0}, 1060, 9)
 	assert.Equal(t, 0, rank, "a longer history is a continuation, not a regenerate")
 
-	served := smartSession{found: true, pin: 1, loop: 1, seenAt: 1000, askAt: 1000, askHash: 9, msgCount: 3}
+	served := smartSession{found: true, answered: true, pin: 1, loop: 1, seenAt: 1000, askAt: 1000, askHash: 9, msgCount: 3}
 	rank, _, _ = smartSessionRoute(cfg, 2, same, served, smartVerdict{rank: 0}, 1060, 9)
 	assert.Equal(t, 2, rank, "a regenerate lands above the tier that served the last answer")
-	rank, _, _ = smartSessionRoute(cfg, 2, same, smartSession{found: true, pin: 2, loop: 2, seenAt: 1000, askAt: 1000, askHash: 9, msgCount: 3}, smartVerdict{rank: 0}, 1060, 9)
+	rank, _, _ = smartSessionRoute(cfg, 2, same, smartSession{found: true, answered: true, pin: 2, loop: 2, seenAt: 1000, askAt: 1000, askHash: 9, msgCount: 3}, smartVerdict{rank: 0}, 1060, 9)
 	assert.Equal(t, 2, rank, "the bump stops at the top tier")
 }
 
@@ -349,7 +352,7 @@ func TestSessionConfigValidation(t *testing.T) {
 	}
 	rt, err := compile(nil)
 	require.NoError(t, err)
-	assert.Equal(t, smartSessionCfg{header: "X-Session-Id", ttl: 21600, idle: 1800, decayAsks: 3, regen: 120, toolStreak: 3, live: true}, rt.session)
+	assert.Equal(t, smartSessionCfg{header: "X-Session-Id", ttl: 21600, idle: 1800, decayAsks: 3, regen: 120, toolStreak: 3, live: true, pinIgnoresMargin: true}, rt.session)
 
 	bad := map[string]func(*SmartRouterSessionConfig){
 		"ttlSeconds":         func(s *SmartRouterSessionConfig) { s.TTLSeconds = 59 },
@@ -418,7 +421,7 @@ func TestSessionOffKeepsRoutingAndHeaders(t *testing.T) {
 	assert.Equal(t, "t0", plan.startTier)
 	h := http.Header{}
 	setRouterHeaders(h, plan, 0)
-	assert.Empty(t, h.Get(headerRouterReason), "routers without sessions keep their old headers")
+	assert.Equal(t, smartReasonScore, h.Get(headerRouterReason))
 
 	gwOff, rtOff := planTestGateway(t, func(c *Config) { c.SmartRouters[routerName].Classifier = smartClassifierV2 })
 	assert.Nil(t, planOf(t, gwOff, rtOff, sessionReq("u1", "hi")).sess, "v2 alone does not start sessions")
@@ -449,13 +452,23 @@ func TestSessionShadowOnlyNeverChangesLive(t *testing.T) {
 }
 
 func TestSessionShortFollowUpUsesLastScore(t *testing.T) {
-	gw, rt, _ := sessionGateway(t, func(rc *SmartRouterConfig) { rc.KeywordRules = nil })
+	gw, rt, _ := sessionGateway(t, func(rc *SmartRouterConfig) { rc.KeywordRules, rc.Session.PinIgnoresMargin = nil, new(bool) })
 	long := "please design the architecture for a multi tenant billing system and compare the trade-offs of each approach in detail"
 	cold := planOf(t, gw, rt, sessionReq("c1", long, "ok do it"))
 	warm1 := planOf(t, gw, rt, sessionReq("w1", long))
 	warm := planOf(t, gw, rt, sessionReq("w1", long, "ok do it"))
 	assert.GreaterOrEqual(t, rankByName(rt, warm.startTier), rankByName(rt, warm1.startTier), "the follow-up stays at the tier of the ask it continues")
 	assert.GreaterOrEqual(t, rankByName(rt, warm.startTier), rankByName(rt, cold.startTier))
+}
+
+// The documented cost of pinIgnoresMargin: a tier that only the margin gave does not carry to the follow-up.
+func TestSessionShortFollowUpDropsTheMarginTier(t *testing.T) {
+	gw, rt, _ := sessionGateway(t, func(rc *SmartRouterConfig) { rc.KeywordRules = nil })
+	long := "please design the architecture for a multi tenant billing system and compare the trade-offs of each approach in detail"
+	first := planOf(t, gw, rt, sessionReq("w1", long))
+	next := planOf(t, gw, rt, sessionReq("w1", long, "ok do it"))
+	assert.Equal(t, 2, rankByName(rt, first.startTier))
+	assert.Equal(t, 1, rankByName(rt, next.startTier))
 }
 
 func rankByName(rt *smartRouter, tier string) int { return rt.rankOf(tier) }
@@ -564,7 +577,7 @@ func TestNoPromptTextStored(t *testing.T) {
 			t.Errorf("smartSession.%s is a %s: sessions hold small integers only", typ.Field(i).Name, typ.Field(i).Type.Kind())
 		}
 	}
-	assert.Equal(t, store.gets, 4, "one GET per request")
+	assert.Equal(t, 8, store.gets, "each request reads once to plan and once before its outcome write")
 }
 
 func TestSessionMissMatchesStateless(t *testing.T) {
@@ -660,10 +673,11 @@ func TestSessionShadowOutcomeLeavesShadowPin(t *testing.T) {
 	require.NotEqual(t, plan.entries[0].tier, plan.entries[1].tier)
 	before := onlySession(t, gw)
 	gw.onRouterOutcome(plan, 1, true, true)
+	before.answered = true
 	assert.Equal(t, before, onlySession(t, gw), "a live escalation or bad answer must not move the shadow pin")
 }
 
-func TestSessionShadowOnlyNoReasonHeader(t *testing.T) {
+func TestSessionShadowOnlyKeepsLiveReason(t *testing.T) {
 	gw, rt := planTestGateway(t, func(c *Config) {
 		c.SmartRouters[routerName].ShadowClassifier = smartClassifierV2
 		c.SmartRouters[routerName].Session = &SmartRouterSessionConfig{Enabled: true}
@@ -673,7 +687,7 @@ func TestSessionShadowOnlyNoReasonHeader(t *testing.T) {
 	require.NotNil(t, plan.sess)
 	h := http.Header{}
 	setRouterHeaders(h, plan, 0)
-	assert.Empty(t, h.Get(headerRouterReason), "a shadow-only session must not show on live responses")
+	assert.Equal(t, smartReasonScore, h.Get(headerRouterReason), "a shadow-only session must not show on live responses")
 	assert.NotEmpty(t, h.Get(headerRouterTier))
 }
 
@@ -727,4 +741,322 @@ func TestSessionKeyScopedToCaller(t *testing.T) {
 	scoped := []limitScope{{kind: "user", id: "alice"}}
 	assert.Equal(t, keyFor(bearer("sk-alice"), scoped), keyFor(bearer("sk-rotated"), scoped), "a user scope names the caller, so a key rotation keeps the pin")
 	assert.NotEqual(t, keyFor(nil, scoped), keyFor(nil, []limitScope{{kind: "user", id: "bob"}}))
+}
+
+const (
+	pinTodayGolden    = "testdata/router_fixtures_longask/session_today.golden"
+	pinDefaultsGolden = "testdata/router_fixtures_longask/session_defaults.golden"
+	pinGoldenConvs    = 40
+)
+
+type pinAsk struct {
+	text             string
+	minTier, maxTier int
+}
+
+type pinTurn struct {
+	kind             string
+	msgs             []any
+	minTier, maxTier int
+}
+
+// pinConversations builds seeded conversations from the single-turn asks of the older labelled sets.
+// A follow-up and a tool step carry the label of the ask they continue.
+func pinConversations(t *testing.T, count int) [][]pinTurn {
+	t.Helper()
+	return pinConversationsFrom(pinAsks(t), count)
+}
+
+func pinAsks(t *testing.T) []pinAsk {
+	t.Helper()
+	var asks []pinAsk
+	for _, glob := range []string{evalFixtureGlob, evalDevGlob, evalHoldout2Glob, evalHoldout3Glob} {
+		for _, fx := range loadRouterFixturesGlob(t, glob) {
+			msgs, _ := fx.Request["messages"].([]any)
+			if len(msgs) != 1 {
+				continue
+			}
+			msg, _ := msgs[0].(map[string]any)
+			if text, ok := msg["content"].(string); ok && msg["role"] == "user" {
+				asks = append(asks, pinAsk{text: text, minTier: fx.MinTier, maxTier: fx.MaxTier})
+			}
+		}
+	}
+	require.NotEmpty(t, asks)
+	return asks
+}
+
+func pinConversationsFrom(asks []pinAsk, count int) [][]pinTurn {
+	followUps := []string{"and?", "do it", "fix it", "ok go on", "that still does not work", "and the other case?"}
+	rng := rand.New(rand.NewSource(7)) // #nosec G404 -- a seeded source keeps the conversations fixed
+	out := make([][]pinTurn, count)
+	for c := range out {
+		var msgs []any
+		var label, ceiling int
+		for a := 0; a < 8; a++ {
+			kind, text := "ask", ""
+			if a > 0 && rng.Intn(10) < 3 {
+				kind, text = "followup", followUps[rng.Intn(len(followUps))]
+			} else {
+				pick := asks[rng.Intn(len(asks))]
+				text, label, ceiling = pick.text, pick.minTier, pick.maxTier
+			}
+			msgs = append(msgs, map[string]any{"role": "user", "content": text})
+			out[c] = append(out[c], pinTurn{kind: kind, msgs: msgs, minTier: label, maxTier: ceiling})
+			if rng.Intn(10) == 0 {
+				out[c] = append(out[c], pinTurn{kind: "repeat", msgs: msgs, minTier: label, maxTier: ceiling})
+			}
+			failing := rng.Intn(8) == 0
+			for s := rng.Intn(5); s > 0; s-- {
+				result := "ok"
+				if failing {
+					result = "--- FAIL: TestX"
+				}
+				msgs = append(msgs, map[string]any{"role": "assistant", "content": "", "tool_calls": []any{map[string]any{"id": "c", "type": "function"}}},
+					map[string]any{"role": "tool", "content": result})
+				out[c] = append(out[c], pinTurn{kind: "step", msgs: msgs, minTier: label, maxTier: ceiling})
+			}
+			msgs = append(msgs, map[string]any{"role": "assistant", "content": "done"})
+		}
+	}
+	return out
+}
+
+func pinRouter(t *testing.T, mins [3]int, mut func(*SmartRouterSessionConfig)) *smartRouter {
+	t.Helper()
+	session := &SmartRouterSessionConfig{Enabled: true}
+	if mut != nil {
+		mut(session)
+	}
+	rt, err := compileSmartRouter("smart/auto", &SmartRouterConfig{Classifier: smartClassifierV2, Session: session, Tiers: []SmartRouterTier{
+		{Name: "cheap", MinScore: mins[0], Models: []string{"a/x"}},
+		{Name: "mid", MinScore: mins[1], Models: []string{"a/y"}},
+		{Name: "top", MinScore: mins[2], Models: []string{"a/z"}},
+	}}, nil)
+	require.NoError(t, err)
+	return rt
+}
+
+// pinReplay runs one conversation with every turn answered and returns each turn's classification and stored state.
+func pinReplay(rt *smartRouter, conv []pinTurn) ([]smartClassification, []smartSession) {
+	var sess smartSession
+	ranks := make([]smartClassification, len(conv))
+	states := make([]smartSession, len(conv))
+	for i, turn := range conv {
+		req := map[string]any{"messages": turn.msgs}
+		f := rt.extractV2(req, cacheEndpointChat)
+		sc := &smartSessionRun{rt: rt, sess: sess, now: int64(1000 + i)}
+		ranks[i] = classifySmartWith(rt, req, cacheEndpointChat, &f, sc, nil)
+		sess = sc.next
+		sess.answered = true
+		states[i] = sess
+	}
+	return ranks, states
+}
+
+func pinTrace(t *testing.T, mut func(*SmartRouterSessionConfig)) string {
+	t.Helper()
+	var b strings.Builder
+	for _, l := range evalLayouts {
+		rt := pinRouter(t, l.mins, mut)
+		for c, conv := range pinConversations(t, pinGoldenConvs) {
+			ranks, states := pinReplay(rt, conv)
+			fmt.Fprintf(&b, "%s %d", l.name, c)
+			for i := range ranks {
+				fmt.Fprintf(&b, " %d,%s,%s", ranks[i].rank, ranks[i].reason, smartSessionEncode(states[i]))
+			}
+			b.WriteByte('\n')
+		}
+	}
+	return b.String()
+}
+
+func assertPinGolden(t *testing.T, path, got string) {
+	t.Helper()
+	if os.Getenv("UPDATE_ROUTER_GOLDEN") != "" {
+		require.NoError(t, os.WriteFile(path, []byte(got), 0o600))
+	}
+	want, err := os.ReadFile(path)
+	require.NoError(t, err)
+	wantLines, gotLines := strings.Split(string(want), "\n"), strings.Split(got, "\n")
+	require.Len(t, gotLines, len(wantLines))
+	for i := range wantLines {
+		require.Equal(t, wantLines[i], gotLines[i], "%s line %d", path, i+1)
+	}
+}
+
+func TestSessionPinTodayGolden(t *testing.T) {
+	t.Parallel()
+	assertPinGolden(t, pinTodayGolden, pinTrace(t, func(c *SmartRouterSessionConfig) { c.PinIgnoresMargin = new(bool) }))
+}
+
+func TestSessionPinDefaultsGolden(t *testing.T) {
+	t.Parallel()
+	assertPinGolden(t, pinDefaultsGolden, pinTrace(t, nil))
+}
+
+// pinStep routes one turn with a fixed verdict, then stores it the way classification does.
+func pinStep(rt *smartRouter, sess smartSession, v smartVerdict, f *smartFeatures, hash int) (int, smartSession) {
+	sc := &smartSessionRun{rt: rt, sess: sess, now: 1000}
+	rank, reason, next := smartSessionRoute(&rt.session, 2, f, sess, v, sc.now, hash)
+	routeRank, routeReason := rank, reason
+	rank, _ = smartKeepLoop(&rt.session, f, sess, hash, rank, reason)
+	sc.finish(next, rank, smartPinRank(&rt.session, f, v, routeRank, routeReason, 0, rank))
+	return rank, sc.next
+}
+
+func TestSessionPinIgnoresMargin(t *testing.T) {
+	t.Parallel()
+	on := pinRouter(t, evalLayouts[0].mins, nil)
+	off := pinRouter(t, evalLayouts[0].mins, func(c *SmartRouterSessionConfig) { c.PinIgnoresMargin = new(bool) })
+	uncertain := smartVerdict{rank: 2, freeRank: 0}
+	calm := smartVerdict{rank: 0, freeRank: 0}
+
+	t.Run("one uncertain ask", func(t *testing.T) {
+		t.Parallel()
+		rank, next := pinStep(on, smartSession{}, uncertain, newAskFeatures(1), 1)
+		assert.Equal(t, 2, rank, "the uncertain ask itself is still served high")
+		assert.Equal(t, 0, next.pin)
+		assert.Equal(t, 2, next.loop)
+		rank, _ = pinStep(on, next, calm, newAskFeatures(3), 2)
+		assert.Equal(t, 0, rank)
+
+		_, next = pinStep(off, smartSession{}, uncertain, newAskFeatures(1), 1)
+		assert.Equal(t, 2, next.pin)
+		rank, _ = pinStep(off, next, calm, newAskFeatures(3), 2)
+		assert.Equal(t, 2, rank)
+	})
+
+	t.Run("a repeat then a tool step keeps the loop", func(t *testing.T) {
+		t.Parallel()
+		_, next := pinStep(on, smartSession{}, uncertain, newAskFeatures(1), 1)
+		rank, next := pinStep(on, next, smartVerdict{rank: 1}, newAskFeatures(1), 1)
+		assert.Equal(t, 2, rank)
+		assert.Equal(t, 2, next.loop)
+		step := newAskFeatures(3)
+		step.toolLoopTurn = true
+		rank, _ = pinStep(on, next, calm, step, 1)
+		assert.Equal(t, 2, rank)
+	})
+
+	t.Run("a sure ask still pins", func(t *testing.T) {
+		t.Parallel()
+		_, next := pinStep(on, smartSession{}, smartVerdict{rank: 2, freeRank: 2}, newAskFeatures(1), 1)
+		assert.Equal(t, 2, next.pin)
+	})
+}
+
+// TestSessionPinReport logs tier shares with the key off and on over seeded conversations built from the older labelled asks.
+func TestSessionPinReport(t *testing.T) {
+	t.Parallel()
+	convs := pinConversations(t, 600)
+	for _, l := range evalLayouts {
+		var b strings.Builder
+		for _, on := range []bool{false, true} {
+			rt := pinRouter(t, l.mins, func(c *SmartRouterSessionConfig) { c.PinIgnoresMargin = &on })
+			tally := map[string]*longAskTally{}
+			for _, conv := range convs {
+				ranks, _ := pinReplay(rt, conv)
+				for i, turn := range conv {
+					names := []string{"all turns", turn.kind}
+					if turn.kind == "followup" && turn.minTier == 2 {
+						names = append(names, "followup to a hard ask")
+					}
+					for _, name := range names {
+						m := tally[name]
+						if m == nil {
+							m = &longAskTally{}
+							tally[name] = m
+						}
+						m.add(ranks[i].rank, turn.minTier, 2)
+					}
+				}
+			}
+			for _, name := range []string{"all turns", "ask", "followup", "followup to a hard ask", "repeat", "step"} {
+				require.NotNil(t, tally[name], name)
+				fmt.Fprintf(&b, "  pinIgnoresMargin=%-5t %-24s n=%-5d top=%4.1f%% under=%4.1f%%\n", on, name, tally[name].n,
+					100*float64(tally[name].t2)/float64(tally[name].n), 100*float64(tally[name].under)/float64(tally[name].n))
+			}
+		}
+		t.Logf("layout %s:\n%s", l.name, b.String())
+	}
+}
+
+// lateTurn opens one conversation on a slow replica at tier low and then on a second replica at newerRank.
+func lateTurn(t *testing.T, store routerStateStore, newerRank int, spawn func(func())) (*Gateway, *routerPlan, func() smartSession) {
+	t.Helper()
+	now := time.Unix(1_800_000_000, 0)
+	clock := func() time.Time { return now }
+	replica := func(sp func(func())) *Gateway {
+		return &Gateway{routerSessions: newRouterSessions(store, sp, clock, nil)}
+	}
+	rt := &smartRouter{name: "r", tiers: []smartTier{{name: "low"}, {name: "mid"}, {name: "high"}}}
+	rt.session = smartSessionCfg{header: "X-Session-Id", ttl: 3600, idle: 1800, decayAsks: 3, regen: 120, toolStreak: 3, live: true}
+	turn := func(g *Gateway, askHash, rank int) *smartSessionRun {
+		sc := g.routerSessions.open(rt, map[string]any{"prompt_cache_key": "conv-1"}, &smartFeatures{}, nil, nil)
+		next := sc.sess
+		next.found, next.askHash, next.seenAt, next.askAt, next.answered = true, askHash, sc.now, sc.now, false
+		sc.finish(next, rank, rank)
+		g.storeSession(sc)
+		return sc
+	}
+	a := replica(syncSpawn)
+	slow := turn(a, 111, 0)
+	now = now.Add(20 * time.Second)
+	turn(replica(syncSpawn), 222, newerRank)
+	now = now.Add(20 * time.Second)
+	a.routerSessions.spawn = spawn
+	plan := &routerPlan{sess: slow, entries: []routerPlanEntry{{tier: "low"}, {tier: "mid"}, {tier: "high"}}}
+	return a, plan, func() smartSession { return replica(syncSpawn).routerSessions.get(slow.key) }
+}
+
+func TestSessionLateOutcomeKeepsNewerState(t *testing.T) {
+	t.Parallel()
+	cases := map[string]struct {
+		newer, attempt, pin int
+		served, bad         bool
+	}{
+		"answered":   {newer: 2, served: true, pin: 2},
+		"bad":        {newer: 2, served: true, bad: true, pin: 2},
+		"escalated":  {newer: 2, attempt: 1, served: true, pin: 2},
+		"raises pin": {newer: 0, attempt: 1, served: true, bad: true, pin: 2},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			a, plan, stored := lateTurn(t, newStubStore(), c.newer, syncSpawn)
+			a.onRouterOutcome(plan, c.attempt, c.served, c.bad)
+			got := stored()
+			assert.Equal(t, c.pin, got.pin)
+			assert.Equal(t, 222, got.askHash)
+			assert.False(t, got.answered, "the answer belongs to the older ask")
+		})
+	}
+}
+
+func TestSessionOutcomeReadsStoreOffRequest(t *testing.T) {
+	t.Parallel()
+	store := newStubStore()
+	var queued []func()
+	a, plan, _ := lateTurn(t, store, 0, func(f func()) { queued = append(queued, f) })
+	gets, sets := store.counts()
+	a.onRouterOutcome(plan, 0, true, true)
+	g, s := store.counts()
+	assert.Equal(t, [2]int{gets, sets}, [2]int{g, s}, "no redis command on the request goroutine")
+	for _, f := range queued {
+		f()
+	}
+	g, s = store.counts()
+	assert.Equal(t, [2]int{gets + 1, sets + 1}, [2]int{g, s})
+}
+
+func TestSessionOutcomeSkipsWriteOnRedisError(t *testing.T) {
+	t.Parallel()
+	store := newStubStore()
+	a, plan, _ := lateTurn(t, store, 0, syncSpawn)
+	store.getErr = errors.New("down")
+	_, sets := store.counts()
+	a.onRouterOutcome(plan, 0, true, false)
+	_, s := store.counts()
+	assert.Equal(t, sets, s, "a write without a read can lose a newer state")
 }

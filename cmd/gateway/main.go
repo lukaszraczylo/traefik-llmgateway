@@ -31,6 +31,8 @@ import (
 	"errors"
 	"flag"
 	"fmt"
+	"io"
+	"net"
 	"net/http"
 	"os"
 	"os/signal"
@@ -110,6 +112,7 @@ type options struct {
 	reloadEvery  time.Duration
 	reloadDrain  time.Duration
 	showVersion  bool
+	check        bool
 }
 
 // parseOptions defines and parses the binary's flags. Every flag's
@@ -144,6 +147,7 @@ func parseOptions(args []string, stderr *os.File) (*options, error) {
 	fs.DurationVar(&o.reloadDrain, "reload-drain-timeout", envDurationOr("LLMGW_RELOAD_DRAIN_TIMEOUT", defaultReloadDrain),
 		"how long to wait before warning that a replaced gateway still has in-flight requests; it closes only when the last one ends [LLMGW_RELOAD_DRAIN_TIMEOUT]")
 	fs.BoolVar(&o.showVersion, "version", false, "print this binary's version and exit")
+	fs.BoolVar(&o.check, "check", false, "validate the config file, contact no upstream, serve nothing and exit 0 or 1")
 	if err := fs.Parse(args); err != nil {
 		return nil, err
 	}
@@ -232,11 +236,10 @@ func run() error {
 		return nil
 	}
 	log := newLogger(opts.logLevel)
-
-	raw, err := os.ReadFile(opts.configPath)
-	if err != nil {
-		return fmt.Errorf("read config: %w", err)
+	if opts.check {
+		return checkConfig(context.Background(), opts.configPath, opts.name, os.Stdout, log)
 	}
+
 	log.info("starting version=%s name=%s config=%s listen=%s", version, opts.name, opts.configPath, opts.listenAddr)
 	logTelemetryOptOut(log)
 
@@ -247,6 +250,16 @@ func run() error {
 	// ignored until it finishes.
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
+
+	// Registered before the build: an unhandled SIGHUP ends the process.
+	hup := make(chan os.Signal, 1)
+	signal.Notify(hup, syscall.SIGHUP)
+	defer signal.Stop(hup)
+
+	raw, err := readStable(ctx, func() ([]byte, error) { return os.ReadFile(opts.configPath) }, stablePause) // #nosec G703 -- operator-supplied config path
+	if err != nil {
+		return fmt.Errorf("read config: %w", err)
+	}
 
 	build := gatewayBuilder(ctx, opts.configPath, opts.name, log)
 	handler, err := build(raw)
@@ -263,9 +276,14 @@ func run() error {
 	sw.cur.Store(loggedGeneration(handler, log, opts.reloadDrain))
 
 	var ready atomic.Bool
+	var running atomic.Int64
+	// Separate from ctx: a shutdown signal must not cancel the requests it drains.
+	reqCtx, cancelRequests := context.WithCancel(context.Background())
+	defer cancelRequests()
 	srv := &http.Server{
-		Addr:    opts.listenAddr,
-		Handler: withHealth(sw, &ready, opts.healthPath, opts.readyPath),
+		Addr:        opts.listenAddr,
+		Handler:     withHealth(countRequests(sw, &running), &ready, opts.healthPath, opts.readyPath),
+		BaseContext: func(net.Listener) context.Context { return reqCtx },
 		// Bounds a Slowloris header trickle (and satisfies gosec G112).
 		ReadHeaderTimeout: defaultReadHeaderWait,
 		// ReadTimeout and WriteTimeout are BOTH deliberately zero.
@@ -317,9 +335,6 @@ func run() error {
 	go func() { errCh <- srv.ListenAndServe() }()
 	log.info("listening on %s (health %s, ready %s)", opts.listenAddr, opts.healthPath, opts.readyPath)
 
-	hup := make(chan os.Signal, 1)
-	signal.Notify(hup, syscall.SIGHUP)
-	defer signal.Stop(hup)
 	reloadDone := make(chan struct{})
 	go func() {
 		defer close(reloadDone)
@@ -354,21 +369,17 @@ func run() error {
 	ready.Store(false)
 	time.Sleep(opts.drainDelay)
 
-	shutdownCtx, cancel := context.WithTimeout(context.Background(), opts.shutdownWait)
-	defer cancel()
 	// Shutdown WAITS for in-flight handlers rather than interrupting
-	// them, so shutdownWait is really "how long before we abandon a
+	// them, so shutdownWait is really "how long before we cut a
 	// long generation". Raise it together with the pod's
 	// terminationGracePeriodSeconds where long streams matter.
-	if err := srv.Shutdown(shutdownCtx); err != nil {
-		log.error("shutdown: %v", err)
-	}
+	shutdownServer(srv, &running, cancelRequests, opts.shutdownWait, cutGrace, log)
 
 	// The reloader exits on ctx; waiting for it means no swap lands after the close below.
 	<-reloadDone
 
-	// STRICTLY after Shutdown returns; when it timed out, requests still
-	// running are abandoned and lose their last Redis writes. Close releases the pooled Redis
+	// STRICTLY after shutdownServer returns, which cancels the requests that
+	// outlast the timeout so that they can write their accounting. Close releases the pooled Redis
 	// connections shared by the limiter's store and the response cache;
 	// closing them while requests are still draining would pull Redis out
 	// from under in-flight handlers, and under the common redis.failOpen
@@ -517,7 +528,7 @@ func writePlain(w http.ResponseWriter, status int, body string) {
 // stays on Traefik's own lenient decoder, which this package cannot
 // change and does not attempt to here.
 func loadConfig(path string) (*traefikllmgateway.Config, error) {
-	raw, err := os.ReadFile(path)
+	raw, err := os.ReadFile(path) // #nosec G304 -- the operator names the config file
 	if err != nil {
 		return nil, fmt.Errorf("read config: %w", err)
 	}
@@ -538,6 +549,9 @@ func decodeConfig(path string, raw []byte) (*traefikllmgateway.Config, error) {
 	dec.DisallowUnknownFields()
 	if err := dec.Decode(cfg); err != nil {
 		return nil, fmt.Errorf("config %s: %w", path, err)
+	}
+	if _, err := dec.Token(); !errors.Is(err, io.EOF) {
+		return nil, fmt.Errorf("config %s: data after the JSON value", path)
 	}
 	return cfg, nil
 }
@@ -563,8 +577,21 @@ func decodeConfig(path string, raw []byte) (*traefikllmgateway.Config, error) {
 // can reintroduce it quietly.
 func yamlToJSON(raw []byte) ([]byte, error) {
 	var doc map[string]any
-	if err := yaml.Unmarshal(raw, &doc); err != nil {
+	dec := yaml.NewDecoder(bytes.NewReader(raw))
+	// io.EOF here is an empty file, which decodes to the zero Config.
+	if err := dec.Decode(&doc); err != nil && !errors.Is(err, io.EOF) {
 		return nil, fmt.Errorf("parse yaml: %w", err)
+	}
+	// A closing "---" line makes an empty document, which holds no setting to lose.
+	for {
+		var rest any
+		err := dec.Decode(&rest)
+		if errors.Is(err, io.EOF) {
+			break
+		}
+		if err != nil || rest != nil {
+			return nil, errors.New("parse yaml: the file holds more than one document")
+		}
 	}
 	j, err := json.Marshal(doc)
 	if err != nil {

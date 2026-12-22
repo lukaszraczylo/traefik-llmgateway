@@ -4,6 +4,7 @@ import (
 	"context"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -241,4 +242,44 @@ func TestPlanReservedSlotNotWastedOnPlacedKey(t *testing.T) {
 	require.Len(t, plan.entries, 2, "the second slot is not reserved for a key the first tier places")
 	assert.Equal(t, "alpha/a1", plan.entries[0].cand.canonical)
 	assert.Equal(t, "alpha/a2", plan.entries[1].cand.canonical)
+}
+
+// A probed half-open primary only moves behind the others: neither the cost guard nor a cap may drop it.
+func TestPlanSmartRouter_ProbedPrimaryStaysInThePlan(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		want  []string
+		cap   int
+		price float64
+	}{
+		{name: "cost guard", cap: 3, price: 1, want: []string{"beta/a1", "alpha/a1"}},
+		{name: "attempt cap", cap: 1, price: 10, want: []string{"alpha/a1"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			gw, rt := planTestGateway(t, func(c *Config) {
+				c.Providers["beta"].Models = []string{"a1", "b1"}
+				c.Pricing = map[string]*ModelPricing{"alpha/a1": {InputPerM: 10, OutputPerM: 10}, "beta/a1": {InputPerM: tc.price, OutputPerM: tc.price}}
+				c.Failover = FailoverConfig{Enabled: boolPtr(true), MaxAttempts: tc.cap}
+				twoTiers(c, "a1")
+				c.SmartRouters[routerName].Tiers[1].Models = []string{"c1"}
+			})
+			now := time.Unix(1_800_000_000, 0)
+			gw.failoverHealth.nowFn = func() time.Time { return now }
+			for i := 0; i < requestBreakerFailureThreshold; i++ {
+				gw.failoverHealth.record("alpha", false)
+			}
+			now = now.Add(requestBreakerOpenDuration)
+			gw.failoverHealth.claimProbe("alpha")
+
+			plan, err := gw.planSmartRouter(context.Background(), rt, userReq("hi"), cacheEndpointChat, nil, &group{}, nil)
+			require.NoError(t, err)
+			var got []string
+			for _, e := range plan.entries {
+				if e.tier == "t0" {
+					got = append(got, e.cand.canonical)
+				}
+			}
+			assert.Equal(t, tc.want, got)
+		})
+	}
 }

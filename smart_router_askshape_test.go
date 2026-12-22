@@ -126,7 +126,7 @@ func TestSmartAskTextCap(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Parallel()
-			capped := askShapeRouter(t, func(c *SmartRouterConfig) { c.AskTextCap = tc.cap })
+			capped := askShapeRouter(t, func(c *SmartRouterConfig) { c.AskTextCap, c.AskTextTail = tc.cap, new(bool) })
 			plain := askShapeRouter(t, nil)
 			req := floorCauseRequest(tc.ask, nil)
 			cf := capped.extractV2(req, cacheEndpointChat)

@@ -96,7 +96,7 @@ type smartRandom struct {
 }
 
 func newSmartRandom(seed int64) *smartRandom {
-	r := rand.New(rand.NewSource(seed)) //nolint:gosec // G404: load spreading, not a security decision
+	r := rand.New(rand.NewSource(seed)) // #nosec G404 -- load spreading, not a security decision
 	return &smartRandom{unit: r.Float64, norm: r.NormFloat64, intn: r.Intn}
 }
 
@@ -292,7 +292,8 @@ func (g *Gateway) observeBandit(plan *routerPlan, i int, callErr error, bad bool
 	}
 	failed := callErr != nil || bad
 	ttfb := 0.0
-	if !failed && hasLat && lat.hasTTFB {
+	// A buffered first byte arrives after the whole generation, so only streams compare.
+	if !failed && hasLat && lat.hasTTFB && lat.streaming {
 		ttfb = lat.ttfb.Seconds()
 	}
 	e := plan.entries[i]

@@ -1,10 +1,15 @@
 version: 1
 force:
   existing: true
+  # 1.0 line: releases count from this commit, which the former fuzzy matching read as major.
+  commit: de4219242646f13c047bbaa319e67f33dab865c0
+  major: 1
+  patch: 1
+matching: regex
 wording:
   patch:
     - patch-release
   minor:
     - minor-release
   major:
-    - breaking
+    - "(?m)^Semver-Major: "

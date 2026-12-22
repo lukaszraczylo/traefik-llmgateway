@@ -1,0 +1,155 @@
+[
+ {
+  "id": "longask-question-then-paste-summary",
+  "group": "question-then-paste",
+  "lang": "en",
+  "wire": "openai",
+  "notes": "written for askTextTail, labels set before measurement",
+  "minTier": 0,
+  "maxTier": 1,
+  "request": {
+   "messages": [
+    {
+     "role": "user",
+     "content": "Summarise the text below in three bullet points.\n\nThe old harbour was rebuilt over many years. Fishing boats still tie up along the eastern wall, while the western side now holds small cafes and a museum about the lighthouse keepers.\n\nVisitors arrive mostly in summer. In winter the promenade is quiet and the ferry runs only twice a day, weather permitting.\n\nThe old harbour was rebuilt over many years. Fishing boats still tie up along the eastern wall, while the western side now holds small cafes and a museum about the lighthouse keepers.\n\nVisitors arrive mostly in summer. In winter the promenade is quiet and the ferry runs only twice a day, weather permitting.\n\nThe old harbour was rebuilt over many years. Fishing boats still tie up along the eastern wall, while the western side now holds small cafes and a museum about the lighthouse keepers.\n\nVisitors arrive mostly in summer. In winter the promenade is quiet and the ferry runs only twice a day, weather permitting.\n\nThe old harbour was rebuilt over many years. Fishing boats still tie up along the eastern wall, while the western side now holds small cafes and a museum about the lighthouse keepers.\n\nVisitors arrive mostly in summer. In winter the promenade is quiet and the ferry runs only twice a day, weather permitting.\n\nThe old harbour was rebuilt over many years. Fishing boats still tie up along the eastern wall, while the western side now holds small cafes and a museum about the lighthouse keepers.\n\nVisitors arrive mostly in summer. In winter the promenade is quiet and the ferry runs only twice a day, weather permitting.\n\nThe old harbour was rebuilt over many years. Fishing boats still tie up along the eastern wall, while the western side now holds small cafes and a museum about the lighthouse keepers.\n\nVisitors arrive mostly in summer. In winter the promenade is quiet and the ferry runs only twice a day, weather permitting.\n\nThe old harbour was rebuilt over many years. Fishing boats still tie up along the eastern wall, while the western side now holds small cafes and a museum about the lighthouse keepers."
+    }
+   ]
+  }
+ },
+ {
+  "id": "longask-question-then-paste-translate",
+  "group": "question-then-paste",
+  "lang": "en",
+  "wire": "openai",
+  "notes": "written for askTextTail, labels set before measurement",
+  "minTier": 0,
+  "maxTier": 1,
+  "request": {
+   "messages": [
+    {
+     "role": "user",
+     "content": "Translate the following notes into French.\n\nThe weekly meeting moved to the second floor room because the usual one is being painted. Anna will bring the printed agenda and Tom will take notes for people who join late.\n\nLunch is ordered for twelve people. Please tell the office manager before Thursday if you have a dietary need, so the order can change in time.\n\nMarketing wants a short update from every group. Keep it to two minutes and mention only what changed since last month.\n\nThe weekly meeting moved to the second floor room because the usual one is being painted. Anna will bring the printed agenda and Tom will take notes for people who join late.\n\nLunch is ordered for twelve people. Please tell the office manager before Thursday if you have a dietary need, so the order can change in time.\n\nMarketing wants a short update from every group. Keep it to two minutes and mention only what changed since last month.\n\nThe weekly meeting moved to the second floor room because the usual one is being painted. Anna will bring the printed agenda and Tom will take notes for people who join late.\n\nLunch is ordered for twelve people. Please tell the office manager before Thursday if you have a dietary need, so the order can change in time.\n\nMarketing wants a short update from every group. Keep it to two minutes and mention only what changed since last month.\n\nThe weekly meeting moved to the second floor room because the usual one is being painted. Anna will bring the printed agenda and Tom will take notes for people who join late.\n\nLunch is ordered for twelve people. Please tell the office manager before Thursday if you have a dietary need, so the order can change in time.\n\nMarketing wants a short update from every group. Keep it to two minutes and mention only what changed since last month.\n\nThe weekly meeting moved to the second floor room because the usual one is being painted. Anna will bring the printed agenda and Tom will take notes for people who join late.\n\nLunch is ordered for twelve people. Please tell the office manager before Thursday if you have a dietary need, so the order can change in time."
+    }
+   ]
+  }
+ },
+ {
+  "id": "longask-question-then-paste-title",
+  "group": "question-then-paste",
+  "lang": "en",
+  "wire": "openai",
+  "notes": "written for askTextTail, labels set before measurement",
+  "minTier": 0,
+  "maxTier": 1,
+  "request": {
+   "messages": [
+    {
+     "role": "user",
+     "content": "Give the document below a short title.\n\nService overview. The billing service stores invoices in a database and exposes an interface for the web client. The architecture has two parts, and each part is deployed on its own.\n\nOperations notes. A failed nightly job is retried once. If it fails again the on call engineer checks the dashboard and restarts the worker. The schema changes are reviewed on Mondays.\n\nService overview. The billing service stores invoices in a database and exposes an interface for the web client. The architecture has two parts, and each part is deployed on its own.\n\nOperations notes. A failed nightly job is retried once. If it fails again the on call engineer checks the dashboard and restarts the worker. The schema changes are reviewed on Mondays.\n\nService overview. The billing service stores invoices in a database and exposes an interface for the web client. The architecture has two parts, and each part is deployed on its own.\n\nOperations notes. A failed nightly job is retried once. If it fails again the on call engineer checks the dashboard and restarts the worker. The schema changes are reviewed on Mondays.\n\nService overview. The billing service stores invoices in a database and exposes an interface for the web client. The architecture has two parts, and each part is deployed on its own.\n\nOperations notes. A failed nightly job is retried once. If it fails again the on call engineer checks the dashboard and restarts the worker. The schema changes are reviewed on Mondays.\n\nService overview. The billing service stores invoices in a database and exposes an interface for the web client. The architecture has two parts, and each part is deployed on its own.\n\nOperations notes. A failed nightly job is retried once. If it fails again the on call engineer checks the dashboard and restarts the worker. The schema changes are reviewed on Mondays.\n\nService overview. The billing service stores invoices in a database and exposes an interface for the web client. The architecture has two parts, and each part is deployed on its own."
+    }
+   ]
+  }
+ },
+ {
+  "id": "longask-question-then-paste-count",
+  "group": "question-then-paste",
+  "lang": "en",
+  "wire": "openai",
+  "notes": "written for askTextTail, labels set before measurement",
+  "minTier": 0,
+  "maxTier": 1,
+  "request": {
+   "messages": [
+    {
+     "role": "user",
+     "content": "How many people is lunch ordered for in the notes below?\n\nThe weekly meeting moved to the second floor room because the usual one is being painted. Anna will bring the printed agenda and Tom will take notes for people who join late.\n\nLunch is ordered for twelve people. Please tell the office manager before Thursday if you have a dietary need, so the order can change in time.\n\nMarketing wants a short update from every group. Keep it to two minutes and mention only what changed since last month.\n\nThe weekly meeting moved to the second floor room because the usual one is being painted. Anna will bring the printed agenda and Tom will take notes for people who join late.\n\nLunch is ordered for twelve people. Please tell the office manager before Thursday if you have a dietary need, so the order can change in time.\n\nMarketing wants a short update from every group. Keep it to two minutes and mention only what changed since last month.\n\nThe weekly meeting moved to the second floor room because the usual one is being painted. Anna will bring the printed agenda and Tom will take notes for people who join late.\n\nLunch is ordered for twelve people. Please tell the office manager before Thursday if you have a dietary need, so the order can change in time.\n\nMarketing wants a short update from every group. Keep it to two minutes and mention only what changed since last month.\n\nThe weekly meeting moved to the second floor room because the usual one is being painted. Anna will bring the printed agenda and Tom will take notes for people who join late.\n\nLunch is ordered for twelve people. Please tell the office manager before Thursday if you have a dietary need, so the order can change in time.\n\nMarketing wants a short update from every group. Keep it to two minutes and mention only what changed since last month.\n\nThe weekly meeting moved to the second floor room because the usual one is being painted. Anna will bring the printed agenda and Tom will take notes for people who join late.\n\nLunch is ordered for twelve people. Please tell the office manager before Thursday if you have a dietary need, so the order can change in time."
+    }
+   ]
+  }
+ },
+ {
+  "id": "longask-question-then-paste-impl",
+  "group": "question-then-paste",
+  "lang": "en",
+  "wire": "openai",
+  "notes": "written for askTextTail, labels set before measurement",
+  "minTier": 1,
+  "maxTier": 2,
+  "request": {
+   "messages": [
+    {
+     "role": "user",
+     "content": "Implement the retry rule described in the document below and add a unit test.\n\nService overview. The billing service stores invoices in a database and exposes an interface for the web client. The architecture has two parts, and each part is deployed on its own.\n\nOperations notes. A failed nightly job is retried once. If it fails again the on call engineer checks the dashboard and restarts the worker. The schema changes are reviewed on Mondays.\n\nService overview. The billing service stores invoices in a database and exposes an interface for the web client. The architecture has two parts, and each part is deployed on its own.\n\nOperations notes. A failed nightly job is retried once. If it fails again the on call engineer checks the dashboard and restarts the worker. The schema changes are reviewed on Mondays.\n\nService overview. The billing service stores invoices in a database and exposes an interface for the web client. The architecture has two parts, and each part is deployed on its own.\n\nOperations notes. A failed nightly job is retried once. If it fails again the on call engineer checks the dashboard and restarts the worker. The schema changes are reviewed on Mondays.\n\nService overview. The billing service stores invoices in a database and exposes an interface for the web client. The architecture has two parts, and each part is deployed on its own.\n\nOperations notes. A failed nightly job is retried once. If it fails again the on call engineer checks the dashboard and restarts the worker. The schema changes are reviewed on Mondays.\n\nService overview. The billing service stores invoices in a database and exposes an interface for the web client. The architecture has two parts, and each part is deployed on its own.\n\nOperations notes. A failed nightly job is retried once. If it fails again the on call engineer checks the dashboard and restarts the worker. The schema changes are reviewed on Mondays.\n\nService overview. The billing service stores invoices in a database and exposes an interface for the web client. The architecture has two parts, and each part is deployed on its own."
+    }
+   ]
+  }
+ },
+ {
+  "id": "longask-question-then-paste-debug",
+  "group": "question-then-paste",
+  "lang": "en",
+  "wire": "openai",
+  "notes": "written for askTextTail, labels set before measurement",
+  "minTier": 1,
+  "maxTier": 2,
+  "request": {
+   "messages": [
+    {
+     "role": "user",
+     "content": "The nightly job is broken. Use the operations document below to find why it fails and fix it.\n\nService overview. The billing service stores invoices in a database and exposes an interface for the web client. The architecture has two parts, and each part is deployed on its own.\n\nOperations notes. A failed nightly job is retried once. If it fails again the on call engineer checks the dashboard and restarts the worker. The schema changes are reviewed on Mondays.\n\nService overview. The billing service stores invoices in a database and exposes an interface for the web client. The architecture has two parts, and each part is deployed on its own.\n\nOperations notes. A failed nightly job is retried once. If it fails again the on call engineer checks the dashboard and restarts the worker. The schema changes are reviewed on Mondays.\n\nService overview. The billing service stores invoices in a database and exposes an interface for the web client. The architecture has two parts, and each part is deployed on its own.\n\nOperations notes. A failed nightly job is retried once. If it fails again the on call engineer checks the dashboard and restarts the worker. The schema changes are reviewed on Mondays.\n\nService overview. The billing service stores invoices in a database and exposes an interface for the web client. The architecture has two parts, and each part is deployed on its own.\n\nOperations notes. A failed nightly job is retried once. If it fails again the on call engineer checks the dashboard and restarts the worker. The schema changes are reviewed on Mondays.\n\nService overview. The billing service stores invoices in a database and exposes an interface for the web client. The architecture has two parts, and each part is deployed on its own.\n\nOperations notes. A failed nightly job is retried once. If it fails again the on call engineer checks the dashboard and restarts the worker. The schema changes are reviewed on Mondays.\n\nService overview. The billing service stores invoices in a database and exposes an interface for the web client. The architecture has two parts, and each part is deployed on its own."
+    }
+   ]
+  }
+ },
+ {
+  "id": "longask-question-then-paste-design",
+  "group": "question-then-paste",
+  "lang": "en",
+  "wire": "openai",
+  "notes": "written for askTextTail, labels set before measurement",
+  "minTier": 2,
+  "maxTier": 2,
+  "request": {
+   "messages": [
+    {
+     "role": "user",
+     "content": "Design a new architecture for the service described below so it scales across regions, and compare the trade-offs.\n\nService overview. The billing service stores invoices in a database and exposes an interface for the web client. The architecture has two parts, and each part is deployed on its own.\n\nOperations notes. A failed nightly job is retried once. If it fails again the on call engineer checks the dashboard and restarts the worker. The schema changes are reviewed on Mondays.\n\nService overview. The billing service stores invoices in a database and exposes an interface for the web client. The architecture has two parts, and each part is deployed on its own.\n\nOperations notes. A failed nightly job is retried once. If it fails again the on call engineer checks the dashboard and restarts the worker. The schema changes are reviewed on Mondays.\n\nService overview. The billing service stores invoices in a database and exposes an interface for the web client. The architecture has two parts, and each part is deployed on its own.\n\nOperations notes. A failed nightly job is retried once. If it fails again the on call engineer checks the dashboard and restarts the worker. The schema changes are reviewed on Mondays.\n\nService overview. The billing service stores invoices in a database and exposes an interface for the web client. The architecture has two parts, and each part is deployed on its own.\n\nOperations notes. A failed nightly job is retried once. If it fails again the on call engineer checks the dashboard and restarts the worker. The schema changes are reviewed on Mondays.\n\nService overview. The billing service stores invoices in a database and exposes an interface for the web client. The architecture has two parts, and each part is deployed on its own.\n\nOperations notes. A failed nightly job is retried once. If it fails again the on call engineer checks the dashboard and restarts the worker. The schema changes are reviewed on Mondays.\n\nService overview. The billing service stores invoices in a database and exposes an interface for the web client. The architecture has two parts, and each part is deployed on its own."
+    }
+   ]
+  }
+ },
+ {
+  "id": "longask-question-then-paste-proof",
+  "group": "question-then-paste",
+  "lang": "en",
+  "wire": "openai",
+  "notes": "written for askTextTail, labels set before measurement",
+  "minTier": 2,
+  "maxTier": 2,
+  "request": {
+   "messages": [
+    {
+     "role": "user",
+     "content": "Prove that the scheduling rule in the document below can never starve a job, using induction.\n\nService overview. The billing service stores invoices in a database and exposes an interface for the web client. The architecture has two parts, and each part is deployed on its own.\n\nOperations notes. A failed nightly job is retried once. If it fails again the on call engineer checks the dashboard and restarts the worker. The schema changes are reviewed on Mondays.\n\nService overview. The billing service stores invoices in a database and exposes an interface for the web client. The architecture has two parts, and each part is deployed on its own.\n\nOperations notes. A failed nightly job is retried once. If it fails again the on call engineer checks the dashboard and restarts the worker. The schema changes are reviewed on Mondays.\n\nService overview. The billing service stores invoices in a database and exposes an interface for the web client. The architecture has two parts, and each part is deployed on its own.\n\nOperations notes. A failed nightly job is retried once. If it fails again the on call engineer checks the dashboard and restarts the worker. The schema changes are reviewed on Mondays.\n\nService overview. The billing service stores invoices in a database and exposes an interface for the web client. The architecture has two parts, and each part is deployed on its own.\n\nOperations notes. A failed nightly job is retried once. If it fails again the on call engineer checks the dashboard and restarts the worker. The schema changes are reviewed on Mondays.\n\nService overview. The billing service stores invoices in a database and exposes an interface for the web client. The architecture has two parts, and each part is deployed on its own.\n\nOperations notes. A failed nightly job is retried once. If it fails again the on call engineer checks the dashboard and restarts the worker. The schema changes are reviewed on Mondays.\n\nService overview. The billing service stores invoices in a database and exposes an interface for the web client. The architecture has two parts, and each part is deployed on its own."
+    }
+   ]
+  }
+ },
+ {
+  "id": "longask-question-then-paste-log",
+  "group": "question-then-paste",
+  "lang": "en",
+  "wire": "openai",
+  "notes": "written for askTextTail, labels set before measurement",
+  "minTier": 1,
+  "maxTier": 2,
+  "request": {
+   "messages": [
+    {
+     "role": "user",
+     "content": "Why does this server crash? Find the root cause in the log below.\n\n2026-03-01 12:00:00 INFO worker started job id=1000 status=ok {queue=default; retries=0}\n2026-03-02 12:00:01 INFO worker started job id=1001 status=ok {queue=default; retries=0}\n2026-03-03 12:00:02 INFO worker started job id=1002 status=ok {queue=default; retries=0}\n2026-03-04 12:00:03 INFO worker started job id=1003 status=ok {queue=default; retries=0}\n2026-03-05 12:00:04 INFO worker started job id=1004 status=ok {queue=default; retries=0}\n2026-03-06 12:00:05 INFO worker started job id=1005 status=ok {queue=default; retries=0}\n2026-03-07 12:00:06 INFO worker started job id=1006 status=ok {queue=default; retries=0}\n2026-03-08 12:00:07 INFO worker started job id=1007 status=ok {queue=default; retries=0}\n2026-03-09 12:00:08 INFO worker started job id=1008 status=ok {queue=default; retries=0}\n2026-03-01 12:00:09 INFO worker started job id=1009 status=ok {queue=default; retries=0}\n2026-03-02 12:00:10 INFO worker started job id=1010 status=ok {queue=default; retries=0}\n2026-03-03 12:00:11 INFO worker started job id=1011 status=ok {queue=default; retries=0}\n2026-03-04 12:00:12 INFO worker started job id=1012 status=ok {queue=default; retries=0}\n2026-03-05 12:00:13 INFO worker started job id=1013 status=ok {queue=default; retries=0}\n2026-03-06 12:00:14 INFO worker started job id=1014 status=ok {queue=default; retries=0}\n2026-03-07 12:00:15 INFO worker started job id=1015 status=ok {queue=default; retries=0}\n2026-03-08 12:00:16 INFO worker started job id=1016 status=ok {queue=default; retries=0}\n2026-03-09 12:00:17 INFO worker started job id=1017 status=ok {queue=default; retries=0}\n2026-03-01 12:00:18 INFO worker started job id=1018 status=ok {queue=default; retries=0}\n2026-03-02 12:00:19 INFO worker started job id=1019 status=ok {queue=default; retries=0}\n2026-03-03 12:00:20 INFO worker started job id=1020 status=ok {queue=default; retries=0}\n2026-03-04 12:00:21 INFO worker started job id=1021 status=ok {queue=default; retries=0}\n2026-03-05 12:00:22 INFO worker started job id=1022 status=ok {queue=default; retries=0}\n2026-03-06 12:00:23 INFO worker started job id=1023 status=ok {queue=default; retries=0}\n2026-03-07 12:00:24 INFO worker started job id=1024 status=ok {queue=default; retries=0}\n2026-03-08 12:00:25 INFO worker started job id=1025 status=ok {queue=default; retries=0}\n2026-03-09 12:00:26 INFO worker started job id=1026 status=ok {queue=default; retries=0}\n2026-03-01 12:00:27 INFO worker started job id=1027 status=ok {queue=default; retries=0}\n2026-03-02 12:00:28 INFO worker started job id=1028 status=ok {queue=default; retries=0}\n2026-03-03 12:00:29 INFO worker started job id=1029 status=ok {queue=default; retries=0}\n2026-03-04 12:00:30 INFO worker started job id=1030 status=ok {queue=default; retries=0}\n2026-03-05 12:00:31 INFO worker started job id=1031 status=ok {queue=default; retries=0}\n2026-03-06 12:00:32 INFO worker started job id=1032 status=ok {queue=default; retries=0}\n2026-03-07 12:00:33 INFO worker started job id=1033 status=ok {queue=default; retries=0}\n2026-03-08 12:00:34 INFO worker started job id=1034 status=ok {queue=default; retries=0}\n2026-03-09 12:00:35 INFO worker started job id=1035 status=ok {queue=default; retries=0}\n2026-03-01 12:00:36 INFO worker started job id=1036 status=ok {queue=default; retries=0}\n2026-03-02 12:00:37 INFO worker started job id=1037 status=ok {queue=default; retries=0}\n2026-03-03 12:00:38 INFO worker started job id=1038 status=ok {queue=default; retries=0}\n2026-03-04 12:00:39 INFO worker started job id=1039 status=ok {queue=default; retries=0}"
+    }
+   ]
+  }
+ }
+]

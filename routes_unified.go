@@ -299,6 +299,10 @@ func (g *Gateway) runMeteredCall(sw *statusTrackingWriter, r *http.Request, scop
 	// failoverCandidates' own provider scan entirely, so a config that
 	// never opted into failover pays nothing extra for a pool it will
 	// never use.
+	rec := recordOf(r.Context())
+	// Set before resolution, so that a refused or unknown model is in the log line.
+	asksStream, _ := req["stream"].(bool)
+	rec.setModel(requestedModel, asksStream)
 	var plan *routerPlan
 	var candidates []resolveCandidate
 	if rt := g.registry.routers[requestedModel]; rt != nil {
@@ -330,6 +334,8 @@ func (g *Gateway) runMeteredCall(sw *statusTrackingWriter, r *http.Request, scop
 		candidates = g.orderedFailoverCandidates(primary, extra)
 		candidates = g.filterCandidatesByCost(candidates, requestedModel)
 		candidates = capFailoverCandidates(candidates, g.failover.maxAttempts)
+		// Gated last: the probe changes the order, never which candidates are tried.
+		candidates = g.failoverHealth.gateProbes(candidates)
 	}
 
 	// cacheable/streaming gate every cache step below on spec §2's scope,
@@ -411,8 +417,8 @@ func (g *Gateway) runMeteredCall(sw *statusTrackingWriter, r *http.Request, scop
 				if plan != nil {
 					g.recordRouterOutcome(plan, i-1, false, false)
 				}
-				g.recordUpstreamEvent(scopes, candidates[i-1].canonical, lastProviderName, eventRouteForEndpoint(endpoint), lastErr)
-				g.handleAdapterErrorEnvelope(sw, lastErr, lastProviderName, logPrefix, envelope, writeUpstream)
+				g.recordUpstreamEvent(scopes, candidates[i-1].canonical, lastProviderName, eventRouteForEndpoint(endpoint), lastErr, rec.requestID())
+				g.handleAdapterErrorEnvelope(sw, rec.nameDeadline(lastErr), lastProviderName, logPrefix, envelope, writeUpstream)
 				return
 			}
 
@@ -509,6 +515,7 @@ func (g *Gateway) runMeteredCall(sw *statusTrackingWriter, r *http.Request, scop
 		attemptReq[gatewayAliasKey] = requestedModel
 		if plan != nil {
 			setRouterHeaders(sw.Header(), plan, i)
+			rec.setRoute(plan.entries[i].tier, plan.reason)
 			g.recordRouterAttempt(plan, i, endpoint, scopes)
 		}
 
@@ -558,15 +565,23 @@ func (g *Gateway) runMeteredCall(sw *statusTrackingWriter, r *http.Request, scop
 				// requires for a cache-enabled, admin-ENABLED-but-stats-off
 				// case. Gating here, not just inside recordCacheHit, is what
 				// actually saves the parse.
-				if g.cfg.Cache.AccountHits {
+				rec.setServed(cand.providerName, cand.upstreamModel)
+				rec.markCacheHit()
+				// One parse serves both: a large body is costly to decode.
+				if g.cfg.Cache.AccountHits || g.limiter.statsAdmin {
 					hitUsage := g.cachedHitUsage(cached.Body)
-					g.limiter.accountWith(scopes, hitUsage, unifiedCostMicros(cand.canonical, cand.upstreamModel, hitUsage, g.cfg.Pricing, g.cfg.ModelMeta, g.pricingWarn), accountExtras{provider: cand.providerName, responseCacheHit: true})
-				}
-				if g.limiter.statsAdmin {
-					saved := unifiedCostMicros(cand.canonical, cand.upstreamModel, g.cachedHitUsage(cached.Body), g.cfg.Pricing, g.cfg.ModelMeta, func(string) {})
-					g.limiter.recordCacheHit(cand.canonical, saved)
+					if g.cfg.Cache.AccountHits {
+						cost := unifiedCostMicros(cand.canonical, cand.upstreamModel, hitUsage, g.cfg.Pricing, g.cfg.ModelMeta, g.pricingWarn)
+						rec.addUsage(hitUsage, cost)
+						g.limiter.accountWith(scopes, hitUsage, cost, accountExtras{provider: cand.providerName, responseCacheHit: true, cachedModel: cand.canonical})
+					}
+					if g.limiter.statsAdmin {
+						saved := unifiedCostMicros(cand.canonical, cand.upstreamModel, hitUsage, g.cfg.Pricing, g.cfg.ModelMeta, func(string) {})
+						g.limiter.recordCacheHit(cand.canonical, saved)
+					}
 				}
 				if plan != nil {
+					plan.cacheHit = true
 					g.recordRouterOutcome(plan, i, true, false)
 				}
 				return
@@ -638,7 +653,7 @@ func (g *Gateway) runMeteredCall(sw *statusTrackingWriter, r *http.Request, scop
 			!priceKnown(cand.canonical, cand.upstreamModel, g.cfg.Pricing, g.cfg.ModelMeta) &&
 			scopesHaveCostBudget(scopes) {
 			g.logf("%s: refusing model %q: it has no configured price, and a cost budget applies to this caller that cannot be enforced without one", logPrefix, cand.canonical)
-			g.recordUnpricedRefusalEvent(scopes, cand.canonical, cand.providerName, eventRouteForEndpoint(endpoint)) // F3 hook 5 (item 5, this round)
+			g.recordUnpricedRefusalEvent(scopes, cand.canonical, cand.providerName, eventRouteForEndpoint(endpoint), rec.requestID()) // F3 hook 5 (item 5, this round)
 			envelope(sw, http.StatusPaymentRequired, "invalid_request_error",
 				fmt.Sprintf("model %q has no configured price, so the cost budget that applies to this request cannot be enforced; add a \"pricing\" entry for it, or set allowUnpricedWithCostBudget to serve it unbounded", cand.canonical))
 			if plan != nil {
@@ -679,11 +694,18 @@ func (g *Gateway) runMeteredCall(sw *statusTrackingWriter, r *http.Request, scop
 			fbGuard = newFirstByteGuard(fbCancel, plan.firstByte)
 			ctx = withFirstByteGuard(ctx, fbGuard)
 		}
+		// Claimed here, not when the candidates are ordered: only this attempt is certain to reach the provider.
+		var lease time.Time
+		if g.failover.enabled {
+			lease = g.failoverHealth.claimProbe(providerName)
+		}
+		rec.setAttempt(providerName, upstreamModel)
 		result, callErr := call(cand.adapter, ctx, respWriter, attemptReq)
 		endUpstream()
 		if fbGuard != nil {
 			callErr = g.finishFirstByteAttempt(fbGuard, fbCancel, ctx, r, sw, plan, i, endpoint, scopes, cand, callErr)
 		}
+		callErr = sw.clientError(callErr)
 		bad := plan != nil && plan.badResult(result, callErr, sw.wroteHeader)
 
 		// Request-path health, recorded ONCE per candidate per logical
@@ -715,6 +737,8 @@ func (g *Gateway) runMeteredCall(sw *statusTrackingWriter, r *http.Request, scop
 			if success, ok := requestHealthOutcome(callErr); ok {
 				g.failoverHealth.record(providerName, success)
 			}
+			// After record, so that the breaker is up to date before the next probe can start.
+			g.failoverHealth.releaseProbe(providerName, lease)
 		}
 
 		// Usage is accounted before the error branch below runs, not
@@ -783,7 +807,8 @@ func (g *Gateway) runMeteredCall(sw *statusTrackingWriter, r *http.Request, scop
 				g.logf("%s: streaming response from model %q failed or was canceled after starting to write to the client with zero usage reported; accounting an estimate derived from request body size", logPrefix, cand.canonical)
 			case streaming:
 				g.logf("%s: zero usage reported for a streaming response from model %q; accounting the request only", logPrefix, cand.canonical)
-			case callErr == nil:
+			case callErr == nil || sw.writeErr != nil:
+				// A client that stops reading is still billed.
 				result.prompt = estimatePromptTokens(int64(len(body)))
 				result.estimated = true
 				promptEstimated = true
@@ -848,7 +873,9 @@ func (g *Gateway) runMeteredCall(sw *statusTrackingWriter, r *http.Request, scop
 		}
 		extras.promptCacheSaved = unifiedPromptCacheSaved(cand.canonical, cand.upstreamModel, result, g.cfg.Pricing, g.cfg.ModelMeta)
 		g.recordPromptCache(providerName, cand.upstreamModel, result)
-		g.limiter.accountWith(acctScopes, result, unifiedCostMicros(cand.canonical, cand.upstreamModel, result, g.cfg.Pricing, g.cfg.ModelMeta, g.pricingWarn), extras)
+		cost := unifiedCostMicros(cand.canonical, cand.upstreamModel, result, g.cfg.Pricing, g.cfg.ModelMeta, g.pricingWarn)
+		rec.addUsage(result, cost)
+		g.limiter.accountWith(acctScopes, result, cost, extras)
 		if result.estimated {
 			detail := estimatedUsageDetail(promptEstimated, completionEstimated, inputEstimated)
 			g.logf("%s: usage for model %q logged as estimated (%s, not the provider's reported usage)", logPrefix, cand.canonical, detail)
@@ -899,7 +926,7 @@ func (g *Gateway) runMeteredCall(sw *statusTrackingWriter, r *http.Request, scop
 		// own re-encoding (an unrewritten /v1/messages body): storing it
 		// would let a later request get a copy of a reply that was never
 		// valid for the cache's own key.
-		if cacheable && callErr == nil && capture.status == http.StatusOK && !capture.oversize && !result.noStore {
+		if cacheable && callErr == nil && capture.status == http.StatusOK && !capture.oversize && !result.noStore && !bad {
 			g.cache.store(cacheKeyStr, capture.status, capture.contentType, capture.buf.Bytes(), effectiveTTL(g.cache, grp))
 		}
 
@@ -918,11 +945,14 @@ func (g *Gateway) runMeteredCall(sw *statusTrackingWriter, r *http.Request, scop
 		// before this feature existed, regardless of how many candidates
 		// remain.
 		if sw.wroteHeader {
+			if sw.writeErr == nil && !errors.Is(callErr, context.Canceled) {
+				rec.markStreamCut()
+			}
 			if plan != nil {
 				g.recordRouterOutcome(plan, i, false, bad)
 			}
-			g.recordUpstreamEvent(scopes, cand.canonical, providerName, eventRouteForEndpoint(endpoint), callErr)
-			g.handleAdapterErrorEnvelope(sw, callErr, providerName, logPrefix, envelope, writeUpstream)
+			g.recordUpstreamEvent(scopes, cand.canonical, providerName, eventRouteForEndpoint(endpoint), callErr, rec.requestID())
+			g.handleAdapterErrorEnvelope(sw, rec.nameDeadline(callErr), providerName, logPrefix, envelope, writeUpstream)
 			return
 		}
 
@@ -954,8 +984,8 @@ func (g *Gateway) runMeteredCall(sw *statusTrackingWriter, r *http.Request, scop
 			if plan != nil && i == len(candidates)-1 && routerEscalatable(callErr, true) {
 				g.recordRouterExhausted(plan, i, endpoint, scopes)
 			}
-			g.recordUpstreamEvent(scopes, cand.canonical, providerName, eventRouteForEndpoint(endpoint), callErr)
-			g.handleAdapterErrorEnvelope(sw, callErr, providerName, logPrefix, envelope, writeUpstream)
+			g.recordUpstreamEvent(scopes, cand.canonical, providerName, eventRouteForEndpoint(endpoint), callErr, rec.requestID())
+			g.handleAdapterErrorEnvelope(sw, rec.nameDeadline(callErr), providerName, logPrefix, envelope, writeUpstream)
 			return
 		}
 		// Falls through to the next candidate.
@@ -1069,7 +1099,7 @@ func (g *Gateway) admitRequestForRoute(ctx context.Context, sw *statusTrackingWr
 		return scopes, false
 	}
 	if violation != nil {
-		g.recordLimitEvent(scopes, route, violation)
+		g.recordLimitEvent(scopes, route, violation, recordOf(ctx).requestID())
 		writeLimitViolationEnvelope(sw, violation, envelope)
 		return scopes, false
 	}
@@ -1091,7 +1121,18 @@ func (g *Gateway) admitRequestForRoute(ctx context.Context, sw *statusTrackingWr
 // cmd/gateway/main.go says why the binary sets no read timeout.
 const bodyAdmissionRetryAfterSeconds = 2
 
-// acquireBodyAdmission non-blockingly claims one of g.bodyAdmission's
+const (
+	// bodyAdmissionWait bounds how long a request waits for a slot. A slot is normally held for
+	// milliseconds, so a burst passes and only stalled uploads make a request wait this long.
+	bodyAdmissionWait = time.Second
+	// maxBodyWaiters bounds the goroutines that wait. A waiting request has read no body yet.
+	maxBodyWaiters = 256
+)
+
+// serverFullReason is the answer and the log reason when no body-admission slot is free.
+const serverFullReason = "server is at capacity"
+
+// acquireBodyAdmission claims one of g.bodyAdmission's
 // slots (security review finding 1b, 2026-08-22) — bounding how many
 // unified/media requests may concurrently be INSIDE the read+json-decode
 // step (readAndDecodeUnifiedBody, decodeMediaJSONRequest, the readCapped
@@ -1129,15 +1170,12 @@ const bodyAdmissionRetryAfterSeconds = 2
 // much higher than round 2's — see defaultBodyAdmissionCap's own doc
 // comment for the reasoning and the resulting worst-case bound.
 //
-// Mirrors limiter.spawnTokens' own non-blocking acquire shape
-// (limits.go): on exhaustion this NEVER queues or blocks waiting for a
-// slot — a blocking acquire would just replace one unbounded-growth
-// vector (unbounded concurrent decodes) with another (an unbounded pile
-// of goroutines blocked on a channel receive) — it fails immediately
-// instead, writing a 503 with a Retry-After header to sw and returning a
-// no-op release so the caller's own `defer release()` stays valid
-// either way. envelope (item 7 fix, 2026-08-22 review) picks the JSON
-// shape that 503 gets written in.
+// When every slot is in use, the request waits for at most
+// bodyAdmissionWait, and at most maxBodyWaiters requests wait, so neither
+// the decodes nor the goroutines can pile up. After that it writes a 503
+// with a Retry-After header to sw and returns a no-op release, so the
+// caller's own `defer release()` stays valid either way. envelope picks
+// the JSON shape of that 503.
 //
 // release must be deferred by the caller IMMEDIATELY after this
 // returns, BEFORE checking ok, and that defer must be scoped narrowly
@@ -1157,13 +1195,14 @@ const bodyAdmissionRetryAfterSeconds = 2
 // this semaphore to bound — the only body-inspection it ever does is
 // peekPassthroughModel's own bounded 64KiB read, an intentional
 // omission, not an oversight.
-func (g *Gateway) acquireBodyAdmission(sw *statusTrackingWriter, envelope envelopeWriter) (release func(), ok bool) {
-	select {
-	case g.bodyAdmission <- struct{}{}:
+func (g *Gateway) acquireBodyAdmission(ctx context.Context, sw *statusTrackingWriter, envelope envelopeWriter) (release func(), ok bool) {
+	if g.claimBodySlot(ctx) {
 		return func() { <-g.bodyAdmission }, true
-	default:
-		sw.Header().Set("Retry-After", strconv.Itoa(bodyAdmissionRetryAfterSeconds))
-		envelope(sw, http.StatusServiceUnavailable, "server_error", "server is at capacity; try again shortly")
+	}
+	sw.Header().Set("Retry-After", strconv.Itoa(bodyAdmissionRetryAfterSeconds))
+	envelope(sw, http.StatusServiceUnavailable, "server_error", "server is at capacity; try again shortly")
+	// A client that left during the wait says nothing about capacity.
+	if ctx.Err() == nil {
 		// F3 hook 5 (v0.3 dashboard task, Q4: "capacity 503 without user:
 		// record user-less"): this semaphore is shared across every
 		// unified/media/messages caller (readAndDecodeUnifiedBody/
@@ -1172,7 +1211,32 @@ func (g *Gateway) acquireBodyAdmission(sw *statusTrackingWriter, envelope envelo
 		// carries no User/Group/route attribution — routeCapacity is a
 		// fixed, documented simplification (events.go's own doc comment).
 		g.recordEvent(gatewayEvent{Route: routeCapacity, Kind: eventKindCapacity, Message: "server is at capacity; try again shortly", Status: http.StatusServiceUnavailable})
-		return func() {}, false
+	}
+	return func() {}, false
+}
+
+// claimBodySlot takes a body-admission slot, after a bounded wait if none is free.
+func (g *Gateway) claimBodySlot(ctx context.Context) bool {
+	select {
+	case g.bodyAdmission <- struct{}{}:
+		return true
+	default:
+	}
+	select {
+	case g.bodyWaiting <- struct{}{}:
+	default:
+		return false
+	}
+	defer func() { <-g.bodyWaiting }()
+	t := time.NewTimer(bodyAdmissionWait)
+	defer t.Stop()
+	select {
+	case g.bodyAdmission <- struct{}{}:
+		return true
+	case <-t.C:
+		return false
+	case <-ctx.Done():
+		return false
 	}
 }
 
@@ -1202,9 +1266,10 @@ func (g *Gateway) acquireBodyAdmission(sw *statusTrackingWriter, envelope envelo
 // "invalid JSON body" 400 instead of 413, giving the caller no way to
 // tell "your body is too large" apart from "your JSON is malformed".
 func (g *Gateway) readAndDecodeUnifiedBody(sw *statusTrackingWriter, r *http.Request, envelope envelopeWriter) (body []byte, req map[string]any, ok bool) {
-	release, admitted := g.acquireBodyAdmission(sw, envelope)
+	release, admitted := g.acquireBodyAdmission(r.Context(), sw, envelope)
 	defer release()
 	if !admitted {
+		recordOf(r.Context()).deny(serverFullReason)
 		return nil, nil, false
 	}
 
@@ -1218,7 +1283,7 @@ func (g *Gateway) readAndDecodeUnifiedBody(sw *statusTrackingWriter, r *http.Req
 		return nil, nil, false
 	}
 
-	if err = json.Unmarshal(body, &req); err != nil {
+	if err = decodeJSONKeepNumbers(body, &req); err != nil {
 		envelope(sw, http.StatusBadRequest, "invalid_request_error", "invalid JSON body")
 		return nil, nil, false
 	}
@@ -1399,6 +1464,11 @@ func (g *Gateway) handleAdapterErrorEnvelope(sw *statusTrackingWriter, err error
 	// request that turned out not to succeed.
 	sw.Header().Del("X-Llmgw-Cache")
 
+	if sw.writeErr != nil {
+		g.logf("%s: client went away during the response from provider %q: %v", logPrefix, providerName, sw.writeErr)
+		return
+	}
+
 	baseURL := g.providerBaseURL(providerName)
 	errText := sanitizeProviderErr(fmt.Sprint(err), baseURL)
 
@@ -1465,6 +1535,12 @@ func (g *Gateway) handleAdapterErrorEnvelope(sw *statusTrackingWriter, err error
 	if _, ok := err.(*firstByteTimeoutError); ok {
 		g.errorf("%s: %v", logPrefix, errText)
 		envelope(sw, http.StatusGatewayTimeout, "timeout_error", routerSlowMessage)
+		return
+	}
+
+	// The 504 is written after this handler returns.
+	if errors.Is(err, errTotalDeadline) {
+		g.logf("%s: %v, stopped the request to provider %q", logPrefix, err, providerName)
 		return
 	}
 

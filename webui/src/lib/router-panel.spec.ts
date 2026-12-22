@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { routerPanelModel } from '@/lib/router-panel'
+import { routerPanelModel, shadowShift } from '@/lib/router-panel'
 import type { AdminRouterView } from '@/types/api'
 
 function view(over: Partial<AdminRouterView> = {}): AdminRouterView {
@@ -10,6 +10,7 @@ function view(over: Partial<AdminRouterView> = {}): AdminRouterView {
     shadowEnabled: false,
     classifier: 'v2',
     riskZ: 128,
+    askTextTail: true,
     firstByteTimeout: '40s',
     selection: 'ordered',
     calibration: { mode: 'off', delta: [], maxLower: 0, maxRaise: 0, freeze: false },
@@ -121,5 +122,40 @@ describe('routerPanelModel', () => {
     const m = routerPanelModel(view())
     expect(m.tiers[2]).toEqual({ name: 'top', minScore: 350, models: ['uni/c', 'uni/d'], isDefault: false, count: 1 })
     expect(m.tiers[0].isDefault).toBe(true)
+  })
+})
+
+describe('calibration offsets and shadow shift', () => {
+  const tiers = [
+    { name: 'low', minScore: 0, models: ['m1'] },
+    { name: 'mid', minScore: 300, models: ['m2'] },
+    { name: 'top', minScore: 600, models: ['m3'] },
+  ]
+  const calibration = { mode: 'shadow' as const, delta: [{ tier: 'mid', delta: 40 }, { tier: 'top', delta: -10 }], maxLower: 80, maxRaise: 20, freeze: false }
+
+  it('labels each calibrated tier with the offset against its configured threshold and the mode', () => {
+    const m = routerPanelModel(view({ tiers, calibration }))
+    expect(m.tiers.map((t) => t.offset)).toEqual([undefined, 'offset −40 (shadow, not applied)', 'offset +10 (shadow, not applied)'])
+    const live = routerPanelModel(view({ tiers, calibration: { ...calibration, mode: 'live' } }))
+    expect(live.tiers[1].offset).toBe('offset −40 (live)')
+    expect(routerPanelModel(view({ tiers, calibration: { ...calibration, mode: 'off' } })).tiers[1].offset).toBeUndefined()
+  })
+
+  it('counts the requests the shadow routes lower and higher', () => {
+    const matrix = { rows: ['low', 'mid', 'top'], cols: ['low', 'mid', 'top'], values: [[9, 2, 1], [5, 0, 0], [4, 3, 0]] }
+    expect(shadowShift(matrix)).toEqual({ lower: 12, higher: 3 })
+  })
+})
+
+describe('classifier and session settings', () => {
+  const rows = (over: Partial<AdminRouterView>) =>
+    Object.fromEntries(routerPanelModel(view(over)).settings.map((s) => [s.key, s.value]))
+
+  it('shows the set values', () => {
+    expect(rows({ askTextTail: false, pinIgnoresMargin: true, targetTopShare: 20 })).toMatchObject({ askTextTail: 'off', pinIgnoresMargin: 'on', targetTopShare: '20%' })
+  })
+
+  it('shows a dash without a session and off without a top share', () => {
+    expect(rows({ askTextTail: true })).toMatchObject({ askTextTail: 'on', pinIgnoresMargin: '—', targetTopShare: 'off' })
   })
 })

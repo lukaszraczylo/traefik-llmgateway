@@ -4,6 +4,9 @@ import { computed, ref } from 'vue'
 
 import NumberField from '@/components/NumberField.vue'
 import SnippetBlock from '@/components/SnippetBlock.vue'
+import { usePrefill } from '@/composables/usePrefill'
+import { useRunningSection } from '@/composables/useRunningSection'
+import { entryOf } from '@/lib/running-entry'
 import { isValidNonNegative, pricingSnippet } from '@/lib/snippets'
 
 /**
@@ -22,8 +25,17 @@ import { isValidNonNegative, pricingSnippet } from '@/lib/snippets'
 /** Pre-fills the model id (a detail panel opens the form for its own model). */
 const props = defineProps<{ presetModelId?: string }>()
 const modelId = ref(props.presetModelId ?? '')
-const inputRaw = ref('')
-const outputRaw = ref('')
+const { entry, ready, loadError } = useRunningSection('pricing')
+const base = computed(() => entryOf(entry(modelId.value.trim())))
+const priceText = (value: unknown) => (value === undefined ? '' : String(value))
+const target = usePrefill(
+  () => modelId.value.trim(),
+  () => base.value,
+  (current) => ({ input: priceText(entryOf(current)?.inputPerM), output: priceText(entryOf(current)?.outputPerM) }),
+  { input: '', output: '' },
+)
+const inputRaw = computed(() => target.value.form.input)
+const outputRaw = computed(() => target.value.form.output)
 
 const modelIdValid = computed(() => modelId.value.trim() !== '')
 const inputValue = computed(() => Number(inputRaw.value))
@@ -42,13 +54,15 @@ const errors = computed(() => {
 })
 
 const snippet = computed<string | null>(() => {
-  if (!modelIdValid.value || !inputValid.value || !outputValid.value) return null
-  return pricingSnippet(modelId.value.trim(), { inputPerM: inputValue.value, outputPerM: outputValue.value })
+  if (!ready.value || !modelIdValid.value || !inputValid.value || !outputValid.value) return null
+  return pricingSnippet(modelId.value.trim(), { inputPerM: inputValue.value, outputPerM: outputValue.value }, base.value)
 })
 </script>
 
 <template>
-  <div class="flex flex-col gap-4">
+  <p v-if="loadError" role="alert" class="text-destructive text-sm">{{ loadError }} No snippet is built, because it could erase settings.</p>
+  <p v-else-if="!ready" class="text-muted-foreground text-sm">Loading the running config…</p>
+  <div v-else class="flex flex-col gap-4">
     <div class="flex flex-col gap-1">
       <label for="pricing-model-id" class="text-xs font-medium text-muted-foreground">Model id (provider/model)</label>
       <Input id="pricing-model-id" v-model="modelId" placeholder="openai/gpt-4" class="font-mono" />
@@ -58,7 +72,7 @@ const snippet = computed<string | null>(() => {
         <label for="pricing-input" class="text-xs font-medium text-muted-foreground">Input price / MTok (USD)</label>
         <NumberField
           id="pricing-input"
-          v-model="inputRaw"
+          v-model="target.form.input"
           min="0"
           step="any"
           placeholder="0.50"
@@ -70,7 +84,7 @@ const snippet = computed<string | null>(() => {
         <label for="pricing-output" class="text-xs font-medium text-muted-foreground">Output price / MTok (USD)</label>
         <NumberField
           id="pricing-output"
-          v-model="outputRaw"
+          v-model="target.form.output"
           min="0"
           step="any"
           placeholder="1.50"

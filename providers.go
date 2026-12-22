@@ -266,7 +266,7 @@ type attemptRecorder func(resp *http.Response, err error)
 // withAttemptRecorder/attemptRecorderFromContext share. An unexported
 // struct type, not a string, so no other package's context.WithValue call
 // can ever collide with it by accident.
-type attemptRecorderCtxKey struct{}
+type attemptRecorderCtxKey struct{ _ [4]byte }
 
 // withAttemptRecorder returns a context carrying rec, so a chokepoint
 // shared across call sites that must NOT all record provider accounting —
@@ -498,7 +498,8 @@ func upstreamBytes(ctx context.Context, client *http.Client, method, url string,
 			return nil, fmt.Errorf("%w: %w", errUpstream, err)
 		}
 		wb := newWatchdogBody(resp.Body, cancel, timeout, fmt.Sprintf("provider %q", providerName), rec)
-		if fb != nil {
+		// Draining a retried error response must not count as the first byte.
+		if fb != nil && resp.StatusCode >= http.StatusOK && resp.StatusCode < http.StatusMultipleChoices {
 			wb.fb = fb
 			wb.streaming = isEventStreamResponse(resp)
 		}

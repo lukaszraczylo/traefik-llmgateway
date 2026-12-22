@@ -20,7 +20,9 @@ type geminiAdapter struct {
 	// per retryPolicy.do's own contract, so leaving it unset is exactly
 	// v0.1's one-attempt behavior. buildAdapters (providers.go) sets it
 	// from cfg.Retry for production use.
-	retry       *retryPolicy
+	retry *retryPolicy
+	// warn logs a request field that translation left out; nil logs nothing.
+	warn        func(msg string)
 	adapterName string
 	baseURL     string
 	apiKey      string
@@ -132,6 +134,7 @@ func (a *geminiAdapter) chatCompletion(ctx context.Context, w http.ResponseWrite
 	if err != nil {
 		return usage{}, err
 	}
+	warnDropped(a.warn, a.adapterName, geminiDroppedFields(req))
 
 	hdr := a.requestHeaders(true)
 	// escapedModel guards against a model id smuggling extra path segments
@@ -180,7 +183,7 @@ func (a *geminiAdapter) forwardJSON(w http.ResponseWriter, resp *http.Response, 
 
 	out, u, err := openAIResponseFromGemini(raw, gatewayModel, time.Now().Unix())
 	if err != nil {
-		return usage{}, err
+		return u, err
 	}
 
 	b, err := json.Marshal(out)
@@ -225,6 +228,9 @@ func (a *geminiAdapter) forwardStream(w http.ResponseWriter, body io.Reader, gat
 		}
 		return terr
 	})
+	if err == nil && st.finish == "" {
+		err = errStreamTruncated
+	}
 	if err != nil {
 		return st.usage(), fmt.Errorf("%w: stream: %w", errUpstream, err)
 	}

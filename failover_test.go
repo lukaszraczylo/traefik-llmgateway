@@ -2101,3 +2101,132 @@ func captureStderrStop(c capturedStderr) string {
 	out, _ := io.ReadAll(c.pr)
 	return string(out)
 }
+
+func TestIsContextOverflowBody_LlamaCpp(t *testing.T) {
+	t.Parallel()
+	// Messages and type string from llama.cpp tools/server.
+	tests := []struct {
+		name string
+		body string
+		want bool
+	}{
+		{"request over the context", `{"error":{"code":400,"message":"request (9000 tokens) exceeds the available context size (8192 tokens), try increasing it","type":"exceed_context_size_error"}}`, true},
+		{"input over the context", `{"error":{"code":400,"message":"input (9000 tokens) is larger than the max context size (8192 tokens). skipping","type":"exceed_context_size_error"}}`, true},
+		{"input over the batch", `{"error":{"code":400,"message":"input (9000 tokens) is too large to process. increase the physical batch size (current batch size: 512)","type":"invalid_request_error"}}`, false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := isContextOverflowBody([]byte(tc.body)); got != tc.want {
+				t.Fatalf("got %v, want %v", got, tc.want)
+			}
+		})
+	}
+}
+
+// The cost guard takes its reference price from the real primary, also while another request probes it.
+func TestHandleChat_Failover_ProbedPrimaryIsStillTried(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		max  int
+		want int
+	}{
+		{name: "cost guard", max: 2, want: http.StatusOK},
+		{name: "attempt cap", max: 1, want: http.StatusOK},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			alpha := jsonServer(http.StatusOK, successRespBody)
+			defer alpha.Close()
+			beta := jsonServer(http.StatusInternalServerError, `{"error":{"message":"down","type":"server_error"}}`)
+			defer beta.Close()
+			cfg := CreateConfig()
+			cfg.Providers = map[string]*ProviderConfig{
+				"alpha": {Type: "openai", BaseURL: alpha.URL, APIKey: "k", Models: []string{"m"}},
+				"beta":  {Type: "openai", BaseURL: beta.URL, APIKey: "k", Models: []string{"m"}},
+			}
+			cfg.Pricing = map[string]*ModelPricing{"alpha/m": {InputPerM: 10, OutputPerM: 10}, "beta/m": {InputPerM: 1, OutputPerM: 1}}
+			cfg.Failover = FailoverConfig{Enabled: boolPtr(true), MaxAttempts: tc.max}
+			cfg.Groups = map[string]*GroupConfig{"default": {}}
+			cfg.Users = &UsersConfig{Inline: []*UserConfig{{Name: "alice", Group: "default", APIKey: "sk-alice", Limits: &LimitsConfig{}}}}
+			h, err := New(context.Background(), http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}), cfg, "llmgw")
+			require.NoError(t, err)
+			gw, ok := h.(*Gateway)
+			require.True(t, ok)
+			now := time.Unix(1_800_000_000, 0)
+			gw.failoverHealth.nowFn = func() time.Time { return now }
+			for i := 0; i < requestBreakerFailureThreshold; i++ {
+				gw.failoverHealth.record("alpha", false)
+			}
+			now = now.Add(requestBreakerOpenDuration)
+			require.False(t, gw.failoverHealth.claimProbe("alpha").IsZero())
+
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, newUnifiedRequest(t, http.MethodPost, "/v1/chat/completions", "sk-alice", map[string]any{"model": "m", "messages": []any{}}))
+			assert.Equal(t, tc.want, rec.Code, rec.Body.String())
+		})
+	}
+}
+
+// failover.breakerProbeLease "0s" lets every request probe a half-open provider, as before.
+func TestBreakerProbeLeaseKey(t *testing.T) {
+	for _, tc := range []struct {
+		key   string
+		calls int32
+	}{{"", 1}, {"0s", 2}} {
+		t.Run(tc.key, func(t *testing.T) {
+			var probes int32
+			release := make(chan struct{})
+			arrived := make(chan struct{}, 2)
+			alpha := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+				atomic.AddInt32(&probes, 1)
+				arrived <- struct{}{}
+				<-release
+				w.Header().Set("Content-Type", "application/json")
+				_, _ = w.Write([]byte(successRespBody))
+			}))
+			defer alpha.Close()
+			beta := jsonServer(http.StatusOK, successRespBody)
+			defer beta.Close()
+			cfg := CreateConfig()
+			cfg.Providers = map[string]*ProviderConfig{
+				"alpha": {Type: "openai", BaseURL: alpha.URL, APIKey: "k", Models: []string{"m"}},
+				"beta":  {Type: "openai", BaseURL: beta.URL, APIKey: "k", Models: []string{"m"}},
+			}
+			cfg.Failover = FailoverConfig{Enabled: boolPtr(true), BreakerProbeLease: tc.key}
+			cfg.Groups = map[string]*GroupConfig{"default": {}}
+			cfg.Users = &UsersConfig{Inline: []*UserConfig{{Name: "alice", Group: "default", APIKey: "sk-alice"}}}
+			h, err := New(context.Background(), http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}), cfg, "llmgw")
+			require.NoError(t, err)
+			gw, ok := h.(*Gateway)
+			require.True(t, ok)
+			now := time.Unix(1_800_000_000, 0)
+			gw.failoverHealth.nowFn = func() time.Time { return now }
+			for i := 0; i < requestBreakerFailureThreshold; i++ {
+				gw.failoverHealth.record("alpha", false)
+			}
+			now = now.Add(requestBreakerOpenDuration)
+			call := func() {
+				h.ServeHTTP(httptest.NewRecorder(), newUnifiedRequest(t, http.MethodPost, "/v1/chat/completions", "sk-alice", map[string]any{"model": "m", "messages": []any{}}))
+			}
+			first := make(chan struct{})
+			go func() { call(); close(first) }()
+			<-arrived
+			second := make(chan struct{})
+			go func() { call(); close(second) }()
+			// The second request either ends on beta or joins the probe on alpha.
+			select {
+			case <-second:
+			case <-arrived:
+			}
+			assert.Equal(t, tc.calls, atomic.LoadInt32(&probes))
+			close(release)
+			<-first
+			<-second
+		})
+	}
+}
+
+func TestBreakerProbeLeaseKey_Invalid(t *testing.T) {
+	_, err := validateFailoverConfig(FailoverConfig{BreakerProbeLease: "soon"})
+	assert.ErrorContains(t, err, "failover.breakerProbeLease")
+}

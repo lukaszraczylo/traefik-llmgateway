@@ -1,0 +1,155 @@
+[
+ {
+  "id": "longask-paste-then-question-typo",
+  "group": "paste-then-question",
+  "lang": "en",
+  "wire": "openai",
+  "notes": "written for askTextTail, labels set before measurement",
+  "minTier": 0,
+  "maxTier": 1,
+  "request": {
+   "messages": [
+    {
+     "role": "user",
+     "content": "The weekly meeting moved to the second floor room because the usual one is being painted. Anna will bring the printed agenda and Tom will take notes for people who join late.\n\nLunch is ordered for twelve people. Please tell the office manager before Thursday if you have a dietary need, so the order can change in time.\n\nMarketing wants a short update from every group. Keep it to two minutes and mention only what changed since last month.\n\nThe weekly meeting moved to the second floor room because the usual one is being painted. Anna will bring the printed agenda and Tom will take notes for people who join late.\n\nLunch is ordered for twelve people. Please tell the office manager before Thursday if you have a dietary need, so the order can change in time.\n\nMarketing wants a short update from every group. Keep it to two minutes and mention only what changed since last month.\n\nThe weekly meeting moved to the second floor room because the usual one is being painted. Anna will bring the printed agenda and Tom will take notes for people who join late.\n\nLunch is ordered for twelve people. Please tell the office manager before Thursday if you have a dietary need, so the order can change in time.\n\nMarketing wants a short update from every group. Keep it to two minutes and mention only what changed since last month.\n\nThe weekly meeting moved to the second floor room because the usual one is being painted. Anna will bring the printed agenda and Tom will take notes for people who join late.\n\nLunch is ordered for twelve people. Please tell the office manager before Thursday if you have a dietary need, so the order can change in time.\n\nMarketing wants a short update from every group. Keep it to two minutes and mention only what changed since last month.\n\nThe weekly meeting moved to the second floor room because the usual one is being painted. Anna will bring the printed agenda and Tom will take notes for people who join late.\n\nLunch is ordered for twelve people. Please tell the office manager before Thursday if you have a dietary need, so the order can change in time.\n\nFix the typo in this sentence: \"teh report is ready\"."
+    }
+   ]
+  }
+ },
+ {
+  "id": "longask-paste-then-question-capital",
+  "group": "paste-then-question",
+  "lang": "en",
+  "wire": "openai",
+  "notes": "written for askTextTail, labels set before measurement",
+  "minTier": 0,
+  "maxTier": 1,
+  "request": {
+   "messages": [
+    {
+     "role": "user",
+     "content": "The old harbour was rebuilt over many years. Fishing boats still tie up along the eastern wall, while the western side now holds small cafes and a museum about the lighthouse keepers.\n\nVisitors arrive mostly in summer. In winter the promenade is quiet and the ferry runs only twice a day, weather permitting.\n\nThe old harbour was rebuilt over many years. Fishing boats still tie up along the eastern wall, while the western side now holds small cafes and a museum about the lighthouse keepers.\n\nVisitors arrive mostly in summer. In winter the promenade is quiet and the ferry runs only twice a day, weather permitting.\n\nThe old harbour was rebuilt over many years. Fishing boats still tie up along the eastern wall, while the western side now holds small cafes and a museum about the lighthouse keepers.\n\nVisitors arrive mostly in summer. In winter the promenade is quiet and the ferry runs only twice a day, weather permitting.\n\nThe old harbour was rebuilt over many years. Fishing boats still tie up along the eastern wall, while the western side now holds small cafes and a museum about the lighthouse keepers.\n\nVisitors arrive mostly in summer. In winter the promenade is quiet and the ferry runs only twice a day, weather permitting.\n\nThe old harbour was rebuilt over many years. Fishing boats still tie up along the eastern wall, while the western side now holds small cafes and a museum about the lighthouse keepers.\n\nVisitors arrive mostly in summer. In winter the promenade is quiet and the ferry runs only twice a day, weather permitting.\n\nThe old harbour was rebuilt over many years. Fishing boats still tie up along the eastern wall, while the western side now holds small cafes and a museum about the lighthouse keepers.\n\nVisitors arrive mostly in summer. In winter the promenade is quiet and the ferry runs only twice a day, weather permitting.\n\nThe old harbour was rebuilt over many years. Fishing boats still tie up along the eastern wall, while the western side now holds small cafes and a museum about the lighthouse keepers.\n\nWhat is the capital of Australia?"
+    }
+   ]
+  }
+ },
+ {
+  "id": "longask-paste-then-question-thanks",
+  "group": "paste-then-question",
+  "lang": "en",
+  "wire": "openai",
+  "notes": "written for askTextTail, labels set before measurement",
+  "minTier": 0,
+  "maxTier": 1,
+  "request": {
+   "messages": [
+    {
+     "role": "user",
+     "content": "The weekly meeting moved to the second floor room because the usual one is being painted. Anna will bring the printed agenda and Tom will take notes for people who join late.\n\nLunch is ordered for twelve people. Please tell the office manager before Thursday if you have a dietary need, so the order can change in time.\n\nMarketing wants a short update from every group. Keep it to two minutes and mention only what changed since last month.\n\nThe weekly meeting moved to the second floor room because the usual one is being painted. Anna will bring the printed agenda and Tom will take notes for people who join late.\n\nLunch is ordered for twelve people. Please tell the office manager before Thursday if you have a dietary need, so the order can change in time.\n\nMarketing wants a short update from every group. Keep it to two minutes and mention only what changed since last month.\n\nThe weekly meeting moved to the second floor room because the usual one is being painted. Anna will bring the printed agenda and Tom will take notes for people who join late.\n\nLunch is ordered for twelve people. Please tell the office manager before Thursday if you have a dietary need, so the order can change in time.\n\nMarketing wants a short update from every group. Keep it to two minutes and mention only what changed since last month.\n\nThe weekly meeting moved to the second floor room because the usual one is being painted. Anna will bring the printed agenda and Tom will take notes for people who join late.\n\nLunch is ordered for twelve people. Please tell the office manager before Thursday if you have a dietary need, so the order can change in time.\n\nMarketing wants a short update from every group. Keep it to two minutes and mention only what changed since last month.\n\nThe weekly meeting moved to the second floor room because the usual one is being painted. Anna will bring the printed agenda and Tom will take notes for people who join late.\n\nLunch is ordered for twelve people. Please tell the office manager before Thursday if you have a dietary need, so the order can change in time.\n\nThanks, that is all I needed. Have a good day."
+    }
+   ]
+  }
+ },
+ {
+  "id": "longask-paste-then-question-rename",
+  "group": "paste-then-question",
+  "lang": "en",
+  "wire": "openai",
+  "notes": "written for askTextTail, labels set before measurement",
+  "minTier": 0,
+  "maxTier": 1,
+  "request": {
+   "messages": [
+    {
+     "role": "user",
+     "content": "```go\nfunc handler0(w http.ResponseWriter, r *http.Request) { respond(w, 0) }\nfunc handler1(w http.ResponseWriter, r *http.Request) { respond(w, 1) }\nfunc handler2(w http.ResponseWriter, r *http.Request) { respond(w, 2) }\nfunc handler3(w http.ResponseWriter, r *http.Request) { respond(w, 3) }\nfunc handler4(w http.ResponseWriter, r *http.Request) { respond(w, 4) }\nfunc handler5(w http.ResponseWriter, r *http.Request) { respond(w, 5) }\nfunc handler6(w http.ResponseWriter, r *http.Request) { respond(w, 6) }\nfunc handler7(w http.ResponseWriter, r *http.Request) { respond(w, 7) }\nfunc handler8(w http.ResponseWriter, r *http.Request) { respond(w, 8) }\nfunc handler9(w http.ResponseWriter, r *http.Request) { respond(w, 9) }\nfunc handler10(w http.ResponseWriter, r *http.Request) { respond(w, 10) }\nfunc handler11(w http.ResponseWriter, r *http.Request) { respond(w, 11) }\nfunc handler12(w http.ResponseWriter, r *http.Request) { respond(w, 12) }\nfunc handler13(w http.ResponseWriter, r *http.Request) { respond(w, 13) }\nfunc handler14(w http.ResponseWriter, r *http.Request) { respond(w, 14) }\nfunc handler15(w http.ResponseWriter, r *http.Request) { respond(w, 15) }\nfunc handler16(w http.ResponseWriter, r *http.Request) { respond(w, 16) }\nfunc handler17(w http.ResponseWriter, r *http.Request) { respond(w, 17) }\nfunc handler18(w http.ResponseWriter, r *http.Request) { respond(w, 18) }\nfunc handler19(w http.ResponseWriter, r *http.Request) { respond(w, 19) }\nfunc handler20(w http.ResponseWriter, r *http.Request) { respond(w, 20) }\nfunc handler21(w http.ResponseWriter, r *http.Request) { respond(w, 21) }\nfunc handler22(w http.ResponseWriter, r *http.Request) { respond(w, 22) }\nfunc handler23(w http.ResponseWriter, r *http.Request) { respond(w, 23) }\nfunc handler24(w http.ResponseWriter, r *http.Request) { respond(w, 24) }\nfunc handler25(w http.ResponseWriter, r *http.Request) { respond(w, 25) }\nfunc handler26(w http.ResponseWriter, r *http.Request) { respond(w, 26) }\nfunc handler27(w http.ResponseWriter, r *http.Request) { respond(w, 27) }\nfunc handler28(w http.ResponseWriter, r *http.Request) { respond(w, 28) }\nfunc handler29(w http.ResponseWriter, r *http.Request) { respond(w, 29) }\nfunc handler30(w http.ResponseWriter, r *http.Request) { respond(w, 30) }\nfunc handler31(w http.ResponseWriter, r *http.Request) { respond(w, 31) }\nfunc handler32(w http.ResponseWriter, r *http.Request) { respond(w, 32) }\nfunc handler33(w http.ResponseWriter, r *http.Request) { respond(w, 33) }\nfunc handler34(w http.ResponseWriter, r *http.Request) { respond(w, 34) }\nfunc handler35(w http.ResponseWriter, r *http.Request) { respond(w, 35) }\nfunc handler36(w http.ResponseWriter, r *http.Request) { respond(w, 36) }\nfunc handler37(w http.ResponseWriter, r *http.Request) { respond(w, 37) }\nfunc handler38(w http.ResponseWriter, r *http.Request) { respond(w, 38) }\nfunc handler39(w http.ResponseWriter, r *http.Request) { respond(w, 39) }\nfunc handler40(w http.ResponseWriter, r *http.Request) { respond(w, 40) }\nfunc handler41(w http.ResponseWriter, r *http.Request) { respond(w, 41) }\nfunc handler42(w http.ResponseWriter, r *http.Request) { respond(w, 42) }\nfunc handler43(w http.ResponseWriter, r *http.Request) { respond(w, 43) }\nfunc handler44(w http.ResponseWriter, r *http.Request) { respond(w, 44) }\n```\n\nRename the variable cnt to count in the function above."
+    }
+   ]
+  }
+ },
+ {
+  "id": "longask-paste-then-question-bug",
+  "group": "paste-then-question",
+  "lang": "en",
+  "wire": "openai",
+  "notes": "written for askTextTail, labels set before measurement",
+  "minTier": 1,
+  "maxTier": 2,
+  "request": {
+   "messages": [
+    {
+     "role": "user",
+     "content": "Service overview. The billing service stores invoices in a database and exposes an interface for the web client. The architecture has two parts, and each part is deployed on its own.\n\nOperations notes. A failed nightly job is retried once. If it fails again the on call engineer checks the dashboard and restarts the worker. The schema changes are reviewed on Mondays.\n\nService overview. The billing service stores invoices in a database and exposes an interface for the web client. The architecture has two parts, and each part is deployed on its own.\n\nOperations notes. A failed nightly job is retried once. If it fails again the on call engineer checks the dashboard and restarts the worker. The schema changes are reviewed on Mondays.\n\nService overview. The billing service stores invoices in a database and exposes an interface for the web client. The architecture has two parts, and each part is deployed on its own.\n\nOperations notes. A failed nightly job is retried once. If it fails again the on call engineer checks the dashboard and restarts the worker. The schema changes are reviewed on Mondays.\n\nService overview. The billing service stores invoices in a database and exposes an interface for the web client. The architecture has two parts, and each part is deployed on its own.\n\nOperations notes. A failed nightly job is retried once. If it fails again the on call engineer checks the dashboard and restarts the worker. The schema changes are reviewed on Mondays.\n\nService overview. The billing service stores invoices in a database and exposes an interface for the web client. The architecture has two parts, and each part is deployed on its own.\n\nOperations notes. A failed nightly job is retried once. If it fails again the on call engineer checks the dashboard and restarts the worker. The schema changes are reviewed on Mondays.\n\nService overview. The billing service stores invoices in a database and exposes an interface for the web client. The architecture has two parts, and each part is deployed on its own.\n\nWhy does the nightly job fail with a duplicate key error after the retry, and how do we fix it?"
+    }
+   ]
+  }
+ },
+ {
+  "id": "longask-paste-then-question-impl",
+  "group": "paste-then-question",
+  "lang": "en",
+  "wire": "openai",
+  "notes": "written for askTextTail, labels set before measurement",
+  "minTier": 1,
+  "maxTier": 2,
+  "request": {
+   "messages": [
+    {
+     "role": "user",
+     "content": "Service overview. The billing service stores invoices in a database and exposes an interface for the web client. The architecture has two parts, and each part is deployed on its own.\n\nOperations notes. A failed nightly job is retried once. If it fails again the on call engineer checks the dashboard and restarts the worker. The schema changes are reviewed on Mondays.\n\nService overview. The billing service stores invoices in a database and exposes an interface for the web client. The architecture has two parts, and each part is deployed on its own.\n\nOperations notes. A failed nightly job is retried once. If it fails again the on call engineer checks the dashboard and restarts the worker. The schema changes are reviewed on Mondays.\n\nService overview. The billing service stores invoices in a database and exposes an interface for the web client. The architecture has two parts, and each part is deployed on its own.\n\nOperations notes. A failed nightly job is retried once. If it fails again the on call engineer checks the dashboard and restarts the worker. The schema changes are reviewed on Mondays.\n\nService overview. The billing service stores invoices in a database and exposes an interface for the web client. The architecture has two parts, and each part is deployed on its own.\n\nOperations notes. A failed nightly job is retried once. If it fails again the on call engineer checks the dashboard and restarts the worker. The schema changes are reviewed on Mondays.\n\nService overview. The billing service stores invoices in a database and exposes an interface for the web client. The architecture has two parts, and each part is deployed on its own.\n\nOperations notes. A failed nightly job is retried once. If it fails again the on call engineer checks the dashboard and restarts the worker. The schema changes are reviewed on Mondays.\n\nService overview. The billing service stores invoices in a database and exposes an interface for the web client. The architecture has two parts, and each part is deployed on its own.\n\nImplement pagination for the invoice list endpoint and add a unit test for the last page."
+    }
+   ]
+  }
+ },
+ {
+  "id": "longask-paste-then-question-design",
+  "group": "paste-then-question",
+  "lang": "en",
+  "wire": "openai",
+  "notes": "written for askTextTail, labels set before measurement",
+  "minTier": 2,
+  "maxTier": 2,
+  "request": {
+   "messages": [
+    {
+     "role": "user",
+     "content": "The old harbour was rebuilt over many years. Fishing boats still tie up along the eastern wall, while the western side now holds small cafes and a museum about the lighthouse keepers.\n\nVisitors arrive mostly in summer. In winter the promenade is quiet and the ferry runs only twice a day, weather permitting.\n\nThe old harbour was rebuilt over many years. Fishing boats still tie up along the eastern wall, while the western side now holds small cafes and a museum about the lighthouse keepers.\n\nVisitors arrive mostly in summer. In winter the promenade is quiet and the ferry runs only twice a day, weather permitting.\n\nThe old harbour was rebuilt over many years. Fishing boats still tie up along the eastern wall, while the western side now holds small cafes and a museum about the lighthouse keepers.\n\nVisitors arrive mostly in summer. In winter the promenade is quiet and the ferry runs only twice a day, weather permitting.\n\nThe old harbour was rebuilt over many years. Fishing boats still tie up along the eastern wall, while the western side now holds small cafes and a museum about the lighthouse keepers.\n\nVisitors arrive mostly in summer. In winter the promenade is quiet and the ferry runs only twice a day, weather permitting.\n\nThe old harbour was rebuilt over many years. Fishing boats still tie up along the eastern wall, while the western side now holds small cafes and a museum about the lighthouse keepers.\n\nVisitors arrive mostly in summer. In winter the promenade is quiet and the ferry runs only twice a day, weather permitting.\n\nThe old harbour was rebuilt over many years. Fishing boats still tie up along the eastern wall, while the western side now holds small cafes and a museum about the lighthouse keepers.\n\nVisitors arrive mostly in summer. In winter the promenade is quiet and the ferry runs only twice a day, weather permitting.\n\nThe old harbour was rebuilt over many years. Fishing boats still tie up along the eastern wall, while the western side now holds small cafes and a museum about the lighthouse keepers.\n\nDesign the migration to a multi region architecture with no downtime and explain the trade-offs."
+    }
+   ]
+  }
+ },
+ {
+  "id": "longask-paste-then-question-race",
+  "group": "paste-then-question",
+  "lang": "en",
+  "wire": "openai",
+  "notes": "written for askTextTail, labels set before measurement",
+  "minTier": 2,
+  "maxTier": 2,
+  "request": {
+   "messages": [
+    {
+     "role": "user",
+     "content": "2026-03-01 12:00:00 INFO worker started job id=1000 status=ok {queue=default; retries=0}\n2026-03-02 12:00:01 INFO worker started job id=1001 status=ok {queue=default; retries=0}\n2026-03-03 12:00:02 INFO worker started job id=1002 status=ok {queue=default; retries=0}\n2026-03-04 12:00:03 INFO worker started job id=1003 status=ok {queue=default; retries=0}\n2026-03-05 12:00:04 INFO worker started job id=1004 status=ok {queue=default; retries=0}\n2026-03-06 12:00:05 INFO worker started job id=1005 status=ok {queue=default; retries=0}\n2026-03-07 12:00:06 INFO worker started job id=1006 status=ok {queue=default; retries=0}\n2026-03-08 12:00:07 INFO worker started job id=1007 status=ok {queue=default; retries=0}\n2026-03-09 12:00:08 INFO worker started job id=1008 status=ok {queue=default; retries=0}\n2026-03-01 12:00:09 INFO worker started job id=1009 status=ok {queue=default; retries=0}\n2026-03-02 12:00:10 INFO worker started job id=1010 status=ok {queue=default; retries=0}\n2026-03-03 12:00:11 INFO worker started job id=1011 status=ok {queue=default; retries=0}\n2026-03-04 12:00:12 INFO worker started job id=1012 status=ok {queue=default; retries=0}\n2026-03-05 12:00:13 INFO worker started job id=1013 status=ok {queue=default; retries=0}\n2026-03-06 12:00:14 INFO worker started job id=1014 status=ok {queue=default; retries=0}\n2026-03-07 12:00:15 INFO worker started job id=1015 status=ok {queue=default; retries=0}\n2026-03-08 12:00:16 INFO worker started job id=1016 status=ok {queue=default; retries=0}\n2026-03-09 12:00:17 INFO worker started job id=1017 status=ok {queue=default; retries=0}\n2026-03-01 12:00:18 INFO worker started job id=1018 status=ok {queue=default; retries=0}\n2026-03-02 12:00:19 INFO worker started job id=1019 status=ok {queue=default; retries=0}\n2026-03-03 12:00:20 INFO worker started job id=1020 status=ok {queue=default; retries=0}\n2026-03-04 12:00:21 INFO worker started job id=1021 status=ok {queue=default; retries=0}\n2026-03-05 12:00:22 INFO worker started job id=1022 status=ok {queue=default; retries=0}\n2026-03-06 12:00:23 INFO worker started job id=1023 status=ok {queue=default; retries=0}\n2026-03-07 12:00:24 INFO worker started job id=1024 status=ok {queue=default; retries=0}\n2026-03-08 12:00:25 INFO worker started job id=1025 status=ok {queue=default; retries=0}\n2026-03-09 12:00:26 INFO worker started job id=1026 status=ok {queue=default; retries=0}\n2026-03-01 12:00:27 INFO worker started job id=1027 status=ok {queue=default; retries=0}\n2026-03-02 12:00:28 INFO worker started job id=1028 status=ok {queue=default; retries=0}\n2026-03-03 12:00:29 INFO worker started job id=1029 status=ok {queue=default; retries=0}\n2026-03-04 12:00:30 INFO worker started job id=1030 status=ok {queue=default; retries=0}\n2026-03-05 12:00:31 INFO worker started job id=1031 status=ok {queue=default; retries=0}\n2026-03-06 12:00:32 INFO worker started job id=1032 status=ok {queue=default; retries=0}\n2026-03-07 12:00:33 INFO worker started job id=1033 status=ok {queue=default; retries=0}\n2026-03-08 12:00:34 INFO worker started job id=1034 status=ok {queue=default; retries=0}\n2026-03-09 12:00:35 INFO worker started job id=1035 status=ok {queue=default; retries=0}\n2026-03-01 12:00:36 INFO worker started job id=1036 status=ok {queue=default; retries=0}\n2026-03-02 12:00:37 INFO worker started job id=1037 status=ok {queue=default; retries=0}\n2026-03-03 12:00:38 INFO worker started job id=1038 status=ok {queue=default; retries=0}\n2026-03-04 12:00:39 INFO worker started job id=1039 status=ok {queue=default; retries=0}\n\nWe have an intermittent deadlock between the cache mutex and the database transaction under load. Find the root cause and propose a fix that keeps throughput."
+    }
+   ]
+  }
+ },
+ {
+  "id": "longask-paste-then-question-proof",
+  "group": "paste-then-question",
+  "lang": "en",
+  "wire": "openai",
+  "notes": "written for askTextTail, labels set before measurement",
+  "minTier": 2,
+  "maxTier": 2,
+  "request": {
+   "messages": [
+    {
+     "role": "user",
+     "content": "The weekly meeting moved to the second floor room because the usual one is being painted. Anna will bring the printed agenda and Tom will take notes for people who join late.\n\nLunch is ordered for twelve people. Please tell the office manager before Thursday if you have a dietary need, so the order can change in time.\n\nMarketing wants a short update from every group. Keep it to two minutes and mention only what changed since last month.\n\nThe weekly meeting moved to the second floor room because the usual one is being painted. Anna will bring the printed agenda and Tom will take notes for people who join late.\n\nLunch is ordered for twelve people. Please tell the office manager before Thursday if you have a dietary need, so the order can change in time.\n\nMarketing wants a short update from every group. Keep it to two minutes and mention only what changed since last month.\n\nThe weekly meeting moved to the second floor room because the usual one is being painted. Anna will bring the printed agenda and Tom will take notes for people who join late.\n\nLunch is ordered for twelve people. Please tell the office manager before Thursday if you have a dietary need, so the order can change in time.\n\nMarketing wants a short update from every group. Keep it to two minutes and mention only what changed since last month.\n\nThe weekly meeting moved to the second floor room because the usual one is being painted. Anna will bring the printed agenda and Tom will take notes for people who join late.\n\nLunch is ordered for twelve people. Please tell the office manager before Thursday if you have a dietary need, so the order can change in time.\n\nMarketing wants a short update from every group. Keep it to two minutes and mention only what changed since last month.\n\nThe weekly meeting moved to the second floor room because the usual one is being painted. Anna will bring the printed agenda and Tom will take notes for people who join late.\n\nLunch is ordered for twelve people. Please tell the office manager before Thursday if you have a dietary need, so the order can change in time.\n\nProve that the retry schedule with doubling delays has a bounded total wait and derive the closed form."
+    }
+   ]
+  }
+ }
+]

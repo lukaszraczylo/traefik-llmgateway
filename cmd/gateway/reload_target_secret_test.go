@@ -57,7 +57,10 @@ mcpServers:
 			sw.cur.Store(newGeneration(okHandler(), func() {}))
 			r := newReloader(path, []byte("previous"), build, sw, time.Hour, log)
 			t.Cleanup(sw.closeCurrent)
-			out := captureStderr(t, func() { r.check(false) })
+			out := captureStderr(t, func() {
+				r.check(context.Background(), false)
+				r.check(context.Background(), false)
+			})
 			if !strings.Contains(out, "rejected") {
 				t.Fatalf("precondition: no rejection logged: %q", out)
 			}

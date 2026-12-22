@@ -1,6 +1,7 @@
 package traefikllmgateway
 
 import (
+	"bufio"
 	"bytes"
 	"compress/gzip"
 	"context"
@@ -8,12 +9,16 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // --- unit tests: passthroughRoute ---
@@ -3398,5 +3403,129 @@ func TestHandlePassthrough_ModelLatencyAndUModelSuppressed_ProviderHistogramsOnl
 	// still be written.
 	if v, ok := gw.limiter.getCounter(kindModel, canonical, metricReq, windowDay, now); !ok || v != 1 {
 		t.Errorf("model req = %d (ok=%v), want 1 (base model-scope counters are unaffected)", v, ok)
+	}
+}
+
+func TestPassthrough_ConnectionNamedAndIdentityHeadersRemoved(t *testing.T) {
+	t.Parallel()
+	up := newPathModelUpstream(t, http.Header{"Connection": {"x-resp-hop"}, "X-Resp-Hop": {"1"}, "X-Resp-Kept": {"1"}})
+	h := newPathModelGateway(t, "openai", nil, up)
+	identity := []string{
+		"X-Real-Ip", "True-Client-Ip", "Remote-User", "Remote-Groups", "Remote-Email", "Remote-Name",
+		"X-Authentik-Username", "Cf-Access-Jwt-Assertion",
+	}
+	header := http.Header{"Connection": {"keep-alive, x-req-hop"}, "X-Req-Hop": {"1"}, "X-Req-Kept": {"1"}}
+	for _, k := range identity {
+		header[k] = []string{"spoof"}
+	}
+	w := pathModelDo(h, "/p/v1/chat/completions", `{}`, header)
+	require.Equal(t, 200, w.Code)
+	for _, k := range append(identity, "X-Req-Hop") {
+		assert.Empty(t, up.last.Get(k), k)
+	}
+	assert.Equal(t, "1", up.last.Get("X-Req-Kept"))
+	assert.Empty(t, w.Header().Get("X-Resp-Hop"))
+	assert.Equal(t, "1", w.Header().Get("X-Resp-Kept"))
+}
+
+type cutOffBody struct{}
+
+func (cutOffBody) Read([]byte) (int, error) { return 0, io.ErrUnexpectedEOF }
+
+func TestProxyUpstream_CutOffUploadIsClientFault(t *testing.T) {
+	t.Parallel()
+	up := newPathModelUpstream(t, nil)
+	g := &Gateway{cfg: &Config{}, name: "test"}
+	r := httptest.NewRequest(http.MethodPost, "/x", cutOffBody{})
+	r.ContentLength = 10
+	rec := 0
+	r = r.WithContext(withAttemptRecorder(r.Context(), func(*http.Response, error) { rec++ }))
+	w := httptest.NewRecorder()
+	result, ok := g.proxyUpstream(w, r, up.srv.URL, http.DefaultClient, nil, nil, false, "test", 0, false)
+	assert.False(t, ok)
+	assert.True(t, result.clientFault)
+	assert.Equal(t, http.StatusBadRequest, w.Code)
+	assert.Zero(t, rec)
+}
+
+// echoingBrokenUpstream answers with a status line made of the Authorization
+// token, which net/http quotes in its transport error.
+func echoingBrokenUpstream(t *testing.T) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = ln.Close() })
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			req, err := http.ReadRequest(bufio.NewReader(conn))
+			if err == nil {
+				_, _ = io.WriteString(conn, strings.TrimPrefix(req.Header.Get("Authorization"), "Bearer ")+"\r\n\r\n")
+			}
+			_ = conn.Close()
+		}
+	}()
+	return "http://" + ln.Addr().String()
+}
+
+func TestTargetProxy_TransportErrorRedactsTargetHeaders(t *testing.T) {
+	const token = "zz-target-header-value"
+	cfg := newFederationTestConfig(echoingBrokenUpstream(t), newEchoBackend(t).srv.URL, false)
+	cfg.MCPServers["alpha"].Headers = map[string]string{"Authorization": "Bearer " + token}
+	capture := captureStderrStart()
+	h := newToolGateway(t, cfg)
+	req := httptest.NewRequest(http.MethodPost, "/mcp/alpha", strings.NewReader("{}"))
+	req.Header.Set("Authorization", "Bearer sk-alice")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	logs := captureStderrStop(capture)
+
+	assert.Equal(t, http.StatusBadGateway, rec.Code)
+	assert.Contains(t, logs, "upstream connection error")
+	assert.NotContains(t, logs, token)
+}
+
+func TestProxy_RefusedMCPReplyIsAnUpstreamFault(t *testing.T) {
+	document := `{"jsonrpc":"2.0","id":1,"result":{"tools":[],"pad":"` + strings.Repeat("a", int(mcpBackendCallResponseMaxBytes)) + `"}}`
+	cases := map[string]struct {
+		contentType, reply, metric string
+	}{
+		"event stream": {"text/event-stream", oversizeToolsEvent(), `llmgateway_responses_total{endpoint="mcp",code_class="stream_cut",stream="true"} 1`},
+		"document":     {"application/json", document, `llmgateway_responses_total{endpoint="mcp",code_class="5xx",stream="false"} 1`},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			backend := newToolBackend(t, c.contentType, c.reply)
+			cfg := newToolConfig(backend.srv.URL, "http://beta.invalid")
+			cfg.Metrics = &MetricsConfig{Enabled: true}
+			gw, ok := newToolGateway(t, cfg).(*Gateway)
+			if !ok {
+				t.Fatal("handler is not *Gateway")
+			}
+			sink := &logSink{}
+			gw.requestOut = sink
+			logged := captureStderr(t, func() {
+				mcpDoRequest(gw, http.MethodPost, "/mcp/alpha", "sk-alice", `{"jsonrpc":"2.0","id":1,"method":"tools/list"}`)
+			})
+			if strings.Contains(logged, "client went away") {
+				t.Error("the refusal was logged as a client fault")
+			}
+			if !strings.Contains(logged, "ERROR mcp target (name alpha): the gateway refused the upstream reply") {
+				t.Errorf("no upstream fault in the log: %s", logged)
+			}
+			events := gw.events.ring.snapshot(eventRingCap)
+			if len(events) != 1 || events[0].Kind != eventKindUpstream || events[0].Status != http.StatusBadGateway {
+				t.Errorf("events = %+v, want one upstream 502", events)
+			}
+			if line := sink.one(t); line["outcome"] != "error" {
+				t.Errorf("line = %v", line)
+			}
+			if !strings.Contains(string(gw.renderMetrics()), c.metric) {
+				t.Errorf("metrics lack %s", c.metric)
+			}
+		})
 	}
 }

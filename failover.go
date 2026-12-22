@@ -61,6 +61,9 @@ import (
 // (orderedFailoverCandidates' own doc comment).
 type FailoverConfig struct {
 	Enabled *bool `json:"enabled,omitempty"`
+	// BreakerProbeLease is how long one attempt holds the probe of a half-open provider; empty
+	// means 30s, "0s" lets every request probe.
+	BreakerProbeLease string `json:"breakerProbeLease,omitempty"`
 	// MaxAttempts caps how many DIFFERENT PROVIDERS runMeteredCall tries
 	// in total for one logical request, the primary included — distinct
 	// from RetryConfig.Attempts (retry.go), which retries the SAME
@@ -100,6 +103,7 @@ const (
 // retryPolicy's own resolved-value-not-raw-config shape (registry.go/
 // retry.go).
 type failoverConfig struct {
+	probeLease  time.Duration
 	maxAttempts int
 	enabled     bool
 }
@@ -124,7 +128,12 @@ func validateFailoverConfig(fc FailoverConfig) (failoverConfig, error) {
 		return failoverConfig{}, fmt.Errorf("llmgateway: failover.maxAttempts must be between 1 and %d, got %d", maxFailoverMaxAttempts, maxAttempts)
 	}
 
-	return failoverConfig{enabled: enabled, maxAttempts: maxAttempts}, nil
+	probeLease, err := optionalDuration("failover.breakerProbeLease", fc.BreakerProbeLease, requestBreakerProbeLease)
+	if err != nil {
+		return failoverConfig{}, err
+	}
+
+	return failoverConfig{enabled: enabled, maxAttempts: maxAttempts, probeLease: probeLease}, nil
 }
 
 // resolveCandidate is one provider that can serve a client-requested model
@@ -595,7 +604,9 @@ const (
 // survives — the same convention providerState's own doc comment
 // explains, registry.go).
 type requestHealthState struct {
-	openUntil           time.Time
+	openUntil time.Time
+	// probeUntil is when the current probe lease ends; zero means no request holds it.
+	probeUntil          time.Time
 	backoff             time.Duration
 	consecutiveFailures int
 	mu                  sync.Mutex
@@ -624,7 +635,9 @@ type requestHealthTracker struct {
 	nowFn  func() time.Time
 	// shared layers the fleet view over the local breaker; nil means local only.
 	shared *sharedBreaker
-	mu     sync.Mutex
+	// probeLease bounds the probes of a half-open breaker to one at a time; 0 admits every request.
+	probeLease time.Duration
+	mu         sync.Mutex
 }
 
 // share attaches the fleet breaker. Call it before the tracker serves requests.
@@ -635,7 +648,7 @@ func (t *requestHealthTracker) share(b *sharedBreaker) {
 // newRequestHealthTracker returns an empty tracker — every provider name
 // reads healthy until its first recorded failure.
 func newRequestHealthTracker() *requestHealthTracker {
-	return &requestHealthTracker{states: make(map[string]*requestHealthState), nowFn: time.Now}
+	return &requestHealthTracker{states: make(map[string]*requestHealthState), nowFn: time.Now, probeLease: requestBreakerProbeLease}
 }
 
 // stateFor returns provider's requestHealthState, creating it on first
@@ -702,14 +715,7 @@ func (t *requestHealthTracker) stateFor(provider string) *requestHealthState {
 // narrow post-cooldown probe path the doc comment claimed was the only
 // place it did.
 //
-// Deliberately no single-flight guard on the probe window (unlike
-// registry.go's tryBeginRefresh inFlight flag for its own, much lower-
-// volume, background-goroutine probe): this signal sits on the live
-// request path, where many concurrent requests can observe the same
-// post-cooldown window at once. Serializing them would need its own
-// lock-and-CAS dance for a benefit — one broken provider getting at most
-// one real probe instead of a short burst of them right as its backoff
-// expires — this per-pod, best-effort signal does not need to pay for.
+// gateProbes (breaker_probe.go) limits the probes after a cooldown.
 func (t *requestHealthTracker) record(provider string, success bool) {
 	if t == nil || provider == "" {
 		return
@@ -721,6 +727,8 @@ func (t *requestHealthTracker) record(provider string, success bool) {
 
 	sb := t.shared
 	if success {
+		// A failure can come from an older request, so only its holder ends a lease then.
+		st.probeUntil = time.Time{}
 		st.open = false
 		st.consecutiveFailures = 0
 		st.backoff = 0
@@ -785,6 +793,27 @@ func (t *requestHealthTracker) healthy(provider string) bool {
 	return sb == nil || !sb.sharedOpen(provider)
 }
 
+// breakerState reads the breaker itself, local or shared: healthy also reports
+// true after the cooldown, while the breaker is still open. known is false until
+// the request path recorded or asked about provider and no fleet trip exists.
+func (t *requestHealthTracker) breakerState(provider string) (open, known bool) {
+	if t == nil || provider == "" {
+		return false, false
+	}
+	t.mu.Lock()
+	st := t.states[provider]
+	t.mu.Unlock()
+	if st != nil {
+		st.mu.Lock()
+		open, known = st.open, true
+		st.mu.Unlock()
+	}
+	if t.shared != nil && t.shared.sharedOpen(provider) {
+		return true, true
+	}
+	return open, known
+}
+
 // contextOverflowScanBytes bounds how much of an upstream 400 body is scanned.
 const contextOverflowScanBytes = 4096
 
@@ -797,6 +826,7 @@ var contextOverflowSignatures = []string{
 	"context window",
 	"is longer than the model's",
 	"too many tokens",
+	"exceed_context_size",
 }
 
 // isContextOverflowBody reports whether an upstream error body names a

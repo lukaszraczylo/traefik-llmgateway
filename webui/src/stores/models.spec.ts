@@ -302,3 +302,33 @@ describe('useModelsStore.fetch', () => {
     expect(models.providerRequestsRange).toEqual({ window: 'day', span: 30 })
   })
 })
+
+describe('useModelsStore.refreshRouters', () => {
+  beforeEach(() => {
+    setActivePinia(createPinia())
+    useAuthStore().submit('test-admin-key')
+    mockedAdminFetch.mockReset()
+  })
+
+  it('refetches a catalog that is still fresh and stamps the time', async () => {
+    mockedAdminFetch.mockResolvedValueOnce(catalogResponse)
+    mockedAdminFetch.mockResolvedValueOnce({ ...catalogResponse, routers: [{ name: 'auto' }] })
+    const models = useModelsStore()
+    await models.refreshRouters()
+    expect(await models.refreshRouters()).toBe(false)
+    expect(models.routers.map((r) => r.name)).toEqual(['auto'])
+    expect(models.routersUpdatedAt).toBeInstanceOf(Date)
+  })
+
+  it('reports a failure and keeps the last rows', async () => {
+    mockedAdminFetch.mockResolvedValueOnce({ ...catalogResponse, routers: [{ name: 'auto' }] })
+    mockedAdminFetch.mockRejectedValueOnce(new AdminApiError('boom', 500))
+    const models = useModelsStore()
+    await models.refreshRouters()
+    const at = models.routersUpdatedAt
+    expect(await models.refreshRouters()).toBe(true)
+    expect(models.routers).toHaveLength(1)
+    expect(models.routersUpdatedAt).toBe(at)
+    expect(models.routersError).not.toBe('')
+  })
+})

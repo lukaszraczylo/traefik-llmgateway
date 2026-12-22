@@ -8,6 +8,8 @@ import (
 	"io"
 	"net/http"
 	"strings"
+	"sync"
+	"time"
 )
 
 // sseEventPrefix is the SSE "event:" field prefix.
@@ -71,26 +73,34 @@ type queuedBlock struct {
 // writes OpenAI chunk frames; this writer re-emits them as the Anthropic
 // Messages event sequence, flushing per event. Reusing the adapter keeps
 // upstream calls, retries, timeouts and usage capture identical across
-// every non-anthropic provider type.
+// every non-anthropic provider type. mu serialises the adapter's writes with
+// the pings of the timer goroutine.
 type anthropicStreamWriter struct {
-	rw       http.ResponseWriter
-	tools    map[int]*streamToolBlock
-	sse      *sseWriter
-	model    string
-	finishR  string
-	queue    []*queuedBlock
-	raw      bytes.Buffer
-	queueCap int
-	queued   int
-	blocks   int
-	mode     int
-	next     int
-	openIdx  int
-	started  bool
-	done     bool
-	hasOpen  bool
-	textOpen bool
-	toolOpen bool
+	rw    http.ResponseWriter
+	tools map[int]*streamToolBlock
+	sse   *sseWriter
+	// pingTimer, lastWrite and pingsDone are guarded by mu.
+	pingTimer   *time.Timer
+	onPingPanic func(rec any)
+	lastWrite   time.Time
+	model       string
+	finishR     string
+	queue       []*queuedBlock
+	raw         bytes.Buffer
+	pingEvery   time.Duration
+	mu          sync.Mutex
+	queueCap    int
+	queued      int
+	blocks      int
+	mode        int
+	next        int
+	openIdx     int
+	started     bool
+	done        bool
+	hasOpen     bool
+	textOpen    bool
+	toolOpen    bool
+	pingsDone   bool
 }
 
 func newAnthropicStreamWriter(rw http.ResponseWriter, model string) *anthropicStreamWriter {
@@ -102,6 +112,8 @@ func (s *anthropicStreamWriter) Header() http.Header { return s.rw.Header() }
 
 // Flush implements http.Flusher.
 func (s *anthropicStreamWriter) Flush() {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	if f, ok := s.rw.(http.Flusher); ok {
 		f.Flush()
 	}
@@ -124,6 +136,8 @@ func (s *anthropicStreamWriter) detectMode() {
 
 // WriteHeader implements http.ResponseWriter.
 func (s *anthropicStreamWriter) WriteHeader(status int) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.detectMode()
 	if s.mode == streamModeSSE {
 		s.rw.WriteHeader(status)
@@ -133,6 +147,8 @@ func (s *anthropicStreamWriter) WriteHeader(status int) {
 // Write implements http.ResponseWriter. Each call carries whole frames:
 // sseWriter emits one frame per Write.
 func (s *anthropicStreamWriter) Write(b []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
 	s.detectMode()
 	if s.mode == streamModeJSON {
 		return s.raw.Write(b)
@@ -168,15 +184,16 @@ func (s *anthropicStreamWriter) emit(name string, payload map[string]any) error 
 	if err != nil {
 		return fmt.Errorf("marshal %s event: %w", name, err)
 	}
+	s.lastWrite = time.Now()
 	return s.sse.writeEvent(name, b)
 }
 
-func (s *anthropicStreamWriter) start(id string, inputTokens int64) error {
+func (s *anthropicStreamWriter) start(id string, inputTokens, cached int64) error {
 	if s.started {
 		return nil
 	}
 	s.started = true
-	return s.emit("message_start", map[string]any{
+	err := s.emit("message_start", map[string]any{
 		"type": "message_start",
 		"message": map[string]any{
 			"id":            id,
@@ -186,9 +203,13 @@ func (s *anthropicStreamWriter) start(id string, inputTokens int64) error {
 			"content":       []any{},
 			"stop_reason":   nil,
 			"stop_sequence": nil,
-			"usage":         map[string]any{"input_tokens": inputTokens, "output_tokens": 0},
+			"usage":         anthropicUsageMap(inputTokens, cached, 0),
 		},
 	})
+	if err == nil {
+		s.startPings()
+	}
+	return err
 }
 
 func (s *anthropicStreamWriter) openBlock(block map[string]any) error {
@@ -223,11 +244,12 @@ func (s *anthropicStreamWriter) handleChunk(data []byte) error {
 	if e := bytes.TrimSpace(c.Error); len(e) > 0 && string(e) != "null" {
 		return fmt.Errorf("%w: upstream stream error: %s", errUpstream, e)
 	}
-	var input int64
+	var input, cached int64
 	if c.Usage != nil {
 		input = c.Usage.PromptTokens
+		cached = cachedPromptTokens(c.Usage.PromptDetails.CachedTokens, c.Usage.PromptCacheHitTokens)
 	}
-	if err := s.start(anthropicMessageIDFromOpenAI(c.ID), input); err != nil {
+	if err := s.start(anthropicMessageIDFromOpenAI(c.ID), input, cached); err != nil {
 		return err
 	}
 	if len(c.Choices) == 0 {
@@ -354,6 +376,10 @@ func (s *anthropicStreamWriter) flushQueue() error {
 // u is the adapter's final usage. On a JSON-mode upstream it replays the
 // buffered response as events. Idempotent.
 func (s *anthropicStreamWriter) finish(u usage) error {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	// A replayed JSON reply has no silent phase, so this also keeps it free of pings.
+	s.haltPings()
 	s.detectMode()
 	if s.done {
 		return nil
@@ -362,13 +388,13 @@ func (s *anthropicStreamWriter) finish(u usage) error {
 	if s.mode == streamModeJSON {
 		return s.replayJSON()
 	}
-	if err := s.start("", 0); err != nil {
+	if err := s.start("", 0, 0); err != nil {
 		return err
 	}
-	return s.stop(anthropicStopReasonFromOpenAI(s.finishR), u.prompt, u.completion)
+	return s.stop(anthropicStopReasonFromOpenAI(s.finishR), anthropicUsageMap(u.prompt, u.cached, u.completion))
 }
 
-func (s *anthropicStreamWriter) stop(stopReason string, input, output int64) error {
+func (s *anthropicStreamWriter) stop(stopReason string, usageMap map[string]any) error {
 	if err := s.closeBlock(); err != nil {
 		return err
 	}
@@ -378,7 +404,7 @@ func (s *anthropicStreamWriter) stop(stopReason string, input, output int64) err
 	err := s.emit("message_delta", map[string]any{
 		"type":  "message_delta",
 		"delta": map[string]any{"stop_reason": stopReason, "stop_sequence": nil},
-		"usage": map[string]any{"input_tokens": input, "output_tokens": output},
+		"usage": usageMap,
 	})
 	if err != nil {
 		return err
@@ -395,9 +421,9 @@ func (s *anthropicStreamWriter) replayJSON() error {
 	s.sse = newSSEWriter(s.rw)
 	usageMap, _ := out["usage"].(map[string]any)
 	input, _ := usageMap["input_tokens"].(int64)
-	output, _ := usageMap["output_tokens"].(int64)
+	cached, _ := usageMap["cache_read_input_tokens"].(int64)
 	id, _ := out["id"].(string)
-	if err := s.start(id, input); err != nil {
+	if err := s.start(id, input+cached, cached); err != nil {
 		return err
 	}
 	blocks, _ := out["content"].([]any)
@@ -425,7 +451,7 @@ func (s *anthropicStreamWriter) replayJSON() error {
 		}
 	}
 	stopReason, _ := out["stop_reason"].(string)
-	return s.stop(stopReason, input, output)
+	return s.stop(stopReason, usageMap)
 }
 
 // writeAnthropicStreamError emits an Anthropic error event on an already-started stream.
@@ -502,13 +528,17 @@ func relayAnthropicMessagesStream(w http.ResponseWriter, body io.Reader, model s
 		_, terr := st.translate(ev)
 		return terr
 	})
+	if err == nil && !st.complete {
+		err = errStreamTruncated
+	}
 	if err == nil {
 		return st.usage(), nil
 	}
+	wrapped := fmt.Errorf("%w: stream: %w", errUpstream, err)
 	if relayed {
-		return st.usageOnAbort(), fmt.Errorf("%w: %w", errStreamErrorRelayed, err)
+		wrapped = fmt.Errorf("%w: %w", errStreamErrorRelayed, wrapped)
 	}
-	return st.usageOnAbort(), fmt.Errorf("%w: stream: %w", errUpstream, err)
+	return st.usageOnAbort(), wrapped
 }
 
 // writeEvent writes one frame with an "event:" line ahead of the data, the

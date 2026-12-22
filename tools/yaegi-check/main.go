@@ -1071,6 +1071,9 @@ func run() error {
 	if err := exerciseMemberLimits(handler); err != nil {
 		return err
 	}
+	if err := exerciseAPIKeys(i, pkgName); err != nil {
+		return err
+	}
 	if err := exerciseLimitExempt(handler); err != nil {
 		return err
 	}
@@ -1087,6 +1090,9 @@ func run() error {
 	// instance (own config, own fake Redis, own upstream) rather than the
 	// shared `handler` above — see that function's own doc comment for
 	// why.
+	if err := exerciseTranslate(i, pkgName); err != nil {
+		return err
+	}
 	if err := exercisePromptCache(i, pkgName); err != nil {
 		return err
 	}
@@ -1117,6 +1123,24 @@ func run() error {
 	}
 	// exerciseOIDC builds its own Gateway with its own fake IdP and upstream.
 	if err := exerciseOIDC(i, pkgName); err != nil {
+		return err
+	}
+	if err := exerciseMCPRestricted(i, pkgName); err != nil {
+		return err
+	}
+	if err := exerciseMessagesFaults(i, pkgName); err != nil {
+		return err
+	}
+	if err := exerciseMessagesPing(i, pkgName); err != nil {
+		return err
+	}
+	if err := exerciseRouterSessionKeys(i, pkgName); err != nil {
+		return err
+	}
+	if err := exerciseRouterV3(i, pkgName); err != nil {
+		return err
+	}
+	if err := exercisePathModel(i, pkgName); err != nil {
 		return err
 	}
 	return exerciseAdminRedesignStats(i, pkgName)
@@ -1619,8 +1643,10 @@ func exerciseBreaker(handler http.Handler, hits, healthy *int64) error {
 	fmt.Printf("yaegi-check: breaker opened after %d upstream /v1/models hits\n", openedAtHits)
 
 	// Phase 2: while open, further traffic must NOT reach the upstream.
-	// openDuration is 3s; hammer for ~1s and require zero new hits.
-	drive(handler, 30)
+	// Bounded by time, not request count: slow interpreted requests would outlast the 3s openDuration.
+	for start := time.Now(); time.Since(start) < time.Second; {
+		drive(handler, 1)
+	}
 	duringOpen := atomic.LoadInt64(hits) - openedAtHits
 	if duringOpen != 0 {
 		return fmt.Errorf("BREAKER-2: %d upstream /v1/models hits during the open window, want 0 — backoff did not suppress discovery", duringOpen)

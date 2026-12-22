@@ -2878,3 +2878,37 @@ func TestHandleMCPFederated_ToolsList_CountsTargetCaller_ForEveryDialedServer(t 
 		}
 	}
 }
+
+func TestHandleMCPFederated_ToolsList_DropsToolRoutedElsewhere(t *testing.T) {
+	a := newMockJSONRPCServer(t, []mcpTool{{Name: "b_only_on_a"}, {Name: "kept"}})
+	ab := newMockJSONRPCServer(t, []mcpTool{{Name: "c"}})
+
+	cfg := CreateConfig()
+	cfg.Providers = map[string]*ProviderConfig{"openai": {Type: "openai", APIKey: "k"}}
+	cfg.MCPServers = map[string]*TargetConfig{"a": {URL: a.srv.URL}, "a_b": {URL: ab.srv.URL}}
+	cfg.Groups = map[string]*GroupConfig{"default": {}}
+	cfg.Users = &UsersConfig{Inline: []*UserConfig{{Name: "alice", Group: "default", APIKey: "sk-alice"}}}
+	h, err := New(context.Background(), http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}), cfg, "llmgw")
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, newFederatedRequest(t, "sk-alice", jsonrpcRequest{JSONRPC: jsonrpcVersion, Method: "tools/list", ID: json.RawMessage("1")}))
+	var got jsonrpcResponse
+	if err := json.Unmarshal(rec.Body.Bytes(), &got); err != nil {
+		t.Fatalf("decode: %v", err)
+	}
+	var result mcpToolsListResult
+	if err := json.Unmarshal(got.Result, &result); err != nil {
+		t.Fatalf("decode result: %v", err)
+	}
+	var names []string
+	for _, tool := range result.Tools {
+		names = append(names, mustToolName(t, tool))
+	}
+	// "a_b_only_on_a" would be called on server "a_b", which has no such tool.
+	if want := []string{"a_b_c", "a_kept"}; !slices.Equal(names, want) {
+		t.Errorf("tools = %v, want %v", names, want)
+	}
+}

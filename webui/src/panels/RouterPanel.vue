@@ -6,7 +6,7 @@ import RouterForm from '@/components/forms/RouterForm.vue'
 import { decisionView } from '@/lib/decision-view'
 import { formatCompactCount, formatExactInt } from '@/lib/format'
 import { formatSel } from '@/lib/panel-selection'
-import { routerPanelModel } from '@/lib/router-panel'
+import { routerPanelModel, shadowShift } from '@/lib/router-panel'
 import { useModelsStore } from '@/stores/models'
 import { useNavStore } from '@/stores/nav'
 import DetailPanel from '@/widgets/DetailPanel.vue'
@@ -37,6 +37,8 @@ const agreement = computed(() => {
   return total > 0 ? Math.round((same * 100) / total) : null
 })
 
+const shift = computed(() => (model.value?.shadow ? shadowShift(model.value.shadow) : null))
+
 const tierValue = (count: number, pct: number): string => `${formatCompactCount(count)} · ${pct}%`
 
 function openModel(id: string): void {
@@ -58,7 +60,7 @@ watch(() => props.id, () => (snippetOpen.value = false))
               <div class="flex h-6 items-center gap-2 text-sm">
                 <span class="font-mono font-medium">{{ t.name }}</span>
                 <Badge v-if="t.isDefault" tone="neutral" variant="outline" size="sm">default</Badge>
-                <span class="text-muted-foreground ml-auto font-mono text-xs tabular-nums">min score {{ formatExactInt(t.minScore) }}</span>
+                <span class="text-muted-foreground ml-auto font-mono text-xs tabular-nums">min score {{ formatExactInt(t.minScore) }}<template v-if="t.offset"> · {{ t.offset }}</template></span>
               </div>
               <ul class="m-0 flex list-none flex-col p-0">
                 <li v-for="m in t.models" :key="m" class="flex min-h-8 items-center">
@@ -128,9 +130,15 @@ watch(() => props.id, () => (snippetOpen.value = false))
           </DescriptionList>
         </PanelSection>
 
-        <PanelSection v-if="model.shadow" title="Shadow classifier">
+        <PanelSection v-if="model.shadow || view.shadowEnabled" title="Shadow classifier">
+          <p v-if="!model.shadow" class="text-muted-foreground m-0 text-sm">Shadow scoring is on. No requests compared yet.</p>
+          <template v-else>
           <p class="text-muted-foreground m-0 text-xs">
             Rows: live tier. Columns: shadow tier.<template v-if="agreement !== null"> Agreement <span class="font-mono tabular-nums">{{ agreement }}%</span>.</template>
+          </p>
+          <p v-if="shift" class="text-muted-foreground m-0 text-xs" data-testid="shadow-shift">
+            The shadow routes <span class="font-mono tabular-nums">{{ formatExactInt(shift.lower) }}</span> requests lower and
+            <span class="font-mono tabular-nums">{{ formatExactInt(shift.higher) }}</span> higher.
           </p>
           <div data-wb-ignore-numeric>
             <Heatmap
@@ -146,6 +154,7 @@ watch(() => props.id, () => (snippetOpen.value = false))
               :cell-title="(v: number | null, r: string, c: string) => `live ${r}, shadow ${c}: ${formatExactInt(v ?? 0)}`"
             />
           </div>
+          </template>
         </PanelSection>
 
         <PanelSection v-if="decision" title="Decision model">
@@ -187,7 +196,7 @@ watch(() => props.id, () => (snippetOpen.value = false))
               {{ snippetOpen ? 'Hide router snippet' : 'Generate router snippet' }}
             </Button>
           </div>
-          <RouterForm v-if="snippetOpen" />
+          <RouterForm v-if="snippetOpen" :key="id" :name="id" />
         </PanelSection>
       </template>
     </div>

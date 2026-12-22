@@ -2,6 +2,7 @@ package traefikllmgateway
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
@@ -45,7 +46,7 @@ const maxMultipartModelFieldBytes = 4096
 // readCapped replaces a plain io.LimitReader-and-decode here too), both
 // already written to sw; ok reports whether the caller may proceed.
 func (g *Gateway) decodeMediaJSONRequest(sw *statusTrackingWriter, r *http.Request) (req map[string]any, model string, ok bool) {
-	release, admitted := g.acquireBodyAdmission(sw, writeOAIError)
+	release, admitted := g.acquireBodyAdmission(r.Context(), sw, writeOAIError)
 	defer release()
 	if !admitted {
 		return nil, "", false
@@ -60,7 +61,7 @@ func (g *Gateway) decodeMediaJSONRequest(sw *statusTrackingWriter, r *http.Reque
 		writeOAIError(sw, http.StatusRequestEntityTooLarge, "invalid_request_error", "request body too large")
 		return nil, "", false
 	}
-	if err = json.Unmarshal(body, &req); err != nil {
+	if err = decodeJSONKeepNumbers(body, &req); err != nil {
 		writeOAIError(sw, http.StatusBadRequest, "invalid_request_error", "invalid JSON body")
 		return nil, "", false
 	}
@@ -116,6 +117,8 @@ func (g *Gateway) handleImagesGenerations(w http.ResponseWriter, r *http.Request
 	if !ok {
 		return
 	}
+	rec := recordOf(r.Context())
+	rec.setModel(requestedModel, false)
 	adapter, upstreamModel, ok := g.resolveMediaModel(sw, grp, requestedModel)
 	if !ok {
 		return
@@ -140,9 +143,11 @@ func (g *Gateway) handleImagesGenerations(w http.ResponseWriter, r *http.Request
 			}
 		})
 	}
+	rec.setAttempt(adapter.name(), upstreamModel)
 	if _, err := adapter.imagesGeneration(ctx, sw, req); err != nil {
-		g.recordUpstreamEvent(scopes, upstreamModel, adapter.name(), routeImages, err)
-		g.handleAdapterError(sw, err, adapter.name())
+		err = sw.clientError(err)
+		g.recordUpstreamEvent(scopes, upstreamModel, adapter.name(), routeImages, err, rec.requestID())
+		g.handleAdapterError(sw, rec.nameDeadline(err), adapter.name())
 		return
 	}
 	g.recordMediaModelUsage(adapter.name(), upstreamModel, latSample, hasLat)
@@ -170,6 +175,8 @@ func (g *Gateway) handleAudioSpeech(w http.ResponseWriter, r *http.Request, u *u
 	if !ok {
 		return
 	}
+	rec := recordOf(r.Context())
+	rec.setModel(requestedModel, false)
 	adapter, upstreamModel, ok := g.resolveMediaModel(sw, grp, requestedModel)
 	if !ok {
 		return
@@ -215,9 +222,11 @@ func (g *Gateway) handleAudioSpeech(w http.ResponseWriter, r *http.Request, u *u
 			}
 		})
 	}
+	rec.setAttempt(adapter.name(), upstreamModel)
 	if _, err := adapter.audioSpeech(ctx, sw, body, "application/json"); err != nil {
-		g.recordUpstreamEvent(scopes, upstreamModel, adapter.name(), routeAudioSpeech, err)
-		g.handleAdapterError(sw, err, adapter.name())
+		err = sw.clientError(err)
+		g.recordUpstreamEvent(scopes, upstreamModel, adapter.name(), routeAudioSpeech, err, rec.requestID())
+		g.handleAdapterError(sw, rec.nameDeadline(err), adapter.name())
 		return
 	}
 	g.recordMediaModelUsage(adapter.name(), upstreamModel, latSample, hasLat)
@@ -243,7 +252,7 @@ func (g *Gateway) handleAudioTranscriptions(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
-	body, oversize, admitted, err := g.readAdmittedCapped(sw, r.Body, maxRequestBytes)
+	body, oversize, admitted, err := g.readAdmittedCapped(r.Context(), sw, r.Body, maxRequestBytes)
 	if !admitted {
 		return
 	}
@@ -293,6 +302,8 @@ func (g *Gateway) handleAudioTranscriptions(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
+	rec := recordOf(r.Context())
+	rec.setModel(requestedModel, false)
 	adapter, upstreamModel, ok := g.resolveMediaModel(sw, grp, requestedModel)
 	if !ok {
 		return
@@ -329,9 +340,11 @@ func (g *Gateway) handleAudioTranscriptions(w http.ResponseWriter, r *http.Reque
 			}
 		})
 	}
+	rec.setAttempt(adapter.name(), upstreamModel)
 	if _, err := adapter.audioTranscription(ctx, sw, uploadBody, uploadContentType); err != nil {
-		g.recordUpstreamEvent(scopes, upstreamModel, adapter.name(), routeAudioTranscriptions, err)
-		g.handleAdapterError(sw, err, adapter.name())
+		err = sw.clientError(err)
+		g.recordUpstreamEvent(scopes, upstreamModel, adapter.name(), routeAudioTranscriptions, err, rec.requestID())
+		g.handleAdapterError(sw, rec.nameDeadline(err), adapter.name())
 		return
 	}
 	g.recordMediaModelUsage(adapter.name(), upstreamModel, latSample, hasLat)
@@ -392,8 +405,8 @@ func (g *Gateway) recordMediaModelUsage(providerName, upstreamModel string, lat 
 // reports whether a slot was claimed at all (false means
 // acquireBodyAdmission already wrote its own 503 to sw); body/oversize/
 // err are readCapped's own results, valid only when admitted is true.
-func (g *Gateway) readAdmittedCapped(sw *statusTrackingWriter, r io.Reader, limit int64) (body []byte, oversize, admitted bool, err error) {
-	release, admitted := g.acquireBodyAdmission(sw, writeOAIError)
+func (g *Gateway) readAdmittedCapped(ctx context.Context, sw *statusTrackingWriter, r io.Reader, limit int64) (body []byte, oversize, admitted bool, err error) {
+	release, admitted := g.acquireBodyAdmission(ctx, sw, writeOAIError)
 	defer release()
 	if !admitted {
 		return nil, false, false, nil

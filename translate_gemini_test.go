@@ -6,6 +6,7 @@ import (
 	"os"
 	"path/filepath"
 	"reflect"
+	"regexp"
 	"sort"
 	"strings"
 	"testing"
@@ -163,6 +164,9 @@ func TestGeminiResponseGolden(t *testing.T) {
 	}
 }
 
+// synthesizedCallTag is the random part of a synthesized call id, removed for golden comparison.
+var synthesizedCallTag = regexp.MustCompile(`call_[0-9a-z]+_([0-9]+)`)
+
 // geminiRunStreamGolden translates every event in
 // testdata/gemini/{name}.sse through a fresh geminiStreamState, in order,
 // and asserts the flattened list of emitted chunks against
@@ -181,6 +185,7 @@ func geminiRunStreamGolden(t *testing.T, name string) {
 	terminalErr := readSSE(f, func(ev sseEvent) error {
 		chunks, terr := st.translate(ev)
 		for _, c := range chunks {
+			c = synthesizedCallTag.ReplaceAll(c, []byte("call_$1"))
 			var v any
 			if uerr := json.Unmarshal(c, &v); uerr != nil {
 				t.Fatalf("translate(%s) produced invalid JSON: %v (%s)", ev.event, uerr, c)

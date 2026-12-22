@@ -1,0 +1,4689 @@
+[
+ {
+  "id": "h4-agentic-001",
+  "group": "agentic",
+  "lang": "en",
+  "intent": "unknown",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "system",
+     "content": "You are a coding agent working in the user's repository. Use the tools."
+    },
+    {
+     "role": "user",
+     "content": "what files changed since yesterday"
+    }
+   ],
+   "tools": [
+    {
+     "type": "function",
+     "function": {
+      "name": "bash",
+      "description": "Run a shell command",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "command": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "command"
+       ]
+      }
+     }
+    }
+   ]
+  },
+  "minTier": 0,
+  "maxTier": 1,
+  "notes": "one obvious command"
+ },
+ {
+  "id": "h4-agentic-002",
+  "group": "agentic",
+  "lang": "en",
+  "intent": "unknown",
+  "wire": "anthropic",
+  "request": {
+   "model": "auto",
+   "max_tokens": 4096,
+   "messages": [
+    {
+     "role": "user",
+     "content": "put lunch with Dana on thursday 12:30 for an hour (today is mon 2026-12-21)"
+    }
+   ],
+   "tools": [
+    {
+     "name": "create_event",
+     "description": "Create a calendar event",
+     "input_schema": {
+      "type": "object",
+      "properties": {
+       "title": {
+        "type": "string"
+       },
+       "start": {
+        "type": "string"
+       },
+       "end": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "title"
+      ]
+     }
+    }
+   ]
+  },
+  "minTier": 0,
+  "maxTier": 0,
+  "notes": "single tool call with easy date"
+ },
+ {
+  "id": "h4-agentic-003",
+  "group": "agentic",
+  "lang": "en",
+  "intent": "edit",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "system",
+     "content": "You are a coding agent working in the user's repository. Use the tools."
+    },
+    {
+     "role": "user",
+     "content": "fix the typo in the header of docs/intro.md"
+    },
+    {
+     "role": "assistant",
+     "content": null,
+     "tool_calls": [
+      {
+       "id": "call_01",
+       "type": "function",
+       "function": {
+        "name": "read_file",
+        "arguments": "{\"path\": \"docs/intro.md\"}"
+       }
+      }
+     ]
+    },
+    {
+     "role": "tool",
+     "tool_call_id": "call_01",
+     "content": "# Gettting Started\n\nInstall with make install.\n"
+    }
+   ],
+   "tools": [
+    {
+     "type": "function",
+     "function": {
+      "name": "read_file",
+      "description": "Read a file from the repo",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "path": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "path"
+       ]
+      }
+     }
+    },
+    {
+     "type": "function",
+     "function": {
+      "name": "edit_file",
+      "description": "Replace text in a file",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "path": {
+         "type": "string"
+        },
+        "old": {
+         "type": "string"
+        },
+        "new": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "path"
+       ]
+      }
+     }
+    },
+    {
+     "type": "function",
+     "function": {
+      "name": "bash",
+      "description": "Run a shell command",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "command": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "command"
+       ]
+      }
+     }
+    },
+    {
+     "type": "function",
+     "function": {
+      "name": "grep",
+      "description": "Search the repo",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "pattern": {
+         "type": "string"
+        },
+        "path": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "pattern"
+       ]
+      }
+     }
+    }
+   ]
+  },
+  "minTier": 0,
+  "maxTier": 0,
+  "notes": "apply obvious typo fix"
+ },
+ {
+  "id": "h4-agentic-004",
+  "group": "agentic",
+  "lang": "en",
+  "intent": "unknown",
+  "wire": "anthropic",
+  "request": {
+   "model": "auto",
+   "max_tokens": 4096,
+   "system": "You are a coding agent working in the user's repository. Use the tools.",
+   "messages": [
+    {
+     "role": "user",
+     "content": "run the tests"
+    },
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "tool_use",
+       "id": "toolu_01",
+       "name": "bash",
+       "input": {
+        "command": "make test"
+       }
+      }
+     ]
+    },
+    {
+     "role": "user",
+     "content": [
+      {
+       "type": "tool_result",
+       "tool_use_id": "toolu_01",
+       "content": "ok  pkg/a  0.4s\nok  pkg/b  1.1s\nPASS"
+      },
+      {
+       "type": "text",
+       "text": "<system-reminder>The todo list is empty. Ignore if not relevant.</system-reminder>\ncool. commit it with msg \"chore: bump deps\""
+      }
+     ]
+    }
+   ],
+   "tools": [
+    {
+     "name": "read_file",
+     "description": "Read a file from the repo",
+     "input_schema": {
+      "type": "object",
+      "properties": {
+       "path": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "path"
+      ]
+     }
+    },
+    {
+     "name": "edit_file",
+     "description": "Replace text in a file",
+     "input_schema": {
+      "type": "object",
+      "properties": {
+       "path": {
+        "type": "string"
+       },
+       "old": {
+        "type": "string"
+       },
+       "new": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "path"
+      ]
+     }
+    },
+    {
+     "name": "bash",
+     "description": "Run a shell command",
+     "input_schema": {
+      "type": "object",
+      "properties": {
+       "command": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "command"
+      ]
+     }
+    },
+    {
+     "name": "grep",
+     "description": "Search the repo",
+     "input_schema": {
+      "type": "object",
+      "properties": {
+       "pattern": {
+        "type": "string"
+       },
+       "path": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "pattern"
+      ]
+     }
+    }
+   ]
+  },
+  "minTier": 0,
+  "maxTier": 0,
+  "notes": "one git commit"
+ },
+ {
+  "id": "h4-agentic-005",
+  "group": "agentic",
+  "lang": "en",
+  "intent": "edit",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "bump the version in package.json to 2.4.0"
+    },
+    {
+     "role": "assistant",
+     "content": null,
+     "tool_calls": [
+      {
+       "id": "call_01",
+       "type": "function",
+       "function": {
+        "name": "read_file",
+        "arguments": "{\"path\": \"package.json\"}"
+       }
+      }
+     ]
+    },
+    {
+     "role": "tool",
+     "tool_call_id": "call_01",
+     "content": "{\n  \"name\": \"widget\",\n  \"version\": \"2.3.9\",\n  \"private\": true\n}"
+    }
+   ],
+   "tools": [
+    {
+     "type": "function",
+     "function": {
+      "name": "read_file",
+      "description": "Read a file from the repo",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "path": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "path"
+       ]
+      }
+     }
+    },
+    {
+     "type": "function",
+     "function": {
+      "name": "edit_file",
+      "description": "Replace text in a file",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "path": {
+         "type": "string"
+        },
+        "old": {
+         "type": "string"
+        },
+        "new": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "path"
+       ]
+      }
+     }
+    },
+    {
+     "type": "function",
+     "function": {
+      "name": "bash",
+      "description": "Run a shell command",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "command": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "command"
+       ]
+      }
+     }
+    },
+    {
+     "type": "function",
+     "function": {
+      "name": "grep",
+      "description": "Search the repo",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "pattern": {
+         "type": "string"
+        },
+        "path": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "pattern"
+       ]
+      }
+     }
+    }
+   ]
+  },
+  "minTier": 0,
+  "maxTier": 0,
+  "notes": "single literal edit"
+ },
+ {
+  "id": "h4-agentic-006",
+  "group": "agentic",
+  "lang": "en",
+  "intent": "unknown",
+  "wire": "anthropic",
+  "request": {
+   "model": "auto",
+   "max_tokens": 4096,
+   "messages": [
+    {
+     "role": "user",
+     "content": "is there a Makefile here?"
+    },
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "tool_use",
+       "id": "toolu_01",
+       "name": "bash",
+       "input": {
+        "command": "ls"
+       }
+      }
+     ]
+    },
+    {
+     "role": "user",
+     "content": [
+      {
+       "type": "tool_result",
+       "tool_use_id": "toolu_01",
+       "content": "Makefile\nREADME\nsrc\n"
+      }
+     ]
+    }
+   ],
+   "tools": [
+    {
+     "name": "bash",
+     "description": "Run a shell command",
+     "input_schema": {
+      "type": "object",
+      "properties": {
+       "command": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "command"
+      ]
+     }
+    }
+   ]
+  },
+  "minTier": 0,
+  "maxTier": 0,
+  "notes": "read the listing"
+ },
+ {
+  "id": "h4-agentic-007",
+  "group": "agentic",
+  "lang": "en",
+  "intent": "chitchat",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "system",
+     "content": "You are a coding agent working in the user's repository. Use the tools."
+    },
+    {
+     "role": "user",
+     "content": "add .env to gitignore"
+    },
+    {
+     "role": "assistant",
+     "content": null,
+     "tool_calls": [
+      {
+       "id": "call_01",
+       "type": "function",
+       "function": {
+        "name": "edit_file",
+        "arguments": "{\"path\": \".gitignore\", \"old\": \"dist/\", \"new\": \"dist/\\n.env\"}"
+       }
+      }
+     ]
+    },
+    {
+     "role": "tool",
+     "tool_call_id": "call_01",
+     "content": "ok"
+    },
+    {
+     "role": "assistant",
+     "content": "Added `.env` to .gitignore."
+    },
+    {
+     "role": "user",
+     "content": "thx!"
+    }
+   ],
+   "tools": [
+    {
+     "type": "function",
+     "function": {
+      "name": "read_file",
+      "description": "Read a file from the repo",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "path": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "path"
+       ]
+      }
+     }
+    },
+    {
+     "type": "function",
+     "function": {
+      "name": "edit_file",
+      "description": "Replace text in a file",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "path": {
+         "type": "string"
+        },
+        "old": {
+         "type": "string"
+        },
+        "new": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "path"
+       ]
+      }
+     }
+    },
+    {
+     "type": "function",
+     "function": {
+      "name": "bash",
+      "description": "Run a shell command",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "command": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "command"
+       ]
+      }
+     }
+    },
+    {
+     "type": "function",
+     "function": {
+      "name": "grep",
+      "description": "Search the repo",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "pattern": {
+         "type": "string"
+        },
+        "path": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "pattern"
+       ]
+      }
+     }
+    }
+   ]
+  },
+  "minTier": 0,
+  "maxTier": 0,
+  "notes": "acknowledgement"
+ },
+ {
+  "id": "h4-agentic-008",
+  "group": "agentic",
+  "lang": "en",
+  "intent": "edit",
+  "wire": "anthropic",
+  "request": {
+   "model": "auto",
+   "max_tokens": 4096,
+   "messages": [
+    {
+     "role": "user",
+     "content": "delete the console.log lines in src/util.js"
+    },
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "tool_use",
+       "id": "toolu_01",
+       "name": "read_file",
+       "input": {
+        "path": "src/util.js"
+       }
+      }
+     ]
+    },
+    {
+     "role": "user",
+     "content": [
+      {
+       "type": "tool_result",
+       "tool_use_id": "toolu_01",
+       "content": "export function sum(a){\n  console.log(a)\n  return a.reduce((x,y)=>x+y,0)\n}\n"
+      }
+     ]
+    }
+   ],
+   "tools": [
+    {
+     "name": "read_file",
+     "description": "Read a file from the repo",
+     "input_schema": {
+      "type": "object",
+      "properties": {
+       "path": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "path"
+      ]
+     }
+    },
+    {
+     "name": "edit_file",
+     "description": "Replace text in a file",
+     "input_schema": {
+      "type": "object",
+      "properties": {
+       "path": {
+        "type": "string"
+       },
+       "old": {
+        "type": "string"
+       },
+       "new": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "path"
+      ]
+     }
+    },
+    {
+     "name": "bash",
+     "description": "Run a shell command",
+     "input_schema": {
+      "type": "object",
+      "properties": {
+       "command": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "command"
+      ]
+     }
+    },
+    {
+     "name": "grep",
+     "description": "Search the repo",
+     "input_schema": {
+      "type": "object",
+      "properties": {
+       "pattern": {
+        "type": "string"
+       },
+       "path": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "pattern"
+      ]
+     }
+    }
+   ]
+  },
+  "minTier": 0,
+  "maxTier": 0,
+  "notes": "remove one line"
+ },
+ {
+  "id": "h4-agentic-009",
+  "group": "agentic",
+  "lang": "en",
+  "intent": "unknown",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "system",
+     "content": "You are a coding agent working in the user's repository. Use the tools."
+    },
+    {
+     "role": "user",
+     "content": "where is MAX_RETRIES defined"
+    },
+    {
+     "role": "assistant",
+     "content": null,
+     "tool_calls": [
+      {
+       "id": "call_01",
+       "type": "function",
+       "function": {
+        "name": "grep",
+        "arguments": "{\"pattern\": \"MAX_RETRIES\", \"path\": \".\"}"
+       }
+      }
+     ]
+    },
+    {
+     "role": "tool",
+     "tool_call_id": "call_01",
+     "content": "config/defaults.py:14:MAX_RETRIES = 5\nworker/run.py:33:    for i in range(MAX_RETRIES):"
+    }
+   ],
+   "tools": [
+    {
+     "type": "function",
+     "function": {
+      "name": "read_file",
+      "description": "Read a file from the repo",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "path": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "path"
+       ]
+      }
+     }
+    },
+    {
+     "type": "function",
+     "function": {
+      "name": "edit_file",
+      "description": "Replace text in a file",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "path": {
+         "type": "string"
+        },
+        "old": {
+         "type": "string"
+        },
+        "new": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "path"
+       ]
+      }
+     }
+    },
+    {
+     "type": "function",
+     "function": {
+      "name": "bash",
+      "description": "Run a shell command",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "command": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "command"
+       ]
+      }
+     }
+    },
+    {
+     "type": "function",
+     "function": {
+      "name": "grep",
+      "description": "Search the repo",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "pattern": {
+         "type": "string"
+        },
+        "path": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "pattern"
+       ]
+      }
+     }
+    }
+   ]
+  },
+  "minTier": 0,
+  "maxTier": 0,
+  "notes": "read grep output"
+ },
+ {
+  "id": "h4-agentic-010",
+  "group": "agentic",
+  "lang": "en",
+  "intent": "unknown",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "start the dev server"
+    },
+    {
+     "role": "assistant",
+     "content": null,
+     "tool_calls": [
+      {
+       "id": "call_01",
+       "type": "function",
+       "function": {
+        "name": "bash",
+        "arguments": "{\"command\": \"npm run dev &\"}"
+       }
+      }
+     ]
+    },
+    {
+     "role": "tool",
+     "tool_call_id": "call_01",
+     "content": "Error: listen EADDRINUSE :::3000"
+    },
+    {
+     "role": "user",
+     "content": "just use 3001"
+    }
+   ],
+   "tools": [
+    {
+     "type": "function",
+     "function": {
+      "name": "read_file",
+      "description": "Read a file from the repo",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "path": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "path"
+       ]
+      }
+     }
+    },
+    {
+     "type": "function",
+     "function": {
+      "name": "edit_file",
+      "description": "Replace text in a file",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "path": {
+         "type": "string"
+        },
+        "old": {
+         "type": "string"
+        },
+        "new": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "path"
+       ]
+      }
+     }
+    },
+    {
+     "type": "function",
+     "function": {
+      "name": "bash",
+      "description": "Run a shell command",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "command": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "command"
+       ]
+      }
+     }
+    },
+    {
+     "type": "function",
+     "function": {
+      "name": "grep",
+      "description": "Search the repo",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "pattern": {
+         "type": "string"
+        },
+        "path": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "pattern"
+       ]
+      }
+     }
+    }
+   ]
+  },
+  "minTier": 0,
+  "maxTier": 0,
+  "notes": "trivial port change"
+ },
+ {
+  "id": "h4-agentic-011",
+  "group": "agentic",
+  "lang": "en",
+  "intent": "rewrite",
+  "wire": "anthropic",
+  "request": {
+   "model": "auto",
+   "max_tokens": 4096,
+   "messages": [
+    {
+     "role": "user",
+     "content": "what does the last commit say"
+    },
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "tool_use",
+       "id": "toolu_01",
+       "name": "bash",
+       "input": {
+        "command": "git log -1"
+       }
+      }
+     ]
+    },
+    {
+     "role": "user",
+     "content": [
+      {
+       "type": "tool_result",
+       "tool_use_id": "toolu_01",
+       "content": "commit 9ac1\nAuthor: li\n\n    fix stuff and also the other thing"
+      },
+      {
+       "type": "text",
+       "text": "make that message sound professional, dont amend yet just show me"
+      }
+     ]
+    }
+   ],
+   "tools": [
+    {
+     "name": "bash",
+     "description": "Run a shell command",
+     "input_schema": {
+      "type": "object",
+      "properties": {
+       "command": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "command"
+      ]
+     }
+    }
+   ]
+  },
+  "minTier": 0,
+  "maxTier": 0,
+  "notes": "tiny rewrite"
+ },
+ {
+  "id": "h4-agentic-012",
+  "group": "agentic",
+  "lang": "en",
+  "intent": "chitchat",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "check disk space"
+    },
+    {
+     "role": "assistant",
+     "content": null,
+     "tool_calls": [
+      {
+       "id": "call_01",
+       "type": "function",
+       "function": {
+        "name": "bash",
+        "arguments": "{\"command\": \"df -h /\"}"
+       }
+      }
+     ]
+    },
+    {
+     "role": "tool",
+     "tool_call_id": "call_01",
+     "content": "Filesystem Size Used Avail Use%\n/dev/sda1  100G  41G  59G  41%"
+    },
+    {
+     "role": "assistant",
+     "content": "41% used, 59G free."
+    },
+    {
+     "role": "user",
+     "content": "ok good night"
+    }
+   ],
+   "tools": [
+    {
+     "type": "function",
+     "function": {
+      "name": "bash",
+      "description": "Run a shell command",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "command": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "command"
+       ]
+      }
+     }
+    }
+   ]
+  },
+  "minTier": 0,
+  "maxTier": 0,
+  "notes": "sign off"
+ },
+ {
+  "id": "h4-agentic-013",
+  "group": "agentic",
+  "lang": "en",
+  "intent": "edit",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "system",
+     "content": "You are a coding agent working in the user's repository. Use the tools."
+    },
+    {
+     "role": "user",
+     "content": "add a --json flag to the status command"
+    },
+    {
+     "role": "assistant",
+     "content": null,
+     "tool_calls": [
+      {
+       "id": "call_01",
+       "type": "function",
+       "function": {
+        "name": "read_file",
+        "arguments": "{\"path\": \"cmd/status.go\"}"
+       }
+      }
+     ]
+    },
+    {
+     "role": "tool",
+     "tool_call_id": "call_01",
+     "content": "var statusCmd = &cobra.Command{\n  Use: \"status\",\n  RunE: func(cmd *cobra.Command, args []string) error {\n    s, err := client.Status(cmd.Context())\n    if err != nil { return err }\n    fmt.Printf(\"%s\\t%d jobs\\n\", s.State, s.Jobs)\n    return nil\n  },\n}"
+    }
+   ],
+   "tools": [
+    {
+     "type": "function",
+     "function": {
+      "name": "read_file",
+      "description": "Read a file from the repo",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "path": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "path"
+       ]
+      }
+     }
+    },
+    {
+     "type": "function",
+     "function": {
+      "name": "edit_file",
+      "description": "Replace text in a file",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "path": {
+         "type": "string"
+        },
+        "old": {
+         "type": "string"
+        },
+        "new": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "path"
+       ]
+      }
+     }
+    },
+    {
+     "type": "function",
+     "function": {
+      "name": "bash",
+      "description": "Run a shell command",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "command": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "command"
+       ]
+      }
+     }
+    },
+    {
+     "type": "function",
+     "function": {
+      "name": "grep",
+      "description": "Search the repo",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "pattern": {
+         "type": "string"
+        },
+        "path": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "pattern"
+       ]
+      }
+     }
+    }
+   ]
+  },
+  "minTier": 1,
+  "maxTier": 1,
+  "notes": "small feature edit"
+ },
+ {
+  "id": "h4-agentic-014",
+  "group": "agentic",
+  "lang": "en",
+  "intent": "edit",
+  "wire": "anthropic",
+  "request": {
+   "model": "auto",
+   "max_tokens": 4096,
+   "system": "You are a coding agent working in the user's repository. Use the tools.",
+   "messages": [
+    {
+     "role": "user",
+     "content": "rename getUser to fetchUser in the api module"
+    },
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "tool_use",
+       "id": "toolu_01",
+       "name": "grep",
+       "input": {
+        "pattern": "getUser",
+        "path": "src"
+       }
+      }
+     ]
+    },
+    {
+     "role": "user",
+     "content": [
+      {
+       "type": "tool_result",
+       "tool_use_id": "toolu_01",
+       "content": "src/api/user.ts:4:export async function getUser(id)\nsrc/pages/Profile.tsx:9:  getUser(id)\nsrc/pages/Admin.tsx:22:  await getUser(row.id)\nsrc/api/user.test.ts:7:  getUser('1')\nsrc/api/legacy.ts:3:export const getUserGroups = ..."
+      }
+     ]
+    },
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "tool_use",
+       "id": "toolu_02",
+       "name": "edit_file",
+       "input": {
+        "path": "src/api/user.ts",
+        "old": "getUser(",
+        "new": "fetchUser("
+       }
+      }
+     ]
+    },
+    {
+     "role": "user",
+     "content": [
+      {
+       "type": "tool_result",
+       "tool_use_id": "toolu_02",
+       "content": "ok"
+      },
+      {
+       "type": "text",
+       "text": "continue"
+      }
+     ]
+    }
+   ],
+   "tools": [
+    {
+     "name": "read_file",
+     "description": "Read a file from the repo",
+     "input_schema": {
+      "type": "object",
+      "properties": {
+       "path": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "path"
+      ]
+     }
+    },
+    {
+     "name": "edit_file",
+     "description": "Replace text in a file",
+     "input_schema": {
+      "type": "object",
+      "properties": {
+       "path": {
+        "type": "string"
+       },
+       "old": {
+        "type": "string"
+       },
+       "new": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "path"
+      ]
+     }
+    },
+    {
+     "name": "bash",
+     "description": "Run a shell command",
+     "input_schema": {
+      "type": "object",
+      "properties": {
+       "command": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "command"
+      ]
+     }
+    },
+    {
+     "name": "grep",
+     "description": "Search the repo",
+     "input_schema": {
+      "type": "object",
+      "properties": {
+       "pattern": {
+        "type": "string"
+       },
+       "path": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "pattern"
+      ]
+     }
+    }
+   ]
+  },
+  "minTier": 1,
+  "maxTier": 1,
+  "notes": "finish multi-file rename without hitting getUserGroups"
+ },
+ {
+  "id": "h4-agentic-015",
+  "group": "agentic",
+  "lang": "en",
+  "intent": "edit",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "system",
+     "content": "You are a coding agent working in the user's repository. Use the tools."
+    },
+    {
+     "role": "user",
+     "content": "the /orders endpoint needs pagination, cursor based"
+    },
+    {
+     "role": "assistant",
+     "content": "I added `cursor` and `limit` to GET /orders: decode the cursor to (created_at,id), query `WHERE (created_at,id) < ($1,$2) ORDER BY created_at DESC,id DESC LIMIT $3`, and return next_cursor. Tests pass."
+    },
+    {
+     "role": "user",
+     "content": "great now do the same for the other one, invoices. its sorted by due_date ascending though"
+    }
+   ],
+   "tools": [
+    {
+     "type": "function",
+     "function": {
+      "name": "read_file",
+      "description": "Read a file from the repo",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "path": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "path"
+       ]
+      }
+     }
+    },
+    {
+     "type": "function",
+     "function": {
+      "name": "edit_file",
+      "description": "Replace text in a file",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "path": {
+         "type": "string"
+        },
+        "old": {
+         "type": "string"
+        },
+        "new": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "path"
+       ]
+      }
+     }
+    },
+    {
+     "type": "function",
+     "function": {
+      "name": "bash",
+      "description": "Run a shell command",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "command": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "command"
+       ]
+      }
+     }
+    },
+    {
+     "type": "function",
+     "function": {
+      "name": "grep",
+      "description": "Search the repo",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "pattern": {
+         "type": "string"
+        },
+        "path": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "pattern"
+       ]
+      }
+     }
+    }
+   ]
+  },
+  "minTier": 1,
+  "maxTier": 1,
+  "notes": "apply pattern with reversed comparison"
+ },
+ {
+  "id": "h4-agentic-016",
+  "group": "agentic",
+  "lang": "en",
+  "intent": "debug",
+  "wire": "anthropic",
+  "request": {
+   "model": "auto",
+   "max_tokens": 4096,
+   "messages": [
+    {
+     "role": "user",
+     "content": "build is red, fix it"
+    },
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "tool_use",
+       "id": "toolu_01",
+       "name": "bash",
+       "input": {
+        "command": "tsc --noEmit"
+       }
+      }
+     ]
+    },
+    {
+     "role": "user",
+     "content": [
+      {
+       "type": "tool_result",
+       "tool_use_id": "toolu_01",
+       "content": "src/cart.ts(18,23): error TS2532: Object is possibly 'undefined'.\nsrc/cart.ts(31,5): error TS2322: Type 'string | null' is not assignable to type 'string'.\nFound 2 errors."
+      }
+     ]
+    },
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "tool_use",
+       "id": "toolu_02",
+       "name": "read_file",
+       "input": {
+        "path": "src/cart.ts"
+       }
+      }
+     ]
+    },
+    {
+     "role": "user",
+     "content": [
+      {
+       "type": "tool_result",
+       "tool_use_id": "toolu_02",
+       "content": "...\n18: const price = catalog.get(id).price\n...\n31: const coupon: string = localStorage.getItem('coupon')"
+      }
+     ]
+    }
+   ],
+   "tools": [
+    {
+     "name": "read_file",
+     "description": "Read a file from the repo",
+     "input_schema": {
+      "type": "object",
+      "properties": {
+       "path": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "path"
+      ]
+     }
+    },
+    {
+     "name": "edit_file",
+     "description": "Replace text in a file",
+     "input_schema": {
+      "type": "object",
+      "properties": {
+       "path": {
+        "type": "string"
+       },
+       "old": {
+        "type": "string"
+       },
+       "new": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "path"
+      ]
+     }
+    },
+    {
+     "name": "bash",
+     "description": "Run a shell command",
+     "input_schema": {
+      "type": "object",
+      "properties": {
+       "command": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "command"
+      ]
+     }
+    },
+    {
+     "name": "grep",
+     "description": "Search the repo",
+     "input_schema": {
+      "type": "object",
+      "properties": {
+       "pattern": {
+        "type": "string"
+       },
+       "path": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "pattern"
+      ]
+     }
+    }
+   ]
+  },
+  "minTier": 1,
+  "maxTier": 1,
+  "notes": "routine strict-null fixes with sensible fallbacks"
+ },
+ {
+  "id": "h4-agentic-017",
+  "group": "agentic",
+  "lang": "en",
+  "intent": "edit",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "system",
+     "content": "You are a coding agent working in the user's repository. Use the tools."
+    },
+    {
+     "role": "user",
+     "content": "write a migration adding soft delete to users"
+    },
+    {
+     "role": "assistant",
+     "content": null,
+     "tool_calls": [
+      {
+       "id": "call_01",
+       "type": "function",
+       "function": {
+        "name": "bash",
+        "arguments": "{\"command\": \"ls db/migrate && cat db/schema.sql | grep -A8 'CREATE TABLE users'\"}"
+       }
+      }
+     ]
+    },
+    {
+     "role": "tool",
+     "tool_call_id": "call_01",
+     "content": "001_init.sql 002_orders.sql\nCREATE TABLE users (\n  id serial primary key,\n  email text not null unique,\n  name text\n);"
+    }
+   ],
+   "tools": [
+    {
+     "type": "function",
+     "function": {
+      "name": "read_file",
+      "description": "Read a file from the repo",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "path": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "path"
+       ]
+      }
+     }
+    },
+    {
+     "type": "function",
+     "function": {
+      "name": "edit_file",
+      "description": "Replace text in a file",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "path": {
+         "type": "string"
+        },
+        "old": {
+         "type": "string"
+        },
+        "new": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "path"
+       ]
+      }
+     }
+    },
+    {
+     "type": "function",
+     "function": {
+      "name": "bash",
+      "description": "Run a shell command",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "command": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "command"
+       ]
+      }
+     }
+    },
+    {
+     "type": "function",
+     "function": {
+      "name": "grep",
+      "description": "Search the repo",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "pattern": {
+         "type": "string"
+        },
+        "path": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "pattern"
+       ]
+      }
+     }
+    }
+   ]
+  },
+  "minTier": 1,
+  "maxTier": 1,
+  "notes": "must handle unique email with soft delete"
+ },
+ {
+  "id": "h4-agentic-018",
+  "group": "agentic",
+  "lang": "en",
+  "intent": "edit",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "system",
+     "content": "You are a coding agent working in the user's repository. Use the tools."
+    },
+    {
+     "role": "user",
+     "content": "we switched from moment to date-fns, do src/reports"
+    },
+    {
+     "role": "assistant",
+     "content": null,
+     "tool_calls": [
+      {
+       "id": "call_01",
+       "type": "function",
+       "function": {
+        "name": "grep",
+        "arguments": "{\"pattern\": \"moment\\\\(\", \"path\": \"src/reports\"}"
+       }
+      }
+     ]
+    },
+    {
+     "role": "tool",
+     "tool_call_id": "call_01",
+     "content": "src/reports/daily.js:12: moment().subtract(1,'day').startOf('day')\nsrc/reports/weekly.js:8: moment(d).isoWeek()\nsrc/reports/weekly.js:19: moment(a).diff(b,'weeks')\nsrc/reports/export.js:5: moment().format('YYYY-MM-DD[T]HH:mm')"
+    },
+    {
+     "role": "user",
+     "content": "<system-reminder>CI is configured to run on every push.</system-reminder> keep going"
+    }
+   ],
+   "tools": [
+    {
+     "type": "function",
+     "function": {
+      "name": "read_file",
+      "description": "Read a file from the repo",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "path": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "path"
+       ]
+      }
+     }
+    },
+    {
+     "type": "function",
+     "function": {
+      "name": "edit_file",
+      "description": "Replace text in a file",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "path": {
+         "type": "string"
+        },
+        "old": {
+         "type": "string"
+        },
+        "new": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "path"
+       ]
+      }
+     }
+    },
+    {
+     "type": "function",
+     "function": {
+      "name": "bash",
+      "description": "Run a shell command",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "command": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "command"
+       ]
+      }
+     }
+    },
+    {
+     "type": "function",
+     "function": {
+      "name": "grep",
+      "description": "Search the repo",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "pattern": {
+         "type": "string"
+        },
+        "path": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "pattern"
+       ]
+      }
+     }
+    }
+   ]
+  },
+  "minTier": 1,
+  "maxTier": 1,
+  "notes": "api mapping with format token differences"
+ },
+ {
+  "id": "h4-agentic-019",
+  "group": "agentic",
+  "lang": "en",
+  "intent": "debug",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "system",
+     "content": "You are a coding agent working in the user's repository. Use the tools."
+    },
+    {
+     "role": "user",
+     "content": "the nightly job emails twice, look"
+    },
+    {
+     "role": "assistant",
+     "content": null,
+     "tool_calls": [
+      {
+       "id": "call_01",
+       "type": "function",
+       "function": {
+        "name": "grep",
+        "arguments": "{\"pattern\": \"send_digest\", \"path\": \".\"}"
+       }
+      }
+     ]
+    },
+    {
+     "role": "tool",
+     "tool_call_id": "call_01",
+     "content": "cron/crontab:3:0 2 * * * app python -m jobs.digest\nk8s/cronjob.yaml:11:  schedule: \"0 2 * * *\"\nk8s/cronjob.yaml:19:  command: [python,-m,jobs.digest]"
+    }
+   ],
+   "tools": [
+    {
+     "type": "function",
+     "function": {
+      "name": "read_file",
+      "description": "Read a file from the repo",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "path": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "path"
+       ]
+      }
+     }
+    },
+    {
+     "type": "function",
+     "function": {
+      "name": "edit_file",
+      "description": "Replace text in a file",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "path": {
+         "type": "string"
+        },
+        "old": {
+         "type": "string"
+        },
+        "new": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "path"
+       ]
+      }
+     }
+    },
+    {
+     "type": "function",
+     "function": {
+      "name": "bash",
+      "description": "Run a shell command",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "command": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "command"
+       ]
+      }
+     }
+    },
+    {
+     "type": "function",
+     "function": {
+      "name": "grep",
+      "description": "Search the repo",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "pattern": {
+         "type": "string"
+        },
+        "path": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "pattern"
+       ]
+      }
+     }
+    }
+   ]
+  },
+  "minTier": 1,
+  "maxTier": 1,
+  "notes": "duplicate scheduler, explain and fix"
+ },
+ {
+  "id": "h4-agentic-020",
+  "group": "agentic",
+  "lang": "en",
+  "intent": "rewrite",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "pull the TODOs out of the codebase and turn them into a tidy issue list grouped by area"
+    },
+    {
+     "role": "assistant",
+     "content": null,
+     "tool_calls": [
+      {
+       "id": "call_01",
+       "type": "function",
+       "function": {
+        "name": "grep",
+        "arguments": "{\"pattern\": \"TODO\", \"path\": \".\"}"
+       }
+      }
+     ]
+    },
+    {
+     "role": "tool",
+     "tool_call_id": "call_01",
+     "content": "auth/session.go:40: // TODO expire on password change\nauth/oauth.go:12: // TODO pkce\nui/table.tsx:88: // TODO virtualize\nui/table.tsx:140: // TODO a11y labels\nbilling/invoice.go:7: // TODO handle proration"
+    }
+   ],
+   "tools": [
+    {
+     "type": "function",
+     "function": {
+      "name": "read_file",
+      "description": "Read a file from the repo",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "path": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "path"
+       ]
+      }
+     }
+    },
+    {
+     "type": "function",
+     "function": {
+      "name": "edit_file",
+      "description": "Replace text in a file",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "path": {
+         "type": "string"
+        },
+        "old": {
+         "type": "string"
+        },
+        "new": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "path"
+       ]
+      }
+     }
+    },
+    {
+     "type": "function",
+     "function": {
+      "name": "bash",
+      "description": "Run a shell command",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "command": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "command"
+       ]
+      }
+     }
+    },
+    {
+     "type": "function",
+     "function": {
+      "name": "grep",
+      "description": "Search the repo",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "pattern": {
+         "type": "string"
+        },
+        "path": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "pattern"
+       ]
+      }
+     }
+    }
+   ]
+  },
+  "minTier": 0,
+  "maxTier": 1,
+  "notes": "grouping short list; easy"
+ },
+ {
+  "id": "h4-agentic-021",
+  "group": "agentic",
+  "lang": "en",
+  "intent": "debug",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "system",
+     "content": "You are a coding agent working in the user's repository. Use the tools."
+    },
+    {
+     "role": "user",
+     "content": "flaky test, fails maybe 1/30 in CI never locally. find the real cause, no retries or sleeps"
+    },
+    {
+     "role": "assistant",
+     "content": null,
+     "tool_calls": [
+      {
+       "id": "call_01",
+       "type": "function",
+       "function": {
+        "name": "bash",
+        "arguments": "{\"command\": \"go test ./queue -run TestDrain -count=1\"}"
+       }
+      }
+     ]
+    },
+    {
+     "role": "tool",
+     "tool_call_id": "call_01",
+     "content": "ok queue 0.21s"
+    },
+    {
+     "role": "assistant",
+     "content": null,
+     "tool_calls": [
+      {
+       "id": "call_02",
+       "type": "function",
+       "function": {
+        "name": "read_file",
+        "arguments": "{\"path\": \"queue/queue.go\"}"
+       }
+      }
+     ]
+    },
+    {
+     "role": "tool",
+     "tool_call_id": "call_02",
+     "content": "func (q *Q) Start(n int){ for i:=0;i<n;i++ { go func(){ q.wg.Add(1); defer q.wg.Done(); for j := range q.ch { q.handle(j) } }() } }\nfunc (q *Q) Push(j Job){ select { case <-q.quit: return; default: }; q.ch <- j }\nfunc (q *Q) Drain(){ close(q.quit); close(q.ch); q.wg.Wait() }"
+    }
+   ],
+   "tools": [
+    {
+     "type": "function",
+     "function": {
+      "name": "read_file",
+      "description": "Read a file from the repo",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "path": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "path"
+       ]
+      }
+     }
+    },
+    {
+     "type": "function",
+     "function": {
+      "name": "edit_file",
+      "description": "Replace text in a file",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "path": {
+         "type": "string"
+        },
+        "old": {
+         "type": "string"
+        },
+        "new": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "path"
+       ]
+      }
+     }
+    },
+    {
+     "type": "function",
+     "function": {
+      "name": "bash",
+      "description": "Run a shell command",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "command": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "command"
+       ]
+      }
+     }
+    },
+    {
+     "type": "function",
+     "function": {
+      "name": "grep",
+      "description": "Search the repo",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "pattern": {
+         "type": "string"
+        },
+        "path": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "pattern"
+       ]
+      }
+     }
+    }
+   ]
+  },
+  "minTier": 2,
+  "maxTier": 2,
+  "notes": "wg.Add race and send-on-closed race together"
+ },
+ {
+  "id": "h4-agentic-022",
+  "group": "agentic",
+  "lang": "en",
+  "intent": "edit",
+  "wire": "anthropic",
+  "request": {
+   "model": "auto",
+   "max_tokens": 4096,
+   "system": "You are a coding agent working in the user's repository. Use the tools.",
+   "messages": [
+    {
+     "role": "user",
+     "content": "split the monolith's billing code into its own service. start by mapping every place it touches the users table"
+    },
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "tool_use",
+       "id": "toolu_01",
+       "name": "grep",
+       "input": {
+        "pattern": "users",
+        "path": "app/billing"
+       }
+      }
+     ]
+    },
+    {
+     "role": "user",
+     "content": [
+      {
+       "type": "tool_result",
+       "tool_use_id": "toolu_01",
+       "content": "app/billing/charge.rb:14: User.lock.find(id).update!(balance: ...)\napp/billing/invoice.rb:30: joins(:user).where(users: {deleted_at: nil})\napp/billing/webhook.rb:9: after_commit -> { user.recalculate_entitlements! }\napp/models/user.rb:51: has_many :invoices, dependent: :destroy\napp/admin/refunds.rb:22: ActiveRecord::Base.transaction { refund!; user.increment!(:credit) }"
+      },
+      {
+       "type": "text",
+       "text": "ok plan the whole cutover, we cannot lose or double charge anything"
+      }
+     ]
+    }
+   ],
+   "tools": [
+    {
+     "name": "read_file",
+     "description": "Read a file from the repo",
+     "input_schema": {
+      "type": "object",
+      "properties": {
+       "path": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "path"
+      ]
+     }
+    },
+    {
+     "name": "edit_file",
+     "description": "Replace text in a file",
+     "input_schema": {
+      "type": "object",
+      "properties": {
+       "path": {
+        "type": "string"
+       },
+       "old": {
+        "type": "string"
+       },
+       "new": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "path"
+      ]
+     }
+    },
+    {
+     "name": "bash",
+     "description": "Run a shell command",
+     "input_schema": {
+      "type": "object",
+      "properties": {
+       "command": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "command"
+      ]
+     }
+    },
+    {
+     "name": "grep",
+     "description": "Search the repo",
+     "input_schema": {
+      "type": "object",
+      "properties": {
+       "pattern": {
+        "type": "string"
+       },
+       "path": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "pattern"
+      ]
+     }
+    }
+   ]
+  },
+  "minTier": 2,
+  "maxTier": 2,
+  "notes": "distributed transaction decomposition"
+ },
+ {
+  "id": "h4-agentic-023",
+  "group": "agentic",
+  "lang": "en",
+  "intent": "debug",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "system",
+     "content": "You are a coding agent working in the user's repository. Use the tools."
+    },
+    {
+     "role": "user",
+     "content": "prod p99 went from 80ms to 2s after yesterdays deploy"
+    },
+    {
+     "role": "assistant",
+     "content": null,
+     "tool_calls": [
+      {
+       "id": "call_01",
+       "type": "function",
+       "function": {
+        "name": "bash",
+        "arguments": "{\"command\": \"git log --oneline -6\"}"
+       }
+      }
+     ]
+    },
+    {
+     "role": "tool",
+     "tool_call_id": "call_01",
+     "content": "a1f add request tracing middleware\nb22 upgrade pg driver 4->5\nc90 cache user perms per request\nd13 copy change"
+    },
+    {
+     "role": "assistant",
+     "content": null,
+     "tool_calls": [
+      {
+       "id": "call_02",
+       "type": "function",
+       "function": {
+        "name": "bash",
+        "arguments": "{\"command\": \"curl -s metrics | grep -E 'pool|gc'\"}"
+       }
+      }
+     ]
+    },
+    {
+     "role": "tool",
+     "tool_call_id": "call_02",
+     "content": "db_pool_wait_seconds_p99 1.84\ndb_pool_in_use 10\ndb_pool_max 10\ngc_pause_p99 0.004\ndb_query_seconds_p99 0.012"
+    }
+   ],
+   "tools": [
+    {
+     "type": "function",
+     "function": {
+      "name": "read_file",
+      "description": "Read a file from the repo",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "path": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "path"
+       ]
+      }
+     }
+    },
+    {
+     "type": "function",
+     "function": {
+      "name": "edit_file",
+      "description": "Replace text in a file",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "path": {
+         "type": "string"
+        },
+        "old": {
+         "type": "string"
+        },
+        "new": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "path"
+       ]
+      }
+     }
+    },
+    {
+     "type": "function",
+     "function": {
+      "name": "bash",
+      "description": "Run a shell command",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "command": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "command"
+       ]
+      }
+     }
+    },
+    {
+     "type": "function",
+     "function": {
+      "name": "grep",
+      "description": "Search the repo",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "pattern": {
+         "type": "string"
+        },
+        "path": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "pattern"
+       ]
+      }
+     }
+    }
+   ]
+  },
+  "minTier": 2,
+  "maxTier": 2,
+  "notes": "correlate pool exhaustion with driver/tracing changes, investigate leak"
+ },
+ {
+  "id": "h4-agentic-024",
+  "group": "agentic",
+  "lang": "en",
+  "intent": "design",
+  "wire": "anthropic",
+  "request": {
+   "model": "auto",
+   "max_tokens": 4096,
+   "messages": [
+    {
+     "role": "user",
+     "content": "our auth is a mess, sessions in memory so we cant run two replicas. move to something that scales without logging everyone out"
+    },
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "tool_use",
+       "id": "toolu_01",
+       "name": "read_file",
+       "input": {
+        "path": "server/session.js"
+       }
+      }
+     ]
+    },
+    {
+     "role": "user",
+     "content": [
+      {
+       "type": "tool_result",
+       "tool_use_id": "toolu_01",
+       "content": "const sessions = new Map()\napp.use(cookieSession)\nfunction login(u){ const sid=Math.random().toString(36).slice(2); sessions.set(sid,{uid:u.id, role:u.role, at:Date.now()}); return sid }"
+      }
+     ]
+    }
+   ],
+   "tools": [
+    {
+     "name": "read_file",
+     "description": "Read a file from the repo",
+     "input_schema": {
+      "type": "object",
+      "properties": {
+       "path": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "path"
+      ]
+     }
+    },
+    {
+     "name": "edit_file",
+     "description": "Replace text in a file",
+     "input_schema": {
+      "type": "object",
+      "properties": {
+       "path": {
+        "type": "string"
+       },
+       "old": {
+        "type": "string"
+       },
+       "new": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "path"
+      ]
+     }
+    },
+    {
+     "name": "bash",
+     "description": "Run a shell command",
+     "input_schema": {
+      "type": "object",
+      "properties": {
+       "command": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "command"
+      ]
+     }
+    },
+    {
+     "name": "grep",
+     "description": "Search the repo",
+     "input_schema": {
+      "type": "object",
+      "properties": {
+       "pattern": {
+        "type": "string"
+       },
+       "path": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "pattern"
+      ]
+     }
+    }
+   ]
+  },
+  "minTier": 1,
+  "maxTier": 2,
+  "notes": "standard redis move plus weak sid and live migration"
+ },
+ {
+  "id": "h4-agentic-025",
+  "group": "agentic",
+  "lang": "en",
+  "intent": "debug",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "system",
+     "content": "You are a coding agent working in the user's repository. Use the tools."
+    },
+    {
+     "role": "user",
+     "content": "data in the replica table doesnt match source, about 0.01% of rows. find why"
+    },
+    {
+     "role": "assistant",
+     "content": null,
+     "tool_calls": [
+      {
+       "id": "call_01",
+       "type": "function",
+       "function": {
+        "name": "read_file",
+        "arguments": "{\"path\": \"sync/incremental.py\"}"
+       }
+      }
+     ]
+    },
+    {
+     "role": "tool",
+     "tool_call_id": "call_01",
+     "content": "last = state.get('hwm')\nrows = src.query('SELECT * FROM t WHERE updated_at > %s ORDER BY updated_at LIMIT 5000', last)\ndst.upsert(rows)\nif rows: state.set('hwm', rows[-1].updated_at)\n# updated_at is set by a BEFORE UPDATE trigger using now()"
+    }
+   ],
+   "tools": [
+    {
+     "type": "function",
+     "function": {
+      "name": "read_file",
+      "description": "Read a file from the repo",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "path": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "path"
+       ]
+      }
+     }
+    },
+    {
+     "type": "function",
+     "function": {
+      "name": "edit_file",
+      "description": "Replace text in a file",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "path": {
+         "type": "string"
+        },
+        "old": {
+         "type": "string"
+        },
+        "new": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "path"
+       ]
+      }
+     }
+    },
+    {
+     "type": "function",
+     "function": {
+      "name": "bash",
+      "description": "Run a shell command",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "command": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "command"
+       ]
+      }
+     }
+    },
+    {
+     "type": "function",
+     "function": {
+      "name": "grep",
+      "description": "Search the repo",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "pattern": {
+         "type": "string"
+        },
+        "path": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "pattern"
+       ]
+      }
+     }
+    }
+   ]
+  },
+  "minTier": 2,
+  "maxTier": 2,
+  "notes": "ties at page boundary and now() = txn start with late commits"
+ },
+ {
+  "id": "h4-agentic-026",
+  "group": "agentic",
+  "lang": "en",
+  "intent": "edit",
+  "wire": "anthropic",
+  "request": {
+   "model": "auto",
+   "max_tokens": 4096,
+   "messages": [
+    {
+     "role": "user",
+     "content": "make the importer resumable"
+    },
+    {
+     "role": "assistant",
+     "content": "It now writes a checkpoint every 1000 rows and skips to it on restart."
+    },
+    {
+     "role": "user",
+     "content": "i killed it halfway and reran, now there are duplicates. same thing with the exporter probably. sort it out properly"
+    },
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "tool_use",
+       "id": "toolu_01",
+       "name": "read_file",
+       "input": {
+        "path": "importer.py"
+       }
+      }
+     ]
+    },
+    {
+     "role": "user",
+     "content": [
+      {
+       "type": "tool_result",
+       "tool_use_id": "toolu_01",
+       "content": "for i,row in enumerate(reader):\n    db.insert(row)\n    api.notify(row.id)\n    if i % 1000 == 0: ckpt.write(str(i))"
+      }
+     ]
+    }
+   ],
+   "tools": [
+    {
+     "name": "read_file",
+     "description": "Read a file from the repo",
+     "input_schema": {
+      "type": "object",
+      "properties": {
+       "path": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "path"
+      ]
+     }
+    },
+    {
+     "name": "edit_file",
+     "description": "Replace text in a file",
+     "input_schema": {
+      "type": "object",
+      "properties": {
+       "path": {
+        "type": "string"
+       },
+       "old": {
+        "type": "string"
+       },
+       "new": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "path"
+      ]
+     }
+    },
+    {
+     "name": "bash",
+     "description": "Run a shell command",
+     "input_schema": {
+      "type": "object",
+      "properties": {
+       "command": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "command"
+      ]
+     }
+    },
+    {
+     "name": "grep",
+     "description": "Search the repo",
+     "input_schema": {
+      "type": "object",
+      "properties": {
+       "pattern": {
+        "type": "string"
+       },
+       "path": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "pattern"
+      ]
+     }
+    }
+   ]
+  },
+  "minTier": 1,
+  "maxTier": 2,
+  "notes": "idempotency and atomic checkpoint, external side effect"
+ },
+ {
+  "id": "h4-agentic-027",
+  "group": "agentic",
+  "lang": "en",
+  "intent": "debug",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "system",
+     "content": "You are a coding agent working in the user's repository. Use the tools."
+    },
+    {
+     "role": "user",
+     "content": "continue"
+    },
+    {
+     "role": "assistant",
+     "content": "Where we were: the reproduction shows the websocket server leaks one listener per reconnect, but removing it in onclose did not stop the growth."
+    },
+    {
+     "role": "assistant",
+     "content": null,
+     "tool_calls": [
+      {
+       "id": "call_01",
+       "type": "function",
+       "function": {
+        "name": "bash",
+        "arguments": "{\"command\": \"node --heapsnapshot-signal=SIGUSR2 server.js & sleep 60; node analyze.js\"}"
+       }
+      }
+     ]
+    },
+    {
+     "role": "tool",
+     "tool_call_id": "call_01",
+     "content": "retained: Closure(onMsg) x 4100 <- redisSub._events.message <- ... <- Socket x 4100\nsubscribe count 4100, unsubscribe count 4100"
+    },
+    {
+     "role": "user",
+     "content": "continue"
+    }
+   ],
+   "tools": [
+    {
+     "type": "function",
+     "function": {
+      "name": "read_file",
+      "description": "Read a file from the repo",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "path": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "path"
+       ]
+      }
+     }
+    },
+    {
+     "type": "function",
+     "function": {
+      "name": "edit_file",
+      "description": "Replace text in a file",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "path": {
+         "type": "string"
+        },
+        "old": {
+         "type": "string"
+        },
+        "new": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "path"
+       ]
+      }
+     }
+    },
+    {
+     "type": "function",
+     "function": {
+      "name": "bash",
+      "description": "Run a shell command",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "command": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "command"
+       ]
+      }
+     }
+    },
+    {
+     "type": "function",
+     "function": {
+      "name": "grep",
+      "description": "Search the repo",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "pattern": {
+         "type": "string"
+        },
+        "path": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "pattern"
+       ]
+      }
+     }
+    }
+   ]
+  },
+  "minTier": 2,
+  "maxTier": 2,
+  "notes": "root cause beyond obvious: off() with new bound function or channel unsubscribe not listener removal"
+ },
+ {
+  "id": "h4-agentic-028",
+  "group": "agentic",
+  "lang": "en",
+  "intent": "design",
+  "wire": "anthropic",
+  "request": {
+   "model": "auto",
+   "max_tokens": 4096,
+   "system": "You are a coding agent working in the user's repository. Use the tools.",
+   "messages": [
+    {
+     "role": "user",
+     "content": "add multi tenancy to this app. every table. nobody must ever see another tenants data"
+    },
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "tool_use",
+       "id": "toolu_01",
+       "name": "bash",
+       "input": {
+        "command": "cat schema.sql | grep 'CREATE TABLE' ; grep -rn 'raw(' app | wc -l"
+       }
+      }
+     ]
+    },
+    {
+     "role": "user",
+     "content": [
+      {
+       "type": "tool_result",
+       "tool_use_id": "toolu_01",
+       "content": "CREATE TABLE users\nCREATE TABLE projects\nCREATE TABLE files\nCREATE TABLE audit\nCREATE TABLE jobs\n37"
+      }
+     ]
+    }
+   ],
+   "tools": [
+    {
+     "name": "read_file",
+     "description": "Read a file from the repo",
+     "input_schema": {
+      "type": "object",
+      "properties": {
+       "path": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "path"
+      ]
+     }
+    },
+    {
+     "name": "edit_file",
+     "description": "Replace text in a file",
+     "input_schema": {
+      "type": "object",
+      "properties": {
+       "path": {
+        "type": "string"
+       },
+       "old": {
+        "type": "string"
+       },
+       "new": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "path"
+      ]
+     }
+    },
+    {
+     "name": "bash",
+     "description": "Run a shell command",
+     "input_schema": {
+      "type": "object",
+      "properties": {
+       "command": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "command"
+      ]
+     }
+    },
+    {
+     "name": "grep",
+     "description": "Search the repo",
+     "input_schema": {
+      "type": "object",
+      "properties": {
+       "pattern": {
+        "type": "string"
+       },
+       "path": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "pattern"
+      ]
+     }
+    }
+   ]
+  },
+  "minTier": 2,
+  "maxTier": 2,
+  "notes": "isolation design across raw queries, jobs"
+ },
+ {
+  "id": "h4-agentic-029",
+  "group": "agentic",
+  "lang": "en",
+  "intent": "debug",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "the terraform plan wants to destroy and recreate the prod database. why and how do i stop it, DO NOT apply"
+    },
+    {
+     "role": "assistant",
+     "content": null,
+     "tool_calls": [
+      {
+       "id": "call_01",
+       "type": "function",
+       "function": {
+        "name": "bash",
+        "arguments": "{\"command\": \"terraform plan\"}"
+       }
+      }
+     ]
+    },
+    {
+     "role": "tool",
+     "tool_call_id": "call_01",
+     "content": "# module.db.aws_db_instance.this[0] must be replaced\n-/+ resource {\n  ~ identifier = \"prod-db\" -> (known after apply)\n  + snapshot_identifier = \"rds:prod-db-2026-11-01\" # forces replacement\n}"
+    }
+   ],
+   "tools": [
+    {
+     "type": "function",
+     "function": {
+      "name": "read_file",
+      "description": "Read a file from the repo",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "path": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "path"
+       ]
+      }
+     }
+    },
+    {
+     "type": "function",
+     "function": {
+      "name": "edit_file",
+      "description": "Replace text in a file",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "path": {
+         "type": "string"
+        },
+        "old": {
+         "type": "string"
+        },
+        "new": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "path"
+       ]
+      }
+     }
+    },
+    {
+     "type": "function",
+     "function": {
+      "name": "bash",
+      "description": "Run a shell command",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "command": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "command"
+       ]
+      }
+     }
+    },
+    {
+     "type": "function",
+     "function": {
+      "name": "grep",
+      "description": "Search the repo",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "pattern": {
+         "type": "string"
+        },
+        "path": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "pattern"
+       ]
+      }
+     }
+    }
+   ]
+  },
+  "minTier": 1,
+  "maxTier": 1,
+  "notes": "plan states the forcing attribute; lifecycle ignore_changes"
+ },
+ {
+  "id": "h4-agentic-030",
+  "group": "agentic",
+  "lang": "en",
+  "intent": "edit",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "system",
+     "content": "You are a coding agent working in the user's repository. Use the tools."
+    },
+    {
+     "role": "user",
+     "content": "do the same thing you did for the parser to the serializer"
+    },
+    {
+     "role": "assistant",
+     "content": "Earlier: I rewrote the parser from recursion to an explicit stack so 100k-deep documents no longer overflow, keeping error positions and key order identical; added fuzz round-trip tests."
+    },
+    {
+     "role": "assistant",
+     "content": null,
+     "tool_calls": [
+      {
+       "id": "call_01",
+       "type": "function",
+       "function": {
+        "name": "read_file",
+        "arguments": "{\"path\": \"lib/serialize.py\"}"
+       }
+      }
+     ]
+    },
+    {
+     "role": "tool",
+     "tool_call_id": "call_01",
+     "content": "def dump(o, seen=None, indent=0):\n    seen = seen or set()\n    if id(o) in seen: raise ValueError('cycle')\n    seen.add(id(o))\n    if isinstance(o, dict): body = ','.join(f'{dump(k,seen,indent+1)}:{dump(v,seen,indent+1)}' for k,v in o.items()); r = '{'+body+'}'\n    elif isinstance(o, list): r = '['+','.join(dump(x,seen,indent+1) for x in o)+']'\n    else: r = json.dumps(o)\n    seen.discard(id(o))\n    return r"
+    }
+   ],
+   "tools": [
+    {
+     "type": "function",
+     "function": {
+      "name": "read_file",
+      "description": "Read a file from the repo",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "path": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "path"
+       ]
+      }
+     }
+    },
+    {
+     "type": "function",
+     "function": {
+      "name": "edit_file",
+      "description": "Replace text in a file",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "path": {
+         "type": "string"
+        },
+        "old": {
+         "type": "string"
+        },
+        "new": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "path"
+       ]
+      }
+     }
+    },
+    {
+     "type": "function",
+     "function": {
+      "name": "bash",
+      "description": "Run a shell command",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "command": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "command"
+       ]
+      }
+     }
+    },
+    {
+     "type": "function",
+     "function": {
+      "name": "grep",
+      "description": "Search the repo",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "pattern": {
+         "type": "string"
+        },
+        "path": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "pattern"
+       ]
+      }
+     }
+    }
+   ]
+  },
+  "minTier": 1,
+  "maxTier": 2,
+  "notes": "iterative post-order with cycle detection"
+ },
+ {
+  "id": "h4-agentic-031",
+  "group": "agentic",
+  "lang": "en",
+  "intent": "debug",
+  "wire": "anthropic",
+  "request": {
+   "model": "auto",
+   "max_tokens": 4096,
+   "messages": [
+    {
+     "role": "user",
+     "content": "users in australia see bookings a day off, only some weeks"
+    },
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "tool_use",
+       "id": "toolu_01",
+       "name": "grep",
+       "input": {
+        "pattern": "Date\\(|toISOString|AT TIME ZONE",
+        "path": "."
+       }
+      }
+     ]
+    },
+    {
+     "role": "user",
+     "content": [
+      {
+       "type": "tool_result",
+       "tool_use_id": "toolu_01",
+       "content": "web/book.ts:41: new Date(dateStr).toISOString()\napi/slots.py:18: start = datetime.combine(d, t) + timedelta(weeks=i)\napi/slots.py:19: start.replace(tzinfo=tz).astimezone(utc)\ndb/q.sql:7: date_trunc('day', starts_at AT TIME ZONE 'UTC')"
+      }
+     ]
+    }
+   ],
+   "tools": [
+    {
+     "name": "read_file",
+     "description": "Read a file from the repo",
+     "input_schema": {
+      "type": "object",
+      "properties": {
+       "path": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "path"
+      ]
+     }
+    },
+    {
+     "name": "edit_file",
+     "description": "Replace text in a file",
+     "input_schema": {
+      "type": "object",
+      "properties": {
+       "path": {
+        "type": "string"
+       },
+       "old": {
+        "type": "string"
+       },
+       "new": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "path"
+      ]
+     }
+    },
+    {
+     "name": "bash",
+     "description": "Run a shell command",
+     "input_schema": {
+      "type": "object",
+      "properties": {
+       "command": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "command"
+      ]
+     }
+    },
+    {
+     "name": "grep",
+     "description": "Search the repo",
+     "input_schema": {
+      "type": "object",
+      "properties": {
+       "pattern": {
+        "type": "string"
+       },
+       "path": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "pattern"
+      ]
+     }
+    }
+   ]
+  },
+  "minTier": 2,
+  "maxTier": 2,
+  "notes": "compound timezone/DST bugs across layers"
+ },
+ {
+  "id": "h4-agentic-032",
+  "group": "agentic",
+  "lang": "en",
+  "intent": "unknown",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "resolve the merge conflicts on this branch keeping both behaviours"
+    },
+    {
+     "role": "assistant",
+     "content": null,
+     "tool_calls": [
+      {
+       "id": "call_01",
+       "type": "function",
+       "function": {
+        "name": "bash",
+        "arguments": "{\"command\": \"git diff\"}"
+       }
+      }
+     ]
+    },
+    {
+     "role": "tool",
+     "tool_call_id": "call_01",
+     "content": "<<<<<<< HEAD\n  const res = await retry(() => api.pay(order, { idemKey: order.id }), 3)\n  audit.log('paid', res)\n=======\n  const res = await api.pay(order, { currency: order.currency, idemKey: uuid() })\n  if (res.status === 'pending') return queue.push(order)\n>>>>>>> feature/multi-currency"
+    }
+   ],
+   "tools": [
+    {
+     "type": "function",
+     "function": {
+      "name": "read_file",
+      "description": "Read a file from the repo",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "path": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "path"
+       ]
+      }
+     }
+    },
+    {
+     "type": "function",
+     "function": {
+      "name": "edit_file",
+      "description": "Replace text in a file",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "path": {
+         "type": "string"
+        },
+        "old": {
+         "type": "string"
+        },
+        "new": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "path"
+       ]
+      }
+     }
+    },
+    {
+     "type": "function",
+     "function": {
+      "name": "bash",
+      "description": "Run a shell command",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "command": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "command"
+       ]
+      }
+     }
+    },
+    {
+     "type": "function",
+     "function": {
+      "name": "grep",
+      "description": "Search the repo",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "pattern": {
+         "type": "string"
+        },
+        "path": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "pattern"
+       ]
+      }
+     }
+    }
+   ]
+  },
+  "minTier": 1,
+  "maxTier": 1,
+  "notes": "merge with idempotency key subtlety"
+ },
+ {
+  "id": "h4-agentic-033",
+  "group": "agentic",
+  "lang": "en",
+  "intent": "design",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "system",
+     "content": "You are a coding agent working in the user's repository. Use the tools."
+    },
+    {
+     "role": "user",
+     "content": "go through the repo and upgrade us from django 3.2 to 5.x, fix everything that breaks, keep tests green"
+    },
+    {
+     "role": "assistant",
+     "content": null,
+     "tool_calls": [
+      {
+       "id": "call_01",
+       "type": "function",
+       "function": {
+        "name": "bash",
+        "arguments": "{\"command\": \"pip list | grep -i django; find . -name '*.py' | wc -l\"}"
+       }
+      }
+     ]
+    },
+    {
+     "role": "tool",
+     "tool_call_id": "call_01",
+     "content": "Django 3.2.18\ndjango-allauth 0.44\ndjangorestframework 3.11\ndjango-celery-beat 2.0\n812"
+    }
+   ],
+   "tools": [
+    {
+     "type": "function",
+     "function": {
+      "name": "read_file",
+      "description": "Read a file from the repo",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "path": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "path"
+       ]
+      }
+     }
+    },
+    {
+     "type": "function",
+     "function": {
+      "name": "edit_file",
+      "description": "Replace text in a file",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "path": {
+         "type": "string"
+        },
+        "old": {
+         "type": "string"
+        },
+        "new": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "path"
+       ]
+      }
+     }
+    },
+    {
+     "type": "function",
+     "function": {
+      "name": "bash",
+      "description": "Run a shell command",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "command": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "command"
+       ]
+      }
+     }
+    },
+    {
+     "type": "function",
+     "function": {
+      "name": "grep",
+      "description": "Search the repo",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "pattern": {
+         "type": "string"
+        },
+        "path": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "pattern"
+       ]
+      }
+     }
+    }
+   ]
+  },
+  "minTier": 2,
+  "maxTier": 2,
+  "notes": "large long-horizon upgrade"
+ },
+ {
+  "id": "h4-agentic-034",
+  "group": "agentic",
+  "lang": "en",
+  "intent": "debug",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "why is the checksum different between the arm and x86 builds"
+    },
+    {
+     "role": "assistant",
+     "content": null,
+     "tool_calls": [
+      {
+       "id": "call_01",
+       "type": "function",
+       "function": {
+        "name": "bash",
+        "arguments": "{\"command\": \"./hash testdata/a.bin; ssh arm ./hash testdata/a.bin\"}"
+       }
+      }
+     ]
+    },
+    {
+     "role": "tool",
+     "tool_call_id": "call_01",
+     "content": "9f31c2aa\n1be07d45"
+    },
+    {
+     "role": "assistant",
+     "content": null,
+     "tool_calls": [
+      {
+       "id": "call_02",
+       "type": "function",
+       "function": {
+        "name": "read_file",
+        "arguments": "{\"path\": \"hash.c\"}"
+       }
+      }
+     ]
+    },
+    {
+     "role": "tool",
+     "tool_call_id": "call_02",
+     "content": "uint32_t h(const char *p, size_t n){ uint32_t x=0; for(size_t i=0;i<n;i++) x = x*31 + p[i]; return x; }"
+    }
+   ],
+   "tools": [
+    {
+     "type": "function",
+     "function": {
+      "name": "read_file",
+      "description": "Read a file from the repo",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "path": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "path"
+       ]
+      }
+     }
+    },
+    {
+     "type": "function",
+     "function": {
+      "name": "edit_file",
+      "description": "Replace text in a file",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "path": {
+         "type": "string"
+        },
+        "old": {
+         "type": "string"
+        },
+        "new": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "path"
+       ]
+      }
+     }
+    },
+    {
+     "type": "function",
+     "function": {
+      "name": "bash",
+      "description": "Run a shell command",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "command": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "command"
+       ]
+      }
+     }
+    },
+    {
+     "type": "function",
+     "function": {
+      "name": "grep",
+      "description": "Search the repo",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "pattern": {
+         "type": "string"
+        },
+        "path": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "pattern"
+       ]
+      }
+     }
+    }
+   ]
+  },
+  "minTier": 0,
+  "maxTier": 1,
+  "notes": "char signedness, small snippet"
+ },
+ {
+  "id": "h4-agentic-035",
+  "group": "agentic",
+  "lang": "en",
+  "intent": "debug",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "system",
+     "content": "You are a coding agent working in the user's repository. Use the tools."
+    },
+    {
+     "role": "user",
+     "content": "the sync tool sometimes deletes files the user just created. figure out how"
+    },
+    {
+     "role": "assistant",
+     "content": null,
+     "tool_calls": [
+      {
+       "id": "call_01",
+       "type": "function",
+       "function": {
+        "name": "read_file",
+        "arguments": "{\"path\": \"sync.py\"}"
+       }
+      }
+     ]
+    },
+    {
+     "role": "tool",
+     "tool_call_id": "call_01",
+     "content": "remote = list_remote()\nlocal = scan(root)\nfor p in local:\n    if p not in remote and p in state.seen: os.remove(p)\n    elif p not in remote: upload(p)\nfor p in remote:\n    if p not in local: download(p)\nstate.seen = set(remote) | set(local)\nstate.save()"
+    },
+    {
+     "role": "user",
+     "content": "yes and? it has to survive crashes and two machines"
+    }
+   ],
+   "tools": [
+    {
+     "type": "function",
+     "function": {
+      "name": "read_file",
+      "description": "Read a file from the repo",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "path": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "path"
+       ]
+      }
+     }
+    },
+    {
+     "type": "function",
+     "function": {
+      "name": "edit_file",
+      "description": "Replace text in a file",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "path": {
+         "type": "string"
+        },
+        "old": {
+         "type": "string"
+        },
+        "new": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "path"
+       ]
+      }
+     }
+    },
+    {
+     "type": "function",
+     "function": {
+      "name": "bash",
+      "description": "Run a shell command",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "command": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "command"
+       ]
+      }
+     }
+    },
+    {
+     "type": "function",
+     "function": {
+      "name": "grep",
+      "description": "Search the repo",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "pattern": {
+         "type": "string"
+        },
+        "path": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "pattern"
+       ]
+      }
+     }
+    }
+   ]
+  },
+  "minTier": 2,
+  "maxTier": 2,
+  "notes": "three way sync semantics, crash and concurrency"
+ },
+ {
+  "id": "h4-agentic-036",
+  "group": "agentic",
+  "lang": "en",
+  "intent": "design",
+  "wire": "anthropic",
+  "request": {
+   "model": "auto",
+   "max_tokens": 4096,
+   "system": "You are a coding agent working in the user's repository. Use the tools.",
+   "messages": [
+    {
+     "role": "user",
+     "content": "we need to rotate the encryption key for the pii columns without downtime"
+    },
+    {
+     "role": "assistant",
+     "content": [
+      {
+       "type": "tool_use",
+       "id": "toolu_01",
+       "name": "grep",
+       "input": {
+        "pattern": "encrypt\\(|decrypt\\(",
+        "path": "app"
+       }
+      }
+     ]
+    },
+    {
+     "role": "user",
+     "content": [
+      {
+       "type": "tool_result",
+       "tool_use_id": "toolu_01",
+       "content": "app/models/patient.py:12: ssn = encrypt(v, KEY)\napp/jobs/export.py:40: decrypt(row.ssn, KEY)\napp/search.py:8: where(ssn=encrypt(q, KEY))  # deterministic mode\nreporting/etl.sql:3: -- reads ssn_ciphertext directly"
+      }
+     ]
+    }
+   ],
+   "tools": [
+    {
+     "name": "read_file",
+     "description": "Read a file from the repo",
+     "input_schema": {
+      "type": "object",
+      "properties": {
+       "path": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "path"
+      ]
+     }
+    },
+    {
+     "name": "edit_file",
+     "description": "Replace text in a file",
+     "input_schema": {
+      "type": "object",
+      "properties": {
+       "path": {
+        "type": "string"
+       },
+       "old": {
+        "type": "string"
+       },
+       "new": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "path"
+      ]
+     }
+    },
+    {
+     "name": "bash",
+     "description": "Run a shell command",
+     "input_schema": {
+      "type": "object",
+      "properties": {
+       "command": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "command"
+      ]
+     }
+    },
+    {
+     "name": "grep",
+     "description": "Search the repo",
+     "input_schema": {
+      "type": "object",
+      "properties": {
+       "pattern": {
+        "type": "string"
+       },
+       "path": {
+        "type": "string"
+       }
+      },
+      "required": [
+       "pattern"
+      ]
+     }
+    }
+   ]
+  },
+  "minTier": 2,
+  "maxTier": 2,
+  "notes": "dual key rollout with deterministic search and ETL"
+ },
+ {
+  "id": "h4-agentic-037",
+  "group": "agentic",
+  "lang": "en",
+  "intent": "debug",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "segfault only in release build, only on the second request"
+    },
+    {
+     "role": "assistant",
+     "content": null,
+     "tool_calls": [
+      {
+       "id": "call_01",
+       "type": "function",
+       "function": {
+        "name": "bash",
+        "arguments": "{\"command\": \"gdb -batch -ex r -ex bt --args ./srv_release\"}"
+       }
+      }
+     ]
+    },
+    {
+     "role": "tool",
+     "tool_call_id": "call_01",
+     "content": "#0 __memcpy_avx\n#1 Response::write (this=0x55.., body=<optimized out>)\n#2 handle"
+    },
+    {
+     "role": "assistant",
+     "content": null,
+     "tool_calls": [
+      {
+       "id": "call_02",
+       "type": "function",
+       "function": {
+        "name": "read_file",
+        "arguments": "{\"path\": \"handler.cpp\"}"
+       }
+      }
+     ]
+    },
+    {
+     "role": "tool",
+     "tool_call_id": "call_02",
+     "content": "std::string_view header_for(const Req& r){ static std::string last; if(r.path!=last){ last = r.path; } auto h = \"X-Path: \" + last; return h; }\nvoid handle(const Req& r, Response& res){ auto h = header_for(r); res.defer([&]{ res.write(h); }); }"
+    }
+   ],
+   "tools": [
+    {
+     "type": "function",
+     "function": {
+      "name": "read_file",
+      "description": "Read a file from the repo",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "path": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "path"
+       ]
+      }
+     }
+    },
+    {
+     "type": "function",
+     "function": {
+      "name": "edit_file",
+      "description": "Replace text in a file",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "path": {
+         "type": "string"
+        },
+        "old": {
+         "type": "string"
+        },
+        "new": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "path"
+       ]
+      }
+     }
+    },
+    {
+     "type": "function",
+     "function": {
+      "name": "bash",
+      "description": "Run a shell command",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "command": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "command"
+       ]
+      }
+     }
+    },
+    {
+     "type": "function",
+     "function": {
+      "name": "grep",
+      "description": "Search the repo",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "pattern": {
+         "type": "string"
+        },
+        "path": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "pattern"
+       ]
+      }
+     }
+    }
+   ]
+  },
+  "minTier": 1,
+  "maxTier": 2,
+  "notes": "dangling view and dangling ref capture, both visible"
+ },
+ {
+  "id": "h4-agentic-038",
+  "group": "agentic",
+  "lang": "en",
+  "intent": "design",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "system",
+     "content": "You are a coding agent working in the user's repository. Use the tools."
+    },
+    {
+     "role": "user",
+     "content": "our CI takes 55 minutes. get it under 15 without dropping any test"
+    },
+    {
+     "role": "assistant",
+     "content": null,
+     "tool_calls": [
+      {
+       "id": "call_01",
+       "type": "function",
+       "function": {
+        "name": "bash",
+        "arguments": "{\"command\": \"cat .ci.yml; cat ci-timings.txt\"}"
+       }
+      }
+     ]
+    },
+    {
+     "role": "tool",
+     "tool_call_id": "call_01",
+     "content": "jobs: build(12m) -> unit(18m) -> integration(21m, shares one postgres, tests truncate tables) -> e2e(4m)\nbuild: no cache, builds 3 docker images serially\nunit: single process, 40% of time in 12 tests that sleep"
+    }
+   ],
+   "tools": [
+    {
+     "type": "function",
+     "function": {
+      "name": "read_file",
+      "description": "Read a file from the repo",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "path": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "path"
+       ]
+      }
+     }
+    },
+    {
+     "type": "function",
+     "function": {
+      "name": "edit_file",
+      "description": "Replace text in a file",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "path": {
+         "type": "string"
+        },
+        "old": {
+         "type": "string"
+        },
+        "new": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "path"
+       ]
+      }
+     }
+    },
+    {
+     "type": "function",
+     "function": {
+      "name": "bash",
+      "description": "Run a shell command",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "command": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "command"
+       ]
+      }
+     }
+    },
+    {
+     "type": "function",
+     "function": {
+      "name": "grep",
+      "description": "Search the repo",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "pattern": {
+         "type": "string"
+        },
+        "path": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "pattern"
+       ]
+      }
+     }
+    }
+   ]
+  },
+  "minTier": 1,
+  "maxTier": 2,
+  "notes": "several known optimisations plus db isolation"
+ },
+ {
+  "id": "h4-agentic-039",
+  "group": "agentic",
+  "lang": "en",
+  "intent": "debug",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "system",
+     "content": "You are a coding agent working in the user's repository. Use the tools."
+    },
+    {
+     "role": "user",
+     "content": "after the failover we have rows in orders pointing at customers that dont exist. how is that possible with a foreign key, and recover them"
+    },
+    {
+     "role": "assistant",
+     "content": null,
+     "tool_calls": [
+      {
+       "id": "call_01",
+       "type": "function",
+       "function": {
+        "name": "bash",
+        "arguments": "{\"command\": \"psql -c 'select conname, convalidated from pg_constraint where conrelid=$$orders$$::regclass'; grep -E 'synchronous|replica_role' -r infra/ scripts/\"}"
+       }
+      }
+     ]
+    },
+    {
+     "role": "tool",
+     "tool_call_id": "call_01",
+     "content": "orders_customer_fk | t\ninfra/pg.conf: synchronous_commit = local\nscripts/bulk_load.sh: SET session_replication_role = replica;"
+    }
+   ],
+   "tools": [
+    {
+     "type": "function",
+     "function": {
+      "name": "read_file",
+      "description": "Read a file from the repo",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "path": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "path"
+       ]
+      }
+     }
+    },
+    {
+     "type": "function",
+     "function": {
+      "name": "edit_file",
+      "description": "Replace text in a file",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "path": {
+         "type": "string"
+        },
+        "old": {
+         "type": "string"
+        },
+        "new": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "path"
+       ]
+      }
+     }
+    },
+    {
+     "type": "function",
+     "function": {
+      "name": "bash",
+      "description": "Run a shell command",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "command": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "command"
+       ]
+      }
+     }
+    },
+    {
+     "type": "function",
+     "function": {
+      "name": "grep",
+      "description": "Search the repo",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "pattern": {
+         "type": "string"
+        },
+        "path": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "pattern"
+       ]
+      }
+     }
+    }
+   ]
+  },
+  "minTier": 2,
+  "maxTier": 2,
+  "notes": "two candidate mechanisms, safe recovery from old primary WAL"
+ },
+ {
+  "id": "h4-agentic-040",
+  "group": "agentic",
+  "lang": "en",
+  "intent": "edit",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "system",
+     "content": "You are a coding agent working in the user's repository. Use the tools."
+    },
+    {
+     "role": "user",
+     "content": "our nightly billing run double charges if it gets restarted. make it safe to kill at any point"
+    },
+    {
+     "role": "assistant",
+     "content": null,
+     "tool_calls": [
+      {
+       "id": "call_01",
+       "type": "function",
+       "function": {
+        "name": "read_file",
+        "arguments": "{\"path\": \"bill.py\"}"
+       }
+      }
+     ]
+    },
+    {
+     "role": "tool",
+     "tool_call_id": "call_01",
+     "content": "for c in db.query('select * from customers where due'):\n    ref = stripe.PaymentIntent.create(amount=c.amount, customer=c.sid, confirm=True)\n    db.execute('update customers set due=false, last_ref=%s where id=%s', ref.id, c.id)\n    send_receipt(c)"
+    }
+   ],
+   "tools": [
+    {
+     "type": "function",
+     "function": {
+      "name": "read_file",
+      "description": "Read a file from the repo",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "path": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "path"
+       ]
+      }
+     }
+    },
+    {
+     "type": "function",
+     "function": {
+      "name": "edit_file",
+      "description": "Replace text in a file",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "path": {
+         "type": "string"
+        },
+        "old": {
+         "type": "string"
+        },
+        "new": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "path"
+       ]
+      }
+     }
+    },
+    {
+     "type": "function",
+     "function": {
+      "name": "bash",
+      "description": "Run a shell command",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "command": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "command"
+       ]
+      }
+     }
+    },
+    {
+     "type": "function",
+     "function": {
+      "name": "grep",
+      "description": "Search the repo",
+      "parameters": {
+       "type": "object",
+       "properties": {
+        "pattern": {
+         "type": "string"
+        },
+        "path": {
+         "type": "string"
+        }
+       },
+       "required": [
+        "pattern"
+       ]
+      }
+     }
+    }
+   ]
+  },
+  "minTier": 2,
+  "maxTier": 2,
+  "notes": "idempotency keys with expiry, outbox, reconciliation"
+ }
+]

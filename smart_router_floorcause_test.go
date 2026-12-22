@@ -171,7 +171,13 @@ func TestRouterV2DefaultsUnchanged(t *testing.T) {
 			for _, l := range evalLayouts {
 				want := golden[fx.ID][l.name]
 				require.NotNil(t, want, "%s %s missing from golden", fx.ID, l.name)
-				c := classifySmart(evalRouter(t, l.mins, smartClassifierV2), fx.Request, fx.endpoint())
+				// shadowClassifier "off" is the old value; the default adds a shadow and changes nothing else.
+				off := evalRouter(t, l.mins, smartClassifierV2)
+				off.shadowV3 = false
+				c := classifySmart(off, fx.Request, fx.endpoint())
+				on := classifySmart(evalRouter(t, l.mins, smartClassifierV2), fx.Request, fx.endpoint())
+				on.shadowRank = c.shadowRank
+				assert.Equal(t, c, on, "%s %s: the default shadow changed the live result", fx.ID, l.name)
 				got := []any{float64(c.rank), c.reason, float64(c.score), float64(c.hardRank), float64(c.shadowRank)}
 				assert.Equal(t, want, got, "%s %s", fx.ID, l.name)
 				seen++

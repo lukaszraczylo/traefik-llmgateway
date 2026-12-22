@@ -13,6 +13,11 @@ import (
 // to Anthropic's Messages API must carry.
 const anthropicAPIVersion = "2023-06-01"
 
+const (
+	anthropicMaxTemperature = 1.0
+	droppedTemperature      = "temperature above 1 (clamped to 1)"
+)
+
 // anthropicDefaultMaxTokens is the value anthropicRequestFromOpenAI sends
 // for "max_tokens" when the OpenAI request supplies neither "max_tokens"
 // nor "max_completion_tokens" — Anthropic requires the field, OpenAI does
@@ -70,6 +75,9 @@ func isTruthy(v any) bool {
 		return t
 	case float64:
 		return t != 0
+	case json.Number:
+		f, err := t.Float64()
+		return err != nil || f != 0
 	case string:
 		return t != ""
 	case map[string]any:
@@ -83,11 +91,14 @@ func isTruthy(v any) bool {
 	}
 }
 
-// toFloat64 extracts a numeric value from v, which may be float64 (the
-// normal shape after json.Unmarshal into map[string]any) or a Go-native
+// toFloat64 extracts a numeric value from v, which may be json.Number (a
+// decoded request, decodeJSONKeepNumbers), float64 or a Go-native
 // int/int64/float32 (a test, or a caller that builds req by hand).
 func toFloat64(v any) (float64, bool) {
 	switch n := v.(type) {
+	case json.Number:
+		f, err := n.Float64()
+		return f, err == nil
 	case float64:
 		return n, true
 	case float32:
@@ -105,6 +116,12 @@ func toFloat64(v any) (float64, bool) {
 // range saturates, because Go leaves that conversion implementation-defined;
 // NaN is refused.
 func toInt64(v any) (int64, bool) {
+	if n, isNumber := v.(json.Number); isNumber {
+		// Exact above 2^53. Fractions and out-of-range values fall through.
+		if i, err := n.Int64(); err == nil {
+			return i, true
+		}
+	}
 	f, ok := toFloat64(v)
 	if !ok || math.IsNaN(f) {
 		return 0, false
@@ -183,6 +200,9 @@ func anthropicContentBlockFromOpenAI(pm map[string]any) (map[string]any, error) 
 	case "text":
 		text, _ := pm["text"].(string)
 		return map[string]any{"type": "text", "text": text}, nil
+	case "refusal":
+		text, _ := pm["refusal"].(string)
+		return map[string]any{"type": "text", "text": text}, nil
 	case "image_url":
 		iu, _ := pm["image_url"].(map[string]any)
 		url, _ := iu["url"].(string)
@@ -213,7 +233,7 @@ func anthropicToolUseBlockFromOpenAI(tc any) (map[string]any, error) {
 
 	input := any(map[string]any{})
 	if argsStr != "" {
-		if err := json.Unmarshal([]byte(argsStr), &input); err != nil {
+		if err := decodeJSONKeepNumbers([]byte(argsStr), &input); err != nil {
 			return nil, &translateError{msg: "assistant tool_calls[].function.arguments is not valid JSON"}
 		}
 	}
@@ -234,7 +254,7 @@ func anthropicMessageFromOpenAI(msg map[string]any, role string) (map[string]any
 		toolCalls, _ = msg["tool_calls"].([]any)
 	}
 
-	if s, ok := contentVal.(string); ok && len(toolCalls) == 0 {
+	if s, ok := contentVal.(string); ok && len(toolCalls) == 0 && (s != "" || role != "assistant") {
 		return map[string]any{"role": role, "content": s}, nil
 	}
 
@@ -268,6 +288,14 @@ func anthropicMessageFromOpenAI(msg map[string]any, role string) (map[string]any
 		blocks = append(blocks, block)
 	}
 
+	if blocks == nil && role == "assistant" {
+		refusal, _ := msg["refusal"].(string)
+		if refusal == "" {
+			// The API rejects an empty turn, so it is left out.
+			return nil, nil
+		}
+		blocks = []any{map[string]any{"type": "text", "text": refusal}}
+	}
 	if blocks == nil {
 		blocks = []any{}
 	}
@@ -357,6 +385,14 @@ func anthropicToolChoiceFromOpenAI(tc any) (choice map[string]any, dropTools boo
 	return nil, false
 }
 
+// objectSchemaOr returns schema, or the empty object schema both APIs accept for a tool without parameters.
+func objectSchemaOr(schema any) any {
+	if schema == nil {
+		return map[string]any{"type": "object", "properties": map[string]any{}}
+	}
+	return schema
+}
+
 // anthropicToolsFromOpenAI maps OpenAI's tools[].function{name,
 // description, parameters} to Anthropic's tools[]{name, description,
 // input_schema}, per the mapping table's tools row.
@@ -370,7 +406,7 @@ func anthropicToolsFromOpenAI(toolsRaw []any) []any {
 		fn, _ := tm["function"].(map[string]any)
 		entry := map[string]any{
 			"name":         fn["name"],
-			"input_schema": fn["parameters"],
+			"input_schema": objectSchemaOr(fn["parameters"]),
 		}
 		if desc, ok := fn["description"]; ok {
 			entry["description"] = desc
@@ -378,6 +414,56 @@ func anthropicToolsFromOpenAI(toolsRaw []any) []any {
 		out = append(out, entry)
 	}
 	return out
+}
+
+// disableParallelToolUse sets Anthropic's flag, which lives in tool_choice. The "none" type calls no tool.
+func disableParallelToolUse(out map[string]any) {
+	choice, ok := out["tool_choice"].(map[string]any)
+	if !ok {
+		choice = map[string]any{"type": "auto"}
+		out["tool_choice"] = choice
+	}
+	if choice["type"] != "none" {
+		choice["disable_parallel_tool_use"] = true
+	}
+}
+
+// responseFormatFrom reads OpenAI's response_format. kind is "" for the default, else "json_object" or
+// "json_schema". supported is false for any other value.
+func responseFormatFrom(req map[string]any) (kind string, schema any, supported bool) {
+	v := req["response_format"]
+	if v == nil {
+		return "", nil, true
+	}
+	format, _ := v.(map[string]any)
+	switch format["type"] {
+	case "text":
+		return "", nil, true
+	case "json_object":
+		return "json_object", nil, true
+	case "json_schema":
+		js, _ := format["json_schema"].(map[string]any)
+		return "json_schema", js["schema"], true
+	}
+	return "", nil, false
+}
+
+// anthropicDroppedFields names the request fields that anthropicRequestFromOpenAI leaves out or changes.
+func anthropicDroppedFields(req map[string]any) []string {
+	var fields []string
+	if kind, schema, supported := responseFormatFrom(req); !supported || (kind != "" && schema == nil) {
+		fields = append(fields, "response_format")
+	}
+	if temperatureAboveAnthropicMax(req["temperature"]) {
+		fields = append(fields, droppedTemperature)
+	}
+	return fields
+}
+
+// temperatureAboveAnthropicMax is true for a value that OpenAI allows and Anthropic refuses.
+func temperatureAboveAnthropicMax(v any) bool {
+	t, ok := toFloat64(v)
+	return ok && t > anthropicMaxTemperature
 }
 
 // anthropicRequestFromOpenAI maps an OpenAI chat-completion request body
@@ -407,7 +493,7 @@ func anthropicRequestFromOpenAI(req map[string]any) (map[string]any, error) {
 		out["model"] = model
 	}
 
-	msgsRaw, _ := req["messages"].([]any)
+	msgsRaw, _ := withStrippedMessages(req, stripOpenAIMessageSignatures)["messages"].([]any)
 	var systemParts []string
 	var systemBlocks []any
 	systemMarked := false
@@ -478,7 +564,9 @@ func anthropicRequestFromOpenAI(req map[string]any) (map[string]any, error) {
 			if err != nil {
 				return nil, err
 			}
-			anthMsgs = append(anthMsgs, am)
+			if am != nil {
+				anthMsgs = append(anthMsgs, am)
+			}
 		case "tool":
 			historyHasToolBlocks = true
 			pendingToolResults = append(pendingToolResults, anthropicToolResultBlock(msg))
@@ -493,18 +581,17 @@ func anthropicRequestFromOpenAI(req map[string]any) (map[string]any, error) {
 	out["messages"] = anthMsgs
 
 	maxTokens := int64(anthropicDefaultMaxTokens)
-	if v, ok := req["max_completion_tokens"]; ok {
-		if n, ok2 := toInt64(v); ok2 {
-			maxTokens = n
-		}
-	} else if v, ok := req["max_tokens"]; ok {
-		if n, ok2 := toInt64(v); ok2 {
-			maxTokens = n
-		}
+	if n, ok := toInt64(req["max_completion_tokens"]); ok {
+		maxTokens = n
+	} else if n, ok := toInt64(req["max_tokens"]); ok {
+		maxTokens = n
 	}
 	out["max_tokens"] = maxTokens
 
 	if v, ok := req["temperature"]; ok {
+		if temperatureAboveAnthropicMax(v) {
+			v = anthropicMaxTemperature
+		}
 		out["temperature"] = v
 	}
 	if v, ok := req["top_p"]; ok {
@@ -548,6 +635,16 @@ func anthropicRequestFromOpenAI(req map[string]any) (map[string]any, error) {
 	}
 	if hasTools && !dropTools {
 		out["tools"] = anthropicToolsFromOpenAI(toolsRaw)
+		if req["parallel_tool_calls"] == false {
+			disableParallelToolUse(out)
+		}
+	}
+
+	// Anthropic's structured output needs a schema. A format without one is dropped
+	// (anthropicDroppedFields), because such requests were always served.
+	_, schema, _ := responseFormatFrom(req)
+	if schema != nil {
+		out["output_config"] = map[string]any{"format": map[string]any{"type": "json_schema", "schema": schema}}
 	}
 
 	if v, ok := req["user"]; ok {
@@ -584,6 +681,14 @@ type anthropicUsagePayload struct {
 	OutputTokens             int64 `json:"output_tokens"`
 	CacheCreationInputTokens int64 `json:"cache_creation_input_tokens"`
 	CacheReadInputTokens     int64 `json:"cache_read_input_tokens"`
+
+	CacheCreation anthropicCacheCreation `json:"cache_creation"`
+}
+
+// anthropicCacheCreation splits cache_creation_input_tokens by lifetime. The
+// five-minute part is the rest of the total, so only the one-hour part is read.
+type anthropicCacheCreation struct {
+	Ephemeral1h int64 `json:"ephemeral_1h_input_tokens"`
 }
 
 // totalInputTokens returns the full input-side token count Anthropic
@@ -616,7 +721,7 @@ type anthropicResponseBody struct {
 // OpenAI-safe default for a completed turn.
 func anthropicFinishReason(stopReason string) string {
 	switch stopReason {
-	case "max_tokens":
+	case "max_tokens", "model_context_window_exceeded":
 		return "length"
 	case "tool_use":
 		return "tool_calls"
@@ -683,7 +788,7 @@ func openAIResponseFromAnthropic(body []byte, model string, created int64) (map[
 	}
 
 	finish := anthropicFinishReason(resp.StopReason)
-	u := withAnswerFlags(usage{prompt: resp.Usage.totalInputTokens(), completion: resp.Usage.OutputTokens, cached: resp.Usage.CacheReadInputTokens, cacheWrite: resp.Usage.CacheCreationInputTokens}, finish, anthropicHasOutput(resp.Content))
+	u := withAnswerFlags(usage{prompt: resp.Usage.totalInputTokens(), completion: resp.Usage.OutputTokens, cached: resp.Usage.CacheReadInputTokens, cacheWrite: resp.Usage.CacheCreationInputTokens, cacheWrite1h: resp.Usage.CacheCreation.Ephemeral1h}, finish, anthropicHasOutput(resp.Content))
 
 	out := map[string]any{
 		"id":      chatCompletionIDPrefix + resp.ID,
@@ -695,11 +800,7 @@ func openAIResponseFromAnthropic(body []byte, model string, created int64) (map[
 			"message":       message,
 			"finish_reason": finish,
 		}},
-		"usage": map[string]any{
-			"prompt_tokens":     u.prompt,
-			"completion_tokens": u.completion,
-			"total_tokens":      u.total(),
-		},
+		"usage": openAIUsageMap(u),
 	}
 	return out, u, nil
 }
@@ -711,7 +812,7 @@ func openAIResponseFromAnthropic(body []byte, model string, created int64) (map[
 func reMarshalToolInput(raw json.RawMessage) (string, error) {
 	parsed := any(map[string]any{})
 	if len(raw) > 0 {
-		if err := json.Unmarshal(raw, &parsed); err != nil {
+		if err := decodeJSONKeepNumbers(raw, &parsed); err != nil {
 			return "", fmt.Errorf("%w: decode tool_use input: %w", errUpstream, err)
 		}
 	}
@@ -745,8 +846,12 @@ type anthropicStreamState struct {
 	created         int64
 	nextToolOrdinal int
 	hasOutput       bool
+	// complete latches once the upstream reported a stop reason or message_stop.
+	complete bool
 	// outBytes counts forwarded delta text, for the estimate when the stream aborts before message_delta.
 	outBytes int64
+	// input holds the highest input-side counts reported so far.
+	input anthropicUsagePayload
 }
 
 // newAnthropicStreamState returns an anthropicStreamState for one
@@ -911,11 +1016,7 @@ func (st *anthropicStreamState) usageChunk() []byte {
 		"created": st.created,
 		"model":   st.model,
 		"choices": []any{},
-		"usage": map[string]any{
-			"prompt_tokens":     st.u.prompt,
-			"completion_tokens": st.u.completion,
-			"total_tokens":      st.u.total(),
-		},
+		"usage":   openAIUsageMap(st.u),
 	})
 	if err != nil {
 		// Built entirely from this file's own map[string]any/string/int64
@@ -974,6 +1075,27 @@ type anthropicErrorEventPayload struct {
 	} `json:"error"`
 }
 
+// mergeInputUsage keeps the highest value of each input count: message_delta repeats them cumulatively,
+// and an absent one decodes to 0.
+func (st *anthropicStreamState) mergeInputUsage(p anthropicUsagePayload) {
+	if p.InputTokens > st.input.InputTokens {
+		st.input.InputTokens = p.InputTokens
+	}
+	if p.CacheCreationInputTokens > st.input.CacheCreationInputTokens {
+		st.input.CacheCreationInputTokens = p.CacheCreationInputTokens
+	}
+	if p.CacheReadInputTokens > st.input.CacheReadInputTokens {
+		st.input.CacheReadInputTokens = p.CacheReadInputTokens
+	}
+	if p.CacheCreation.Ephemeral1h > st.input.CacheCreation.Ephemeral1h {
+		st.input.CacheCreation.Ephemeral1h = p.CacheCreation.Ephemeral1h
+	}
+	st.u.prompt = st.input.totalInputTokens()
+	st.u.cached = st.input.CacheReadInputTokens
+	st.u.cacheWrite = st.input.CacheCreationInputTokens
+	st.u.cacheWrite1h = st.input.CacheCreation.Ephemeral1h
+}
+
 // translate maps one upstream Anthropic SSE event to zero or more
 // OpenAI-shaped "chat.completion.chunk" payloads, per this file's stream
 // mapping table:
@@ -1012,9 +1134,7 @@ func (st *anthropicStreamState) translate(ev sseEvent) ([][]byte, error) {
 		}
 		st.id = p.Message.ID
 		st.content.set(chatCompletionIDPrefix+st.id, st.model, st.created)
-		st.u.prompt = p.Message.Usage.totalInputTokens()
-		st.u.cached = p.Message.Usage.CacheReadInputTokens
-		st.u.cacheWrite = p.Message.Usage.CacheCreationInputTokens
+		st.mergeInputUsage(p.Message.Usage)
 		return [][]byte{st.chunk(map[string]any{"role": "assistant"}, nil)}, nil
 
 	case "content_block_start":
@@ -1081,10 +1201,18 @@ func (st *anthropicStreamState) translate(ev sseEvent) ([][]byte, error) {
 		if err := json.Unmarshal(ev.data, &p); err != nil {
 			return nil, fmt.Errorf("%w: decode anthropic message_delta event: %w", errUpstream, err)
 		}
+		st.mergeInputUsage(p.Usage)
 		st.u.completion = p.Usage.OutputTokens
 		reason := anthropicFinishReason(p.Delta.StopReason)
 		st.finish = reason
+		if p.Delta.StopReason != "" {
+			st.complete = true
+		}
 		return [][]byte{st.chunk(map[string]any{}, &reason)}, nil
+
+	case "message_stop":
+		st.complete = true
+		return nil, nil
 
 	case "error":
 		var p anthropicErrorEventPayload
@@ -1100,7 +1228,7 @@ func (st *anthropicStreamState) translate(ev sseEvent) ([][]byte, error) {
 		return [][]byte{chunk}, fmt.Errorf("llmgateway: anthropic stream error: %s", p.Error.Message)
 
 	default:
-		// message_stop, ping, content_block_stop, and anything unrecognized.
+		// ping, content_block_stop, and anything unrecognized.
 		return nil, nil
 	}
 }
@@ -1246,6 +1374,52 @@ func openAIToolResultContentString(content any) string {
 	}
 }
 
+// openAIImagesFromToolResult returns a tool_result's images, which an OpenAI tool message cannot carry.
+// An image that is not base64 is left out and named in dropped.
+func openAIImagesFromToolResult(content any) (images []any, dropped []string) {
+	blocks, _ := content.([]any)
+	for _, block := range blocks {
+		bm, _ := block.(map[string]any)
+		if bm["type"] != "image" {
+			continue
+		}
+		part, err := openAIContentPartFromAnthropicImage(bm)
+		if err != nil {
+			src, _ := bm["source"].(map[string]any)
+			srcType, _ := src["type"].(string)
+			dropped = append(dropped, "tool_result image source "+srcType)
+			continue
+		}
+		images = append(images, part)
+	}
+	return images, dropped
+}
+
+// insertToolResultImages puts images in one user message after the last tool message,
+// joining the user message that already follows it.
+func insertToolResultImages(msgs, images []any) []any {
+	if len(images) == 0 {
+		return msgs
+	}
+	at := len(msgs)
+	for at > 0 {
+		if m, _ := msgs[at-1].(map[string]any); m["role"] == "tool" {
+			break
+		}
+		at--
+	}
+	if at < len(msgs) {
+		next, _ := msgs[at].(map[string]any)
+		if parts, ok := next["content"].([]any); ok && next["role"] == "user" {
+			next["content"] = append(images, parts...)
+			return msgs
+		}
+	}
+	out := append([]any{}, msgs[:at]...)
+	out = append(out, map[string]any{"role": "user", "content": images})
+	return append(out, msgs[at:]...)
+}
+
 // openAIMessagesFromAnthropic maps one Anthropic message ({"role",
 // "content"}, content either a plain string or a content-block array) to
 // one or more OpenAI messages, preserving the ORIGINAL block order (item
@@ -1294,6 +1468,7 @@ func openAIMessagesFromAnthropic(role string, content any) ([]any, []string, err
 	var dropped []string
 	var pendingContent []any
 	var pendingToolCalls []any
+	var resultImages []any
 	flushPending := func() {
 		if len(pendingContent) == 0 && len(pendingToolCalls) == 0 {
 			return
@@ -1336,6 +1511,9 @@ func openAIMessagesFromAnthropic(role string, content any) ([]any, []string, err
 		case "tool_result":
 			flushPending()
 			out = append(out, openAIToolMessageFromAnthropic(bm))
+			images, skipped := openAIImagesFromToolResult(bm["content"])
+			dropped = append(dropped, skipped...)
+			resultImages = append(resultImages, images...)
 		default:
 			// L9 fix: "document", "thinking", "redacted_thinking", and any
 			// other block type this translator does not recognize — dropped
@@ -1349,26 +1527,58 @@ func openAIMessagesFromAnthropic(role string, content any) ([]any, []string, err
 		}
 	}
 	flushPending()
-	return out, dropped, nil
+	return insertToolResultImages(out, resultImages), dropped, nil
 }
 
 // openAIToolsFromAnthropic maps Anthropic's tools[]{name, description,
 // input_schema} to OpenAI's tools[].function{name, description,
-// parameters}, the mirror of anthropicToolsFromOpenAI above.
-func openAIToolsFromAnthropic(toolsRaw []any) []any {
-	out := make([]any, 0, len(toolsRaw))
+// parameters}, the mirror of anthropicToolsFromOpenAI above. A server tool
+// runs inside Anthropic's API, and a tool without a name cannot be a
+// function, so both are skipped and reported.
+func openAIToolsFromAnthropic(toolsRaw []any) (out []any, dropped []string) {
+	out = make([]any, 0, len(toolsRaw))
 	for _, t := range toolsRaw {
 		tm, ok := t.(map[string]any)
 		if !ok {
 			continue
 		}
-		fn := map[string]any{"name": tm["name"], "parameters": tm["input_schema"]}
+		name, _ := tm["name"].(string)
+		if kind, _ := tm["type"].(string); kind != "" && kind != "custom" && (isAnthropicServerTool(kind) || name == "") {
+			dropped = append(dropped, "tool type "+kind)
+			continue
+		}
+		fn := map[string]any{"name": tm["name"], "parameters": objectSchemaOr(tm["input_schema"])}
 		if desc, ok := tm["description"]; ok {
 			fn["description"] = desc
 		}
 		out = append(out, map[string]any{"type": "function", "function": fn})
 	}
-	return out
+	return out, dropped
+}
+
+// anthropicServerTools are the type prefixes of the tools that Anthropic runs, from
+// platform.claude.com/docs/en/agents-and-tools/tool-use/tool-reference. Every other kind runs on the client.
+var anthropicServerTools = []string{"web_search_", "web_fetch_", "code_execution_", "advisor_", "tool_search_tool_", "mcp_toolset"}
+
+func isAnthropicServerTool(kind string) bool {
+	for _, prefix := range anthropicServerTools {
+		if strings.HasPrefix(kind, prefix) {
+			return true
+		}
+	}
+	return false
+}
+
+// openAIToolsHaveName reports whether tools defines the function name.
+func openAIToolsHaveName(tools []any, name any) bool {
+	for _, t := range tools {
+		tm, _ := t.(map[string]any)
+		fn, _ := tm["function"].(map[string]any)
+		if fn["name"] == name {
+			return true
+		}
+	}
+	return false
 }
 
 // openAIToolChoiceFromAnthropic maps Anthropic's tool_choice
@@ -1473,7 +1683,7 @@ func openAIRequestFromAnthropic(req map[string]any) (map[string]any, []string, e
 	}
 
 	msgsRaw, _ := req["messages"].([]any)
-	for _, m := range msgsRaw {
+	for _, m := range mergeToolRuns(msgsRaw) {
 		msg, ok := m.(map[string]any)
 		if !ok {
 			continue
@@ -1516,11 +1726,28 @@ func openAIRequestFromAnthropic(req map[string]any) (map[string]any, []string, e
 		out["stream"] = true
 	}
 
+	var tools []any
+	allToolsDropped := false
 	if toolsRaw, ok := req["tools"].([]any); ok {
-		out["tools"] = openAIToolsFromAnthropic(toolsRaw)
+		converted, droppedTools := openAIToolsFromAnthropic(toolsRaw)
+		for _, name := range droppedTools {
+			addDropped(name)
+		}
+		tools = converted
+		// OpenAI rejects an empty tools array, so none is sent when every tool was dropped.
+		allToolsDropped = len(tools) == 0 && len(droppedTools) > 0
+		if !allToolsDropped {
+			out["tools"] = tools
+		}
 	}
 	if tc, ok := req["tool_choice"]; ok {
-		if choice := openAIToolChoiceFromAnthropic(tc); choice != nil {
+		tm, _ := tc.(map[string]any)
+		if tm["type"] == "tool" && !openAIToolsHaveName(tools, tm["name"]) && req["tools"] != nil {
+			name, _ := tm["name"].(string)
+			addDropped("tool_choice:" + name)
+		} else if allToolsDropped {
+			addDropped("tool_choice")
+		} else if choice := openAIToolChoiceFromAnthropic(tc); choice != nil {
 			out["tool_choice"] = choice
 		} else if tm, ok := tc.(map[string]any); ok && tm["type"] == "none" {
 			// L9 fix: Anthropic's tool_choice {"type":"none"} has no
@@ -1530,6 +1757,10 @@ func openAIRequestFromAnthropic(req map[string]any) (map[string]any, []string, e
 			// field with no warning.
 			addDropped("tool_choice:none")
 		}
+	}
+
+	if tm, ok := req["tool_choice"].(map[string]any); ok && tm["disable_parallel_tool_use"] == true && out["tools"] != nil {
+		out["parallel_tool_calls"] = false
 	}
 
 	if meta, ok := req["metadata"].(map[string]any); ok {
@@ -1585,7 +1816,7 @@ type openAIChatResponseBody struct {
 func anthropicToolInputFromOpenAI(argsStr string) (any, error) {
 	input := any(map[string]any{})
 	if argsStr != "" {
-		if err := json.Unmarshal([]byte(argsStr), &input); err != nil {
+		if err := decodeJSONKeepNumbers([]byte(argsStr), &input); err != nil {
 			return nil, fmt.Errorf("%w: decode tool_calls[].function.arguments: %w", errUpstream, err)
 		}
 	}
@@ -1594,7 +1825,8 @@ func anthropicToolInputFromOpenAI(argsStr string) (any, error) {
 
 // anthropicStopReasonFromOpenAI maps an OpenAI finish_reason to an
 // Anthropic stop_reason, the mirror of anthropicFinishReason above:
-// length -> max_tokens, tool_calls -> tool_use, everything else
+// length -> max_tokens, tool_calls -> tool_use, content_filter ->
+// refusal, everything else
 // (including "stop") -> end_turn. OpenAI's finish_reason carries no
 // equivalent of Anthropic's "stop_sequence" (which stop string matched),
 // so this translator can never populate the response's stop_sequence
@@ -1606,6 +1838,8 @@ func anthropicStopReasonFromOpenAI(finishReason string) string {
 		return "max_tokens"
 	case "tool_calls":
 		return "tool_use"
+	case "content_filter":
+		return "refusal"
 	default:
 		return "end_turn"
 	}
@@ -1644,6 +1878,10 @@ func anthropicResponseFromOpenAI(body []byte, model string) (map[string]any, err
 		for _, tc := range choice.Message.ToolCalls {
 			input, err := anthropicToolInputFromOpenAI(tc.Function.Arguments)
 			if err != nil {
+				// A length stop cuts the arguments short. stop_reason max_tokens reports it.
+				if choice.FinishReason == "length" {
+					continue
+				}
 				return nil, err
 			}
 			content = append(content, map[string]any{
@@ -1667,10 +1905,9 @@ func anthropicResponseFromOpenAI(body []byte, model string) (map[string]any, err
 		"content":       content,
 		"stop_reason":   stopReason,
 		"stop_sequence": nil,
-		"usage": map[string]any{
-			"input_tokens":  resp.Usage.PromptTokens,
-			"output_tokens": resp.Usage.CompletionTokens,
-		},
+		"usage": anthropicUsageMap(resp.Usage.PromptTokens,
+			cachedPromptTokens(resp.Usage.PromptDetails.CachedTokens, resp.Usage.PromptCacheHitTokens),
+			resp.Usage.CompletionTokens),
 	}
 	return out, nil
 }

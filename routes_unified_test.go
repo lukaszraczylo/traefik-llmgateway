@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // newUnifiedRequest builds a POST request against the unified routes,
@@ -2660,8 +2661,8 @@ func TestHandleImagesGenerations_RequestLimitExceeded_BodyNeverRead(t *testing.T
 
 // TestAcquireBodyAdmission_ExhaustionReturns503WithRetryAfter is the
 // GATE's own explicit requirement: on semaphore exhaustion,
-// acquireBodyAdmission must refuse immediately with 503 and a
-// Retry-After header, never block. gw.bodyAdmission is filled directly
+// acquireBodyAdmission must refuse after its bounded wait with 503 and a
+// Retry-After header. gw.bodyAdmission is filled directly
 // (same package — this test manipulates the exact channel newGateway
 // constructed) to make exhaustion deterministic without needing real
 // concurrent goroutines.
@@ -2806,7 +2807,12 @@ func TestHandleChat_ZeroConfig_ConcurrentAboveDefaultCap_NoThrottling_SlotsRelea
 		"openai": {Type: "openai", BaseURL: srv.URL, APIKey: "k", Models: []string{"gpt-test"}},
 	}
 	cfg.Groups = map[string]*GroupConfig{"default": {}}
-	cfg.Users = &UsersConfig{Inline: []*UserConfig{{Name: "alice", Group: "default", APIKey: "sk-alice"}}}
+	// Four users, so that no user reaches the per-user share and only the pool is under test.
+	users := []string{"sk-alice", "sk-bob", "sk-carol", "sk-dave"}
+	cfg.Users = &UsersConfig{}
+	for _, key := range users {
+		cfg.Users.Inline = append(cfg.Users.Inline, &UserConfig{Name: key[3:], Group: "default", APIKey: key})
+	}
 	// Deliberately no MaxInFlightBodyRequests set — every config that
 	// predates this finding.
 	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {})
@@ -2829,7 +2835,7 @@ func TestHandleChat_ZeroConfig_ConcurrentAboveDefaultCap_NoThrottling_SlotsRelea
 		go func(i int) {
 			defer wg.Done()
 			body := map[string]any{"model": "gpt-test", "messages": []any{}}
-			req := newUnifiedRequest(t, http.MethodPost, "/v1/chat/completions", "sk-alice", body)
+			req := newUnifiedRequest(t, http.MethodPost, "/v1/chat/completions", users[i%len(users)], body)
 			rec := httptest.NewRecorder()
 			h.ServeHTTP(rec, req)
 			statuses[i] = rec.Code
@@ -2843,9 +2849,8 @@ func TestHandleChat_ZeroConfig_ConcurrentAboveDefaultCap_NoThrottling_SlotsRelea
 	// AFTER that request's admission slot has already been released.
 	// Bounded by a timeout, not a bare Wait(): if the regression this
 	// test guards against reappeared, fewer than n requests would ever
-	// reach the upstream at all (the rest would be refused with an
-	// immediate 503 — acquireBodyAdmission never blocks, see its own doc
-	// comment — and never call arrived.Done()), which would hang a bare
+	// reach the upstream at all (the rest would be refused with a
+	// 503 after the bounded wait of acquireBodyAdmission and never call arrived.Done()), which would hang a bare
 	// Wait() forever instead of failing the test.
 	arrivedCh := make(chan struct{})
 	go func() {
@@ -3342,4 +3347,180 @@ func TestNew_MaxRequestBytes_ClampedAndDefaulted(t *testing.T) {
 			}
 		})
 	}
+}
+
+// halfOpenAlphaGateway has alpha tripped with its cooldown over. Alpha holds every request until release
+// is closed or the client gives up.
+func halfOpenAlphaGateway(t *testing.T) (gw *Gateway, alphaCalls *atomic.Int64, release chan struct{}) {
+	t.Helper()
+	alphaCalls = &atomic.Int64{}
+	release = make(chan struct{})
+	alpha := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		alphaCalls.Add(1)
+		_, _ = io.Copy(io.Discard, r.Body)
+		select {
+		case <-release:
+		case <-r.Context().Done():
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(successRespBody))
+	}))
+	t.Cleanup(alpha.Close)
+	beta := jsonServer(http.StatusOK, successRespBody)
+	t.Cleanup(beta.Close)
+
+	h, err := New(context.Background(), http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}), twoProviderFailoverConfig(alpha, beta), "llmgw")
+	require.NoError(t, err)
+	gw, ok := h.(*Gateway)
+	require.True(t, ok)
+	for i := 0; i < requestBreakerFailureThreshold; i++ {
+		gw.failoverHealth.record("alpha", false)
+	}
+	later := time.Now().Add(requestBreakerOpenDuration + time.Second)
+	gw.failoverHealth.nowFn = func() time.Time { return later }
+	return gw, alphaCalls, release
+}
+
+func sharedModelRequest(t *testing.T) *http.Request {
+	t.Helper()
+	body := map[string]any{"model": "shared", "messages": []any{map[string]any{"role": "user", "content": "hi"}}}
+	return newUnifiedRequest(t, http.MethodPost, "/v1/chat/completions", "sk-alice", body)
+}
+
+func TestHandleChat_BreakerProbe_SecondRequestPutsProbedProviderLast(t *testing.T) {
+	gw, alphaCalls, release := halfOpenAlphaGateway(t)
+
+	first := httptest.NewRecorder()
+	req := sharedModelRequest(t)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		gw.ServeHTTP(first, req)
+	}()
+	require.Eventually(t, func() bool { return alphaCalls.Load() == 1 }, 10*time.Second, time.Millisecond)
+
+	second := httptest.NewRecorder()
+	// Without the lease this request reaches alpha and waits: the deadline turns that into a failure.
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	gw.ServeHTTP(second, sharedModelRequest(t).WithContext(ctx))
+	assert.Equal(t, http.StatusOK, second.Code)
+	assert.Equal(t, int64(1), alphaCalls.Load(), "the second request must go to beta")
+
+	close(release)
+	<-done
+	assert.Equal(t, http.StatusOK, first.Code)
+}
+
+func TestHandleChat_BreakerProbe_ClientCancelReleasesTheLease(t *testing.T) {
+	gw, alphaCalls, _ := halfOpenAlphaGateway(t)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	req := sharedModelRequest(t).WithContext(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		gw.ServeHTTP(httptest.NewRecorder(), req)
+	}()
+	require.Eventually(t, func() bool { return alphaCalls.Load() == 1 }, 10*time.Second, time.Millisecond)
+	cancel()
+	<-done
+
+	assert.False(t, gw.failoverHealth.claimProbe("alpha").IsZero(), "a canceled probe must free the lease")
+}
+
+func TestCacheHit_ParsesTheStoredBodyOnce(t *testing.T) {
+	srv := jsonServer(http.StatusOK, successRespBody)
+	t.Cleanup(srv.Close)
+	cfg := CreateConfig()
+	cfg.Providers = map[string]*ProviderConfig{"openai": {Type: "openai", BaseURL: srv.URL, APIKey: "k", Models: []string{"gpt-test"}}}
+	cfg.Groups = map[string]*GroupConfig{"default": {}}
+	cfg.Users = &UsersConfig{Inline: []*UserConfig{{Name: "alice", Group: "default", APIKey: "sk-alice", Limits: &LimitsConfig{}}}}
+	cfg.Redis = &RedisConfig{Address: newBehavioralRedisServer(t).Addr().String()}
+	cfg.Cache = CacheConfig{Enabled: true, TTL: "1m", AccountHits: true}
+	cfg.Admin = &AdminConfig{Enabled: true}
+	h, err := New(context.Background(), http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}), cfg, "llmgw")
+	require.NoError(t, err)
+	gw, ok := h.(*Gateway)
+	require.True(t, ok)
+	gw.limiter.spawn = func(f func()) { f() }
+	var parses atomic.Int64
+	gw.parseHitUsage = func(b []byte) usage {
+		parses.Add(1)
+		return cachedUsage(b)
+	}
+	sink := &logSink{}
+	gw.requestOut = sink
+	body := map[string]any{"model": "gpt-test", "messages": []any{map[string]any{"role": "user", "content": "hi"}}}
+	for range [2]int{} {
+		h.ServeHTTP(httptest.NewRecorder(), newUnifiedRequest(t, http.MethodPost, "/v1/chat/completions", "sk-alice", body))
+	}
+	assert.Equal(t, int64(1), parses.Load())
+	lines := sink.lines(t)
+	require.Len(t, lines, 2)
+	assert.Equal(t, true, lines[1]["cacheHit"])
+	assert.Equal(t, 0.0, lines[1]["attempts"])
+	assert.Equal(t, "openai", lines[1]["provider"])
+	assert.Equal(t, lines[0]["promptTokens"], lines[1]["promptTokens"])
+}
+
+func TestRequestLog_UnifiedRoute(t *testing.T) {
+	bad := jsonServer(http.StatusInternalServerError, `{"error":{"message":"down"}}`)
+	t.Cleanup(bad.Close)
+	good := jsonServer(http.StatusOK, successRespBody)
+	t.Cleanup(good.Close)
+	refusing := jsonServer(http.StatusUnauthorized, `{"error":{"message":"bad provider key"}}`)
+	t.Cleanup(refusing.Close)
+	cfg := CreateConfig()
+	cfg.Providers = map[string]*ProviderConfig{
+		"alpha": {Type: "openai", BaseURL: bad.URL, APIKey: "k", Models: []string{"m"}},
+		"beta":  {Type: "openai", BaseURL: good.URL, APIKey: "k", Models: []string{"m"}},
+		"gamma": {Type: "openai", BaseURL: refusing.URL, APIKey: "k", Models: []string{"g"}},
+	}
+	cfg.Pricing = map[string]*ModelPricing{"m": {InputPerM: 1_000_000, OutputPerM: 1_000_000}}
+	cfg.Failover = FailoverConfig{Enabled: boolPtr(true)}
+	cfg.Groups = map[string]*GroupConfig{"default": {}}
+	cfg.Users = &UsersConfig{Inline: []*UserConfig{{Name: "alice", Group: "default", APIKey: "sk-alice"}}}
+	h, err := New(context.Background(), http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}), cfg, "llmgw")
+	require.NoError(t, err)
+	gw, ok := h.(*Gateway)
+	require.True(t, ok)
+	sink := &logSink{}
+	gw.requestOut = sink
+	call := func(model string) {
+		h.ServeHTTP(httptest.NewRecorder(), newUnifiedRequest(t, http.MethodPost, "/v1/chat/completions", "sk-alice", map[string]any{"model": model, "messages": []any{}}))
+	}
+	call("m")
+	call("g")
+	lines := sink.lines(t)
+	require.Len(t, lines, 2)
+	first := lines[0]
+	assert.Equal(t, "m", first["model"])
+	assert.Equal(t, "m", first["servedModel"])
+	assert.Equal(t, "beta", first["provider"])
+	assert.Equal(t, 2.0, first["attempts"])
+	assert.NotZero(t, first["promptTokens"])
+	assert.NotZero(t, first["costMicroUsd"])
+	// A provider's 401 is not a refusal of this gateway.
+	assert.Equal(t, "error", lines[1]["outcome"])
+	for _, ev := range gw.events.ring.snapshot(eventRingCap) {
+		assert.NotEqual(t, eventKindDenied, ev.Kind)
+		if ev.Kind == eventKindUpstream {
+			assert.NotEmpty(t, ev.RequestID, "event %s has no request id", ev.Kind)
+		}
+	}
+}
+
+func TestRequestLog_MidStreamFailureIsACut(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.Header().Set("Content-Length", "4096")
+		_, _ = w.Write([]byte("data: {\"choices\":[{\"delta\":{\"content\":\"a\"}}]}\n\n"))
+	}))
+	t.Cleanup(srv.Close)
+	gw, sink := newLogGateway(t, nil, func(c *Config) { c.Providers["openai"].BaseURL = srv.URL })
+	gw.ServeHTTP(httptest.NewRecorder(), newUnifiedRequest(t, http.MethodPost, "/v1/chat/completions", "sk-alice-secret", map[string]any{"model": "m1", "stream": true, "messages": []any{}}))
+	line := sink.one(t)
+	assert.Equal(t, true, line["streamCut"], "line %v", line)
 }

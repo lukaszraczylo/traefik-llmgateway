@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/url"
@@ -34,6 +35,12 @@ type Config struct {
 	// default) exempts nothing.
 	LimitExemptKinds []string     `json:"limitExemptKinds,omitempty"`
 	Redis            *RedisConfig `json:"redis,omitempty"`
+	// RequestLog controls the request log. Nil means enabled with no headers.
+	RequestLog *RequestLogConfig `json:"requestLog,omitempty"`
+	// Messages controls the /v1/messages route.
+	Messages *MessagesConfig `json:"messages,omitempty"`
+	// GeminiKeyHeaders defaults to true.
+	GeminiKeyHeaders *bool `json:"geminiKeyHeaders,omitempty"`
 	// Admin gates the read-only admin dashboard (spec §4, v0.2): nil or
 	// Admin.Enabled false means the /admin* routes are not registered at
 	// all — ServeHTTP falls through to its existing 404/passthroughUnknown
@@ -88,6 +95,12 @@ type Config struct {
 	// discovery/builtin/absent, same as before this feature existed.
 	// Validated at construction (validateModelMeta, modelmeta.go).
 	ModelMeta map[string]*ModelMetaConfig `json:"modelMeta,omitempty"`
+	// RequestIDHeader names the request id header; "off" disables it.
+	RequestIDHeader string `json:"requestIdHeader,omitempty"`
+	// MaxTotalDuration bounds one whole request; empty means no deadline.
+	MaxTotalDuration string `json:"maxTotalDuration,omitempty"`
+	// BodyReadTimeout bounds the request body read; "0" disables it.
+	BodyReadTimeout string `json:"bodyReadTimeout,omitempty"`
 	// Breaker configures the discovery circuit breaker (feat/provider-
 	// health): how many consecutive discovery-refresh failures open a
 	// provider's breaker, and how long it then backs off before probing
@@ -203,6 +216,8 @@ type Config struct {
 	// headers (x-ratelimit-*, anthropic-ratelimit-*, RateLimit,
 	// RateLimit-Policy) for users with a per-minute limit. Defaults to false.
 	RateLimitHeaders bool `json:"rateLimitHeaders,omitempty"`
+	// MaxBodySlotsPerUser caps one user's body-admission slots; 0 means half of the global slots.
+	MaxBodySlotsPerUser int `json:"maxBodySlotsPerUser,omitempty"`
 	// MaxConcurrency, when > 0, is advertised on every response as a
 	// RateLimit-Policy concurrent-requests quota
 	// (draft-ietf-httpapi-ratelimit-headers). The gateway does not queue or
@@ -303,8 +318,10 @@ type GroupConfig struct {
 	// values. A user's own non-zero limits field wins per field; a user in
 	// several groups gets the strictest non-zero value per field.
 	MemberLimits *LimitsConfig `json:"memberLimits,omitempty"`
-	Providers    []string      `json:"providers,omitempty"`
-	Models       []string      `json:"models,omitempty"`
+	// MCPTools maps an mcpServers name to tool name globs; an absent server means all tools.
+	MCPTools  map[string][]string `json:"mcpTools,omitempty"`
+	Providers []string            `json:"providers,omitempty"`
+	Models    []string            `json:"models,omitempty"`
 	// Cache overrides the global cache.enabled setting for this group's
 	// requests (spec §2): nil inherits the global setting, false opts the
 	// group out even when caching is globally enabled, and true opts the
@@ -438,6 +455,8 @@ type UserConfig struct {
 	// (effectiveGroup's own back-compat rule, auth.go).
 	Groups []string `json:"groups,omitempty"`
 	APIKey string   `json:"apiKey"`
+	// APIKeys holds further keys, each with an optional expiry, beside APIKey.
+	APIKeys []*APIKeyConfig `json:"apiKeys,omitempty"`
 	// OIDCIdentity turns this entry into a per-user override for the OIDC
 	// virtual user with that identity: only Name and Limits apply, and the
 	// token's group mapping decides membership.
@@ -477,6 +496,8 @@ type UserConfig struct {
 // RedisConfig configures the distributed limit-state backend.
 type RedisConfig struct {
 	FailOpen *bool `json:"failOpen,omitempty"`
+	// SlowAfter bounds the wait for one limit write; empty means 500ms, "0s" waits for the answer.
+	SlowAfter string `json:"slowAfter,omitempty"`
 	// SharedState shares circuit-breaker and in-flight state across gateway
 	// instances through Redis. nil and false both mean off.
 	SharedState *bool  `json:"sharedState,omitempty"`
@@ -590,6 +611,8 @@ type BreakerConfig struct {
 	// (registry.go). A value outside 1..maxBreakerFailureThreshold is a
 	// construction error.
 	FailureThreshold int `json:"failureThreshold,omitempty"`
+	// SingleDiscoveryRetry retries a failed startup discovery once, not until a model is listed.
+	SingleDiscoveryRetry bool `json:"singleDiscoveryRetry,omitempty"`
 }
 
 // TargetHealthConfig configures feat/target-health's OPT-IN active probe
@@ -667,8 +690,10 @@ type AdminStatsConfig struct {
 type ModelPricing struct {
 	CachedInputPerM *float64 `json:"cachedInputPerM,omitempty"`
 	CacheWritePerM  *float64 `json:"cacheWritePerM,omitempty"`
-	InputPerM       float64  `json:"inputPerM"`
-	OutputPerM      float64  `json:"outputPerM"`
+	// CacheWrite1hPerM prices a one-hour cache write.
+	CacheWrite1hPerM *float64 `json:"cacheWrite1hPerM,omitempty"`
+	InputPerM        float64  `json:"inputPerM"`
+	OutputPerM       float64  `json:"outputPerM"`
 }
 
 // ModelMetaConfig overrides one model's context window and per-token
@@ -696,7 +721,9 @@ type ModelMetaConfig struct {
 
 // TargetConfig is a proxied upstream target (MCP server).
 type TargetConfig struct {
-	URL string `json:"url"`
+	// Headers are added to upstream requests; values accept env: and file:.
+	Headers map[string]string `json:"headers,omitempty"`
+	URL     string            `json:"url"`
 }
 
 // AgentConfig is a proxied A2A agent.
@@ -884,6 +911,7 @@ type Gateway struct {
 	events                        *eventLog
 	idleStreams                   *idleStreamSet
 	bodyAdmission                 chan struct{}
+	bodyWaiting                   chan struct{}
 	unifiedRequestBytes           int64
 	teeBudget                     *teeBudget
 	fanoutGate                    chan struct{}
@@ -903,11 +931,21 @@ type Gateway struct {
 	provenance                    *provenanceStore
 	routerStats                   *routerStats
 	promptCacheStats              promptCacheStats
+	countAllowance                countAllowance
 	routerSessions                *routerSessions
 	routerLearn                   *routerLearner
 	sharedState                   *sharedStateLoop
 	tokenCalib                    *smartTokenCalibrator
 	parseHitUsage                 func([]byte) usage
+	requestOut                    io.Writer
+	responses                     *responseStore
+	userSlots                     *userSlots
+	unauthorizedGate              logGate
+	forbiddenGate                 logGate
+	unknownModelGate              logGate
+	userSlotsGate                 logGate
+	maxTotalDuration              time.Duration
+	bodyReadTimeout               time.Duration
 	name                          string
 	replica                       string
 	failoverLogGate               logGate
@@ -1065,11 +1103,16 @@ func newGateway(ctx context.Context, next http.Handler, config *Config, name str
 	if _, err := validatePricing(config.Pricing); err != nil {
 		return nil, err
 	}
+	if err := validateWave2Config(config); err != nil {
+		return nil, err
+	}
 	auth, err := newAuthStore(config)
 	if err != nil {
 		return nil, err
 	}
 	g := &Gateway{next: next, name: name, cfg: config, auth: auth, idleStreams: newIdleStreamSet()}
+	auth.log = g
+	auth.reloadState = g.setReloadWarning
 	// replica/collectingWarnings (F4/F9/F10, v0.3 dashboard task): resolved
 	// immediately, before anything below can call warnf — every warnf
 	// call from here to this function's return is a construction-time
@@ -1087,6 +1130,7 @@ func newGateway(ctx context.Context, next http.Handler, config *Config, name str
 	}
 	g.failover = failoverCfg
 	g.failoverHealth = newRequestHealthTracker()
+	g.failoverHealth.probeLease = failoverCfg.probeLease
 	if config.ConcurrencyAutodetect {
 		g.concurrency = newConcurrencyLearner(config.MaxConcurrency)
 	}
@@ -1201,6 +1245,12 @@ func newGateway(ctx context.Context, next http.Handler, config *Config, name str
 		}
 	}
 	g.bodyAdmission = make(chan struct{}, bodyAdmissionCap)
+	g.bodyWaiting = make(chan struct{}, maxBodyWaiters)
+	g.userSlots = newUserSlots(config.bodySlotsPerUser(bodyAdmissionCap))
+	// Both parse: validateWave2Config checked them.
+	g.maxTotalDuration, _ = config.maxTotalDuration()
+	g.bodyReadTimeout, _ = config.bodyReadTimeout()
+	g.responses = newResponseStore()
 	g.unifiedRequestBytes = maxUnifiedRequestBytes
 	if config.MaxRequestBytes > 0 {
 		g.unifiedRequestBytes = config.MaxRequestBytes
@@ -1273,6 +1323,15 @@ func newGateway(ctx context.Context, next http.Handler, config *Config, name str
 		return nil, err
 	}
 	g.adapters = adapters
+	warn := func(msg string) { g.warnf("%s", msg) }
+	for _, adapter := range adapters {
+		if a, ok := adapter.(*anthropicAdapter); ok {
+			a.warn = warn
+		}
+		if a, ok := adapter.(*geminiAdapter); ok {
+			a.warn = warn
+		}
+	}
 
 	// P5 fix, additive part (admin dashboard redesign verify round): warn
 	// — never fail construction — about a provider baseUrl that does not
@@ -1352,6 +1411,7 @@ func newGateway(ctx context.Context, next http.Handler, config *Config, name str
 	g.wireSharedState(config)
 	g.warnRouterSessions()
 	g.warnRouterLearning()
+	g.warnConfigReferences(ctx)
 
 	// F10 (v0.3 dashboard task): construction is finished — every warnf
 	// call from here on is a runtime warning, not a config warning, and
@@ -1466,6 +1526,8 @@ func newConfiguredLimiter(config *Config, client *respClient) *limiter {
 			failOpen = *config.Redis.FailOpen
 		}
 		l = newLimiter(newRedisStore(client), failOpen)
+		// Parses: validateWave2Config checked it.
+		l.slowAfter, _ = config.Redis.slowAfter()
 	}
 	l.statsAdmin = adminEnabled(config)
 	if l.statsAdmin && config.Admin.Stats != nil {
@@ -1510,10 +1572,20 @@ func attachUsersFile(auth *authStore, path string, log gatewayLogger) error {
 	return nil
 }
 
-// ServeHTTP is the internal router. It grows in later tasks.
+// ServeHTTP records and answers one request. finishRequest is deferred first, so that it runs
+// after recoverPanic and sees the status of a recovered panic.
 func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	sw := &statusTrackingWriter{ResponseWriter: w}
+	client := r.Context()
+	rec, rw, r := g.beginRequest(w, r)
+	defer g.finishRequest(rec, client)
+	sw := &statusTrackingWriter{ResponseWriter: rw}
 	defer recoverPanic(sw, g)
+	g.route(sw, r, rec)
+	rec.returned = true
+}
+
+// route is the internal router.
+func (g *Gateway) route(sw *statusTrackingWriter, r *http.Request, rec *requestRecord) {
 	if g.cfg.MaxConcurrency > 0 {
 		sw.Header().Set(rateLimitPolicyHeader, concurrencyPolicyValue(g.cfg.MaxConcurrency))
 	}
@@ -1532,18 +1604,30 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if g.auth.maybeReload() {
 		g.pruneRejectionsAfterReload()
 	}
+	// Before any route, so that no handler or log sees a Gemini-style credential.
+	r = g.takeGeminiKey(r)
 	g.registry.maybeRefresh(r.Context())
 
 	if r.Method == http.MethodGet && r.URL.Path == "/v1/models" {
+		rec.route = routeModels
 		g.handleModels(sw, r)
 		return
 	}
 
 	if r.Method == http.MethodPost && (r.URL.Path == "/v1/chat/completions" || r.URL.Path == "/v1/embeddings" || r.URL.Path == rerankPath) {
+		switch r.URL.Path {
+		case "/v1/chat/completions":
+			rec.route = routeChatCompletions
+		case "/v1/embeddings":
+			rec.route = routeEmbeddings
+		default:
+			rec.route = routeRerank
+		}
 		u, grp, ok := g.requireAuth(sw, r, false)
 		if !ok {
 			return
 		}
+		defer g.guardBody(r, u.name).finish()
 		switch r.URL.Path {
 		case "/v1/chat/completions":
 			g.handleChat(sw, r, u, grp)
@@ -1552,6 +1636,17 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		default:
 			g.handleRerank(sw, r, u, grp)
 		}
+		return
+	}
+
+	if r.Method == http.MethodPost && r.URL.Path == countTokensPath && g.cfg.Messages.countTokensEnabled() {
+		rec.route = routeCountTokens
+		u, grp, ok := g.requireAuth(sw, r, true)
+		if !ok {
+			return
+		}
+		defer g.guardBody(r, u.name).finish()
+		g.handleCountTokens(sw, r, u, grp)
 		return
 	}
 
@@ -1564,19 +1659,30 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// makes. A failed auth gets the Anthropic error shape
 		// (writeAnthropicError, routes_messages.go), not writeOAIError's
 		// — the one thing that differs from every route above.
+		rec.route = routeMessages
 		u, grp, ok := g.requireAuth(sw, r, true)
 		if !ok {
 			return
 		}
+		defer g.guardBody(r, u.name).finish()
 		g.handleMessages(sw, r, u, grp)
 		return
 	}
 
 	if r.Method == http.MethodPost && (r.URL.Path == imagesGenerationsPath || r.URL.Path == audioSpeechPath || r.URL.Path == audioTranscriptionsPath) {
+		switch r.URL.Path {
+		case imagesGenerationsPath:
+			rec.route = routeImages
+		case audioSpeechPath:
+			rec.route = routeAudioSpeech
+		default:
+			rec.route = routeAudioTranscriptions
+		}
 		u, grp, ok := g.requireAuth(sw, r, false)
 		if !ok {
 			return
 		}
+		defer g.guardBody(r, u.name).finish()
 		switch r.URL.Path {
 		case imagesGenerationsPath:
 			g.handleImagesGenerations(sw, r, u, grp)
@@ -1594,6 +1700,7 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// same 404/passthroughUnknown handling as any other unrecognized
 	// path — no special-casing needed for the disabled case.
 	if adminEnabled(g.cfg) && r.Method == http.MethodGet && isAdminPath(r.URL.Path) {
+		rec.route = routeAdmin
 		g.handleAdmin(sw, r)
 		return
 	}
@@ -1602,11 +1709,16 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// nil or disabled Config.Metrics means the configured path is not
 	// registered at all, mirroring the admin route's own gate above.
 	if metricsEnabled(g.cfg) && r.Method == http.MethodGet && r.URL.Path == metricsPath(g.cfg) {
+		rec.route = routeMetrics
 		g.handleMetrics(sw, r)
 		return
 	}
 
 	if r.Method == http.MethodGet && (r.URL.Path == "/v1/mcp/servers" || r.URL.Path == "/v1/agents") {
+		rec.route = routeMCPServers
+		if r.URL.Path == "/v1/agents" {
+			rec.route = routeAgents
+		}
 		_, grp, ok := g.requireAuth(sw, r, false)
 		if !ok {
 			return
@@ -1636,6 +1748,7 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// unauthenticated request-shape information, not something worth
 	// gating behind a valid API key.
 	if r.URL.Path == federatedMCPPath {
+		rec.route = routeMCPFederated
 		if r.Method != http.MethodPost {
 			sw.Header().Set("Allow", http.MethodPost)
 			writeOAIError(sw, http.StatusMethodNotAllowed, "invalid_request_error", "method not allowed")
@@ -1645,21 +1758,26 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if !ok {
 			return
 		}
+		if g.refuseAnonymousOrigin(sw, r, u) {
+			return
+		}
 		g.handleMCPFederated(sw, r, u, grp)
 		return
 	}
 
 	if name, rest, ok := targetRoute(r.URL.EscapedPath(), targetKindMCP); ok {
+		rec.route = targetKindMCP
 		u, grp, authed := g.requireAuth(sw, r, false)
-		if !authed {
+		if !authed || g.refuseAnonymousOrigin(sw, r, u) {
 			return
 		}
 		g.handleTargetProxy(sw, r, u, grp, targetKindMCP, name, rest)
 		return
 	}
 	if name, rest, ok := targetRoute(r.URL.EscapedPath(), targetKindAgent); ok {
+		rec.route = targetKindAgent
 		u, grp, authed := g.requireAuth(sw, r, false)
-		if !authed {
+		if !authed || g.refuseAnonymousOrigin(sw, r, u) {
 			return
 		}
 		g.handleTargetProxy(sw, r, u, grp, targetKindAgent, name, rest)
@@ -1673,6 +1791,7 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// request falls through to the same unknown-route 404 below,
 		// without even reaching auth.identify.
 		if _, known := g.adapters[providerName]; known && providerPassthroughEnabled(g.cfg, providerName) {
+			rec.route = routePassthrough
 			u, grp, ok := g.requireAuth(sw, r, false)
 			if !ok {
 				return
@@ -1685,6 +1804,10 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if g.cfg.PassthroughUnknown {
 		// The downstream app owns its own response headers.
 		restoreRelayHardeningHeaders(sw.Header(), outerHardening)
+		// Not this gateway's request: no log line, no id, no deadline.
+		rec.notOurs = true
+		rec.releaseResponseID(sw.Header())
+		rec.writer.guard.commit()
 		g.next.ServeHTTP(sw, r)
 		return
 	}

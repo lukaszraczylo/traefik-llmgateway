@@ -1,0 +1,155 @@
+[
+ {
+  "id": "longask-nonenglish-pl-trivial",
+  "group": "nonenglish",
+  "lang": "pl",
+  "wire": "openai",
+  "notes": "written for askTextTail, labels set before measurement",
+  "minTier": 0,
+  "maxTier": 1,
+  "request": {
+   "messages": [
+    {
+     "role": "user",
+     "content": "Cotygodniowe spotkanie przeniesiono do sali na drugim piętrze, ponieważ zwykła sala jest malowana. Ania przyniesie wydrukowany plan, a Tomek będzie robił notatki dla spóźnionych.\n\nObiad zamówiono dla dwunastu osób. Proszę zgłosić szczególne potrzeby żywieniowe przed czwartkiem, żeby można było zmienić zamówienie.\n\nCotygodniowe spotkanie przeniesiono do sali na drugim piętrze, ponieważ zwykła sala jest malowana. Ania przyniesie wydrukowany plan, a Tomek będzie robił notatki dla spóźnionych.\n\nObiad zamówiono dla dwunastu osób. Proszę zgłosić szczególne potrzeby żywieniowe przed czwartkiem, żeby można było zmienić zamówienie.\n\nCotygodniowe spotkanie przeniesiono do sali na drugim piętrze, ponieważ zwykła sala jest malowana. Ania przyniesie wydrukowany plan, a Tomek będzie robił notatki dla spóźnionych.\n\nObiad zamówiono dla dwunastu osób. Proszę zgłosić szczególne potrzeby żywieniowe przed czwartkiem, żeby można było zmienić zamówienie.\n\nCotygodniowe spotkanie przeniesiono do sali na drugim piętrze, ponieważ zwykła sala jest malowana. Ania przyniesie wydrukowany plan, a Tomek będzie robił notatki dla spóźnionych.\n\nObiad zamówiono dla dwunastu osób. Proszę zgłosić szczególne potrzeby żywieniowe przed czwartkiem, żeby można było zmienić zamówienie.\n\nCotygodniowe spotkanie przeniesiono do sali na drugim piętrze, ponieważ zwykła sala jest malowana. Ania przyniesie wydrukowany plan, a Tomek będzie robił notatki dla spóźnionych.\n\nObiad zamówiono dla dwunastu osób. Proszę zgłosić szczególne potrzeby żywieniowe przed czwartkiem, żeby można było zmienić zamówienie.\n\nCotygodniowe spotkanie przeniesiono do sali na drugim piętrze, ponieważ zwykła sala jest malowana. Ania przyniesie wydrukowany plan, a Tomek będzie robił notatki dla spóźnionych.\n\nObiad zamówiono dla dwunastu osób. Proszę zgłosić szczególne potrzeby żywieniowe przed czwartkiem, żeby można było zmienić zamówienie.\n\nPopraw literówkę w słowie \"przyjde\"."
+    }
+   ]
+  }
+ },
+ {
+  "id": "longask-nonenglish-pl-proof",
+  "group": "nonenglish",
+  "lang": "pl",
+  "wire": "openai",
+  "notes": "written for askTextTail, labels set before measurement",
+  "minTier": 2,
+  "maxTier": 2,
+  "request": {
+   "messages": [
+    {
+     "role": "user",
+     "content": "Cotygodniowe spotkanie przeniesiono do sali na drugim piętrze, ponieważ zwykła sala jest malowana. Ania przyniesie wydrukowany plan, a Tomek będzie robił notatki dla spóźnionych.\n\nObiad zamówiono dla dwunastu osób. Proszę zgłosić szczególne potrzeby żywieniowe przed czwartkiem, żeby można było zmienić zamówienie.\n\nCotygodniowe spotkanie przeniesiono do sali na drugim piętrze, ponieważ zwykła sala jest malowana. Ania przyniesie wydrukowany plan, a Tomek będzie robił notatki dla spóźnionych.\n\nObiad zamówiono dla dwunastu osób. Proszę zgłosić szczególne potrzeby żywieniowe przed czwartkiem, żeby można było zmienić zamówienie.\n\nCotygodniowe spotkanie przeniesiono do sali na drugim piętrze, ponieważ zwykła sala jest malowana. Ania przyniesie wydrukowany plan, a Tomek będzie robił notatki dla spóźnionych.\n\nObiad zamówiono dla dwunastu osób. Proszę zgłosić szczególne potrzeby żywieniowe przed czwartkiem, żeby można było zmienić zamówienie.\n\nCotygodniowe spotkanie przeniesiono do sali na drugim piętrze, ponieważ zwykła sala jest malowana. Ania przyniesie wydrukowany plan, a Tomek będzie robił notatki dla spóźnionych.\n\nObiad zamówiono dla dwunastu osób. Proszę zgłosić szczególne potrzeby żywieniowe przed czwartkiem, żeby można było zmienić zamówienie.\n\nCotygodniowe spotkanie przeniesiono do sali na drugim piętrze, ponieważ zwykła sala jest malowana. Ania przyniesie wydrukowany plan, a Tomek będzie robił notatki dla spóźnionych.\n\nObiad zamówiono dla dwunastu osób. Proszę zgłosić szczególne potrzeby żywieniowe przed czwartkiem, żeby można było zmienić zamówienie.\n\nCotygodniowe spotkanie przeniesiono do sali na drugim piętrze, ponieważ zwykła sala jest malowana. Ania przyniesie wydrukowany plan, a Tomek będzie robił notatki dla spóźnionych.\n\nObiad zamówiono dla dwunastu osób. Proszę zgłosić szczególne potrzeby żywieniowe przed czwartkiem, żeby można było zmienić zamówienie.\n\nUdowodnij przez indukcję, że algorytm planowania nigdy nie zagłodzi żadnego zadania, i wyprowadź ograniczenie czasu oczekiwania."
+    }
+   ]
+  }
+ },
+ {
+  "id": "longask-nonenglish-pl-design",
+  "group": "nonenglish",
+  "lang": "pl",
+  "wire": "openai",
+  "notes": "written for askTextTail, labels set before measurement",
+  "minTier": 2,
+  "maxTier": 2,
+  "request": {
+   "messages": [
+    {
+     "role": "user",
+     "content": "Cotygodniowe spotkanie przeniesiono do sali na drugim piętrze, ponieważ zwykła sala jest malowana. Ania przyniesie wydrukowany plan, a Tomek będzie robił notatki dla spóźnionych.\n\nObiad zamówiono dla dwunastu osób. Proszę zgłosić szczególne potrzeby żywieniowe przed czwartkiem, żeby można było zmienić zamówienie.\n\nCotygodniowe spotkanie przeniesiono do sali na drugim piętrze, ponieważ zwykła sala jest malowana. Ania przyniesie wydrukowany plan, a Tomek będzie robił notatki dla spóźnionych.\n\nObiad zamówiono dla dwunastu osób. Proszę zgłosić szczególne potrzeby żywieniowe przed czwartkiem, żeby można było zmienić zamówienie.\n\nCotygodniowe spotkanie przeniesiono do sali na drugim piętrze, ponieważ zwykła sala jest malowana. Ania przyniesie wydrukowany plan, a Tomek będzie robił notatki dla spóźnionych.\n\nObiad zamówiono dla dwunastu osób. Proszę zgłosić szczególne potrzeby żywieniowe przed czwartkiem, żeby można było zmienić zamówienie.\n\nCotygodniowe spotkanie przeniesiono do sali na drugim piętrze, ponieważ zwykła sala jest malowana. Ania przyniesie wydrukowany plan, a Tomek będzie robił notatki dla spóźnionych.\n\nObiad zamówiono dla dwunastu osób. Proszę zgłosić szczególne potrzeby żywieniowe przed czwartkiem, żeby można było zmienić zamówienie.\n\nCotygodniowe spotkanie przeniesiono do sali na drugim piętrze, ponieważ zwykła sala jest malowana. Ania przyniesie wydrukowany plan, a Tomek będzie robił notatki dla spóźnionych.\n\nObiad zamówiono dla dwunastu osób. Proszę zgłosić szczególne potrzeby żywieniowe przed czwartkiem, żeby można było zmienić zamówienie.\n\nCotygodniowe spotkanie przeniesiono do sali na drugim piętrze, ponieważ zwykła sala jest malowana. Ania przyniesie wydrukowany plan, a Tomek będzie robił notatki dla spóźnionych.\n\nObiad zamówiono dla dwunastu osób. Proszę zgłosić szczególne potrzeby żywieniowe przed czwartkiem, żeby można było zmienić zamówienie.\n\nZaprojektuj architekturę rozproszonego systemu płatności odporną na awarię całego regionu i porównaj możliwe kompromisy."
+    }
+   ]
+  }
+ },
+ {
+  "id": "longask-nonenglish-de-trivial",
+  "group": "nonenglish",
+  "lang": "de",
+  "wire": "openai",
+  "notes": "written for askTextTail, labels set before measurement",
+  "minTier": 0,
+  "maxTier": 1,
+  "request": {
+   "messages": [
+    {
+     "role": "user",
+     "content": "Das wöchentliche Treffen wurde in den Raum im zweiten Stock verlegt, weil der übliche Raum gestrichen wird. Anna bringt die gedruckte Tagesordnung mit und Tom schreibt das Protokoll.\n\nDas Mittagessen ist für zwölf Personen bestellt. Bitte meldet besondere Wünsche bis Donnerstag, damit die Bestellung noch geändert werden kann.\n\nDas wöchentliche Treffen wurde in den Raum im zweiten Stock verlegt, weil der übliche Raum gestrichen wird. Anna bringt die gedruckte Tagesordnung mit und Tom schreibt das Protokoll.\n\nDas Mittagessen ist für zwölf Personen bestellt. Bitte meldet besondere Wünsche bis Donnerstag, damit die Bestellung noch geändert werden kann.\n\nDas wöchentliche Treffen wurde in den Raum im zweiten Stock verlegt, weil der übliche Raum gestrichen wird. Anna bringt die gedruckte Tagesordnung mit und Tom schreibt das Protokoll.\n\nDas Mittagessen ist für zwölf Personen bestellt. Bitte meldet besondere Wünsche bis Donnerstag, damit die Bestellung noch geändert werden kann.\n\nDas wöchentliche Treffen wurde in den Raum im zweiten Stock verlegt, weil der übliche Raum gestrichen wird. Anna bringt die gedruckte Tagesordnung mit und Tom schreibt das Protokoll.\n\nDas Mittagessen ist für zwölf Personen bestellt. Bitte meldet besondere Wünsche bis Donnerstag, damit die Bestellung noch geändert werden kann.\n\nDas wöchentliche Treffen wurde in den Raum im zweiten Stock verlegt, weil der übliche Raum gestrichen wird. Anna bringt die gedruckte Tagesordnung mit und Tom schreibt das Protokoll.\n\nDas Mittagessen ist für zwölf Personen bestellt. Bitte meldet besondere Wünsche bis Donnerstag, damit die Bestellung noch geändert werden kann.\n\nDas wöchentliche Treffen wurde in den Raum im zweiten Stock verlegt, weil der übliche Raum gestrichen wird. Anna bringt die gedruckte Tagesordnung mit und Tom schreibt das Protokoll.\n\nDas Mittagessen ist für zwölf Personen bestellt. Bitte meldet besondere Wünsche bis Donnerstag, damit die Bestellung noch geändert werden kann.\n\nWas ist die Hauptstadt von Österreich?"
+    }
+   ]
+  }
+ },
+ {
+  "id": "longask-nonenglish-de-debug",
+  "group": "nonenglish",
+  "lang": "de",
+  "wire": "openai",
+  "notes": "written for askTextTail, labels set before measurement",
+  "minTier": 1,
+  "maxTier": 2,
+  "request": {
+   "messages": [
+    {
+     "role": "user",
+     "content": "Das wöchentliche Treffen wurde in den Raum im zweiten Stock verlegt, weil der übliche Raum gestrichen wird. Anna bringt die gedruckte Tagesordnung mit und Tom schreibt das Protokoll.\n\nDas Mittagessen ist für zwölf Personen bestellt. Bitte meldet besondere Wünsche bis Donnerstag, damit die Bestellung noch geändert werden kann.\n\nDas wöchentliche Treffen wurde in den Raum im zweiten Stock verlegt, weil der übliche Raum gestrichen wird. Anna bringt die gedruckte Tagesordnung mit und Tom schreibt das Protokoll.\n\nDas Mittagessen ist für zwölf Personen bestellt. Bitte meldet besondere Wünsche bis Donnerstag, damit die Bestellung noch geändert werden kann.\n\nDas wöchentliche Treffen wurde in den Raum im zweiten Stock verlegt, weil der übliche Raum gestrichen wird. Anna bringt die gedruckte Tagesordnung mit und Tom schreibt das Protokoll.\n\nDas Mittagessen ist für zwölf Personen bestellt. Bitte meldet besondere Wünsche bis Donnerstag, damit die Bestellung noch geändert werden kann.\n\nDas wöchentliche Treffen wurde in den Raum im zweiten Stock verlegt, weil der übliche Raum gestrichen wird. Anna bringt die gedruckte Tagesordnung mit und Tom schreibt das Protokoll.\n\nDas Mittagessen ist für zwölf Personen bestellt. Bitte meldet besondere Wünsche bis Donnerstag, damit die Bestellung noch geändert werden kann.\n\nDas wöchentliche Treffen wurde in den Raum im zweiten Stock verlegt, weil der übliche Raum gestrichen wird. Anna bringt die gedruckte Tagesordnung mit und Tom schreibt das Protokoll.\n\nDas Mittagessen ist für zwölf Personen bestellt. Bitte meldet besondere Wünsche bis Donnerstag, damit die Bestellung noch geändert werden kann.\n\nDas wöchentliche Treffen wurde in den Raum im zweiten Stock verlegt, weil der übliche Raum gestrichen wird. Anna bringt die gedruckte Tagesordnung mit und Tom schreibt das Protokoll.\n\nDas Mittagessen ist für zwölf Personen bestellt. Bitte meldet besondere Wünsche bis Donnerstag, damit die Bestellung noch geändert werden kann.\n\nWarum stürzt unser Dienst unter Last mit einem Deadlock zwischen Mutex und Datenbanktransaktion ab, und wie beheben wir das?"
+    }
+   ]
+  }
+ },
+ {
+  "id": "longask-nonenglish-de-design",
+  "group": "nonenglish",
+  "lang": "de",
+  "wire": "openai",
+  "notes": "written for askTextTail, labels set before measurement",
+  "minTier": 2,
+  "maxTier": 2,
+  "request": {
+   "messages": [
+    {
+     "role": "user",
+     "content": "Das wöchentliche Treffen wurde in den Raum im zweiten Stock verlegt, weil der übliche Raum gestrichen wird. Anna bringt die gedruckte Tagesordnung mit und Tom schreibt das Protokoll.\n\nDas Mittagessen ist für zwölf Personen bestellt. Bitte meldet besondere Wünsche bis Donnerstag, damit die Bestellung noch geändert werden kann.\n\nDas wöchentliche Treffen wurde in den Raum im zweiten Stock verlegt, weil der übliche Raum gestrichen wird. Anna bringt die gedruckte Tagesordnung mit und Tom schreibt das Protokoll.\n\nDas Mittagessen ist für zwölf Personen bestellt. Bitte meldet besondere Wünsche bis Donnerstag, damit die Bestellung noch geändert werden kann.\n\nDas wöchentliche Treffen wurde in den Raum im zweiten Stock verlegt, weil der übliche Raum gestrichen wird. Anna bringt die gedruckte Tagesordnung mit und Tom schreibt das Protokoll.\n\nDas Mittagessen ist für zwölf Personen bestellt. Bitte meldet besondere Wünsche bis Donnerstag, damit die Bestellung noch geändert werden kann.\n\nDas wöchentliche Treffen wurde in den Raum im zweiten Stock verlegt, weil der übliche Raum gestrichen wird. Anna bringt die gedruckte Tagesordnung mit und Tom schreibt das Protokoll.\n\nDas Mittagessen ist für zwölf Personen bestellt. Bitte meldet besondere Wünsche bis Donnerstag, damit die Bestellung noch geändert werden kann.\n\nDas wöchentliche Treffen wurde in den Raum im zweiten Stock verlegt, weil der übliche Raum gestrichen wird. Anna bringt die gedruckte Tagesordnung mit und Tom schreibt das Protokoll.\n\nDas Mittagessen ist für zwölf Personen bestellt. Bitte meldet besondere Wünsche bis Donnerstag, damit die Bestellung noch geändert werden kann.\n\nDas wöchentliche Treffen wurde in den Raum im zweiten Stock verlegt, weil der übliche Raum gestrichen wird. Anna bringt die gedruckte Tagesordnung mit und Tom schreibt das Protokoll.\n\nDas Mittagessen ist für zwölf Personen bestellt. Bitte meldet besondere Wünsche bis Donnerstag, damit die Bestellung noch geändert werden kann.\n\nEntwirf eine verteilte Architektur für das Zahlungssystem, die den Ausfall einer ganzen Region übersteht, und vergleiche die Kompromisse."
+    }
+   ]
+  }
+ },
+ {
+  "id": "longask-nonenglish-zh-trivial",
+  "group": "nonenglish",
+  "lang": "zh",
+  "wire": "openai",
+  "notes": "written for askTextTail, labels set before measurement",
+  "minTier": 0,
+  "maxTier": 1,
+  "request": {
+   "messages": [
+    {
+     "role": "user",
+     "content": "每周例会改到二楼的会议室，因为平常的房间正在粉刷。安娜会带来打印好的议程，汤姆负责为迟到的同事做记录。\n\n午餐订了十二份。如果有饮食方面的要求，请在星期四之前告诉办公室经理，以便及时更改订单。\n\n每周例会改到二楼的会议室，因为平常的房间正在粉刷。安娜会带来打印好的议程，汤姆负责为迟到的同事做记录。\n\n午餐订了十二份。如果有饮食方面的要求，请在星期四之前告诉办公室经理，以便及时更改订单。\n\n每周例会改到二楼的会议室，因为平常的房间正在粉刷。安娜会带来打印好的议程，汤姆负责为迟到的同事做记录。\n\n午餐订了十二份。如果有饮食方面的要求，请在星期四之前告诉办公室经理，以便及时更改订单。\n\n每周例会改到二楼的会议室，因为平常的房间正在粉刷。安娜会带来打印好的议程，汤姆负责为迟到的同事做记录。\n\n午餐订了十二份。如果有饮食方面的要求，请在星期四之前告诉办公室经理，以便及时更改订单。\n\n每周例会改到二楼的会议室，因为平常的房间正在粉刷。安娜会带来打印好的议程，汤姆负责为迟到的同事做记录。\n\n午餐订了十二份。如果有饮食方面的要求，请在星期四之前告诉办公室经理，以便及时更改订单。\n\n每周例会改到二楼的会议室，因为平常的房间正在粉刷。安娜会带来打印好的议程，汤姆负责为迟到的同事做记录。\n\n午餐订了十二份。如果有饮食方面的要求，请在星期四之前告诉办公室经理，以便及时更改订单。\n\n每周例会改到二楼的会议室，因为平常的房间正在粉刷。安娜会带来打印好的议程，汤姆负责为迟到的同事做记录。\n\n午餐订了十二份。如果有饮食方面的要求，请在星期四之前告诉办公室经理，以便及时更改订单。\n\n法国的首都是哪里？"
+    }
+   ]
+  }
+ },
+ {
+  "id": "longask-nonenglish-zh-proof",
+  "group": "nonenglish",
+  "lang": "zh",
+  "wire": "openai",
+  "notes": "written for askTextTail, labels set before measurement",
+  "minTier": 2,
+  "maxTier": 2,
+  "request": {
+   "messages": [
+    {
+     "role": "user",
+     "content": "每周例会改到二楼的会议室，因为平常的房间正在粉刷。安娜会带来打印好的议程，汤姆负责为迟到的同事做记录。\n\n午餐订了十二份。如果有饮食方面的要求，请在星期四之前告诉办公室经理，以便及时更改订单。\n\n每周例会改到二楼的会议室，因为平常的房间正在粉刷。安娜会带来打印好的议程，汤姆负责为迟到的同事做记录。\n\n午餐订了十二份。如果有饮食方面的要求，请在星期四之前告诉办公室经理，以便及时更改订单。\n\n每周例会改到二楼的会议室，因为平常的房间正在粉刷。安娜会带来打印好的议程，汤姆负责为迟到的同事做记录。\n\n午餐订了十二份。如果有饮食方面的要求，请在星期四之前告诉办公室经理，以便及时更改订单。\n\n每周例会改到二楼的会议室，因为平常的房间正在粉刷。安娜会带来打印好的议程，汤姆负责为迟到的同事做记录。\n\n午餐订了十二份。如果有饮食方面的要求，请在星期四之前告诉办公室经理，以便及时更改订单。\n\n每周例会改到二楼的会议室，因为平常的房间正在粉刷。安娜会带来打印好的议程，汤姆负责为迟到的同事做记录。\n\n午餐订了十二份。如果有饮食方面的要求，请在星期四之前告诉办公室经理，以便及时更改订单。\n\n每周例会改到二楼的会议室，因为平常的房间正在粉刷。安娜会带来打印好的议程，汤姆负责为迟到的同事做记录。\n\n午餐订了十二份。如果有饮食方面的要求，请在星期四之前告诉办公室经理，以便及时更改订单。\n\n每周例会改到二楼的会议室，因为平常的房间正在粉刷。安娜会带来打印好的议程，汤姆负责为迟到的同事做记录。\n\n午餐订了十二份。如果有饮食方面的要求，请在星期四之前告诉办公室经理，以便及时更改订单。\n\n请用归纳法证明这个调度算法永远不会让任何任务饿死，并推导等待时间的上界。"
+    }
+   ]
+  }
+ },
+ {
+  "id": "longask-nonenglish-zh-question-first",
+  "group": "nonenglish",
+  "lang": "zh",
+  "wire": "openai",
+  "notes": "written for askTextTail, labels set before measurement",
+  "minTier": 2,
+  "maxTier": 2,
+  "request": {
+   "messages": [
+    {
+     "role": "user",
+     "content": "请设计一个能够承受整个区域故障的分布式支付系统架构，并比较各种取舍。\n\n每周例会改到二楼的会议室，因为平常的房间正在粉刷。安娜会带来打印好的议程，汤姆负责为迟到的同事做记录。\n\n午餐订了十二份。如果有饮食方面的要求，请在星期四之前告诉办公室经理，以便及时更改订单。\n\n每周例会改到二楼的会议室，因为平常的房间正在粉刷。安娜会带来打印好的议程，汤姆负责为迟到的同事做记录。\n\n午餐订了十二份。如果有饮食方面的要求，请在星期四之前告诉办公室经理，以便及时更改订单。\n\n每周例会改到二楼的会议室，因为平常的房间正在粉刷。安娜会带来打印好的议程，汤姆负责为迟到的同事做记录。\n\n午餐订了十二份。如果有饮食方面的要求，请在星期四之前告诉办公室经理，以便及时更改订单。\n\n每周例会改到二楼的会议室，因为平常的房间正在粉刷。安娜会带来打印好的议程，汤姆负责为迟到的同事做记录。\n\n午餐订了十二份。如果有饮食方面的要求，请在星期四之前告诉办公室经理，以便及时更改订单。\n\n每周例会改到二楼的会议室，因为平常的房间正在粉刷。安娜会带来打印好的议程，汤姆负责为迟到的同事做记录。\n\n午餐订了十二份。如果有饮食方面的要求，请在星期四之前告诉办公室经理，以便及时更改订单。\n\n每周例会改到二楼的会议室，因为平常的房间正在粉刷。安娜会带来打印好的议程，汤姆负责为迟到的同事做记录。\n\n午餐订了十二份。如果有饮食方面的要求，请在星期四之前告诉办公室经理，以便及时更改订单。\n\n每周例会改到二楼的会议室，因为平常的房间正在粉刷。安娜会带来打印好的议程，汤姆负责为迟到的同事做记录。\n\n午餐订了十二份。如果有饮食方面的要求，请在星期四之前告诉办公室经理，以便及时更改订单。"
+    }
+   ]
+  }
+ }
+]

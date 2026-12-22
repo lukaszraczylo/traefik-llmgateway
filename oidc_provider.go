@@ -120,7 +120,10 @@ func (p *oidcProvider) keysFor(kid string) (*jwkSet, error) {
 		}
 		return nil, err
 	}
-	p.keys, p.fetchedAt, p.failErr = fresh, p.now(), nil
+	// Separate statements: Yaegi drops a parallel assignment that holds nil.
+	p.keys = fresh
+	p.fetchedAt = p.now()
+	p.failErr = nil
 	return fresh, nil
 }
 

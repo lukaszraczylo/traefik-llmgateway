@@ -6,6 +6,8 @@ import (
 	"fmt"
 	"math"
 	"net/http"
+	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -3130,7 +3132,7 @@ func TestSettleRejection_RejHour_OnlyWhenStatsAdmin(t *testing.T) {
 		l := newLimiter(store, true)
 		l.nowFn = func() time.Time { return now }
 		l.statsAdmin = statsAdmin
-		l.settleRejection(entries, 0, scopes, wb, et)
+		l.settleRejection(entries, storeHold{store: true}, 0, scopes, wb, et)
 
 		rejHourKey := windowKeyForBucket("user", "alice", metricRej, windowHour, wb.hour)
 		var gotHour bool
@@ -3618,5 +3620,98 @@ func TestAccountWith_ZeroValueExtras_AddsNoFailoverLatencyOrCacheEntries(t *test
 		if strings.Contains(e.key, ":"+metricFover+":") || strings.Contains(e.key, ":ld") || strings.Contains(e.key, ":lt") || strings.Contains(e.key, ":"+metricCmiss+":") {
 			t.Errorf("unexpected extras-driven entry from account() with zero-value extras: %q", e.key)
 		}
+	}
+}
+
+func TestMemoryStore_IncrMultiReadsTheClockOncePerBatch(t *testing.T) {
+	t.Parallel()
+	m := newMemoryStore()
+	now := time.Unix(1_800_000_000, 0)
+	reads := 0
+	m.nowFn = func() time.Time { reads++; return now }
+
+	entries := []counterIncr{
+		{key: "a", delta: 1, ttl: time.Minute},
+		{key: "a", delta: 2, ttl: time.Hour},
+		{key: "b", delta: 7, ttl: time.Minute, absolute: true},
+		{key: "b", delta: 1, ttl: time.Minute},
+		{key: "b", delta: 3, ttl: time.Minute, absolute: true},
+	}
+	got, err := m.incrMulti(entries)
+	require.NoError(t, err)
+	require.Equal(t, []int64{1, 3, 7, 8, 3}, got)
+	require.Equal(t, 1, reads)
+	require.Equal(t, now.Add(time.Minute), m.data["a"].expiry, "an existing key keeps its expiry")
+
+	now = now.Add(time.Minute)
+	got, err = m.incrMulti(entries[:1])
+	require.NoError(t, err)
+	require.Equal(t, []int64{1}, got, "an expired key starts again")
+}
+
+func TestMemoryStore_SweepWorksInBoundedSlices(t *testing.T) {
+	t.Parallel()
+	m := newMemoryStore()
+	now := time.Unix(1_800_000_000, 0)
+	m.nowFn = func() time.Time { return now }
+	const stale = 3 * sweepSlice
+	for i := 0; i < stale; i++ {
+		m.applyIncr(strconv.Itoa(i), 1, time.Minute)
+	}
+	m.applySet("live", 1, time.Hour)
+
+	now = now.Add(2 * time.Minute)
+	m.applyIncr("live", 1, time.Hour)
+	if got := len(m.data); got < stale+1-sweepSlice {
+		t.Fatalf("one write swept %d entries, want at most %d", stale+1-got, sweepSlice)
+	}
+	for i := 0; i < 3; i++ {
+		m.applyIncr("live", 1, time.Hour)
+	}
+	if len(m.data) != 1 || len(m.keys) != 1 {
+		t.Fatalf("after the pass: %d entries, %d keys, want 1 and 1", len(m.data), len(m.keys))
+	}
+	if v, _ := m.get("live"); v != 5 {
+		t.Fatalf("live = %d, want 5", v)
+	}
+}
+
+// A writer that read the clock before the pass started must not keep an entry that had expired by then.
+func TestMemorySweepUsesPassStart(t *testing.T) {
+	t.Parallel()
+	m := newMemoryStore()
+	_, _ = m.incrMulti([]counterIncr{{key: "old", delta: 1, ttl: time.Minute}})
+	now := time.Now()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.sweeping, m.cursor, m.lastSweep = true, 0, now.Add(time.Hour)
+	m.sweepLocked(now)
+	if _, ok := m.data["old"]; ok {
+		t.Fatal("expired entry kept")
+	}
+}
+
+// redis.slowAfter "0s" waits for the store's answer, as before.
+func TestRedisSlowAfterKey_Request(t *testing.T) {
+	const delay = 1500 * time.Millisecond
+	for _, tc := range []struct {
+		key   string
+		waits bool
+	}{{"", false}, {"0s", true}} {
+		t.Run(tc.key, func(t *testing.T) {
+			gw, _ := newLogGateway(t, nil, func(c *Config) {
+				c.Redis = &RedisConfig{Address: newBehavioralRedisServer(t).Addr().String(), SlowAfter: tc.key}
+				c.Users.Inline[0].Limits = &LimitsConfig{RequestsPerDay: 100}
+			})
+			s := &slowStore{memoryStore: newMemoryStore()}
+			s.delay.Store(int64(delay))
+			gw.limiter.store = s
+			start := time.Now()
+			rec := httptest.NewRecorder()
+			gw.ServeHTTP(rec, logRequest("POST", "/openai/v1/x", "sk-alice-secret", "{}"))
+			if waited := time.Since(start) >= delay; waited != tc.waits {
+				t.Errorf("status %d, took %v, waited for the store = %v, want %v", rec.Code, time.Since(start), waited, tc.waits)
+			}
+		})
 	}
 }

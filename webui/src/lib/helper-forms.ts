@@ -1,5 +1,5 @@
 /** The ChangeHelper forms, in picker order; the single source for the Config page's `sel=helper:<id>` hash and the form switch. */
-export const HELPER_IDS = ['limits', 'grant', 'pricing', 'model', 'router', 'user'] as const
+export const HELPER_IDS = ['limits', 'grant', 'pricing', 'model', 'provider', 'router', 'user'] as const
 
 export type HelperId = (typeof HELPER_IDS)[number]
 
@@ -8,6 +8,7 @@ export const HELPER_LABEL: Record<HelperId, string> = {
   grant: 'Access grant',
   pricing: 'Pricing',
   model: 'Model metadata',
+  provider: 'Provider',
   router: 'Smart router',
   user: 'New user',
 }

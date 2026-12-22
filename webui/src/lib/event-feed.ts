@@ -1,3 +1,5 @@
+import { kindLabel } from '@/lib/events-filter'
+import { formatTimestamp } from '@/lib/format'
 import type { AdminEventView } from '@/types/api'
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
@@ -27,17 +29,39 @@ export interface EventGroup {
 /** Merges runs of consecutive events with the same kind, subject and message into one row. */
 export function collapseEvents(events: readonly AdminEventView[]): EventGroup[] {
   const out: EventGroup[] = []
-  const seen = new Map<string, number>()
+  const oldest: AdminEventView[] = []
   for (const e of events) {
     const last = out[out.length - 1]
     if (last && last.event.kind === e.kind && eventSubject(last.event) === eventSubject(e) && last.event.message === e.message) {
       last.count++
+      oldest[out.length - 1] = e
       continue
     }
-    const base = `${e.time}|${e.replica}|${e.kind}|${e.message}`
+    oldest[out.length] = e
+    out.push({ event: e, count: 1, key: '' })
+  }
+  // The oldest event of a run names it, so the row keeps its key when the event repeats.
+  const seen = new Map<string, number>()
+  for (let i = out.length - 1; i >= 0; i--) {
+    const e = oldest[i]
+    const base = `${e.time}|${e.replica}|${e.kind}|${eventSubject(e)}|${e.message}`
     const n = seen.get(base) ?? 0
     seen.set(base, n + 1)
-    out.push({ event: e, count: 1, key: `${base}|${n}` })
+    out[i].key = `${base}|${n}`
   }
   return out
+}
+
+/** eventDetails lists what an opened event row shows; a field the event lacks reads as a dash. */
+export function eventDetails(e: AdminEventView): Array<{ label: string; value: string }> {
+  const fields: Array<[string, string | undefined]> = [
+    ['Time', formatTimestamp(e.time)],
+    ['Kind', kindLabel(e.kind)],
+    ['User', e.user],
+    ['Group', e.group],
+    ['Provider', e.provider],
+    ['Model', e.model],
+    ['Message', e.message],
+  ]
+  return fields.map(([label, value]) => ({ label, value: value || '—' }))
 }

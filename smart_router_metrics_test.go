@@ -142,3 +142,44 @@ func TestRouterEventGate_SuppressesFlood(t *testing.T) {
 	require.Len(t, evs, 2)
 	assert.True(t, strings.Contains(evs[0].Message, "49 more suppressed"), evs[0].Message)
 }
+
+func TestRouterNewAskCounterSkipsLoopSteps(t *testing.T) {
+	gw, rt := planTestGateway(t, func(c *Config) { c.Metrics = &MetricsConfig{Enabled: true} })
+	record := func(req map[string]any) {
+		gw.recordRouterAttempt(planOf(t, gw, rt, req), 0, cacheEndpointChat, nil)
+	}
+	ask := map[string]any{"role": "user", "content": "rename the variable"}
+	call := map[string]any{"role": "assistant", "content": "ok"}
+	step := map[string]any{"role": "tool", "content": "done"}
+	record(map[string]any{"messages": []any{ask}})
+	record(map[string]any{"messages": []any{ask, call, step}})
+	record(map[string]any{"messages": []any{ask, call, step, map[string]any{"role": "system", "content": "note"}}})
+	record(map[string]any{"messages": []any{ask, map[string]any{"role": "user", "content": []any{map[string]any{"type": "tool_result", "content": "done"}}}}})
+	record(map[string]any{"messages": []any{ask, map[string]any{"role": "system", "content": "note"}}})
+
+	total := func(m map[routerAskKey]int64) (n int64) {
+		for _, v := range m {
+			n += v
+		}
+		return n
+	}
+	assert.Equal(t, int64(5), total(gw.routerStats.askSnapshot()), "the old counter keeps every first attempt")
+	assert.Equal(t, int64(2), total(gw.routerStats.newAskSnapshot()))
+	assert.Contains(t, scrape(gw), "llmgateway_router_new_ask_total{router=")
+}
+
+func TestRouterHeadersCarryReasonAndScore(t *testing.T) {
+	gw, rt := planTestGateway(t, nil)
+	h := http.Header{}
+	setRouterHeaders(h, planOf(t, gw, rt, userReq(routerKeyword)), 0)
+	assert.Equal(t, smartReasonKeyword, h.Get(headerRouterReason))
+	assert.Regexp(t, `^\d+$`, h.Get(headerRouterScore))
+
+	pool, err := compileSmartRouter("smart/pool", &SmartRouterConfig{Models: []string{rt.tiers[0].models[0]}}, nil)
+	require.NoError(t, err)
+	h = http.Header{}
+	setRouterHeaders(h, planOf(t, gw, pool, userReq("hi")), 0)
+	assert.NotEmpty(t, h.Get(headerRouterTier))
+	assert.Empty(t, h.Get(headerRouterReason))
+	assert.Empty(t, h.Get(headerRouterScore))
+}

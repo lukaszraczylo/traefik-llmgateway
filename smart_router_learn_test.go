@@ -394,3 +394,20 @@ func TestCalibDefaultMaxLowerFitsTightTiers(t *testing.T) {
 		t.Fatalf("wide tiers keep the default: maxLower=%d err=%v", c.maxLower, err)
 	}
 }
+
+func TestCalibMovesOnlyOnNewSamples(t *testing.T) {
+	gw, rt := calibGateway(t, &SmartRouterCalibrationConfig{Mode: smartCalibLive})
+	refresh := func() int {
+		gw.refreshRouterLearning(gw.limiter.now())
+		return rt.calibState.get(1)
+	}
+	seedCalib(t, gw, "t0", 200, 200, 0)
+	for i := 0; i < 6; i++ {
+		assert.Equal(t, 25, refresh(), "one batch moves the offset once")
+	}
+	seedCalib(t, gw, "t0", 199, 199, 0)
+	assert.Equal(t, 25, refresh(), "below minSamples new samples")
+	seedCalib(t, gw, "t0", 1, 1, 1)
+	assert.Equal(t, 50, refresh(), "minSamples new samples across buckets")
+	assert.Equal(t, 50, refresh())
+}

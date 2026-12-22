@@ -1,0 +1,769 @@
+[
+ {
+  "id": "h4-coding-001",
+  "group": "coding",
+  "lang": "en",
+  "intent": "unknown",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "how do i reverse a list in python"
+    }
+   ]
+  },
+  "minTier": 0,
+  "maxTier": 0,
+  "notes": "basic stdlib recall"
+ },
+ {
+  "id": "h4-coding-002",
+  "group": "coding",
+  "lang": "en",
+  "intent": "edit",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "rename the variable tmp to total_price in this:\n\ntmp = 0\nfor item in cart:\n    tmp += item.price * item.qty\nreturn tmp"
+    }
+   ]
+  },
+  "minTier": 0,
+  "maxTier": 0,
+  "notes": "mechanical rename in 4 lines"
+ },
+ {
+  "id": "h4-coding-003",
+  "group": "coding",
+  "lang": "en",
+  "intent": "debug",
+  "wire": "anthropic",
+  "request": {
+   "model": "auto",
+   "max_tokens": 4096,
+   "messages": [
+    {
+     "role": "user",
+     "content": "SyntaxError: '(' was never closed\n\nprint(\"hello \" + name\n\nwhats wrong"
+    }
+   ]
+  },
+  "minTier": 0,
+  "maxTier": 0,
+  "notes": "missing paren shown in the paste"
+ },
+ {
+  "id": "h4-coding-004",
+  "group": "coding",
+  "lang": "en",
+  "intent": "unknown",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "git command to undo the last commit but keep my changes"
+    }
+   ]
+  },
+  "minTier": 0,
+  "maxTier": 0,
+  "notes": "one common command"
+ },
+ {
+  "id": "h4-coding-005",
+  "group": "coding",
+  "lang": "en",
+  "intent": "edit",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "add type hints pls\n\ndef greet(name, excited=False):\n    msg = f\"hi {name}\"\n    return msg + \"!\" if excited else msg"
+    }
+   ]
+  },
+  "minTier": 0,
+  "maxTier": 0,
+  "notes": "obvious str/bool hints"
+ },
+ {
+  "id": "h4-coding-006",
+  "group": "coding",
+  "lang": "en",
+  "intent": "unknown",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "whats the difference between == and === in javascript"
+    }
+   ]
+  },
+  "minTier": 0,
+  "maxTier": 0,
+  "notes": "textbook fact"
+ },
+ {
+  "id": "h4-coding-007",
+  "group": "coding",
+  "lang": "en",
+  "intent": "edit",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "turn this into a list comprehension\n\nout = []\nfor u in users:\n    if u.active:\n        out.append(u.email)"
+    }
+   ]
+  },
+  "minTier": 0,
+  "maxTier": 0,
+  "notes": "trivial transform"
+ },
+ {
+  "id": "h4-coding-008",
+  "group": "coding",
+  "lang": "en",
+  "intent": "unknown",
+  "wire": "anthropic",
+  "request": {
+   "model": "auto",
+   "max_tokens": 4096,
+   "messages": [
+    {
+     "role": "user",
+     "content": "regex for exactly 5 digits"
+    }
+   ]
+  },
+  "minTier": 0,
+  "maxTier": 0,
+  "notes": "trivial pattern"
+ },
+ {
+  "id": "h4-coding-009",
+  "group": "coding",
+  "lang": "en",
+  "intent": "rewrite",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "convert this json to yaml:\n{\"name\":\"api\",\"replicas\":3,\"ports\":[80,443],\"env\":{\"LOG\":\"info\"}}"
+    }
+   ]
+  },
+  "minTier": 0,
+  "maxTier": 0,
+  "notes": "small format conversion"
+ },
+ {
+  "id": "h4-coding-010",
+  "group": "coding",
+  "lang": "en",
+  "intent": "unknown",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "SQL to count rows per status in the orders table"
+    }
+   ]
+  },
+  "minTier": 0,
+  "maxTier": 0,
+  "notes": "single group by"
+ },
+ {
+  "id": "h4-coding-011",
+  "group": "coding",
+  "lang": "en",
+  "intent": "debug",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "why does this print 11 instead of 2?\n\na = input()\nb = input()\nprint(a + b)\n# i typed 1 and 1"
+    }
+   ]
+  },
+  "minTier": 0,
+  "maxTier": 0,
+  "notes": "classic string concat"
+ },
+ {
+  "id": "h4-coding-012",
+  "group": "coding",
+  "lang": "en",
+  "intent": "edit",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "add a docstring:\ndef c_to_f(c):\n    return c * 9 / 5 + 32"
+    }
+   ]
+  },
+  "minTier": 0,
+  "maxTier": 0,
+  "notes": "one line docstring"
+ },
+ {
+  "id": "h4-coding-013",
+  "group": "coding",
+  "lang": "en",
+  "intent": "unknown",
+  "wire": "anthropic",
+  "request": {
+   "model": "auto",
+   "max_tokens": 4096,
+   "messages": [
+    {
+     "role": "user",
+     "content": "in css how do i center a div horizontally and vertically, shortest way"
+    }
+   ]
+  },
+  "minTier": 0,
+  "maxTier": 0,
+  "notes": "common snippet"
+ },
+ {
+  "id": "h4-coding-014",
+  "group": "coding",
+  "lang": "en",
+  "intent": "design",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "write me a python script that walks a folder, finds duplicate images by content hash (not filename) and moves the extras into ./dupes keeping the oldest one. needs a --dry-run flag"
+    }
+   ]
+  },
+  "minTier": 1,
+  "maxTier": 1,
+  "notes": "moderate complete script with a few edge cases"
+ },
+ {
+  "id": "h4-coding-015",
+  "group": "coding",
+  "lang": "en",
+  "intent": "debug",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "My React component re-fetches forever and I don't get why.\n\nfunction Profile({ id }) {\n  const [user, setUser] = useState(null);\n  const opts = { headers: { 'x-app': 'web' } };\n  useEffect(() => {\n    fetch(`/api/u/${id}`, opts).then(r => r.json()).then(setUser);\n  }, [id, opts]);\n  return <h1>{user?.name}</h1>;\n}"
+    }
+   ]
+  },
+  "minTier": 1,
+  "maxTier": 1,
+  "notes": "referential identity in deps; well known but needs explanation"
+ },
+ {
+  "id": "h4-coding-016",
+  "group": "coding",
+  "lang": "en",
+  "intent": "edit",
+  "wire": "anthropic",
+  "request": {
+   "model": "auto",
+   "max_tokens": 4096,
+   "messages": [
+    {
+     "role": "user",
+     "content": "refactor this so the three handlers stop duplicating the auth + json decode + error stuff. go, net/http, no frameworks\n\nfunc createUser(w http.ResponseWriter, r *http.Request) {\n  if r.Header.Get(\"X-Token\") != token { http.Error(w, \"no\", 401); return }\n  var in User\n  if err := json.NewDecoder(r.Body).Decode(&in); err != nil { http.Error(w, err.Error(), 400); return }\n  if err := db.Insert(in); err != nil { http.Error(w, err.Error(), 500); return }\n  w.WriteHeader(201)\n}\n// createOrder and createItem are identical except the type and db.InsertOrder / db.InsertItem"
+    }
+   ]
+  },
+  "minTier": 1,
+  "maxTier": 1,
+  "notes": "generic handler refactor"
+ },
+ {
+  "id": "h4-coding-017",
+  "group": "coding",
+  "lang": "en",
+  "intent": "unknown",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "need a sql query: for each customer show their most recent order and the total they spent in the last 90 days, include customers with no orders. postgres. tables customers(id,name) orders(id,customer_id,total,created_at)"
+    }
+   ]
+  },
+  "minTier": 1,
+  "maxTier": 1,
+  "notes": "window function plus left join subtleties"
+ },
+ {
+  "id": "h4-coding-018",
+  "group": "coding",
+  "lang": "en",
+  "intent": "design",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "write unit tests for this, i care about the weird inputs\n\ndef parse_duration(s):\n    units = {'s':1,'m':60,'h':3600,'d':86400}\n    total, num = 0, ''\n    for ch in s:\n        if ch.isdigit(): num += ch\n        elif ch in units:\n            total += int(num) * units[ch]; num = ''\n        else: raise ValueError(ch)\n    return total"
+    }
+   ]
+  },
+  "minTier": 1,
+  "maxTier": 1,
+  "notes": "needs to notice empty string, trailing digits, unit without number"
+ },
+ {
+  "id": "h4-coding-019",
+  "group": "coding",
+  "lang": "en",
+  "intent": "debug",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "docker build works on my mac, in CI i get `exec /app/server: exec format error` when the container starts. CI runners are x86, laptop is m2. dockerfile just does COPY ./bin/server /app/server after i run go build locally and commit the binary lol"
+    }
+   ]
+  },
+  "minTier": 1,
+  "maxTier": 1,
+  "notes": "arch mismatch, needs multistage fix advice"
+ },
+ {
+  "id": "h4-coding-020",
+  "group": "coding",
+  "lang": "en",
+  "intent": "design",
+  "wire": "anthropic",
+  "request": {
+   "model": "auto",
+   "max_tokens": 4096,
+   "messages": [
+    {
+     "role": "user",
+     "content": "make a github actions workflow that runs tests on node 18 and 20, caches npm, and only deploys on tags starting with v after tests pass"
+    }
+   ]
+  },
+  "minTier": 1,
+  "maxTier": 1,
+  "notes": "routine CI yaml with a few constraints"
+ },
+ {
+  "id": "h4-coding-021",
+  "group": "coding",
+  "lang": "en",
+  "intent": "unknown",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "can you explain what this does, someone left it in our codebase\n\nconst memo = new WeakMap();\nexport const once = fn => function (...a) {\n  if (!memo.has(fn)) memo.set(fn, new Map());\n  const m = memo.get(fn), k = JSON.stringify(a);\n  return m.get(k) ?? (m.set(k, fn.apply(this, a)), m.get(k));\n};"
+    }
+   ]
+  },
+  "minTier": 1,
+  "maxTier": 1,
+  "notes": "explain plus caveats on key and undefined"
+ },
+ {
+  "id": "h4-coding-022",
+  "group": "coding",
+  "lang": "en",
+  "intent": "design",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "i want a small cli in rust that tails a file and highlights lines matching any of several patterns in different colors. handle the file being rotated"
+    }
+   ]
+  },
+  "minTier": 1,
+  "maxTier": 2,
+  "notes": "moderate program, rotation handling"
+ },
+ {
+  "id": "h4-coding-023",
+  "group": "coding",
+  "lang": "en",
+  "intent": "edit",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "our express app uses callbacks everywhere, convert this one to async/await and dont lose the transaction rollback\n\napp.post('/transfer', (req,res)=>{ db.getConnection((e,c)=>{ if(e) return res.sendStatus(500); c.beginTransaction(e=>{ c.query(q1,[req.body.amt,req.body.from], e=>{ if(e) return c.rollback(()=>res.sendStatus(500)); c.query(q2,[req.body.amt,req.body.to], e=>{ if(e) return c.rollback(()=>res.sendStatus(500)); c.commit(e=>{ c.release(); res.sendStatus(e?500:200)})})})})})})"
+    }
+   ]
+  },
+  "minTier": 1,
+  "maxTier": 1,
+  "notes": "careful but standard conversion, release leak"
+ },
+ {
+  "id": "h4-coding-024",
+  "group": "coding",
+  "lang": "en",
+  "intent": "debug",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "this go service deadlocks maybe once a day under load, goroutine dump shows lots stuck on mu.Lock. i cant see it\n\nfunc (c *Cache) Get(k string) (V, error) {\n  c.mu.RLock()\n  defer c.mu.RUnlock()\n  if v, ok := c.m[k]; ok {\n    if v.expired() { return c.refresh(k) }\n    return v.val, nil\n  }\n  return c.load(k)\n}\nfunc (c *Cache) load(k string) (V, error) {\n  v, err, _ := c.sf.Do(k, func() (any, error) {\n    x, err := c.fetch(k)\n    if err != nil { return nil, err }\n    c.mu.RUnlock(); c.mu.Lock()\n    c.m[k] = entry{val: x}\n    c.mu.Unlock(); c.mu.RLock()\n    return x, nil\n  })\n  return v.(V), err\n}\nfunc (c *Cache) refresh(k string) (V, error) { return c.load(k) }"
+    }
+   ]
+  },
+  "minTier": 2,
+  "maxTier": 2,
+  "notes": "lock upgrade inside singleflight: shared callers, unlock ownership; subtle"
+ },
+ {
+  "id": "h4-coding-025",
+  "group": "coding",
+  "lang": "en",
+  "intent": "design",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "need a lock-free single producer single consumer ring buffer in C11 with correct memory orderings, and explain why each ordering is the weakest that works. also cache line stuff"
+    }
+   ]
+  },
+  "minTier": 2,
+  "maxTier": 2,
+  "notes": "memory model correctness"
+ },
+ {
+  "id": "h4-coding-026",
+  "group": "coding",
+  "lang": "en",
+  "intent": "debug",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "intermittent: about 1 in 500 requests returns another users data. FastAPI. \n\ncurrent = {}\n\nasync def auth(token: str = Header()):\n    current['user'] = await lookup(token)\n\n@app.get('/me', dependencies=[Depends(auth)])\nasync def me():\n    prefs = await load_prefs(current['user'].id)\n    return {'user': current['user'].email, 'prefs': prefs}"
+    }
+   ]
+  },
+  "minTier": 1,
+  "maxTier": 1,
+  "notes": "shared global across awaits; recognisable to mid model"
+ },
+ {
+  "id": "h4-coding-027",
+  "group": "coding",
+  "lang": "en",
+  "intent": "debug",
+  "wire": "anthropic",
+  "request": {
+   "model": "auto",
+   "max_tokens": 4096,
+   "messages": [
+    {
+     "role": "user",
+     "content": "postgres 15. two workers run this and occasionally both grab the same job, i thought FOR UPDATE prevents that??\n\nBEGIN;\nWITH next AS (SELECT id FROM jobs WHERE status='queued' ORDER BY prio LIMIT 1)\nSELECT * FROM jobs WHERE id = (SELECT id FROM next) FOR UPDATE;\n-- app checks nothing, then:\nUPDATE jobs SET status='running' WHERE id=$1;\nCOMMIT;"
+    }
+   ]
+  },
+  "minTier": 1,
+  "maxTier": 2,
+  "notes": "read committed recheck semantics; SKIP LOCKED answer is well known"
+ },
+ {
+  "id": "h4-coding-028",
+  "group": "coding",
+  "lang": "en",
+  "intent": "design",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "implement an incremental parser for a markdown subset (headings, nested lists, fenced code, emphasis) that on each keystroke only reparses the affected blocks. typescript. must stay correct when someone types ``` in the middle of the doc"
+    }
+   ]
+  },
+  "minTier": 2,
+  "maxTier": 2,
+  "notes": "incremental invalidation is tricky"
+ },
+ {
+  "id": "h4-coding-029",
+  "group": "coding",
+  "lang": "en",
+  "intent": "debug",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "C++: works in -O0, at -O2 the loop never exits\n\nbool done = false;\nvoid worker(){ /* ... */ done = true; }\nint main(){ std::thread t(worker); while(!done){} t.join(); }"
+    }
+   ]
+  },
+  "minTier": 0,
+  "maxTier": 1,
+  "notes": "famous data race, short answer"
+ },
+ {
+  "id": "h4-coding-030",
+  "group": "coding",
+  "lang": "en",
+  "intent": "debug",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "our rust async service memory grows until OOM only when clients disconnect early. relevant bit:\n\nlet (tx, mut rx) = mpsc::unbounded_channel();\nlet tx2 = tx.clone();\ntokio::spawn(async move {\n    let mut upstream = connect(req).await?;\n    while let Some(chunk) = upstream.next().await { let _ = tx2.send(chunk?); }\n    Ok::<_, Error>(())\n});\ntokio::spawn(async move { heartbeat(tx).await });\nStream::from(rx)\n\nheartbeat loops every 15s calling tx.send(ping) and ignores the result"
+    }
+   ]
+  },
+  "minTier": 1,
+  "maxTier": 2,
+  "notes": "ignored send errors keep tasks alive; needs care"
+ },
+ {
+  "id": "h4-coding-031",
+  "group": "coding",
+  "lang": "en",
+  "intent": "design",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "write a function that computes the minimal set of text edits to turn one string into another, but it has to run in O(ND) time and linear space. no difflib"
+    }
+   ]
+  },
+  "minTier": 2,
+  "maxTier": 2,
+  "notes": "Myers linear space middle snake is error prone"
+ },
+ {
+  "id": "h4-coding-032",
+  "group": "coding",
+  "lang": "en",
+  "intent": "debug",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "floating point drift: our ledger sums in the report differ from the db by a few cents, only some days, only after we parallelised the aggregation with a process pool. amounts stored as double. finance says it was exact before which i doubt"
+    }
+   ]
+  },
+  "minTier": 1,
+  "maxTier": 1,
+  "notes": "non-associative float addition; known answer"
+ },
+ {
+  "id": "h4-coding-033",
+  "group": "coding",
+  "lang": "en",
+  "intent": "design",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "we need to migrate a 2TB mysql table from int to bigint primary key with zero downtime. it has 6 foreign keys pointing at it, replication to two read replicas, and ~3k writes/s. give me the actual sequence incl. cutover and rollback"
+    }
+   ]
+  },
+  "minTier": 2,
+  "maxTier": 2,
+  "notes": "high stakes multi-step online migration"
+ },
+ {
+  "id": "h4-coding-034",
+  "group": "coding",
+  "lang": "en",
+  "intent": "debug",
+  "wire": "anthropic",
+  "request": {
+   "model": "auto",
+   "max_tokens": 4096,
+   "messages": [
+    {
+     "role": "user",
+     "content": "kernel module oops on unload only when a timer is pending:\n\nstatic void __exit my_exit(void){\n  del_timer(&d->timer);\n  cancel_work_sync(&d->work);\n  kfree(d);\n}\n/* timer callback does schedule_work(&d->work), work fn does mod_timer(&d->timer, jiffies+HZ) */"
+    }
+   ]
+  },
+  "minTier": 2,
+  "maxTier": 2,
+  "notes": "timer/work requeue cycle teardown ordering"
+ },
+ {
+  "id": "h4-coding-035",
+  "group": "coding",
+  "lang": "en",
+  "intent": "edit",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "make this generic typescript type infer the params from the route string so `/users/:id/posts/:postId?` gives {id:string; postId?:string}, also support *splat and reject typos in the handler\n\ntype Handler<P> = (params: P) => void\ndeclare function route(path: string, h: Handler<any>): void"
+    }
+   ]
+  },
+  "minTier": 2,
+  "maxTier": 2,
+  "notes": "advanced template literal types"
+ },
+ {
+  "id": "h4-coding-036",
+  "group": "coding",
+  "lang": "en",
+  "intent": "debug",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "spark job: one task takes 40 min the other 199 take 20 sec. joining events to accounts on account_id. some accounts are huge enterprise ones. broadcast not possible, accounts side is 8GB. need code that fixes it without changing results incl for the left join nulls"
+    }
+   ]
+  },
+  "minTier": 2,
+  "maxTier": 2,
+  "notes": "salting with left join correctness incl null keys"
+ },
+ {
+  "id": "h4-coding-037",
+  "group": "coding",
+  "lang": "en",
+  "intent": "design",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "implement raft log replication (not elections) in python with a test harness that drops and reorders messages and checks the safety properties"
+    }
+   ]
+  },
+  "minTier": 2,
+  "maxTier": 2,
+  "notes": "consensus correctness"
+ },
+ {
+  "id": "h4-coding-038",
+  "group": "coding",
+  "lang": "en",
+  "intent": "debug",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "our webhook handler checks stripe events against a processed_events table before acting, and we STILL fulfil some orders twice. also a few never fulfil at all.\n\nif db.exists(event.id): return 200\nfulfil(event.order_id)\ndb.insert(event.id)\nreturn 200\n\nfulfil calls the warehouse api (no idempotency support) and can take 45s. we run 3 instances. propose something that actually holds up"
+    }
+   ]
+  },
+  "minTier": 2,
+  "maxTier": 2,
+  "notes": "exactly-once effect against non-idempotent API"
+ },
+ {
+  "id": "h4-coding-039",
+  "group": "coding",
+  "lang": "en",
+  "intent": "design",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "write a rate limiter in go thats shared across 20 pods via redis, sliding window, must stay accurate under clock skew, fail open for reads but closed for payments, and not do more than one round trip. include the lua"
+    }
+   ]
+  },
+  "minTier": 2,
+  "maxTier": 2,
+  "notes": "distributed atomic script with skew and failure policy"
+ },
+ {
+  "id": "h4-coding-040",
+  "group": "coding",
+  "lang": "en",
+  "intent": "debug",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "python 3.11, our asyncio service sometimes just hangs on shutdown and sometimes drops the last few messages.\n\nasync def main():\n    q = asyncio.Queue()\n    workers = [asyncio.create_task(worker(q)) for _ in range(8)]\n    async for m in source(): q.put_nowait(m)\n    for w in workers: w.cancel()\n    await asyncio.gather(*workers)\n\nasync def worker(q):\n    while True:\n        try:\n            m = await q.get()\n            await handle(m)\n            q.task_done()\n        except BaseException:\n            log.exception('oops')"
+    }
+   ]
+  },
+  "minTier": 2,
+  "maxTier": 2,
+  "notes": "swallowed cancellation plus missing join, in-flight loss"
+ }
+]

@@ -10,6 +10,8 @@ export interface RouterTierModel {
   models: string[]
   isDefault: boolean
   count: number
+  /** Calibration offset against minScore; absent when calibration is off or has none for this tier. */
+  offset?: string
 }
 export interface RouterSplit {
   name: string
@@ -55,6 +57,29 @@ function percentages(counts: number[]): number[] {
   return pct
 }
 
+// The API's delta counts points below the configured threshold, so the offset has the opposite sign.
+function offsetLabel(v: AdminRouterView, tier: string): string | undefined {
+  const { mode, delta } = v.calibration
+  const found = delta.find((d) => d.tier === tier)
+  if (mode === 'off' || !found) return undefined
+  const offset = -found.delta
+  const sign = offset > 0 ? '+' : offset < 0 ? '−' : '±'
+  return `offset ${sign}${Math.abs(offset)} (${mode === 'shadow' ? 'shadow, not applied' : mode})`
+}
+
+/** shadowShift counts the requests the shadow scorer puts below and above the live tier. */
+export function shadowShift(m: RouterShadow): { lower: number; higher: number } {
+  let lower = 0
+  let higher = 0
+  m.values.forEach((row, live) =>
+    row.forEach((n, shadowRank) => {
+      if (shadowRank < live) lower += n
+      else if (shadowRank > live) higher += n
+    }),
+  )
+  return { lower, higher }
+}
+
 const onOff = (v: boolean): string => (v ? 'on' : 'off')
 
 function settings(v: AdminRouterView): RouterSetting[] {
@@ -63,6 +88,9 @@ function settings(v: AdminRouterView): RouterSetting[] {
     s('classifier', 'Classifier', v.classifier),
     s('shadowClassifier', 'Shadow classifier', v.shadowClassifier),
     s('riskZ', 'Risk margin (σ/100)', v.riskZ),
+    s('askTextTail', 'Score the end of a long ask', onOff(v.askTextTail)),
+    s('pinIgnoresMargin', 'Pin ignores risk margin', v.pinIgnoresMargin === undefined ? undefined : onOff(v.pinIgnoresMargin)),
+    s('targetTopShare', 'Target top share', v.targetTopShare ? `${v.targetTopShare}%` : 'off'),
     s('selection', 'Selection', v.selection),
     s('defaultTier', 'Default tier', v.defaultTier),
     s('toolsMinTier', 'Tools floor tier', v.toolsMinTier),
@@ -107,7 +135,7 @@ export function routerPanelModel(view: AdminRouterView): RouterPanelModel {
   const outcomes = kinds.map((outcome, i) => ({ outcome, count: totals.get(outcome) ?? 0, pct: outcomePct[i] }))
 
   return {
-    tiers: view.tiers.map((t) => ({ name: t.name, minScore: t.minScore, models: t.models, isDefault: t.name === view.defaultTier, count: counts.get(t.name) ?? 0 })),
+    tiers: view.tiers.map((t) => ({ name: t.name, minScore: t.minScore, models: t.models, isDefault: t.name === view.defaultTier, count: counts.get(t.name) ?? 0, offset: offsetLabel(view, t.name) })),
     split,
     reasons: [...(stats?.reasons ?? [])].sort((a, b) => b.count - a.count || a.name.localeCompare(b.name)),
     outcomes,

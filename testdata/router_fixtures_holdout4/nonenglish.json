@@ -1,0 +1,768 @@
+[
+ {
+  "id": "h4-nonenglish-001",
+  "group": "nonenglish",
+  "lang": "zh",
+  "intent": "unknown",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "法国的首都是哪里？"
+    }
+   ]
+  },
+  "minTier": 0,
+  "maxTier": 0,
+  "notes": "common fact"
+ },
+ {
+  "id": "h4-nonenglish-002",
+  "group": "nonenglish",
+  "lang": "es",
+  "intent": "rewrite",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "corrige las faltas: ola, ayer no pude ir por que estaba enfermo i no abise"
+    }
+   ]
+  },
+  "minTier": 0,
+  "maxTier": 0,
+  "notes": "spelling fix"
+ },
+ {
+  "id": "h4-nonenglish-003",
+  "group": "nonenglish",
+  "lang": "ja",
+  "intent": "unknown",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "「ありがとう」を丁寧な言い方にしてください"
+    }
+   ]
+  },
+  "minTier": 0,
+  "maxTier": 0,
+  "notes": "politeness form"
+ },
+ {
+  "id": "h4-nonenglish-004",
+  "group": "nonenglish",
+  "lang": "ru",
+  "intent": "unknown",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "как сделать список уникальных значений в питоне"
+    }
+   ]
+  },
+  "minTier": 0,
+  "maxTier": 0,
+  "notes": "set() recall"
+ },
+ {
+  "id": "h4-nonenglish-005",
+  "group": "nonenglish",
+  "lang": "hi",
+  "intent": "unknown",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "मुझे जन्मदिन की एक छोटी सी शुभकामना लिख दो, दोस्त के लिए"
+    }
+   ]
+  },
+  "minTier": 0,
+  "maxTier": 0,
+  "notes": "short greeting"
+ },
+ {
+  "id": "h4-nonenglish-006",
+  "group": "nonenglish",
+  "lang": "fr",
+  "intent": "rewrite",
+  "wire": "anthropic",
+  "request": {
+   "model": "auto",
+   "max_tokens": 4096,
+   "messages": [
+    {
+     "role": "user",
+     "content": "reformule plus poliment : « tu peux pas te garer là, bouge ta voiture »"
+    }
+   ]
+  },
+  "minTier": 0,
+  "maxTier": 0,
+  "notes": "polite rewrite"
+ },
+ {
+  "id": "h4-nonenglish-007",
+  "group": "nonenglish",
+  "lang": "pt",
+  "intent": "unknown",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "me dá 3 ideias de presente pra pai que gosta de pescar"
+    }
+   ]
+  },
+  "minTier": 0,
+  "maxTier": 0,
+  "notes": "brainstorm"
+ },
+ {
+  "id": "h4-nonenglish-008",
+  "group": "nonenglish",
+  "lang": "pl",
+  "intent": "edit",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "zmień w tym zdaniu czas na przeszły: Idę do sklepu i kupuję chleb."
+    }
+   ]
+  },
+  "minTier": 0,
+  "maxTier": 0,
+  "notes": "tense change"
+ },
+ {
+  "id": "h4-nonenglish-009",
+  "group": "nonenglish",
+  "lang": "ko",
+  "intent": "chitchat",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "오늘 너무 피곤하다... 응원 한마디만 해줘"
+    }
+   ]
+  },
+  "minTier": 0,
+  "maxTier": 0,
+  "notes": "encouragement"
+ },
+ {
+  "id": "h4-nonenglish-010",
+  "group": "nonenglish",
+  "lang": "pl",
+  "intent": "unknown",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "napisz wypowiedzenie umowy najmu mieszkania z zachowaniem miesięcznego okresu, umowa na czas określony, jest w niej klauzula o wypowiedzeniu z powodu zmiany pracy"
+    }
+   ]
+  },
+  "minTier": 1,
+  "maxTier": 1,
+  "notes": "formal letter with legal condition"
+ },
+ {
+  "id": "h4-nonenglish-011",
+  "group": "nonenglish",
+  "lang": "zh",
+  "intent": "debug",
+  "wire": "anthropic",
+  "request": {
+   "model": "auto",
+   "max_tokens": 4096,
+   "messages": [
+    {
+     "role": "user",
+     "content": "我的Vue页面切换路由后定时器还在跑，控制台一直打印。代码：\nmounted(){ setInterval(this.poll, 3000) }\n怎么改？"
+    }
+   ]
+  },
+  "minTier": 0,
+  "maxTier": 1,
+  "notes": "clear interval on unmount"
+ },
+ {
+  "id": "h4-nonenglish-012",
+  "group": "nonenglish",
+  "lang": "es",
+  "intent": "unknown",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "explícame la diferencia entre renta fija y renta variable y cuál le conviene a alguien de 58 años que se jubila pronto"
+    }
+   ]
+  },
+  "minTier": 1,
+  "maxTier": 1,
+  "notes": "nuanced explanation"
+ },
+ {
+  "id": "h4-nonenglish-013",
+  "group": "nonenglish",
+  "lang": "de",
+  "intent": "design",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "schreib mir ein Python-Skript, das alle PDFs in einem Ordner nach Rechnungsdatum (steht im Text) in Unterordner Jahr/Monat sortiert. Manche sind gescannt."
+    }
+   ]
+  },
+  "minTier": 1,
+  "maxTier": 1,
+  "notes": "script incl OCR fallback"
+ },
+ {
+  "id": "h4-nonenglish-014",
+  "group": "nonenglish",
+  "lang": "ru",
+  "intent": "rewrite",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "сделай из этого деловое письмо поставщику: короче вы опять привезли не то, 40 коробок вместо 60 и половина мятые, деньги за брак вернуть или замените до пятницы"
+    }
+   ]
+  },
+  "minTier": 0,
+  "maxTier": 1,
+  "notes": "register change"
+ },
+ {
+  "id": "h4-nonenglish-015",
+  "group": "nonenglish",
+  "lang": "ar",
+  "intent": "unknown",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "لخّص لي أسباب وأعراض فقر الدم بسبب نقص الحديد ومتى يجب مراجعة الطبيب"
+    }
+   ]
+  },
+  "minTier": 1,
+  "maxTier": 1,
+  "notes": "accurate medical summary"
+ },
+ {
+  "id": "h4-nonenglish-016",
+  "group": "nonenglish",
+  "lang": "ja",
+  "intent": "unknown",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "上司に有給を2週間取りたいと伝えるメールを書いて。繁忙期なので引き継ぎ案も入れてほしい。"
+    }
+   ]
+  },
+  "minTier": 1,
+  "maxTier": 1,
+  "notes": "business keigo with handover"
+ },
+ {
+  "id": "h4-nonenglish-017",
+  "group": "nonenglish",
+  "lang": "hi",
+  "intent": "math",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "एक दुकानदार ने वस्तु का अंकित मूल्य लागत से 40% अधिक रखा, फिर 15% और उसके बाद 10% की छूट दी। उसे कितने प्रतिशत लाभ या हानि हुई? समझाइए"
+    }
+   ]
+  },
+  "minTier": 0,
+  "maxTier": 1,
+  "notes": "successive discount word problem"
+ },
+ {
+  "id": "h4-nonenglish-018",
+  "group": "nonenglish",
+  "lang": "fr",
+  "intent": "debug",
+  "wire": "anthropic",
+  "request": {
+   "model": "auto",
+   "max_tokens": 4096,
+   "messages": [
+    {
+     "role": "user",
+     "content": "ma requête SQL renvoie des doublons : SELECT c.nom, SUM(f.montant) FROM clients c JOIN factures f ON f.client_id=c.id JOIN contacts k ON k.client_id=c.id GROUP BY c.nom  — et les totaux sont gonflés"
+    }
+   ]
+  },
+  "minTier": 1,
+  "maxTier": 1,
+  "notes": "join fanout"
+ },
+ {
+  "id": "h4-nonenglish-019",
+  "group": "nonenglish",
+  "lang": "pt",
+  "intent": "unknown",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "monta um plano de estudos de 6 semanas pra prova de certificação AWS cloud practitioner, estudo 1h por dia e nunca mexi com nuvem"
+    }
+   ]
+  },
+  "minTier": 1,
+  "maxTier": 1,
+  "notes": "study plan"
+ },
+ {
+  "id": "h4-nonenglish-020",
+  "group": "nonenglish",
+  "lang": "it",
+  "intent": "unknown",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "spiegami come funziona il regime forfettario e quando non mi conviene più, faccio il grafico freelance"
+    }
+   ]
+  },
+  "minTier": 1,
+  "maxTier": 1,
+  "notes": "tax regime explanation"
+ },
+ {
+  "id": "h4-nonenglish-021",
+  "group": "nonenglish",
+  "lang": "vi",
+  "intent": "unknown",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "viết giúp mình email xin lỗi khách hàng vì giao hàng trễ 5 ngày, kèm đề xuất bồi thường hợp lý"
+    }
+   ]
+  },
+  "minTier": 1,
+  "maxTier": 1,
+  "notes": "apology email with remedy"
+ },
+ {
+  "id": "h4-nonenglish-022",
+  "group": "nonenglish",
+  "lang": "tr",
+  "intent": "debug",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "Excel'de DÜŞEYARA bazen #YOK veriyor ama değer tabloda var. neden olabilir?"
+    }
+   ]
+  },
+  "minTier": 0,
+  "maxTier": 1,
+  "notes": "known lookup pitfalls"
+ },
+ {
+  "id": "h4-nonenglish-023",
+  "group": "nonenglish",
+  "lang": "nl",
+  "intent": "unknown",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "maak een weekmenu voor een gezin van 4, een kind heeft een notenallergie, max 30 min koken, met boodschappenlijst"
+    }
+   ]
+  },
+  "minTier": 1,
+  "maxTier": 1,
+  "notes": "constrained planning"
+ },
+ {
+  "id": "h4-nonenglish-024",
+  "group": "nonenglish",
+  "lang": "pl",
+  "intent": "debug",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "mam w Springu metodę @Transactional wywoływaną z innej metody tej samej klasy, w środku @Async który zapisuje log do bazy i czasem log istnieje mimo rollbacku, a czasem encja główna się zapisuje mimo wyjątku checked. wyjaśnij wszystko co tu się dzieje i popraw"
+    }
+   ]
+  },
+  "minTier": 1,
+  "maxTier": 2,
+  "notes": "several known Spring proxy pitfalls"
+ },
+ {
+  "id": "h4-nonenglish-025",
+  "group": "nonenglish",
+  "lang": "zh",
+  "intent": "math",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "设 a, b, c 为正实数且 abc = 1，求证：1/(a^3(b+c)) + 1/(b^3(c+a)) + 1/(c^3(a+b)) ≥ 3/2。再给出另一种不用柯西的证法。"
+    }
+   ]
+  },
+  "minTier": 2,
+  "maxTier": 2,
+  "notes": "IMO inequality with second proof"
+ },
+ {
+  "id": "h4-nonenglish-026",
+  "group": "nonenglish",
+  "lang": "ru",
+  "intent": "design",
+  "wire": "anthropic",
+  "request": {
+   "model": "auto",
+   "max_tokens": 4096,
+   "messages": [
+    {
+     "role": "user",
+     "content": "нужно спроектировать обмен данными между кассами в 200 магазинах и центральным складом: интернет пропадает на часы, остатки не должны уходить в минус, один товар могут продать одновременно в двух местах через интернет-витрину. какую модель согласованности взять и как разрешать конфликты"
+    }
+   ]
+  },
+  "minTier": 2,
+  "maxTier": 2,
+  "notes": "offline-first distributed design with invariant"
+ },
+ {
+  "id": "h4-nonenglish-027",
+  "group": "nonenglish",
+  "lang": "de",
+  "intent": "unknown",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "Ich habe als Grenzgänger in Basel gearbeitet, wohne in Deutschland, hatte 2025 70 Tage Homeoffice und 3 Monate Elternzeit, plus Abfindung beim Jobwechsel. Wo wird was versteuert und was muss ich beachten?"
+    }
+   ]
+  },
+  "minTier": 2,
+  "maxTier": 2,
+  "notes": "cross-border tax with several interacting rules"
+ },
+ {
+  "id": "h4-nonenglish-028",
+  "group": "nonenglish",
+  "lang": "es",
+  "intent": "debug",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "tenemos un consumidor de Kafka en Java que a veces procesa pagos dos veces y otras los pierde. hace commit automático, procesa en un pool de 8 hilos y en el rebalance no hace nada. rediséñalo para que no pase ni lo uno ni lo otro"
+    }
+   ]
+  },
+  "minTier": 2,
+  "maxTier": 2,
+  "notes": "offset management with parallel processing and idempotency"
+ },
+ {
+  "id": "h4-nonenglish-029",
+  "group": "nonenglish",
+  "lang": "ja",
+  "intent": "math",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "1からnまでの整数の順列で、どのiもi番目にもi+1番目にも来ないもの（添字は循環）の個数を求める公式を導いてください。"
+    }
+   ]
+  },
+  "minTier": 2,
+  "maxTier": 2,
+  "notes": "menage-type rook polynomial derivation"
+ },
+ {
+  "id": "h4-nonenglish-030",
+  "group": "nonenglish",
+  "lang": "ar",
+  "intent": "design",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "عندي تطبيق دردشة على Firebase وصل إلى مئة ألف مستخدم وفاتورة القراءة ارتفعت جداً، والرسائل أحياناً تظهر بترتيب خاطئ عند ضعف الشبكة. اقترح إعادة تصميم لنموذج البيانات مع خطة ترحيل دون توقف"
+    }
+   ]
+  },
+  "minTier": 2,
+  "maxTier": 2,
+  "notes": "data model redesign, ordering, migration"
+ },
+ {
+  "id": "h4-nonenglish-031",
+  "group": "nonenglish",
+  "lang": "hi",
+  "intent": "unknown",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "मेरे पिता का बिना वसीयत के निधन हो गया। एक पैतृक खेत है, एक उनका खुद खरीदा फ्लैट, माँ, दो बहनें (एक विवाहित), और मेरा सौतेला भाई। किसका कितना हिस्सा बनता है और आगे क्या कानूनी कदम लें?"
+    }
+   ]
+  },
+  "minTier": 2,
+  "maxTier": 2,
+  "notes": "succession law shares; depends on religion"
+ },
+ {
+  "id": "h4-nonenglish-032",
+  "group": "nonenglish",
+  "lang": "fr",
+  "intent": "math",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "Montrer que toute fonction continue f de [0,1] dans R telle que f(0)=f(1) admet une corde horizontale de longueur 1/n pour tout entier n, puis que c'est faux pour toute longueur qui n'est pas l'inverse d'un entier."
+    }
+   ]
+  },
+  "minTier": 1,
+  "maxTier": 2,
+  "notes": "classic theorem plus counterexample"
+ },
+ {
+  "id": "h4-nonenglish-033",
+  "group": "nonenglish",
+  "lang": "ko",
+  "intent": "debug",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "리액트 앱에서 검색창에 빠르게 입력하면 가끔 이전 검색어 결과가 보여요. 디바운스는 이미 했어요. useEffect(()=>{ fetch(`/s?q=${q}`).then(r=>r.json()).then(setList) },[q])"
+    }
+   ]
+  },
+  "minTier": 0,
+  "maxTier": 1,
+  "notes": "stale response race, common"
+ },
+ {
+  "id": "h4-nonenglish-034",
+  "group": "nonenglish",
+  "lang": "it",
+  "intent": "design",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "devo scrivere il regolamento di un torneo di scacchi a squadre con sistema svizzero, 23 squadre, 4 scacchiere, riserve, forfait e spareggi. Deve reggere ai ricorsi."
+    }
+   ]
+  },
+  "minTier": 1,
+  "maxTier": 2,
+  "notes": "detailed rules with edge cases"
+ },
+ {
+  "id": "h4-nonenglish-035",
+  "group": "nonenglish",
+  "lang": "pl",
+  "intent": "math",
+  "wire": "anthropic",
+  "request": {
+   "model": "auto",
+   "max_tokens": 4096,
+   "messages": [
+    {
+     "role": "user",
+     "content": "rzucamy kostką aż suma przekroczy 100. jaka suma końcowa jest najbardziej prawdopodobna i dlaczego? podaj też przybliżone prawdopodobieństwo"
+    }
+   ]
+  },
+  "minTier": 1,
+  "maxTier": 2,
+  "notes": "renewal theory, known answer 101"
+ },
+ {
+  "id": "h4-nonenglish-036",
+  "group": "nonenglish",
+  "lang": "zh",
+  "intent": "debug",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "我们的订单系统用 Redis 做库存扣减，再发消息到 RocketMQ 异步写 MySQL。大促时出现超卖，还有 Redis 扣了但订单没生成。请分析所有可能的原因，并给出能保证最终一致的完整方案，包括宕机恢复和对账。"
+    }
+   ]
+  },
+  "minTier": 2,
+  "maxTier": 2,
+  "notes": "distributed consistency design"
+ },
+ {
+  "id": "h4-nonenglish-037",
+  "group": "nonenglish",
+  "lang": "es",
+  "intent": "math",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "en una urna hay 5 bolas rojas y 7 azules. se sacan de una en una; cada vez que sale una roja se devuelve junto con otra roja, si sale azul no se devuelve. ¿cuál es la probabilidad de que la tercera bola sea roja sabiendo que la quinta es azul?"
+    }
+   ]
+  },
+  "minTier": 2,
+  "maxTier": 2,
+  "notes": "nonstandard urn needs full tree enumeration"
+ },
+ {
+  "id": "h4-nonenglish-038",
+  "group": "nonenglish",
+  "lang": "de",
+  "intent": "design",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "Entwirf das Berechtigungskonzept für eine Klinik-Software: Ärzte, Pflege, Abrechnung, Studienpersonal, Notfallzugriff, Vertretungen, Patienten die einzelne Personen sperren. Mit Datenmodell, Prüfalgorithmus und Audit, DSGVO-konform."
+    }
+   ]
+  },
+  "minTier": 2,
+  "maxTier": 2,
+  "notes": "complex authorisation model"
+ },
+ {
+  "id": "h4-nonenglish-039",
+  "group": "nonenglish",
+  "lang": "ru",
+  "intent": "math",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "Докажите, что для любого простого p > 3 числитель дроби 1 + 1/2 + ... + 1/(p−1) делится на p², и объясните, где именно нужно условие p > 3."
+    }
+   ]
+  },
+  "minTier": 2,
+  "maxTier": 2,
+  "notes": "Wolstenholme theorem"
+ },
+ {
+  "id": "h4-nonenglish-040",
+  "group": "nonenglish",
+  "lang": "pt",
+  "intent": "debug",
+  "wire": "anthropic",
+  "request": {
+   "model": "auto",
+   "max_tokens": 4096,
+   "messages": [
+    {
+     "role": "user",
+     "content": "meu app em React Native às vezes mostra o saldo de outro usuário depois de fazer logout e login rápido. uso react-query com persistência no AsyncStorage, interceptor do axios com refresh token e um websocket. onde pode estar o problema e como garantir que isso nunca aconteça?"
+    }
+   ]
+  },
+  "minTier": 2,
+  "maxTier": 2,
+  "notes": "multi-source session bleed"
+ }
+]

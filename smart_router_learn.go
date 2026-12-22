@@ -70,7 +70,10 @@ func (c *smartCalibCfg) enabled() bool { return c.mode == smartCalibShadow || c.
 // tier i lowers its threshold; tier 0 has none.
 type smartCalibState struct {
 	delta []int
-	mu    sync.RWMutex
+	// counted holds, per tier rank, the bucket totals seen at the last move.
+	// Only the refresh goroutine uses it.
+	counted []map[string]int64
+	mu      sync.RWMutex
 }
 
 func (s *smartCalibState) get(rank int) int {
@@ -157,7 +160,7 @@ func compileSmartCalibration(router string, cfg *SmartRouterCalibrationConfig, t
 	if !c.enabled() {
 		return c, nil, nil
 	}
-	return c, &smartCalibState{delta: make([]int, len(tiers))}, nil
+	return c, &smartCalibState{delta: make([]int, len(tiers)), counted: make([]map[string]int64, len(tiers))}, nil
 }
 
 // tierMin is the threshold the router applies to tier i: its configured minScore
@@ -227,7 +230,7 @@ func routerCalibKeyFor(router, tier, metric, bucket string) string {
 // countCalibration counts a finished score-routed request against the tier it first tried.
 // Failures that are capacity, not answer quality, are left out.
 func (g *Gateway) countCalibration(plan *routerPlan, attempt int, served, bad bool) {
-	if !plan.calibrate || g.limiter == nil || routerRequestReason(plan) != smartReasonScore {
+	if !plan.calibrate || plan.cacheHit || g.limiter == nil || routerRequestReason(plan) != smartReasonScore {
 		return
 	}
 	tier := plan.entries[0].tier
@@ -261,6 +264,7 @@ func (g *Gateway) refreshCalibration(rt *smartRouter, now time.Time) {
 	next := make([]int, len(cur))
 	if rt.calib.freeze {
 		st.set(next)
+		st.counted = make([]map[string]int64, len(cur))
 		return
 	}
 	buckets := recentHourBuckets(now, calibWindowBuckets)
@@ -279,13 +283,26 @@ func (g *Gateway) refreshCalibration(rt *smartRouter, now time.Time) {
 	}
 	pos := 0
 	for b := 1; b < len(rt.tiers); b++ {
-		var n, bad int64
-		for range buckets {
-			n += vals[pos]
+		var n, bad, fresh int64
+		totals := make(map[string]int64, len(buckets))
+		for _, bucket := range buckets {
+			total := vals[pos]
+			n += total
 			bad += vals[pos+1]
 			pos += 2
+			totals[bucket] = total
+			if added := total - st.counted[b][bucket]; added > 0 {
+				fresh += added
+			}
 		}
-		next[b] = smartCalibStep(cur[b], bad, n, &rt.calib)
+		// The same evidence must not move an offset again on every refresh.
+		next[b] = cur[b]
+		if fresh >= int64(rt.calib.minSamples) {
+			next[b] = smartCalibStep(cur[b], bad, n, &rt.calib)
+			if next[b] != cur[b] {
+				st.counted[b] = totals
+			}
+		}
 	}
 	st.set(next)
 }

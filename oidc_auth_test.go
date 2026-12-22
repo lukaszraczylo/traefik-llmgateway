@@ -388,3 +388,53 @@ func TestVerifyJWT_SignatureBeforePayloadDecode(t *testing.T) {
 		t.Fatalf("status %v reason %q, want 401 bad_sig", st, reason)
 	}
 }
+
+// A panic in the shared verification must release the waiters and pin nothing.
+func TestAuthenticate_PanicInVerifyReleasesWaiters(t *testing.T) {
+	t.Parallel()
+	fx := newAuthFixture(t, nil)
+	fx.idp.userinfoStatus.Store(http.StatusInternalServerError)
+	entered := make(chan struct{})
+	release := make(chan struct{})
+	fx.auth.logf = func(string) {
+		close(entered)
+		<-release
+		panic("boom")
+	}
+
+	leader := make(chan any, 1)
+	go func() {
+		defer func() { leader <- recover() }()
+		fx.auth.authenticate(context.Background(), "opaque-token", nil)
+	}()
+	<-entered
+
+	type verdict struct {
+		reason string
+		status authStatus
+	}
+	waiter := make(chan verdict, 1)
+	go func() {
+		_, status, reason := fx.auth.authenticate(context.Background(), "opaque-token", nil)
+		waiter <- verdict{reason, status}
+	}()
+	time.Sleep(50 * time.Millisecond)
+	close(release)
+
+	if rec := <-leader; rec == nil {
+		t.Error("leader did not panic")
+	}
+	select {
+	case v := <-waiter:
+		if v.status != authUnauthorized || v.reason != oidcReasonIDPUnavailable {
+			t.Errorf("waiter got %v %q", v.status, v.reason)
+		}
+	case <-time.After(2 * time.Second):
+		t.Fatal("waiter still blocked")
+	}
+	fx.auth.mu.Lock()
+	defer fx.auth.mu.Unlock()
+	if len(fx.auth.calls) != 0 || fx.auth.rejects.ll.Len() != 0 {
+		t.Errorf("calls = %d, cached rejects = %d, want 0 and 0", len(fx.auth.calls), fx.auth.rejects.ll.Len())
+	}
+}

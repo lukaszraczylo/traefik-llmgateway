@@ -244,7 +244,8 @@ func TestCompileSmartRouter_ClassifierValidation(t *testing.T) {
 		name    string
 		wantErr string
 	}{
-		{func(c *SmartRouterConfig) { c.Classifier = "v3" }, "bad classifier", "classifier"},
+		{func(c *SmartRouterConfig) { c.Classifier = "v9" }, "bad classifier", "classifier"},
+		{func(c *SmartRouterConfig) { c.Classifier = "v3" }, "v3 classifier", ""},
 		{func(c *SmartRouterConfig) { c.ShadowClassifier = "v1" }, "bad shadowClassifier", "shadowClassifier"},
 		{func(c *SmartRouterConfig) { c.ShadowClassifier = "v2"; c.ShadowWeights = zeroCodeShadow() }, "shadowClassifier with shadowWeights", "cannot both be set"},
 		{func(c *SmartRouterConfig) { c.RiskZ = &neg }, "negative riskZ", "riskZ"},

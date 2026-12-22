@@ -598,3 +598,19 @@ func TestReadSSE_EmptyDataLinesCountTheirRetainedCost(t *testing.T) {
 		})
 	}
 }
+
+func TestReadSSE_SmallInitialBufferStillGrows(t *testing.T) {
+	t.Parallel()
+	if sseScannerInitialBufSize != 4*1024 {
+		t.Errorf("initial buffer = %d, want 4096", sseScannerInitialBufSize)
+	}
+	payload := strings.Repeat("x", 100*1024)
+	var got string
+	err := readSSE(strings.NewReader("data: "+payload+"\n\n"), func(ev sseEvent) error {
+		got = string(ev.data)
+		return nil
+	})
+	if err != nil || got != payload {
+		t.Errorf("err = %v, read %d bytes, want %d", err, len(got), len(payload))
+	}
+}

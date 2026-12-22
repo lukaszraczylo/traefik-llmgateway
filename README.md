@@ -149,6 +149,57 @@ make docker-build IMAGE=registry.example/llmgateway:v1 PLATFORMS=linux/amd64,lin
 ./bin/llmgateway -config /etc/llmgateway/config.yaml
 ```
 
+#### Binary quickstart
+
+This starts one gateway with the dashboard on. It needs an OpenAI key in
+`OPENAI_API_KEY`.
+
+```sh
+export LLMGW_ADMIN_KEY="sk-llmgw-$(openssl rand -hex 24)"
+cat > config.yaml <<'EOF'
+providers:
+  openai:
+    type: openai
+    apiKey: env:OPENAI_API_KEY
+    discovery: true
+groups:
+  admins:
+    providers: []
+users:
+  inline:
+    - name: admin
+      group: admins
+      apiKey: env:LLMGW_ADMIN_KEY
+      admin: true
+admin:
+  enabled: true
+EOF
+./bin/llmgateway -config config.yaml -check
+./bin/llmgateway -config config.yaml -listen 127.0.0.1:8080
+```
+
+Build the binary first with `make build-binary`, or take one from a release.
+Open `http://127.0.0.1:8080/admin` and sign in with the value of
+`LLMGW_ADMIN_KEY`. The listen address is local only, because the binary
+serves plain HTTP. Put a TLS proxy in front of it before you expose it.
+
+#### Check a config
+
+`-check` decodes the file with the strict decoder, runs the construction
+checks, prints the result and exits with `0` or `1`. It serves nothing. It
+contacts no provider, Redis, identity provider or telemetry endpoint. It
+reads every `env:` and `file:` reference and the users file, so run it where
+those exist. It does not print secret values in its errors.
+
+Plugin users can use it too. Traefik ignores unknown keys, and `-check`
+reports them. Save the `spec.plugin.llmgateway` block to a file and check it:
+
+```sh
+kubectl get middleware llmgateway -n traefik \
+  -o jsonpath='{.spec.plugin.llmgateway}' > llmgateway.json
+llmgateway -config llmgateway.json -check
+```
+
 Every flag has a matching `LLMGW_*` environment variable. An explicitly
 passed flag always beats the environment.
 
@@ -164,6 +215,7 @@ passed flag always beats the environment.
 | `-ready-path` | `LLMGW_READY_PATH` | `/readyz` |
 | `-reload-interval` | `LLMGW_RELOAD_INTERVAL` | `5s` (`0` turns polling off) |
 | `-reload-drain-timeout` | `LLMGW_RELOAD_DRAIN_TIMEOUT` | `10m` |
+| `-check` | none | off (see [Check a config](#check-a-config)) |
 
 `-log-level` filters **only the binary's own lifecycle lines**. The
 gateway's own `INFO`/`WARN`/`ERROR` output is written unconditionally to
@@ -172,11 +224,20 @@ stderr by the root package (`logger.go`) and is never filtered.
 The config file is the same structure as the plugin's `plugin.llmgateway`
 block, hoisted to the top level — so a `Middleware` CR's `spec.plugin.llmgateway`
 can be lifted into a `ConfigMap` unchanged. `.json` is accepted directly.
+The file must hold one document. The binary refuses data after the JSON value
+and a second YAML document with content. An empty or `null` document, for
+example after a closing `---` line, is accepted.
 
 ### Config reload in the binary
 
 The binary reads the config file every `-reload-interval` and on `SIGHUP`.
-When the content changes, it builds a new gateway from the file. If that
+When the content changes, it builds a new gateway from the file. A polled
+change applies after two identical reads one interval apart, so it takes up
+to two intervals. Startup and `SIGHUP` read the file twice with a 200ms
+pause, and repeat until two reads agree. They refuse a file that keeps
+changing. A writer that stops for longer than the pause can still leave a
+partial file that loads. Only an atomic rename over the config file gives
+full protection. If the build
 succeeds, new requests go to the new gateway at once. Requests already
 running finish on the old gateway, which then closes. The old gateway
 stays open, with its Redis client, until its last request ends, however
@@ -191,9 +252,11 @@ must be positive.
   the cause can be outside the file, such as a secret file that is not
   mounted yet. It logs each distinct error once.
 - **`SIGHUP` always rebuilds**, even when the content is unchanged. Use it
-  after you rotate a secret that a `file:/path` reference reads.
+  after you rotate a secret that a `file:/path` reference reads. A `SIGHUP`
+  during startup rebuilds once the binary serves. A shutdown signal during a
+  rebuild discards the new gateway.
 - **The check compares content, not timestamps.** A Kubernetes `ConfigMap`
-  mount, which swaps a symlink, reloads within one interval.
+  mount, which swaps a symlink, reloads within two intervals.
 - **A rebuilt gateway starts with fresh in-process state.** Without Redis,
   this resets the counters, breakers and learned limits. With Redis, they
   are shared and survive. The users file (`usersFile`) reloads by itself
@@ -288,10 +351,12 @@ rollout.
 
 Shutdown fails readiness first, waits `-drain-delay` so the load balancer
 drops the endpoint, then stops accepting and waits up to
-`-shutdown-timeout` for in-flight requests. `Shutdown` *waits for*
-handlers rather than interrupting them, so that timeout is really "how
-long before a long generation is abandoned" — raise it and
-`terminationGracePeriodSeconds` together where long streams matter.
+`-shutdown-timeout` for in-flight requests. When that time ends, the binary
+cancels the requests that still run and logs how many it cut. It gives them
+5 seconds to record their usage, then closes their connections. Raise
+`-shutdown-timeout` and `terminationGracePeriodSeconds` together where long
+streams matter. The grace period must cover the drain delay, the shutdown
+timeout and these 5 seconds.
 
 Neither probe path should be routed from a public Traefik entrypoint. If a
 provider is ever named `healthz`, rename it or move the probe with
@@ -415,7 +480,7 @@ config accepts them as YAML, which decodes to the same JSON shape.
 | `providers` | `map[string]ProviderConfig` | — | Required, at least one entry, or the plugin refuses to construct. |
 | `groups` | `map[string]GroupConfig` | `{}` | Optional. A user references one or more of these groups by name (`UserConfig.group`/`groups`); an unknown reference is a construction error. |
 | `pricing` | `map[string]ModelPricing` | `{}` | Per-model USD/1M-token overrides, keyed by model id (bare or `provider/model`). Merged over, not replacing, the built-in table (`pricing.go`). Every entry is validated at construction — see [Limits and accounting](#limits-and-accounting). |
-| `allowUnpricedWithCostBudget` | `bool` | `false` | `false`: a request for a model with no known price — no `pricing` override, no built-in table entry, and no `modelMeta` entry marking it `free: true` — is refused with **402** whenever the caller's user or group has `costPerDayUSD`/`costPerMonthUSD` configured, since that budget could not otherwise be enforced. Applies to the unified routes and to native passthrough when the model is identifiable from the request body. Passthrough also refuses with **402** a JSON object body whose top-level `model` is repeated, or is missing at any size (Gemini is exempt, since its model is in the URL). For a body over 64KiB the gateway first reads the body up to the smaller of `maxRequestBytes` and the 32MiB passthrough cap (a body whose JSON object does not close within that bound gets **413**) because the first 64KiB did not settle it. A priced `model` placed after 64KiB is served. A top-level key that equals `model` only without regard to case (`Model`, `MODEL`) is refused, alone or beside `model`, like a repeated `model`. A leading UTF-8 BOM is skipped. Three shapes are still not gated: a JSON body sent with a binary `Content-Type`, Gemini passthrough, whose model is in the URL, and a body under 64KiB that is not a UTF-8 JSON object (an array, a scalar, UTF-16 or UTF-32 JSON); all can reach an unpriced model at recorded cost `0`. A native endpoint whose JSON object has no `model`, such as batches, threads or vector stores, gets **402** for a caller with a cost budget. `true` serves the request anyway, billing it as unpriced (cost `0`) — prefer adding the missing `pricing` entry instead. A caller with no cost budget configured is unaffected either way. |
+| `allowUnpricedWithCostBudget` | `bool` | `false` | `false`: a request for a model with no known price — no `pricing` override, no built-in table entry, and no `modelMeta` entry marking it `free: true` — is refused with **402** whenever the caller's user or group has `costPerDayUSD`/`costPerMonthUSD` configured, since that budget could not otherwise be enforced. Applies to the unified routes and to native passthrough when the model is identifiable from the request body or from a `deployments`, `engines` or `run` path segment. A path model is priced instead of the body model, so a deployment name needs its own `pricing` entry. Passthrough also refuses with **402** a JSON object body whose top-level `model` is repeated, or is missing at any size (Gemini is exempt, since its model is in the URL). For a body over 64KiB the gateway first reads the body up to the smaller of `maxRequestBytes` and the 32MiB passthrough cap (a body whose JSON object does not close within that bound gets **413**) because the first 64KiB did not settle it. A priced `model` placed after 64KiB is served. A top-level key that equals `model` only without regard to case (`Model`, `MODEL`) is refused, alone or beside `model`, like a repeated `model`. A leading UTF-8 BOM is skipped. Three shapes are still not gated: a JSON body sent with a binary `Content-Type`, Gemini passthrough, whose model is in the URL, and a body under 64KiB that is not a UTF-8 JSON object (an array, a scalar, UTF-16 or UTF-32 JSON); all can reach an unpriced model at recorded cost `0`. A native endpoint whose JSON object has no `model`, such as batches, threads or vector stores, gets **402** for a caller with a cost budget. `true` serves the request anyway, billing it as unpriced (cost `0`) — prefer adding the missing `pricing` entry instead. A caller with no cost budget configured is unaffected either way. |
 | `mcpServers` | `map[string]TargetConfig` | `{}` | MCP server registry; see [MCP/A2A](#mcp-and-a2a). |
 | `agents` | `map[string]AgentConfig` | `{}` | A2A agent registry; see [MCP/A2A](#mcp-and-a2a). |
 | `users` | `UsersConfig` | — | Inline and/or file-backed API-key holders. With none configured, every request is unauthenticated and gets 401. |
@@ -440,6 +505,11 @@ config accepts them as YAML, which decodes to the same JSON shape.
 | `limitExemptKinds` | `[]string` | `[]` | Request kinds that skip every limit but still count in usage. See [Exempt kinds](#exempt-kinds). A blank entry fails construction. |
 | `passthroughUnknown` | `bool` | `false` | `false`: a request matching none of the plugin's routes gets a 404 JSON envelope. `true`: it falls through to the router's own backing service. **Does not cover the three media routes** — see the upgrade note below. |
 | `maxRequestBytes` | `int` | `0` (4 MiB) | Raises the unified chat/embeddings request-body cap. `0` or negative keeps 4 MiB; a positive value is clamped to 64 MiB. Pair with `maxInFlightBodyRequests` and the pod memory limit: an adversarial body decodes to ~12x live heap. |
+| `requestLog` | `object` | enabled, no headers | `enabled` and `headers` — see [Request log](#request-log). |
+| `requestIdHeader` | `string` | `X-Request-Id` | Header of the request ID, or `off` — see [Request ID](#request-id). |
+| `maxTotalDuration` | `string` (Go duration) | empty | Limit for one request before its first response byte — see [Total request duration](#total-request-duration). |
+| `bodyReadTimeout` | `string` (Go duration) | `5m` | Limit for a slow request body — see [Body-admission limit](#body-admission-limit). `0` turns it off. |
+| `maxBodySlotsPerUser` | `int` | `0` (half from 8 slots up, else no cap) | Body-admission slots of one user — see [Body-admission limit](#body-admission-limit). |
 | `maxInFlightBodyRequests` | `int` | `0` (self-tuned) | Caps how many unified/media requests may concurrently be inside their own request-body read+decode step — see [Body-admission limit](#body-admission-limit). `0` self-tunes from the host's own `GOMAXPROCS`; a positive value pins an exact cap instead, clamped to a maximum of 10,000. |
 
 > **Upgrading from v0.1**: `POST /v1/images/generations`, `POST
@@ -526,6 +596,7 @@ alone allows the path and `b` alone allows the model.
 | `cache` | `*bool` | `nil` (inherit) | Overrides the top-level `cache.enabled` setting for this group's requests — see [Caching](#caching). `nil` inherits the global setting; `false` opts the group out even when caching is globally on; `true` opts the group in, but only when the top-level `cache` block is actually configured (a construction error otherwise — there is nothing to inherit `ttl`/`maxBodyBytes` from). |
 | `cacheTTL` | `string` | `""` (inherit) | Sets the TTL written when this group's own request populates a cache entry — see [Caching](#caching). It does not scope entries to a group: cache entries are shared across every group that can reach the model (see the Caching section's "User identity is not part of the key" note, which applies to group identity too), so this controls a write's TTL only, not which group can read the entry. Empty inherits the global TTL. A set value must be a valid, positive Go duration (`"30s"`, `"5m"`), and requires the top-level `cache` block to be configured — a construction error otherwise, the same "nothing to inherit from" reasoning as `cache: true` above. |
 | `mcpServers` | `[]string` | `[]` (all) | Glob-matched against a configured MCP server name. |
+| `mcpTools` | `map[string][]string` | `{}` (all tools) | Maps an `mcpServers` name to tool name globs. See [MCP tool lists](#mcp-tool-lists). |
 | `agents` | `[]string` | `[]` (all) | Glob-matched against a configured agent name. |
 | `passthroughPaths` | `[]string` | `[]` (all) | Restricts which REST path this group's **native passthrough** requests may address — glob-matched (`path.Match`) against the path segment after the provider name (e.g. `v1/files` for a request to `/openai/v1/files`). Empty is allow-all, matching every other field on this table — **not** `["*"]`: `path.Match`'s `*` does not cross `/`, so a literal `["*"]` pattern denies every multi-segment `rest` (almost all real passthrough traffic). Leave this unset to actually allow everything. See [Unified vs. passthrough](#unified-vs-passthrough) for the related model-authorization rule. |
 
@@ -721,8 +792,14 @@ The gateway classifies the kind before admission:
 3. Otherwise a passthrough path ending in `/rerank` or `/reranking` is
    `reranking`, and one ending in `/embeddings` is `embedding`.
 4. Otherwise, when the provider's `kinds` map names an exempt kind for some
-   model id, the gateway reads the model from the body, in a bounded peek that
-   restores the body, and uses `kinds[model]`.
+   model id, the gateway uses `kinds[model]`. The model is the one the path
+   names (see [Native passthrough model
+   authorization](#native-passthrough-model-authorization)). When the path
+   names none, the gateway reads it from the body, in a bounded peek that
+   restores the body. A body model never exempts a known generation path: a
+   last segment of `completions` (which includes `chat/completions`),
+   `responses` or `messages`, or a `:generateContent` or
+   `:streamGenerateContent` verb.
 
 With `limitExemptKinds` empty, steps 2 to 4 do not run and the body is not
 peeked. The `/v1/chat/completions` and `/v1/messages` routes do not look up a
@@ -789,6 +866,13 @@ to serve those requests as `anonymous` too:
 - A user who mistypes a key gets the anonymous group's grant instead of a
   401.
 - The admin API and the metrics key fallback still need a valid admin key.
+
+A web page can send requests to a gateway that needs no key. The gateway
+refuses (403) a request that runs as `anonymous` and has an `Origin` header
+on `/mcp`, `/mcp/{name}/...` and `/a2a/{name}/...`. A request with no
+`Origin` header, or with the key of a configured user, does not change. A
+browser application on these routes must send a user key. There is no list
+of permitted origins.
 
 Anyone who can reach the gateway can spend the providers this group allows.
 An empty `mcpServers`, `agents` or `passthroughPaths` list on this group
@@ -960,7 +1044,8 @@ To connect Open WebUI:
 | `name` | `string` | — | Required. |
 | `group` | `string` | — | The user's primary group. May be left empty when `groups` below names at least one group instead — see `groups` for the "at least one" rule. Any non-empty value here or in `groups` must reference a configured group, or construction fails. |
 | `groups` | `[]string` | `[]` | Further member groups, alongside `group` — see [`GroupConfig`](#groupconfig) for the full multi-group authorization/limits/cache contract. Effective membership is `group` first (when non-empty), then `groups`, de-duplicated, order preserved. At least one group, from either field, is required — a user naming none at all fails construction. |
-| `apiKey` | `string` | — | Secret form (see [Secret forms](#secret-forms)); must resolve non-empty and unique across every inline **and** file-sourced user. |
+| `apiKey` | `string` | — | Secret form (see [Secret forms](#secret-forms)). Unique across every key of every user, inline and file-sourced. Required when `apiKeys` is empty. |
+| `apiKeys` | `[]object` | `[]` | Further keys, each with `key` and optional `expiresAt` — see [Key rotation](#key-rotation). Not allowed with `oidcIdentity`. |
 | `oidcIdentity` | `string` | — | Makes this entry a per-person override for an OIDC virtual user, not a keyed user — see [OIDC users (Open WebUI)](#oidc-users-open-webui). Needs `oidc`. The entry must not set `apiKey`, `group`, `groups`, `providers`, `models` or `admin`. |
 | `providers` | `[]string` | `[]` | This user's own personal grant — access beyond whatever their group(s) already allow, glob-matched exactly like a group's own `providers`. Set alone (with `models` left empty), it grants **every** model on those providers — the same empty-`models`-means-all-models contract a group's own `models` carries. The personal grant exists at all only when `providers` is non-empty — leaving it empty/omitted never means "allow everything" on its own, regardless of `models`. |
 | `models` | `[]string` | `[]` | The personal grant's own model glob, narrowing `providers` above — same semantics as a group's own `models`. Requires `providers` to be non-empty too: a `models`-only personal grant (no `providers`) would reach every configured provider, not just the ones already covered — a construction error naming the user. |
@@ -996,8 +1081,24 @@ byte-identically to before multi-group support existed.
 | `db` | `int` | `0` | Must be `≥ 0`. Sent via `SELECT` on every new connection. |
 | `failOpen` | `*bool` | `true` | `true`: a Redis error switches that operation to the in-process fallback store and logs (rate-limited to once per 30s). `false`: a Redis error returns 503 instead of enforcing against a non-shared fallback. |
 | `poolSize` | `int` | `0` (self-tuned) | Maximum pooled RESP connections. `0` self-tunes from the host's `GOMAXPROCS`, clamped to `4`-`8`; an explicit value always overrides the auto-tuned size (house engineering rule), up to a maximum of `256`. Negative, or above that maximum, is a construction error. |
+| `slowAfter` | `string` (Go duration) | `500ms` | Bound on the wait for one limit write — see [A slow Redis](#a-slow-redis). `0s` removes the bound. |
 | `tls` | `bool` | `false` | Dial Redis over TLS instead of plaintext, verifying the server certificate against `address`'s host. `false` preserves a plaintext connection exactly as before this field existed; enable it unless the path to Redis is already encrypted some other way (service-mesh mTLS, an stunnel/TLS sidecar, a private link). |
 | `sharedState` | `*bool` | `false` | Share breaker, in-flight, token-size and failed-auth state across replicas. Needs `address`; `true` without it is a construction error. See [Shared state across replicas](#shared-state-across-replicas). |
+
+#### A slow Redis
+
+A Redis that answers slowly, but answers, adds its delay to each request. The gateway bounds this delay for the limit counters. This bound is on by default. `redis.slowAfter` sets it (a Go duration, default `500ms`). `0s` removes the bound, so a request waits for the answer.
+
+- An answer later than `slowAfter` is slow.
+- With `failOpen: true`, a request waits `slowAfter` at most for each limit write. Then it uses the in-process counters. The Redis write continues, so the shared counters keep the count.
+- With `failOpen: false`, the bound has no effect. A request waits for the answer, and a slow answer never refuses a request. Only a Redis error counts as a store failure.
+- With `failOpen: true`, three slow answers one after another, with no fast answer between them, count as a store failure. Calls that wait on the same stall count as one slow answer.
+- After this failure, the gateway uses the in-process counters for 5 seconds.
+- After that, one call at a time tests Redis, until one answer is fast.
+- A `tokensPerMinute` reservation can be in Redis, in the in-process counters, or in both. The same applies to the request counts of a request. The gateway gives back a reservation, or the counts of a refused request, to each place that holds them. A refund for Redis that cannot go with the request goes after it, on a best-effort basis.
+- A single pause longer than about three times 500 ms can cause this failure, because calls that start during the pause count again. The in-process counters then work for 5 seconds.
+
+The bound does not apply to the response cache, the shared state or the admin reads.
 
 ### Shared state across replicas
 
@@ -1049,6 +1150,7 @@ How it works:
 |---|---|---|---|
 | `failureThreshold` | `int` | `3` | Consecutive failed discovery refreshes that open the breaker — see [Provider health](#provider-health-discovery-circuit-breaker). With `redis.sharedState` on, the first instance that reaches it opens the breaker for the whole fleet — see [Shared state across replicas](#shared-state-across-replicas). `0` uses the default. Must be between `1` and `100`, or construction fails. |
 | `openDuration` | `string` (Go duration) | `1m` | Base backoff a newly opened breaker waits before its first half-open probe; doubles on every further failed probe, capped at `maxOpenDuration`. Invalid or non-positive duration string is a construction error. |
+| `singleDiscoveryRetry` | `bool` | `false` | `false`: a provider with no discovered model is retried, with a doubling delay, until it lists a model. `true`: a failed startup discovery is retried once, as in earlier releases. |
 | `maxOpenDuration` | `string` (Go duration) | `6h` | Ceiling on the backoff `openDuration` doubles into. Must be `>= openDuration` and no more than `24h`, or construction fails. Deliberately longer than the default `discoveryInterval` (1h) — see [Provider health](#provider-health-discovery-circuit-breaker) for why a value at or below `discoveryInterval` suppresses nothing. |
 
 ### `TargetHealthConfig`
@@ -1088,6 +1190,7 @@ gates only the background probe sweep.
 | `path` | `string` | `/metrics` | Overrides the served path. Must start with `/`, or construction fails. A path at or under a reserved route prefix (the admin dashboard, `/v1`, `/mcp`, `/a2a`) is accepted with a construction warning — see [Metrics](#metrics). |
 | `allowedCIDRs` | `[]string` | `[]` (no bypass) | CIDR blocks whose source address may scrape without an admin key — e.g. `10.42.0.0/16` for a cluster's pod network. **Never use a whole RFC1918 range like `10.0.0.0/8`** — see [Metrics](#metrics)'s own warning for why that specific mistake is live-reproducible, not theoretical. |
 | `modelLabel` | `bool` | `false` | Adds a `model` label to the provider attempt/failure counters, breaking them out per `(provider, model)` pair. Off by default: a deployment with hundreds of discovered model ids is a series-count explosion waiting to happen. |
+| `stateMetrics` | `bool` | `true` | Emits `llmgateway_provider_breaker_open`, `llmgateway_limit_fail_open_total`, `llmgateway_limit_store_errors_total`, `llmgateway_router_outcomes_total`, `llmgateway_model_cost_micro_usd_total` and `llmgateway_model_tokens_total`. `false` removes these six families. The two model families count the billed cost and tokens by provider and served model, per process. `modelLabel` does not control them: they hold only served models, 1000 pairs at most. |
 
 ### `ModelPricing`
 
@@ -1097,6 +1200,7 @@ gates only the background probe sweep.
 | `outputPerM` | `float64` | USD per 1,000,000 output/completion tokens. |
 | `cachedInputPerM` | `*float64` | Optional. USD per 1,000,000 prompt tokens read from the provider prompt cache. Must be 0 or more. Absent: the `inputPerM` rate applies. See [Prompt caching](#prompt-caching). |
 | `cacheWritePerM` | `*float64` | Optional. USD per 1,000,000 prompt tokens written to the provider prompt cache (Anthropic). Must be 0 or more. Absent: the `inputPerM` rate applies. |
+| `cacheWrite1hPerM` | `*float64` | Optional. USD per 1,000,000 prompt tokens written with a one-hour lifetime. Must not be below the five-minute price. Absent: see [Cost](#cost). |
 
 ### `ModelMetaConfig` (a `modelMeta` entry)
 
@@ -1111,13 +1215,14 @@ changes what a request is billed.
 | `inputCostPerMTokMicroUsd` | `int64` | `0` (not overridden) | Input cost per 1,000,000 tokens, in micro-USD (1 USD = 1,000,000). `0` falls through to the next layer unless `free` is set. Must not be negative. |
 | `outputCostPerMTokMicroUsd` | `int64` | `0` (not overridden) | Output cost per 1,000,000 tokens, in micro-USD. Same fallthrough rule as `inputCostPerMTokMicroUsd`. |
 | `free` | `bool` | `false` | `true` sets both cost fields to an explicit, known zero — distinct from leaving them at `0`, which means "not overridden here, keep looking." Rejected at construction when combined with a non-zero cost field (contradictory). |
-| `vision` | `bool` | unset (discovery, then treated as capable) | Declares whether the model accepts image input. It wins over a flag that discovery captured. A [smart router](#smart-routers) skips a model with `vision: false` when the request carries an image. When neither `modelMeta` nor discovery sets it, the model counts as capable. `GET /v1/models` advertises a known value (see [extension fields](#get-v1models-extension-fields)). |
+| `vision` | `bool` | unset (discovery, then treated as capable) | Declares whether the model accepts image input. It wins over a flag that discovery captured. A [smart router](#smart-routers) skips a model with `vision: false` when the request carries an image. On a translated `/v1/messages` request, the value also controls [`tool_result` images](#translation-vs-passthrough). When neither `modelMeta` nor discovery sets it, the model counts as capable. `GET /v1/models` advertises a known value (see [extension fields](#get-v1models-extension-fields)). |
 
 ### `TargetConfig` (an `mcpServers` entry)
 
 | Field | Type | Semantics |
 |---|---|---|
 | `url` | `string` | Required; must parse with an `http` or `https` scheme, checked at construction. |
+| `headers` | `map[string]string` | Optional. Static headers that the gateway sends to this server only. Values accept [secret forms](#secret-forms). See [MCP server headers](#mcp-server-headers). |
 
 ### `AgentConfig` (an `agents` entry)
 
@@ -1146,6 +1251,66 @@ value without a Traefik restart — but reload is gated on `users.json`'s
 own mtime alone. Rotating just the *referenced* secret file, leaving
 `users.json` itself untouched, is not picked up until something else also
 changes `users.json`'s mtime.
+
+### Key rotation
+
+A user can have more than one key. `apiKey` is one key. `apiKeys` is a list
+of further keys, each with `key` and an optional `expiresAt` (RFC3339). A
+user needs at least one of the two. Both work in `users.inline` and in the
+users file, and `key` accepts the [secret forms](#secret-forms).
+
+```json
+{"name": "alice", "group": "engineering", "apiKeys": [
+  {"key": "env:ALICE_NEW"},
+  {"key": "env:ALICE_OLD", "expiresAt": "2027-01-31T00:00:00Z"}
+]}
+```
+
+- All keys of a user are the same user: same limits, counters and groups.
+- A key is refused from its `expiresAt` instant. The gateway checks this on
+  each request, the admin API and metrics included.
+- An expired key gets **401**, also with `users.anonymousAcceptAnyKey`. It
+  does not fall back to OIDC or to `anonymous`. The log line says that the
+  key is expired and names the user.
+- A key that you remove is an unknown key after the reload. With
+  `users.anonymousAcceptAnyKey`, it runs as `anonymous`.
+- Each key must be unique across all users, both sources and expired keys.
+- A users file that holds an expired entry loads.
+- A users file that the gateway cannot load or accept does not change any
+  access. The admin warnings show this until a reload succeeds.
+
+### Reference warnings
+
+The gateway warns at startup, and in the admin warnings, about:
+
+- a group `providers` pattern that matches no configured provider. `-none-`
+  gives no warning.
+- a smart router tier model that no provider serves after startup discovery.
+  `gateway -check` contacts no upstream, so it warns only for a model whose
+  provider prefix, after `modelAliases`, names no configured provider.
+
+A warning does not stop startup.
+
+### Gemini clients
+
+Gemini SDKs send the key in `x-goog-api-key` or in `?key=`. With
+`geminiKeyHeaders: true` (the default) the gateway accepts its own key
+there:
+
+- `x-goog-api-key` works on every route.
+- `?key=` works only on the passthrough path of a `gemini` provider.
+- A key in `Authorization` or `x-api-key` wins.
+- On the passthrough path of a `gemini` provider, both places are client
+  credentials. A wrong value there is a wrong key.
+- The gateway removes its key before the upstream request and from its
+  logs. A value that is not a gateway key stays on other routes.
+
+Set `geminiKeyHeaders: false` to ignore both places and to forward them as
+received. The access log of Traefik can record a `?key=` value before the
+gateway sees the request, so use the header when you can.
+
+The admin config view redacts `apiKeys[].key` and all target header values.
+It keeps `env:` and `file:` references.
 
 ### Users file format
 
@@ -1234,7 +1399,14 @@ kept — a bad edit to the file never breaks already-authenticated traffic.
   consequences worth knowing:
 
   - **An idle gateway never refreshes.** With no traffic at all, the
-    discovered set stays as it was, indefinitely.
+    discovered set stays as it was, indefinitely. The retries in the next
+    bullet are the only exception.
+  - **A provider with no discovered model is retried in the background.**
+    This applies when the first listing fails or returns no model. The first
+    retry runs after 10s. The delay then doubles, up to 5 minutes. The retries
+    stop when the provider returns a model. They pause after 10 minutes
+    without a request and start again with the next request. Only the first
+    retry can add a failure to the discovery circuit breaker.
   - **A new model upstream takes up to `discoveryInterval` to appear** —
     an hour by default. Lower `discoveryInterval` on the providers whose
     catalogues actually change if you want it sooner; it costs one extra
@@ -1389,7 +1561,7 @@ All keys sit under `smartRouters.<name>`. The gateway refuses the config when a 
 | `defaultTier` | first tier | Tier for a request with no user text. |
 | `toolsMinTier` | none | Floor for a request that carries tools or tool history. |
 | `weights` | see [Tiers, scoring and floors](#tiers-scoring-and-floors) | Override the v1 weights, each 0 to 1000. |
-| `classifier` | `v1` | `v1` or `v2`. |
+| `classifier` | `v1` | `v1`, `v2` or `v3`. See [Classifier v3](#classifier-v3). |
 | `riskZ` | `128` | v2 uncertainty margin, 0 to 400. `0` turns the margin off. |
 | `sizeBonus` | `true` | v2 score points for a large prompt and a long history. See [Size bonus](#size-bonus). |
 | `reasoningHints` | `true` | `false` stops a client `reasoning_effort` of `medium` or `high`, or `thinking` of type `enabled`, from raising a request to the top tier. See [Reasoning hints and the marker floor](#reasoning-hints-and-the-marker-floor). |
@@ -1397,10 +1569,12 @@ All keys sit under `smartRouters.<name>`. The gateway refuses the config when a 
 | `askStripTags` | none | A list of tag names, for example `["system-reminder"]`. The router skips matching `<tag>...</tag>` blocks when it reads the user text for routing. See [Text that a client injects into the ask](#text-that-a-client-injects-into-the-ask). |
 | `maxTokensHints` | `true` | `false` stops the client `max_tokens` and `max_completion_tokens` from adding score. See [The shape of the ask](#the-shape-of-the-ask). |
 | `askTextCap` | `0` | Use `0` for the default text sampling, or set a byte limit from `256` to `8192`. See [The shape of the ask](#the-shape-of-the-ask). |
+| `askTextTail` | `true` | `v2` scores the start and the end of an ask longer than `askTextCap`. `false` scores the start only. See [The shape of the ask](#the-shape-of-the-ask). |
 | `mathStrict` | `false` | Tighten math matching in classifier v2. See [Strict math intent](#strict-math-intent). |
 | `intentTiers` | none | Pin a v2 intent to a tier by name. |
 | `shadowWeights` | none | Second v1 scoring for comparison. Never changes routing. |
-| `shadowClassifier` | none | `v2` scores each request with v2 for comparison. Cannot be set with `shadowWeights`. |
+| `shadowClassifier` | `v3` with `classifier: v2`, else none | `v2` or `v3` scores requests a second time for comparison. `off` disables it. `v2` and `v3` cannot be set with `shadowWeights`. See [Shadow comparison](#shadow-comparison). |
+| `targetTopShare` | `0` | Highest percent of asks that reach the top tier by score, 1 to 99. `0` keeps the top `minScore`. See [Target top share](#target-top-share). |
 | `session.enabled` | `false` | Keep a tier pin per conversation. |
 | `session.header` | `X-Session-Id` | Request header that carries a client session id. |
 | `session.ttlSeconds` | `21600` | Idle lifetime of a session record, 60 to 604800. |
@@ -1408,6 +1582,7 @@ All keys sit under `smartRouters.<name>`. The gateway refuses the config when a 
 | `session.decayAsks` | `3` | Calm new asks that lower the pin one tier, 1 to 50. |
 | `session.regenWindowSeconds` | `120` | Window in which a repeated ask counts as a regenerate, 5 to 3600. |
 | `session.toolFailStreak` | `3` | Failing tool results in a row that raise a tool loop one tier, 2 to 20. |
+| `session.pinIgnoresMargin` | `true` | Keep the risk margin out of the pin. `false` pins the served tier. See [Sessions](#sessions). |
 | `calibration.mode` | `off` | `off`, `shadow`, or `live`. |
 | `calibration.targetBadPct` | `3` | Bad-answer share a tier must stay under, 1 to 50. |
 | `calibration.minSamples` | `200` | Requests a boundary needs before it moves, 50 or more. |
@@ -1418,7 +1593,7 @@ All keys sit under `smartRouters.<name>`. The gateway refuses the config when a 
 | `selection` | `ordered` with `tiers`, `balanced` with `models` | `ordered`, `hash`, `adaptive`, or `balanced`. |
 | `adaptive.explorePct` | `5` | Chance in percent that a random candidate goes first, 0 to 50. |
 | `adaptive.windowHours` | `6` | Hours of reward counters that count, 1 to 12. |
-| `adaptive.latencyWeightPct` | `30` | Share of the reward a slow first byte can remove, 0 to 100. |
+| `adaptive.latencyWeightPct` | `30` | Share of the reward a slow first byte can remove, 0 to 100. Only streaming answers take this penalty and feed the first-byte average. |
 | `maxAttempts` | `4` | Upstream attempts per request. |
 | `firstByteTimeout` | off | Go duration of at least `1s`. Escalate when an attempt starts too slowly. |
 | `timeoutFallback` | `false` | After every attempt misses `firstByteTimeout`, add one attempt on a lower tier. Needs `firstByteTimeout` and two tiers. |
@@ -1500,7 +1675,7 @@ smartRouters:
 - **`relaxMarkerFloor: true`**: lowers the reasoning-marker floor by one tier when the router has at least two tiers. The score or another routing rule can still take the request to the top tier.
 - **Observe**: the counter `llmgateway_router_floor_cause_total{router,tier,cause}` shows why requests sit above their score tier. The `tier` label is the first tier the gateway attempts. The causes are `explicit_reasoning`, `tools`, `marker`, `keyword`, `margin` and `session_pin`. The counter is per process and does not use the shared store.
 - **Score bands**: the counter `llmgateway_router_score_total{router,reason,band}` counts first attempts by routing reason and by the score before the risk margin. The `band` label is the four-digit lower bound of a 50-point step. For example, scores from 50 to 99 use `band="0050"`, and scores of 1000 or higher use `band="1000"`. Routers configured with `models` emit `reason="default",band="0000"` because they do not score requests. For routers with `tiers`, compare the band ranges with the tier `minScore` values. The counter is per process and does not use the shared store.
-- **Ask shape**: the counter `llmgateway_router_ask_total{router,tier,intent,size}` counts first attempts by the size and intent of the ask. See [The shape of the ask](#the-shape-of-the-ask).
+- **Ask shape**: the counter `llmgateway_router_ask_total{router,tier,intent,size}` counts first attempts by the size and intent of the ask. See [The shape of the ask](#the-shape-of-the-ask). `llmgateway_router_new_ask_total` has the same labels and counts new asks only.
 - **Math markers**: for routers using `classifier: v2`, the counter `llmgateway_router_math_marker_total{router,marker}` counts first attempts classified as math, once for each matched marker. The former `struct` label value was replaced by the `sym_*` values listed under [Strict math intent](#strict-math-intent), even when `mathStrict` is `false`. Update dashboard and alert filters that select `marker="struct"`. By default, the math intent uses the top tier’s `minScore` as its base score. Set `intentTiers` to override it. The counter is per process and does not use the shared store.
 
 ### Text that a client injects into the ask
@@ -1522,7 +1697,7 @@ smartRouters:
 
 ### The shape of the ask
 
-A client sets `max_tokens` for its own reasons, and an agent client often sets a large value on every request. That value says nothing about how hard the ask is. Long prose after the real question can also raise the score. Two keys let the router score the ask alone.
+A client sets `max_tokens` for its own reasons, and an agent client often sets a large value on every request. That value says nothing about how hard the ask is. Long prose after the real question can also raise the score. Two keys let the router score the ask alone. A third key, `askTextTail`, picks the part of a long ask that the cap keeps.
 
 ```yaml
 smartRouters:
@@ -1533,9 +1708,12 @@ smartRouters:
 
 - **Default**: `maxTokensHints` is `true`. Omitting `askTextCap` or setting it to `0` keeps the default 8192-byte text sampling, which takes text from both ends of oversized input.
 - **`maxTokensHints: false`**: the v2 scorer drops the output bonus and both score floors tied to a large requested output. This setting applies to v2 scoring only.
-- **`askTextCap`**: with a positive cap, v2 takes up to that many bytes from the start of the extracted prose and cuts at a UTF-8 character boundary. Pasted code and logs can still contribute their own signals. The v1 classifier uses the cap to sample both ends of oversized user text.
-- **Limits**: the gateway accepts `0` or `256` through `8192` for `askTextCap`. A router with `models` and no `tiers` refuses either value of `maxTokensHints` and any nonzero `askTextCap`.
+- **`askTextCap`**: with a positive cap, v2 reads up to that many bytes of the extracted prose and cuts at UTF-8 character boundaries. `askTextTail` picks the part. Pasted code and logs can still contribute their own signals. The v1 classifier uses the cap to sample both ends of oversized user text.
+- **`askTextTail`**: the default is `true`. v2 reads half of the cap from the start of the prose and the rest from its end, because the question often follows pasted or injected text. Set `false` to restore the earlier behaviour, which reads the start only. The key has no effect on the v1 classifier or when `askTextCap` is `0`.
+- **Measured trade**: the test measures a cap of `1024` with the layout `0/150/350`. On older labelled asks wrapped in filler prose, under-routing falls from 2.7% to 0.2%, over-routing moves from 43.2% to 43.5%, and the top tier share rises from 46.1% to 55.6%. On 39 long asks written for this key, under-routing falls from 25.6% to 7.7%, over-routing rises from 2.6% to 10.3%, and the top tier share rises from 23.1% to 53.8%. A trivial ask after a long boilerplate block can reach the top tier, because the end of that block now counts.
+- **Limits**: the gateway accepts `0` or `256` through `8192` for `askTextCap`. A router with `models` and no `tiers` refuses either value of `maxTokensHints` or `askTextTail`, and any nonzero `askTextCap`.
 - **Observe**: tiered routers emit `llmgateway_router_ask_total{router,tier,intent,size}` on the first attempt. The `tier` label is the first tier attempted. The `size` label buckets the newest user ask after `askStripTags` and before `askTextCap` into `lt200`, `lt1k`, `lt4k`, `lt16k` or `ge16k` bytes. The `intent` label gives the v2 intent, or `none` for v1 and requests without a scored ask. The counter is per process and does not use the shared store.
+- **New asks**: `llmgateway_router_new_ask_total` has the same labels. It counts only requests whose newest message, apart from system messages, is user text and not a tool result. Tool-loop steps do not count, so it shows the shape of distinct asks. A client retry counts again. The counter is per process.
 
 ### Strict math intent
 
@@ -1558,12 +1736,31 @@ smartRouters:
 
 ### Shadow comparison
 
-A shadow scoring runs beside the live one and never changes routing. Use one of two keys. They exclude each other, and the gateway refuses a router that sets both.
+A shadow scoring runs beside the live one and never changes routing. Use one of two keys. The gateway refuses a router that sets `shadowWeights` and also sets `shadowClassifier` to `v2` or `v3`.
 
 - **`shadowWeights`**: scores each request a second time with other v1 weights, for example `{code: 0}`.
-- **`shadowClassifier: v2`**: scores each request with v2 on a v1 router.
+- **`shadowClassifier: v2`**: scores each request with v2 on a v1 or v3 router.
+- **`shadowClassifier: v3`**: scores one request in eight with the v3 model. This is the default for a router with `classifier: v2` and no `shadowWeights`. The sample keeps the speed under Yaegi. A score for every request costs about as much as v2 itself. The agreement matrix counts the sampled requests only.
+- **`shadowClassifier: off`**: no shadow.
 
-For each request the gateway counts the live tier against the shadow tier. It stores no prompt text and no per-request record. The counters use monthly buckets, shared through Redis when configured and kept per instance otherwise. The admin Models page shows the counts as an agreement matrix: rows hold the live tier, columns hold the shadow tier, and the diagonal holds the requests where both agree. Mass below the diagonal means the shadow routes lower. Mass above it means the shadow routes higher.
+The v3 shadow uses its learned thresholds and the configured `minScore` values. It does not use calibration offsets or `targetTopShare`. It reads the session pin of the live router and writes no session. On a v1 router it reads no session.
+
+For each request the gateway counts the live tier against the shadow tier. It stores no prompt text and no per-request record. The counters use monthly buckets, shared through Redis when configured and kept per instance otherwise. The router panel on the admin Smart routers page shows the counts as an agreement matrix: rows hold the live tier, columns hold the shadow tier, and the diagonal holds the requests where both agree. Mass below the diagonal means the shadow routes lower. Mass above it means the shadow routes higher. The panel also shows the number of requests that the shadow routes lower and higher.
+
+### Classifier v3
+
+`classifier: v3` scores the newest ask with a small linear model over hashed words. It is not the default, because it did not beat v2 on asks of a source that it did not see. The score has no `riskZ` margin. The model has two learned thresholds. The router maps them to the second `minScore` and the top `minScore`. Floors, keyword rules and sessions work as with v2. The key `decision` needs `classifier: v2`.
+
+The model was trained on asks and labels that a language model wrote. See `tools/router-train/README.md` for the data and the results.
+
+### Target top share
+
+Set `targetTopShare` on a tiered router with `classifier: v2` or `v3` to hold the top tier near a share of the asks.
+
+- **Threshold**: the router keeps a histogram of the score plus the margin of new asks. The top threshold is the upper edge of the highest group that does not fit the target. So at most the target share of the sampled scores reaches the threshold. It can be much less, because many asks have the same score.
+- **Start**: the configured top `minScore` applies until the router has 500 samples. The histogram halves at 20000 samples. Each instance keeps its own histogram, and a restart empties it.
+- **Limits**: the threshold stays above the second highest tier. It can go below the configured `minScore` when the target is above the present share. Floors, keyword rules and session pins still raise a request to the top tier, so the routed share can be above the target. The `decision` key still looks for requests near the configured thresholds.
+- **Intent bases**: the `design` intent scores exactly the top `minScore`. A raised threshold passes it, and the ask goes one tier down. There is no exception, because an exception breaks the target. On 1169 seen asks with the layout `0/150/350` and a target of 10, the top share falls from 21.2% to 8.5%. Under-routing rises from 17.9% to 21.4%. 10 of 69 design asks stay at the top. With an exception for design asks, the share is 13.5%, above the target.
 
 ### Decision model assist
 
@@ -1608,12 +1805,25 @@ decision:
 
 Set `session.enabled: true` to keep a tier pin per conversation. The default is off.
 
-- **Needs v2**: sessions change live routing only with `classifier: v2`. With only `shadowClassifier: v2`, the session changes the shadow rank and never live routing. A router with neither ignores the setting, and the gateway logs a warning.
-- **Key**: the conversation key is a SHA-256 of the router, the caller, a client id, and the first 256 bytes of the system prompt. The caller is the user scope, else a digest of the presented API key. The client id is `metadata.user_id`, else `prompt_cache_key`, else the `session.header` header. With none of them, the key uses the system prompt and the first user message.
+- **Needs v2 or v3**: sessions change live routing only with `classifier: v2` or `v3`. With only `shadowClassifier: v2`, the session changes the shadow rank and never live routing. A router with neither ignores the setting, and the gateway logs a warning.
+- **Key**: the conversation key is a SHA-256 of the router, the caller, a client id, and the first 256 bytes of the system prompt. The caller is the user scope, else a digest of the presented API key. The client id is `metadata.user_id`, else `prompt_cache_key`, else the `session.header` header. With none of them, the key uses the system prompt and the whole first user message. The gateway removes the `askStripTags` blocks from that message first.
 - **Privacy**: the gateway stores the 32-character digest and a few small numbers. It stores no prompt text.
-- **Storage**: with Redis, the value lives at `llmgw:rsess:{router}:{hash}` and expires after `ttlSeconds`. Each turn does one `GET` and renews the expiry with an asynchronous `SET`. A bounded in-process cache of 4096 sessions sits in front. Without Redis it is the only store, and each instance keeps its own sessions. A Redis error counts as a session miss and never fails a request. A shadow-only router still does the `GET` on each request.
+- **Storage**: with Redis, the value lives at `llmgw:rsess:{router}:{hash}` and expires after `ttlSeconds`. Each turn does one `GET` and renews the expiry with an asynchronous `SET`. When the end of a turn changes the record, the gateway does one more `GET` and one more `SET`, both after the request path. It merges the stored record first, so a turn that ends late does not replace a newer record of another instance. A typical new ask with a 2xx answer thus costs two `GET` and two `SET` commands. If another instance writes between that `GET` and `SET`, Redis loses that write. The instance that made it keeps it in its cache and merges it on its next read. A bounded in-process cache of 4096 sessions sits in front. Without Redis it is the only store, and each instance keeps its own sessions. A Redis error counts as a session miss and never fails a request. A shadow-only router still does the `GET` on each request.
 - **Ratchet**: the pin only rises within a conversation. A bad answer pins the next turn one tier above the tier that gave it. An escalation pins the tier that served it. These outcome pins apply to routers with live sessions only.
-- **Regenerate**: a repeat of the same ask inside `regenWindowSeconds` goes up one tier, with reason `bump`.
+- **Margin**: with `pinIgnoresMargin`, which is on by default, a turn pins at most the higher of two tiers: the tier of its score without the risk margin, and the tier of its floors and keyword rules. It never pins above the served tier. The uncertain ask itself still gets the higher tier, and its tool loop keeps it. A turn that is not a new ask never lowers the tier of that loop. Regenerate, tool-failure and outcome raises do not change. Set `pinIgnoresMargin: false` to restore the earlier behaviour, which pins the served tier. The new pin is not always lower than the earlier one, because the decay counters of the two can differ.
+- **Measured trade of the margin rule**: the test replays 600 generated conversations of older labelled asks, with the layout `0/150/350`. The top tier share of all turns falls from 66.5% to 58.3%, and under-routing rises from 0.1% to 0.8%. The loss is on follow-ups. On a follow-up such as "do it" after a hard ask, under-routing rises from 0.9% to 28.9%, and the top tier share falls from 99.1% to 71.1%. These are shares only, not graded answers.
+- **Measured with `askTextTail`**: the two rules move the top share in opposite directions. A test replays 600 generated conversations with `askTextCap: 1024` and the layout `0/150/350`. The table weights long asks at 46%. This is the smallest share of long asks that the live size counts allow. The labels of the asks come from a language model, and nobody graded an answer. A hard follow-up is a follow-up after an ask that needs the top tier.
+
+  | `askTextTail` | `pinIgnoresMargin` | Top share of all turns | Under-routed new asks | Under-routed hard follow-ups |
+  | --- | --- | --- | --- | --- |
+  | `false` | `false` | 72.3% | 0.5% | 8.6% |
+  | `true` | `false` | 75.1% | 0.1% | 0.5% |
+  | `false` | `true` | 63.8% | 0.7% | 28.9% |
+  | `true` | `true` (default) | 66.6% | 0.1% | 25.7% |
+
+  On conversations made from 39 long asks with the layout `0/300/600`, the default pair under-routes 34.7% of hard follow-ups. Run the test with `ROUTER_JOINT_REPORT=1 go test -v -run JointTailPin .`.
+- **Regenerate**: a repeat of the same ask inside `regenWindowSeconds` goes up one tier, with reason `bump`. The repeat counts only after an earlier request for that ask got a 2xx in this session. A retry after a `429`, a 5xx or a timeout does not count. Parallel identical requests do not count while none has an answer. The gateway compares the whole ask and its length.
+- **Rolling upgrade**: instances with and without this rule can share Redis. Each decodes the value of the other. They fingerprint an ask differently, so a repeat that moves between versions counts as a new ask.
 - **Decay**: after `decayAsks` new asks that classify below the pin, the pin drops one tier.
 - **Idle reset**: after `idleResetSeconds` of silence, the session resets.
 - **Tool loops**: a turn that carries tool results keeps the tier of the ask that started the loop, with reason `loop`. `toolFailStreak` failing tool results in a row raise the loop one tier, with reason `bump`.
@@ -1644,8 +1854,9 @@ Calibration lowers tier thresholds when a tier gives too many bad answers, so mo
 - **Refresh**: a background job runs every 60 seconds. It reads the last 24 hourly counters of each tier.
 - **Raise rule**: take the 95% Wilson lower bound of a tier's bad share. When it exceeds `targetBadPct` over at least `minSamples` requests, the threshold of the next tier up drops by `step` points.
 - **Relax rule**: when the upper bound stays under 1% over at least 500 requests, the offset relaxes by 10.
+- **New evidence**: an offset moves only after at least `minSamples` new requests arrived since its last move. Each instance tracks this in memory. A restart sets the offsets to zero, and each then takes one step for the counters that already exist.
 - **Limits**: an offset stays between `-maxRaise` and `maxLower`. `maxRaise` is 0 by default, so thresholds only drop. `maxLower` plus `maxRaise` must stay below the smallest gap between two `minScore` values. Without an explicit `maxLower`, the gateway lowers the default of 150 to fit tight gaps.
-- **Counted requests**: only requests routed by `score` count, and only when the first attempted tier served them or gave a bad answer. Upstream errors, `429` responses, escalations, and keyword, floor, session, and loop routes are left out. They measure capacity or a forced tier, not the classifier.
+- **Counted requests**: only requests routed by `score` count, and only when the first attempted tier served them or gave a bad answer. Upstream errors, `429` responses, escalations, cache hits, and keyword, floor, session, and loop routes are left out. They measure capacity or a forced tier, not the classifier.
 - **Storage**: counters live at `llmgw:router:{router}:cal/{tier}/n` and `cal/{tier}/bad`, with `:hour:{yyyymmddhh}` appended and a 48 hour expiry. They use the shared store of the other router counters, and each instance keeps its own without Redis. The refresh goroutine starts with the first routed request. It stops on `Close` or after 10 minutes without a routed request.
 
 ### Model selection
@@ -1701,7 +1912,7 @@ The example shows both forms. `embed` balances every request across two provider
 - **Embeddings and rerank**: a router with `models` serves `POST /v1/embeddings`, `POST /v1/rerank`, `POST /v1/chat/completions` and `POST /v1/messages`. A router with `tiers` answers `400` on `/v1/embeddings` and `/v1/rerank`.
 - **Failover**: a retryable failure moves to the next model of the list, up to `maxAttempts`.
 - **Allowed keys**: `models`, `selection`, `adaptive`, `maxAttempts`, `firstByteTimeout` and `contextEscalation`.
-- **Refused keys**: every key that needs tiers or the classifier. The gateway refuses the config when one is set: `keywordRules`, `defaultTier`, `toolsMinTier`, `weights`, `shadowWeights`, `classifier`, `shadowClassifier`, `riskZ`, `intentTiers`, `session`, `decision`, `calibration`, `downgradeBand`, `sizeBonus`, `reasoningHints` (either value), `relaxMarkerFloor: true`, nonempty `askStripTags`, `maxTokensHints` (either value), nonzero `askTextCap`, `mathStrict: true`, `saturationDowngrade` and `timeoutFallback`.
+- **Refused keys**: every key that needs tiers or the classifier. The gateway refuses the config when one is set: `keywordRules`, `defaultTier`, `toolsMinTier`, `weights`, `shadowWeights`, `classifier`, `shadowClassifier`, `riskZ`, `intentTiers`, `session`, `decision`, `calibration`, `downgradeBand`, `sizeBonus`, `reasoningHints` (either value), `relaxMarkerFloor: true`, nonempty `askStripTags`, `maxTokensHints` (either value), nonzero `askTextCap`, `askTextTail` (either value), `mathStrict: true`, `saturationDowngrade` and `timeoutFallback`.
 - **Reporting**: the tier name is `pool` in `X-Llmgw-Router-Tier`, the metrics and the admin view. The routing reason is `default`.
 - **Context check**: the gateway does not estimate the size of an embeddings `input`, so `contextEscalation` skips no model for an embeddings request.
 
@@ -1769,28 +1980,38 @@ The gateway picks the highest tier below the first attempted tier, and goes lowe
 |---|---|
 | `X-Llmgw-Routed-Model` | Canonical `provider/model` id that served the request. |
 | `X-Llmgw-Router-Tier` | Name of the serving tier. |
-| `X-Llmgw-Router-Reason` | Routing reason. Sent only by routers with live sessions (`classifier: v2` and `session.enabled`). |
+| `X-Llmgw-Router-Reason` | Routing reason. Sent by every router with `tiers`. A router with `models` sends none. Earlier releases sent it only with live sessions. No key restores that. |
+| `X-Llmgw-Router-Score` | Score of the ask before the risk margin, 0 to 1000. Sent by every router with `tiers`. A request with no scored ask reports `0`. |
 | `X-Llmgw-Router-Downgraded` | Classified tier name, when saturation moved the request down and the lower tier serves it. |
 
 The response body keeps the real model that served the request.
 
 ### Observability
 
-- **Metrics**: `llmgateway_router_requests_total{router,tier,reason}` counts each request once. `llmgateway_router_escalations_total{router,from_tier,to_tier}` counts each move to a higher tier. Same-tier failover does not count. `llmgateway_router_calibration_delta{router,tier,mode}` is a gauge of the calibration offsets. Labels come only from configured names.
+- **Metrics**: `llmgateway_router_requests_total{router,tier,reason}` counts each request once. `llmgateway_router_escalations_total{router,from_tier,to_tier}` counts each move to a higher tier. Same-tier failover does not count. `llmgateway_router_outcomes_total{router,tier,reason,outcome}` counts the finished requests by outcome. `llmgateway_router_calibration_delta{router,tier,mode}` is a gauge of the calibration offsets. Labels come only from configured names.
 - **Events**: the admin events feed records a `router_escalation` event on a cross-tier escalation or when a router exhausts its attempts. A rate gate allows one event per 30 seconds on each instance. The next event reports how many it suppressed. The event names the slow model after a first-byte miss.
-- **Admin API**: `GET /admin/api/overview` and `GET /admin/api/catalog` list routers. Each router row shows its tiers, keyword rules, `selection`, `classifier`, `shadowClassifier`, `riskZ`, `toolsMinTier`, `firstByteTimeout`, `maxAttempts`, `saturationDowngrade`, `downgradeBand`, `downgraded`, `timeoutFallback`, and `fellBack`. It also shows `calibration` (mode and offset per tier), the `adaptive` settings, the effective `maxTokensHints` value, `askTextCap` when nonzero, and `mathStrict` when enabled.
+- **Admin API**: `GET /admin/api/overview` and `GET /admin/api/catalog` list routers. Each router row shows its tiers, keyword rules, `selection`, `classifier`, `shadowClassifier`, `riskZ`, `toolsMinTier`, `firstByteTimeout`, `maxAttempts`, `saturationDowngrade`, `downgradeBand`, `downgraded`, `timeoutFallback`, and `fellBack`. It also shows `calibration` (mode and offset per tier), the `adaptive` settings, the effective `maxTokensHints` value, `askTextTail`, `pinIgnoresMargin` when the router keeps sessions, `targetTopShare` when set, `askTextCap` when nonzero, and `mathStrict` when enabled.
 - **Admin stats**: each row has `stats` with request counts per tier and reason, escalations, the shadow matrix, and the outcome counts. `stats.scope` is `shared` when the counters come from Redis, summed over all instances this month. It is `instance` when they come from this process since start.
-- **Admin UI**: the Models page shows a Smart routers card with the tiers, the shadow agreement matrix, the outcome table, and `firstByteTimeout` when set. The Config page has a Smart router helper that builds a snippet.
+- **Admin UI**: the Smart routers page lists the routers and reads the counters again every 15 seconds while it is visible. It shows the time of the data and has a Refresh button. The panel of a router shows the tiers, the shadow agreement matrix, the outcomes, and `firstByteTimeout` when set. Each tier shows its configured `minScore` and, when calibration is on, the offset and the mode. The panel builds a snippet for that router. The snippet starts from the running config and keeps the keys that the form does not edit. The Config page has a Smart router helper that builds a snippet for a new router.
 
 ### Evaluation harness
 
 The classifier ships with fixture sets and gates in Go tests. Run them with `go test -run 'Router|ScoreV2' ./...`.
 
+A language model wrote the asks and the labels. Nobody graded a model answer. The gates show that v2 keeps its results on asks that it was tuned on. They do not show the quality of routing on your traffic. On asks outside its tuning sets, v2 under-routes much more:
+
+| Set | Asks | Seen | v2 under / over, layout `0/150/350` |
+| --- | --- | --- | --- |
+| `tools/router-train/data` | 640 | yes, by v3 training | 32.7% / 15.3% |
+| `router_fixtures_holdout4` | 240 | yes | 32.1% / 11.7% |
+
+v3 against v2, with the same number of asks in each tier, is in `tools/router-train/README.md`.
+
 - **Fixtures**: each file under `testdata/router_fixtures*/` holds a JSON array of requests with an expected tier range. A fixture has `id`, `group`, `lang`, `intent`, `wire` (`openai` or `anthropic`), `request`, `minTier`, `maxTier`, `notes`, and an optional `session`.
-- **Sets**: `router_fixtures` is the main set. `router_fixtures_dev` holds the dev set. `router_fixtures_holdout2` and `router_fixtures_holdout3` are former blind holdouts, now training sets.
+- **Sets**: `router_fixtures` is the main set. `router_fixtures_dev` holds the dev set. `router_fixtures_holdout2` and `router_fixtures_holdout3` are former blind holdouts, now training sets. `router_fixtures_holdout4` is a seen set. It has no gate, and nobody tunes on it.
 - **Gates**: `TestRouterFixturesGate`, `TestRouterDevGate`, `TestRouterHoldout2Gate`, and `TestRouterHoldout3Gate` run v2 on two layouts, `deployed` (tiers at 0, 150, 350) and `wide` (0, 300, 600). Each gate allows at most 2% under-routes and 25% over-routes overall. The `toolloop` and `nonenglish` groups allow no under-route. v1 results print without a gate.
 - **Pins**: `TestRouterFixturesV1Unchanged` pins v1 output against `testdata/router_v1_golden.json`. `TestScoreV2NeverBelowV1Fixtures` checks that v2 never scores below the v1 signals.
-- **Interpreter speed**: `make yaegi-bench` times v2 decisions under Yaegi, as Traefik loads the plugin. It fails below 2000 decisions per second. To time another set, run `cd tools/yaegi-bench && GOWORK=off go run . -fixtures testdata/router_fixtures_dev ../..`.
+- **Interpreter speed**: `make yaegi-bench` times v2 decisions with the default shadow under Yaegi, as Traefik loads the plugin. It fails below 2000 decisions per second. To time another set, run `cd tools/yaegi-bench && GOWORK=off go run . -fixtures testdata/router_fixtures_dev ../..`.
 - **Add a blind holdout**: write the fixtures in a new `testdata/router_fixtures_holdoutN/` directory before you read any classifier output for them. Add a glob constant and a gate test next to `TestRouterHoldout3Gate`. Run it once. A pass is the honest result. After you tune the classifier on a failure, treat the set as a training set and write a fresh holdout for the next change.
 
 ### Rollout order
@@ -1798,7 +2019,7 @@ The classifier ships with fixture sets and gates in Go tests. Run them with `go 
 This order changes one thing at a time and keeps a way back at each step.
 
 1. Define the tiers with the default classifier. Check the admin tier counts.
-2. Add `shadowClassifier: v2`. Read the agreement matrix and the outcome table for a few days.
+2. Add `shadowClassifier: v2`. Read the agreement matrix and the outcome table for a few days. A v2 router then shadows v3 by default.
 3. Switch to `classifier: v2`. Set `riskZ` and `intentTiers` only if the counts call for it.
 4. Add `session.enabled: true`. Use Redis so several instances share sessions.
 5. Add `calibration: {mode: shadow}`. Read the offsets, then move to `live` if they look right.
@@ -2169,7 +2390,7 @@ model id) and per alias (`aliases[].modelMeta`) — see
   When a caller's user or group has a cost budget configured and the
   model — read the same way [Native passthrough model
   authorization](#native-passthrough-model-authorization) reads it, from
-  the request body — has no known price, the request is refused with
+  the path or the request body — has no known price, the request is refused with
   **402** exactly like the unified routes, unless
   `allowUnpricedWithCostBudget` is set.
 
@@ -2188,14 +2409,29 @@ cache, and the upstream call itself (which can run for seconds to
 minutes on a real completion) all happen with the slot already
 released, so this never becomes a ceiling on total concurrent requests.
 
-- A client that stalls its request body holds its slot until the
-  connection ends. The standalone binary sets no inbound body timeout, so
-  put a proxy with a request read timeout in front of it (Traefik or Cilium
-  Envoy) and do not expose port 8080 directly. The gateway has no cap on
-  slots held by one client.
-- On exhaustion (every slot in use at that instant), the request gets an
-  immediate **503** with a `Retry-After` header — never queued, never
-  blocked.
+- `bodyReadTimeout` (default `5m`, `0` turns it off) limits the read of a
+  body while it holds a slot. The limit moves with progress: each 64 KiB that
+  arrives adds one second. A client that sends 64 KiB each second or faster is
+  never cut, whatever the body size. The largest unified body, 64 MiB, needs
+  67 seconds at 1 MB each second. A body that is too slow gets `408` and the
+  gateway closes the connection.
+- Under Traefik the plugin does not always control the connection deadline.
+  The gateway always stops the read and frees the slot. The read itself can
+  stay open until the client disconnects, or until the entrypoint read
+  timeout of Traefik ends it.
+- `maxBodySlotsPerUser` caps the slots that one user holds. `0` (the default)
+  means half of the slots of one replica when it has 8 slots or more. With
+  fewer than 8 slots there is no cap: half of a few slots refuses parallel
+  uploads that one busy user can send without the cap. An explicit value
+  always applies, up to the slot count. Each replica counts its own slots.
+- A user over the cap gets `503` with `Retry-After`. The log line and a
+  `capacity` event give the reason `one user holds too many request body
+  slots`. A full server gives `server is at capacity`.
+- All anonymous callers count as one user. Thus one anonymous caller can fill
+  the anonymous share, and other anonymous callers then get `503`.
+- When every slot is in use, a request waits for a free one for at most
+  one second. At most 256 requests wait on one replica. After that the
+  request gets a **503** with a `Retry-After` header.
 - The slot count self-tunes from the host's own `GOMAXPROCS` by default;
   `maxInFlightBodyRequests` (see the `Config` table above) pins an exact
   value instead when set.
@@ -2333,7 +2569,10 @@ never a second candidate to try.
   and body are committed and the request is never retried elsewhere.
 - **Cut streams fail**: an OpenAI-compatible stream that ends with neither
   a `finish_reason` nor `data: [DONE]` (for example, the model server died
-  mid-reply) counts as an upstream failure, not a finished answer. Before
+  mid-reply) counts as an upstream failure, not a finished answer. The same
+  applies to an Anthropic stream with no stop reason and no `message_stop`,
+  to a Gemini stream with no `finishReason`, and to an `error` object in
+  either stream. Before
   any output it fails over like any other failure. After output, the
   client gets an error event instead of `[DONE]`: on `/v1/chat/completions`
   `data: {"error":{"message":"upstream stream ended before the response
@@ -2350,6 +2589,19 @@ never a second candidate to try.
   one outcome, not one each) — everything except HTTP 400 counts as a
   failure for this gate, including 401/403/404, so a provider with a dead
   API key is eventually routed around instead of retried forever.
+- **One probe after a cooldown**: the skip lasts 30 seconds, and it doubles
+  to 5 minutes. After it, the first attempt on the provider takes a probe
+  lease on that route instance. While the lease is held, other requests try
+  the other providers first, and this provider last. Requests that arrive
+  together can probe together. A success lets every request in. This applies
+  also when the shared breaker was open (see [Shared state across
+  replicas](#shared-state-across-replicas)). The gateway applies this after the cost
+  guard and the attempt limit, so the probe never removes a provider. A smart
+  router applies it inside one tier. The lease ends when the probe
+  has a result, when the client cancels it, or after 30 seconds. A model with
+  one provider behaves as before. This limit is on by default.
+  `failover.breakerProbeLease` sets the lease time (a Go duration, default
+  `30s`). `0s` removes the limit, so every request probes.
 - **Accounting**: a failover chain still counts as exactly one client
   request against `requestsPerMinute`/`requestsPerDay` — never once per
   attempt. Per-provider attempt/failure counters (the admin dashboard's
@@ -2402,6 +2654,45 @@ never a second candidate to try.
   in the Traefik plugin form comes from the entrypoint's
   `respondingTimeouts` and in the standalone binary must come from a
   fronting proxy. A per-request outbound-call budget is not implemented.
+
+## Request log, request ID and response metrics
+
+### Request log
+
+The gateway writes one JSON line to stderr for each request that it answers. It writes the line when the request ends: success, error, refusal, panic, client cancel or cache hit. A request that `passthroughUnknown` gives to the next handler gets no line.
+
+| Field | Content |
+|---|---|
+| `time`, `log`, `gateway` | Arrival time (UTC), the constant `request`, the middleware name |
+| `requestId`, `method`, `path`, `route` | The request ID, the method, the path without the query string, the route name |
+| `user`, `group` | The authenticated caller |
+| `model`, `servedModel`, `provider` | The model that the client asked for, the model and provider that served it |
+| `tier`, `routerReason` | The smart router result |
+| `attempts`, `status`, `outcome` | Providers that the gateway tried (`0` for a cache hit), response status, one of `ok`, `error`, `denied`, `canceled`, `deadline`, `panic` |
+| `clientCanceled` | `true` when the client left. The status is `0` when the gateway sent nothing |
+| `stream`, `streamCut`, `cacheHit` | A stream, a stream that failed after it started, a response cache hit |
+| `promptTokens`, `completionTokens`, `costMicroUsd` | Usage that the gateway accounted |
+| `firstByteMs`, `durationMs` | Time to the first response byte, and total time |
+| `reason` | Why the gateway refused the request, when it has one |
+| `headers` | The request headers that `requestLog.headers` names |
+
+The line never holds a prompt, an answer, a key, an `Authorization` value or a query string. The gateway cuts each value that a client controls to 256 bytes and JSON escapes it. `requestLog.enabled: false` turns the log off. `requestLog.headers` is empty by default. The gateway refuses a credential header in that list at start.
+
+### Request ID
+
+The header is `X-Request-Id`, and `requestIdHeader` changes the name. The gateway keeps a client value that has 1 to 128 characters from `A-Z a-z 0-9 - _ . :`. Otherwise it makes a new ID. It returns the ID on the response, and writes it to the log line and to events. It does not add the ID to a request that it sends upstream. When a relayed response has its own value in the same header, the gateway moves that value to `X-Upstream-Request-Id`. `requestIdHeader: off` removes the response header and keeps the upstream header as it is.
+
+### Denial events
+
+The admin event feed records a refusal with kind `denied`: a `401`, a `403`, or a `404` for an unknown model. The gateway records at most one event for each status in each rate window, with the number of events that it did not record.
+
+### Response metrics
+
+With `metrics.enabled`, the endpoint also gives `llmgateway_responses_total{endpoint,code_class,stream}` and the histogram `llmgateway_response_duration_seconds{endpoint,stream}`. `code_class` is `2xx`, `3xx`, `4xx`, `5xx`, `canceled` (the client left before a response) or `stream_cut` (a stream that failed after it started). Each label value comes from a fixed set. These counters are per process, so add them with `sum()`. An MCP reply that the gateway refuses for its size is an upstream fault: it gets an upstream event and an error log line, and it counts against the target health.
+
+## Total request duration
+
+`maxTotalDuration` (a Go duration, empty by default) limits one request, with all its retries and failover attempts. The first write to the client stops the limit. Thus the gateway never cuts a response that started. When the limit ends first, the gateway cancels the upstream call and answers `504`. Empty or `0` means no limit.
 
 ## Request timeout
 
@@ -2512,7 +2803,8 @@ cached bodies for the same request.
 - **What's cacheable**: a non-streaming chat or `/v1/messages` request
   (endpoint value `messages`), or a non-streaming
   embeddings request when `cache.cacheEmbeddings` is `true`, whose
-  upstream response was HTTP 200 and no larger than `cache.maxBodyBytes`.
+  upstream response was HTTP 200 and no larger than `cache.maxBodyBytes`. A smart
+  router also does not store a `bad` answer (see [Outcomes](#outcomes)).
   Never cached: a streaming request, native passthrough, MCP/A2A, the
   image/audio endpoints (see [Image and audio endpoints](#image-and-audio-endpoints)),
   or any non-200 upstream response.
@@ -2520,7 +2812,8 @@ cached bodies for the same request.
   the resolved upstream model id, the client's own exactly-as-sent
   `model` string (`requestedModel`), the endpoint (`chat`,
   `messages` or `embeddings`), and the canonical JSON of the request body with
-  `stream_options` and `user` removed. For `/v1/messages`, the forwarded
+  `stream_options` and `user` removed. Numbers keep the text that the client
+  sent, so `1` and `1.0` give two keys. For `/v1/messages`, the forwarded
   `anthropic-beta` set (split on commas, case preserved, sorted, de-duplicated)
   is also hashed in when present (a header made only of commas and spaces counts as absent and is not forwarded); with `stripClientAnthropicBeta: true` the
   header is ignored. Entries are shared across users and groups. `requestedModel` and the endpoint
@@ -2593,11 +2886,23 @@ Set `cachedInputPerM` and `cacheWritePerM` under `pricing.<model>` (USD per mill
 ```
 cost = (prompt - cached - cacheWrite) * inputPerM
      + cached * cachedInputPerM
-     + cacheWrite * cacheWritePerM
+     + (cacheWrite - cacheWrite1h) * cacheWritePerM
+     + cacheWrite1h * cacheWrite1hPerM
      + completion * outputPerM
 ```
 
 The gateway clamps `cached` and `cacheWrite` to the prompt size, so the uncached share is never negative. Cache writes can cost more than plain input, so a write-heavy first turn can cost more than an uncached one.
+
+#### One-hour cache writes
+
+Anthropic splits a cache write into a five-minute part and a one-hour part. The gateway reads `cache_creation.ephemeral_1h_input_tokens` and prices that part with `cacheWrite1hPerM`. When the key is unset:
+
+- For a Claude model (the id contains `claude`), the price is twice the effective `inputPerM`, and never below the five-minute price.
+- For any other model, the five-minute price applies.
+
+A provider that reports only the total, without the split, is priced as before. The five-minute price does not change.
+
+Release note: the spend figures of Claude one-hour cache writes rise, so cost budgets are consumed faster. To keep the earlier figure for a model, set `cacheWrite1hPerM` to its five-minute price.
 
 Release note: cost now drops for cached traffic wherever a cached price is known. This corrects a prior over-count. Cost budgets (`costPerDayUSD`, `costPerMonthUSD`) therefore consume more slowly for cached traffic.
 
@@ -2623,7 +2928,7 @@ providers:
     promptCache: {key: true}
 ```
 
-- `inject: true` (`anthropic` type only). The gateway adds up to 4 rolling `cache_control: {type: ephemeral}` breakpoints: the last tool, the last system block, and the last content block of the second-to-last and last user messages. If the request already carries any `cache_control`, the gateway adds none. It applies to translated chat requests and to `/v1/messages`.
+- `inject: true` (`anthropic` type only). The gateway adds up to 4 rolling `cache_control: {type: ephemeral}` breakpoints: the last tool, the last system block, and the last content block of the second-to-last and last user messages. If the request already carries any `cache_control`, top-level too, the gateway adds none. It applies to translated chat requests and to `/v1/messages`.
 - `key: true` (`openai` type only). When the client sent no `prompt_cache_key`, the gateway sets one: a 32-character hex hash of the caller and the conversation id. A client value, even an empty one, always wins. The key never contains a raw id or prompt text. It does not change the response-cache key.
 
 The chat-to-Anthropic translation always keeps a `cache_control` marker that the client put on a system message.
@@ -2736,12 +3041,27 @@ one.
 |---|---|---|
 | Wire format | Always OpenAI-shaped in, OpenAI-shaped out. | The provider's own native format, untouched. |
 | Authorization | `group.allowsProviderModel` AND `group.allowsProvider`, both checked against the resolved provider (`modelRegistry.resolve` — see [Model routing](#model-routing)). | `group.allowsProvider`, always. `group.allowsProviderModel` (or, for a multi-group/personal-grant caller, `group.allowsPassthroughModelForPath`) too, but ONLY when the group's `models` list is non-empty — see the model-enforcement note below the table. `passthroughPaths`, when set, also gates the REST path, coupled to the same grant as the model check for a multi-group caller. |
-| Translation | `openai`-type: body forwarded verbatim (model id rewritten). `anthropic`/`gemini`: full bidirectional translation, including streaming, chunk by chunk. | None — a raw reverse proxy. |
+| Translation | `openai`-type: body forwarded verbatim (model id rewritten, Gemini thought signature removed from tool call ids). `anthropic`/`gemini`: full bidirectional translation, including streaming, chunk by chunk. See [Translation details](#translation-details). | None — a raw reverse proxy. |
 | Model alias in the response | Translated providers (`anthropic`, `gemini`) echo back the client's exact requested model string in the response's `model` field, even though the upstream call used the resolved provider model id. An `openai`-type response is a verbatim passthrough of the upstream body, so it carries whatever model id the upstream itself returned — this asymmetry is intentional, not a bug. | The upstream's own `model` field, verbatim — there is no alias to echo. |
 | Embeddings | `openai`-type: passthrough. `gemini`: mapped to `:embedContent`/`:batchEmbedContents`. `anthropic`: **501** — Anthropic's API has no embeddings endpoint. | Whatever the provider itself supports at that path, subject to the same `models`/`passthroughPaths` authorization as every other native passthrough request. |
 | Rerank | `openai`-type: passthrough to `/v1/rerank`, or translated to Workers AI's run endpoint when `rerankDialect: workers-ai`. `anthropic` and `gemini`: **501** — neither has a rerank API. | Whatever the provider itself supports at that path, subject to the same `models`/`passthroughPaths` authorization as every other native passthrough request. |
-| Unsupported parameters | A semantically meaningful field the target provider cannot express (e.g. `n > 1`, `logit_bias`, `logprobs` on Anthropic) is a **400**, never silently dropped. | Not applicable — the request reaches the provider exactly as sent. |
+| Unsupported parameters | A semantically meaningful field the target provider cannot express (for example `n > 1`, `logit_bias` or `logprobs` on Anthropic) is a **400**, never silently dropped. [Translation details](#translation-details) lists the exceptions, which the gateway drops with a warning. | Not applicable — the request reaches the provider exactly as sent. |
 | Non-2xx upstream response | Wrapped in the gateway's own error envelope, with the provider's own body embedded under `error.upstream`. | Forwarded to the client exactly as the upstream sent it — status, headers, and body. |
+
+### Translation details
+
+These rules apply to translated chat requests.
+
+- **Gemini thought signatures.** Gemini returns a `thoughtSignature` with a function call and requires it on the next request. The gateway appends it to the tool call id, after the marker `__tsig__`, in base64url. Send the id back unchanged. An id can be some kilobytes long, so a client must not shorten it. The gateway removes the signature before it sends the id to another provider type. A call of the current turn with no signature gets Google's `skip_thought_signature_validator` value.
+- **Call ids.** A call id that the gateway makes for Gemini has a random part, so it does not repeat between turns.
+- **Large integers.** The gateway keeps number literals as the client sent them, above 2^53 too.
+- **Tool schemas.** Gemini gets `parametersJsonSchema`. A tool without parameters gets an empty object schema on Anthropic.
+- **`response_format`.** Gemini gets `responseMimeType` and `responseJsonSchema`. Anthropic gets `output_config.format` for `json_schema`. Anthropic has no `json_object` mode, so the gateway drops that field and logs a warning. It does the same for an unknown `type` and for a `response_format` without a `type`, for example `{}` or a plain string. Gemini answers `400` to these. Anthropic accepts a limited set of JSON Schema. If it answers `400` to a request with a schema, the gateway sends the request once more without the schema. If that works, the gateway logs the dropped field. `text` is accepted on both.
+- **`temperature`.** Anthropic accepts 0 to 1. The gateway changes a value above 1 to 1 and logs a warning. Some newer Claude models refuse `temperature`, `top_p` and `top_k`. The gateway does not remove these fields. A passthrough `/v1/messages` request keeps its own value.
+- **`parallel_tool_calls: false`.** Anthropic gets `disable_parallel_tool_use`. Gemini has no such switch, so the gateway drops the field and logs a warning. On a translated `/v1/messages` request, `tool_choice.disable_parallel_tool_use` becomes `parallel_tool_calls: false`.
+- **Stop reasons.** `model_context_window_exceeded` gives `length`. These Gemini reasons give `length`: `MAX_TOKENS`, `CONTINUATION`. These give `content_filter`: `SAFETY`, `RECITATION`, `BLOCKLIST`, `PROHIBITED_CONTENT`, `SPII`, `LANGUAGE`, `ESCALATION`, `IMAGE_SAFETY`, `IMAGE_PROHIBITED_CONTENT`, `IMAGE_RECITATION`. These are upstream errors: `MALFORMED_FUNCTION_CALL`, `UNEXPECTED_TOOL_CALL`, `TOO_MANY_TOOL_CALLS`, `MISSING_THOUGHT_SIGNATURE`, `MALFORMED_RESPONSE`, `OTHER`, `IMAGE_OTHER`, `NO_IMAGE`, `PUP_LIMITED_DISABLED`.
+- **Empty assistant turns.** The gateway sends the `refusal` text. It leaves out a turn with no content, refusal or tool call.
+- **Cached tokens.** A response reports them in `usage.prompt_tokens_details.cached_tokens`.
 
 ### Native passthrough model authorization
 
@@ -2752,19 +3072,38 @@ only once it has something to authorize:
   reject, so the request body is never even read for this purpose. Every
   request reaches the provider exactly as it did before this feature
   existed.
-- **`models` non-empty** — the gateway reads up to 64KiB of a JSON request
-  body looking for a top-level `model` field (a genuinely binary body —
-  multipart, `audio/*`, `image/*`, `video/*`, `application/octet-stream`
-  — is never read at all, since it cannot carry one). The field, when
-  found, is checked against `models` in both its bare and
-  `provider/model` forms. A key that equals `model` only without regard
-  to case is refused (403, model could not be determined), alone or beside
-  `model`, and a leading UTF-8 BOM is skipped. **A `model` field not found within that 64KiB
-  window is DENIED (403)** — fail closed, not fail open. This includes a
-  **Gemini** passthrough request: Gemini's model id lives in the URL
-  path, never the JSON body, so a group with a restricted `models` list
-  will see every Gemini passthrough request denied. Route Gemini traffic
-  for a model-restricted group through the unified `/v1/*` API instead.
+- **`models` non-empty** — the gateway authorises the model that the
+  upstream will use. Some paths name that model, and then the gateway
+  ignores the body:
+  - For a `gemini` provider, only the whole path
+    `{version}/models/{id}:{verb}` names a model. Every other Gemini path is
+    refused with 403, which includes model listing and the
+    OpenAI-compatible Gemini paths.
+  - For other providers, `deployments/{model}` and `engines/{model}` name
+    the model in the segment that follows. `run/{model}` names it in the
+    whole remainder of the path.
+  - A `baseUrl`, `pathBaseUrls` or `modelBaseUrls` value can end in `run`,
+    `deployments` or `engines`. The gateway then reads the model from the
+    start of the request path, because the upstream reads it there. The
+    model restriction, the cost budget and the exempt kinds use that model.
+  - A path with two such markers is refused with 403. A path with a marker
+    and an encoded slash, an empty segment or a `.` segment is also refused.
+
+  For every other path, the gateway reads up to 64KiB of a JSON request
+  body and looks for a top-level `model` field. It never reads a binary
+  body (multipart, `audio/*`, `image/*`, `video/*`,
+  `application/octet-stream`). It checks the model against `models` as sent,
+  without the prefix of the addressed provider, and in `provider/model`
+  form. It does not remove the prefix of a different provider. A key that
+  equals `model` only without regard to case is refused (403, model could
+  not be determined), alone or beside `model`, and the gateway skips a
+  leading UTF-8 BOM. **A `model` field that is not found within that 64KiB
+  window is DENIED (403)**, so the gateway fails closed.
+
+The same path model selects the `modelBaseUrls` upstream, prices the request
+for a cost budget, supplies the billing model when the response names none,
+and decides a kind exemption. Gemini passthrough stays outside the
+unpriced-model refusal.
 
 ### Several upstreams per provider
 
@@ -2856,7 +3195,7 @@ Behavior depends entirely on the resolved provider's configured `type`:
 
 | Resolved provider `type` | Behavior |
 |---|---|
-| `anthropic` | **Passthrough.** The request reaches that provider's own `/v1/messages` endpoint untranslated — no message-body translation of any kind. The response reaches the client BYTE-FOR-BYTE identical, with one exception: `"model"` is rewritten to the client's own requested alias, the same routing rewrite every route applies before any adapter call — not a translation of the response body. This is a real byte-level guarantee, not an approximation: every other field's value is copied from the upstream's raw bytes without ever passing through a Go value, so a JSON integer beyond `float64`'s exact range (inside, say, a `tool_use` block's arbitrary `input`) survives intact instead of being silently rounded. |
+| `anthropic` | **Passthrough.** The request reaches that provider's own `/v1/messages` endpoint untranslated. The gateway changes only `model` and removes a Gemini thought signature from tool ids. The response reaches the client BYTE-FOR-BYTE identical, with one exception: `"model"` is rewritten to the client's own requested alias, the same routing rewrite every route applies before any adapter call — not a translation of the response body. This is a real byte-level guarantee, not an approximation: every other field's value is copied from the upstream's raw bytes without ever passing through a Go value, so a JSON integer beyond `float64`'s exact range (inside, say, a `tool_use` block's arbitrary `input`) survives intact instead of being silently rounded. |
 | `openai` or `gemini` | **Full bidirectional translation**, through the same `providerAdapter.chatCompletion` a `/v1/chat/completions` request against that provider already uses — its contract is OpenAI-shape in, OpenAI-shape out regardless of provider type. The Anthropic-shaped request is translated to OpenAI's shape before the call; that provider's OpenAI-shaped response is translated back to Anthropic's shape before it reaches the client. |
 
 A few translation specifics worth knowing:
@@ -2867,6 +3206,40 @@ A few translation specifics worth knowing:
   injection always overrides whatever the allowlist copied), so Claude
   Code and the SDKs can still opt into 1M context, token-efficient
   tools, computer use, and other beta features through this route.
+- **Images in a `tool_result`** follow all the tool messages, in one
+  `user` message. The model that serves each attempt decides what happens
+  to them. Images that a user sends directly in a message do not change.
+  - `modelMeta.<model>.vision: false`, or the same value from discovery:
+    the gateway does not send the images. A short text note tells the
+    model that an image was omitted. The gateway logs a warning.
+  - `modelMeta.<model>.vision: true`, or the same value from discovery:
+    the gateway sends the images. A refusal gets one retry without them,
+    as below, but the gateway does not remember it.
+  - Unknown, on an `openai`-type provider: the gateway sends the images.
+    If the upstream answers `400`, `413`, `415` or `422`, the gateway sends the
+    request once more without them. It does the same for a `500` whose
+    text names image or multimodal input. An answer that reports a context
+    overflow gets no retry, so that a [smart router](#smart-routers) can
+    move to a larger model. If the retry works and the error text says
+    that the model or server takes no image input, the gateway remembers
+    the provider and model for one hour and leaves the images out at once.
+    Any other error text is not remembered, so the next request sends the
+    images again. Each replica keeps this memory for at most 256 models
+    of each provider. A refused call does not count as a provider failure.
+  - The gateway drops an image whose source is not `base64` and logs a
+    warning.
+- **Anthropic server tools** (`web_search_*`, `web_fetch_*`,
+  `code_execution_*`, `advisor_*`, `tool_search_tool_*` and `mcp_toolset`)
+  run inside the Anthropic API and have no OpenAI equivalent. The gateway
+  drops them and logs a warning. A tool that the client runs, such as
+  `bash_*`, `text_editor_*`, `computer_*` or `memory_*`, goes to the model
+  by name with an object schema. So does a tool of an unknown type. The
+  gateway drops a typed tool without a name, such as `computer_toolset_*`.
+- **Stop reasons.** A `content_filter` finish gives `refusal`. A `length`
+  finish with incomplete tool arguments gives `max_tokens` without that
+  tool call.
+- **Cache reads** of a translated provider appear in
+  `cache_read_input_tokens`. `input_tokens` then excludes them.
 - **Prompt-cache tokens are billed.** Anthropic's
   `cache_creation_input_tokens` and `cache_read_input_tokens` fold into
   the same combined prompt-token count every other route's budgets
@@ -2920,6 +3293,21 @@ it arrives and never buffers the whole stream.
   and ends the stream without `message_stop`.
 - Streams are never cached.
 
+#### Ping events
+
+On a translated stream (`openai` and `gemini` providers) the gateway sends
+`event: ping` while it has sent no event for `messages.pingInterval` (default
+`15s`). Set `0` to send no pings. An `anthropic` provider stream passes
+through, with the pings of the provider only.
+
+- The first ping can only follow `message_start`. The gateway sends nothing
+  before the first upstream byte, so failover and an error status stay
+  possible. A long silence before that byte gets no ping.
+- A ping does not count as tokens, as the first byte or as upstream activity.
+  It does not reset the upstream idle timeout.
+- As a Traefik plugin, pings do not reach the client on time, because the
+  [plugin cannot flush](#known-limitations) events.
+
 ### Route takeover
 
 On a deployment running `passthroughUnknown: true`, `POST /v1/messages`
@@ -2932,6 +3320,30 @@ whole point of this route is for the gateway itself to answer
 currently proxying `/v1/messages` downstream through
 `passthroughUnknown`. Route that traffic elsewhere, or expect the
 gateway to answer it directly, before upgrading.
+
+### Token counting
+
+`POST /v1/messages/count_tokens` uses the same authentication, model access,
+aliases and provider resolution as `/v1/messages`. The answer is
+`{"input_tokens": N}`.
+
+| Resolved model | Answer |
+|---|---|
+| A provider of type `anthropic` | The gateway forwards the request to the native endpoint of the provider. It changes only `model` and removes a Gemini thought signature from tool ids. |
+| Any other provider type | A local estimate: one token for each four bytes of text in `system`, `messages` and `tools`, plus 1000 tokens for each image. |
+| A [smart router](#smart-routers) name | The same local estimate. The router picks a model only for a real request. |
+
+The estimate is not the count of the model. Use it only as a guide.
+
+A count writes no session, no pin and no router statistic. It costs nothing
+against a budget or a token window. It does not count against the request
+limits of real requests, so a client that counts often does not lose quota.
+Count requests have their own allowance: the `requestsPerMinute` value of the
+user and of each group, held in the memory of each replica. A call above it
+gets `429`.
+
+Set `messages.countTokens: false` to remove the route. The path is then an
+unknown route: `404`, or the next handler with `passthroughUnknown: true`.
 
 ## Rerank endpoint
 
@@ -3675,9 +4087,9 @@ Page details:
   compared (the toggle disables itself with a "retention limit" reason);
   the other five ranges can.
 - **Hash schema**: `#<page>?range=7d&cmp=prev&scope=group:friends&<page params>`. Global filters and page params share one `location.hash`, so a link or a reload restores what was showing. A default value is omitted from the hash. Page params include `by` and `metric` on Usage & spend, `q`, `provider`, `kind` and `price` on Models & providers, `tab`, `q` and `group` on Users & groups, and `sel` for the open detail panel. **Legacy mapping** (`LEGACY_PAGE_MAP`, `lib/hash-state.ts`): `#home` opens `overview`, `#spend` and `#charts` open `usage`, `#consumers` opens `users`, and `#providers` opens `models`. A legacy hash drops its old query params.
-- **Config page's change helper** (`ChangeHelperPanel.vue`) is six forms —
-  limits, an access grant, pricing, model metadata, a new user, and a smart
-  router — each
+- **Config page's change helper** (`ChangeHelperPanel.vue`) is seven forms —
+  limits, an access grant, pricing, model metadata, a provider, a smart
+  router, and a new user — each
   producing a paste-ready YAML or `users.json` snippet
   (`lib/snippets.ts`/`lib/yaml-emit.ts`) in the exact shape the
   production config repo actually uses (nested at
@@ -3690,6 +4102,22 @@ Page details:
   rejection mirroring `auth.go`'s own "models without providers" check)
   catches a malformed value before it is ever rendered into a snippet,
   but nothing here ever mutates a running Gateway.
+  The provider form adds a new provider. Its key field takes only an
+  `env:NAME` or `file:/path` reference, and removes any other text. It
+  refuses the name of a configured provider. The smart router form starts
+  from the running settings when you type the name of a configured router.
+  For a tiered router, the form also edits `shadowClassifier`,
+  `targetTopShare`, `askTextTail` and, when sessions are on,
+  `session.pinIgnoresMargin`. The router panel shows these settings.
+  `targetTopShare` shows only for a router with classifier `v2` or `v3`.
+  The limits, access grant, pricing and model metadata forms also start from
+  the running entry. A key that you do not edit keeps its value. A limit or
+  a field that you clear goes out of the snippet. An empty access list allows
+  everything, so the form shows a warning when a new or emptied group list
+  is empty. The admin API does not send a users file. When the form cannot
+  know the present values of a user, it says which block the snippet
+  replaces. The new user form refuses a name that exists. All forms that read
+  the running config build no snippet when the form cannot read it.
 - **Still true from the earlier dashboard**: usage-vs-limit bars (amber
   at 80% of a configured limit, red at 100%+), the cost forecast card
   (`lib/forecast.ts`, nothing shown for the first 2% of the UTC calendar
@@ -3838,6 +4266,23 @@ plugin's config.
   - `llmgateway_provider_healthy{provider}` — `1`/`0` gauge from the
     discovery circuit breaker (`healthState` in the admin API); see
     [Provider health](#provider-health-discovery-circuit-breaker).
+  - `llmgateway_provider_breaker_open{provider,source}`: `1` while a circuit
+    breaker is open, else `0`. With `source="request"` it is the
+    [failover](#failover) breaker on client traffic. It stays `1` after the
+    cooldown until a request succeeds. The series appears after failover has
+    used the provider. With `source="discovery"` it is the model listing
+    breaker, for providers with `discovery`. Both include the shared breaker
+    when `redis.sharedState` is on. Take `max()` across replicas.
+  - `llmgateway_limit_fail_open_total`: requests that this replica admitted
+    on its own counters because the limit store failed. Each request counts
+    one time. Present only with a limit store. Take `sum()`.
+  - `llmgateway_limit_store_errors_total{op}`: failed limit store operations,
+    where `op` is `get`, `incr` or `incr_get`. Calls that the 5s failure
+    latch skips do not count. Present only with a limit store. Take `sum()`.
+  - `llmgateway_router_outcomes_total{router,tier,reason,outcome}`: finished
+    smart router requests. `outcome` is `ok`, `error`, `escalated`, `bad` or
+    `slow`. It reads the same counters as
+    `llmgateway_router_requests_total`.
   - `llmgateway_target_healthy{kind,target}` — `1`/`0` gauge for an MCP
     server or A2A agent's tracked health; `kind` is `"mcp"` or `"agent"`.
     No sample at all for a target this tracker has never observed — see
@@ -3964,16 +4409,14 @@ plugin's config.
 - **Proxy**: `/mcp/{name}/{rest...}` and `/a2a/{name}/{rest...}`
   reverse-proxy `{rest...}` to the configured target's `url`, streaming
   (SSE) preserved via a flush-per-write proxy. The gateway's own
-  `Authorization`/`x-api-key` credential is stripped before proxying, and
-  — unlike native provider passthrough — **no credential is injected** on
-  the way out: an MCP server or A2A agent is treated as an in-cluster
-  target that trusts the gateway's network position, not a per-provider
-  key the gateway holds on the caller's behalf. A target `url` carrying
+  `Authorization`/`x-api-key` credential is stripped before proxying. The
+  gateway injects a credential only when an MCP server has `headers` (see
+  [MCP server headers](#mcp-server-headers)). Otherwise the target trusts
+  the network position of the gateway. A target `url` carrying
   its own query string keeps it — the incoming request's own query string
   is merged in alongside it, neither one overwriting the other. The query
   string is not the only channel: userinfo in the `url` is accepted and
-  sent as Basic auth. Neither `TargetConfig` nor `AgentConfig` has a
-  header field. A target that carries a query string and
+  sent as Basic auth. `AgentConfig` has no header field. A target that carries a query string and
   answers with a 3xx `Location` gets a 502 instead, so the configured query
   cannot reach the client through a redirect. The gateway removes the
   configured credential from its logs and error text on a best-effort
@@ -3988,6 +4431,44 @@ plugin's config.
 - Group visibility (`mcpServers`/`agents` glob lists) gates both the
   registry listing and the proxy path itself — a denied name is a 403 at
   the proxy, not just hidden from the listing.
+- <a id="mcp-server-headers"></a>**MCP server headers**
+  (`mcpServers.<name>.headers`):
+  - The gateway sends them with each request to that server: the direct
+    route, the federated route and the health probes.
+  - A configured header replaces a client header of the same name. The
+    gateway does not send `Accept-Encoding`.
+  - The gateway replaces a configured value with `***` in replies, error
+    texts and logs. It does this for each value of 4 bytes or more, and for
+    each word of such a value. Values of `Accept`, `Content-Type`,
+    `User-Agent` and `Mcp-Protocol-Version` are not replaced.
+  - The gateway does not follow redirects. On the direct route, a 3xx reply
+    from a server with headers becomes a 502.
+  - The gateway reads `env:` and `file:` values for each request. If a value
+    cannot be read, the gateway does not contact the server.
+- <a id="mcp-tool-lists"></a>**MCP tool lists** (`groups.<name>.mcpTools`):
+  - A tool is allowed only if one group of the user grants both the server
+    (`mcpServers`) and the tool. The gateway does not merge the lists of
+    two groups. A group without an entry for a server allows all its tools.
+    A personal grant gives no MCP access.
+  - The globs use `path.Match` and are case-sensitive. A `*` does not match
+    `/`, so `["*"]` denies a tool name that contains `/`.
+  - `tools/list` and `tools/call` use the same rule on both routes. A denied
+    call gets the same JSON-RPC error as an unknown tool.
+  - The list restricts tools only. It does not restrict `resources/*` or
+    `prompts/*`.
+  - When a list applies to a user and a server, the direct route
+    `/mcp/{name}` accepts only `POST` with one JSON-RPC object. It refuses
+    batches, duplicate keys, keys in the wrong case, unknown methods, a
+    subpath and a query string. The gateway forwards the body in its own
+    encoding.
+  - `GET` and `DELETE` get a 405, so the client receives no server stream
+    and cannot end a session. A server with the legacy `/sse` transport is
+    not available to that user.
+  - The gateway filters JSON and SSE replies. It drops an SSE event that it
+    cannot read, and it answers 502 for a JSON reply that it cannot read.
+  - An SSE event above 10 MiB ends the stream. In its place, the gateway
+    sends one JSON-RPC error event with the id of the request. The id is `null`
+    only when the request has no id. It sends no part of the refused event.
 - **Federated `POST /mcp`**: a single JSON-RPC 2.0 endpoint aggregating
   every MCP server the caller's group can reach — for clients built
   against a single aggregated endpoint (the earlier, pre-plugin gateway
@@ -4014,10 +4495,10 @@ plugin's config.
     `_meta`, ...) passes through unchanged — only `name` is rewritten. A
     paginated server is followed via its own `nextCursor` up to a
     per-server page cap, still inside that server's share of the shared
-    20s budget, never a fresh timeout per page. Two servers whose
-    namespaced tool name collides keep only the first, by a deterministic
-    `(name, server)` sort — never whichever goroutine happened to finish
-    first — and drop the rest, logged. A server that errors, times out, or
+    20s budget, never a fresh timeout per page. `tools/call` routes a name
+    to the allowed server with the longest matching `"<serverName>_"` prefix.
+    `tools/list` drops and logs a tool that resolves to another server, so
+    every listed tool is one that the call reaches. A server that errors, times out, or
     answers with a response that is not valid JSON-RPC is skipped, not
     surfaced as a whole-call failure — the aggregate degrades to every
     other server's tools. If EVERY attempted server fails, the response is
@@ -4177,6 +4658,17 @@ plugin's config.
   relayed body as a page under the gateway origin. An upstream
   `X-Content-Type-Options` value replaces the default; an upstream
   `Content-Security-Policy` is always stripped.
+- Native passthrough and the MCP/A2A proxy do not forward client identity
+  headers: `Cookie`, `Forwarded`, `X-Forwarded-*`, `X-Auth-*`,
+  `X-Authentik-*`, `Cf-Access-*`, `X-Real-Ip`, `True-Client-Ip`,
+  `Remote-User`, `Remote-Groups`, `Remote-Email`, `Remote-Name`,
+  `X-Remote-User` and `X-Remote-Groups`. They also remove every header that
+  a `Connection` header names, on the request and on the response. One limit
+  applies. When a response `Connection` header contains `close`, Go removes
+  that header before the gateway reads it, so the headers that it names pass
+  through.
+- A client upload that the gateway cannot read to the end gets 400. It does
+  not count as a failure of the provider or target.
 - Neither kind of key is ever written to a log line — the logging helpers
   (`logger.go`) carry an explicit "never log key material" contract.
   `providerHTTPError`'s `Error()` string (`providers.go`) separately omits

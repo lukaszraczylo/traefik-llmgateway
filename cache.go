@@ -366,16 +366,34 @@ func (c *responseCache) store(key string, status int, contentType string, body [
 // counts (chit), it simply has nothing to value (csave stays 0 and is
 // skipped, mirroring account's own "skip a zero direction" rule).
 func cachedUsage(body []byte) usage {
+	// OpenAI names on chat bodies, Anthropic names on /v1/messages bodies.
 	var parsed struct {
 		Usage *struct {
 			Prompt     int64 `json:"prompt_tokens"`
 			Completion int64 `json:"completion_tokens"`
+			Input      int64 `json:"input_tokens"`
+			Output     int64 `json:"output_tokens"`
+			CacheRead  int64 `json:"cache_read_input_tokens"`
+			CacheWrite int64 `json:"cache_creation_input_tokens"`
+
+			CacheCreation anthropicCacheCreation `json:"cache_creation"`
 		} `json:"usage"`
 	}
 	if err := json.Unmarshal(body, &parsed); err != nil || parsed.Usage == nil {
 		return usage{}
 	}
-	return usage{prompt: parsed.Usage.Prompt, completion: parsed.Usage.Completion}
+	p := parsed.Usage
+	u := usage{prompt: p.Prompt, completion: p.Completion}
+	if u.prompt == 0 {
+		u.prompt = p.Input + p.CacheRead + p.CacheWrite
+		u.cached = p.CacheRead
+		u.cacheWrite = p.CacheWrite
+		u.cacheWrite1h = p.CacheCreation.Ephemeral1h
+	}
+	if u.completion == 0 {
+		u.completion = p.Output
+	}
+	return u
 }
 
 // cachedHitUsage parses a cached body's usage on a response-cache hit.
@@ -439,8 +457,8 @@ func cacheKey(provider, upstreamModel, requestedModel, endpoint string, req map[
 
 	canonical, err := json.Marshal(stripped)
 	if err != nil {
-		// stripped holds only values encoding/json.Unmarshal ever
-		// produces into a map[string]any (nil, bool, float64, string,
+		// stripped holds only values decodeJSONKeepNumbers produces
+		// into a map[string]any (nil, bool, json.Number, string,
 		// []any, map[string]any) — every one of Marshal's own
 		// always-succeeds types. Reaching here would be a programming
 		// error, not a runtime condition to recover from.

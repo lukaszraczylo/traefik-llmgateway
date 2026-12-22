@@ -47,7 +47,9 @@ type openaiAdapter struct {
 	metaLast map[string]map[string]int
 	// visionLast is the last good per-model vision flag per upstream base. Guarded by upstreamMu.
 	visionLast map[string]map[string]bool
-	metaErrs   []upstreamFailure
+	// refusedImages is the expiry per model that refused tool_result images. Guarded by upstreamMu.
+	refusedImages map[string]time.Time
+	metaErrs      []upstreamFailure
 	// timeout is this adapter's resolved per-request timeout
 	// (resolveProviderTimeout, timeout.go) — UNLIKE retry above, it is NOT
 	// left at its zero value by a bare newOpenAIAdapter call: a
@@ -284,7 +286,7 @@ func (a *openaiAdapter) chatCompletion(ctx context.Context, w http.ResponseWrite
 		hdr.Set("Accept", "text/event-stream")
 	}
 
-	resp, err := upstreamJSON(ctx, a.client, http.MethodPost, a.baseForCtx(ctx)+"/v1/chat/completions", hdr, req, a.retry, a.timeout, a.adapterName)
+	resp, err := upstreamJSON(ctx, a.client, http.MethodPost, a.baseForCtx(ctx)+"/v1/chat/completions", hdr, withStrippedMessages(req, stripOpenAIMessageSignatures), a.retry, a.timeout, a.adapterName)
 	if err != nil {
 		return usage{}, err
 	}
@@ -361,9 +363,16 @@ type chatUsagePayload struct {
 type chatChoice struct {
 	FinishReason string `json:"finish_reason"`
 	Message      struct {
-		Content   json.RawMessage `json:"content"`
-		ToolCalls json.RawMessage `json:"tool_calls"`
+		Content      json.RawMessage `json:"content"`
+		ToolCalls    json.RawMessage `json:"tool_calls"`
+		FunctionCall json.RawMessage `json:"function_call"`
+		Refusal      json.RawMessage `json:"refusal"`
 	} `json:"message"`
+}
+
+func (c chatChoice) hasOutput() bool {
+	m := c.Message
+	return !smartJSONEmpty(m.Content) || !smartJSONEmpty(m.ToolCalls) || !smartJSONEmpty(m.FunctionCall) || !smartJSONEmpty(m.Refusal)
 }
 
 // forwardJSON reads resp's full body (capped at maxResponseBytes),
@@ -397,7 +406,7 @@ func (a *openaiAdapter) writeJSON(w http.ResponseWriter, status int, contentType
 	u := usage{prompt: payload.Usage.PromptTokens, completion: payload.Usage.CompletionTokens, cached: cachedPromptTokens(payload.Usage.PromptDetails.CachedTokens, payload.Usage.PromptCacheHitTokens)}
 	if len(payload.Choices) > 0 {
 		c := payload.Choices[0]
-		u = withAnswerFlags(u, c.FinishReason, !smartJSONEmpty(c.Message.Content) || !smartJSONEmpty(c.Message.ToolCalls))
+		u = withAnswerFlags(u, c.FinishReason, c.hasOutput())
 	}
 	return u
 }

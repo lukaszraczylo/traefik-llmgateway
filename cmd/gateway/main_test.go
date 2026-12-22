@@ -531,3 +531,25 @@ func TestParseOptionsPrecedence(t *testing.T) {
 		}
 	})
 }
+
+func TestYAMLTrailingDocuments(t *testing.T) {
+	const doc = "providers:\n  openai:\n    type: openai\n    apiKey: k\n"
+	for name, tail := range map[string]string{
+		"bare marker":   "---\n",
+		"null document": "---\nnull\n",
+		"two markers":   "---\n# end\n---\n",
+	} {
+		if _, err := yamlToJSON([]byte(doc + tail)); err != nil {
+			t.Errorf("%s: %v", name, err)
+		}
+	}
+	for name, tail := range map[string]string{
+		"second document":      "---\nproviders: {}\n",
+		"third document":       "---\n---\nproviders: {}\n",
+		"malformed after mark": "---\n: [\n",
+	} {
+		if _, err := yamlToJSON([]byte(doc + tail)); err == nil {
+			t.Errorf("%s: want an error", name)
+		}
+	}
+}

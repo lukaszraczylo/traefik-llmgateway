@@ -74,7 +74,9 @@ var (
 type smartFeatures struct {
 	// prose is the ask without fenced code and paste paragraphs; lower is its lowercase form.
 	prose, lower string
-	system       string
+	// wholeAsk is the stripped ask before any cap.
+	wholeAsk string
+	system   string
 	// sysHead and ask are raw heads of the system text and newest ask, for the decision model.
 	sysHead, ask string
 	// mathHits lists the math markers in the ask; set only when the math intent was noted.
@@ -114,6 +116,8 @@ type smartFeatures struct {
 	// markers cannot read. hard (above) is the weighted count of hard-subject terms.
 	easy   bool
 	native bool
+	// capTail is set when a capped ask keeps its end as well as its head.
+	capTail bool
 	// rewrite marks a transform ask whose supplied text, however long, is not what makes it hard.
 	rewrite bool
 }
@@ -138,7 +142,12 @@ func extractSmartV2Strip(req map[string]any, endpoint string, strip []string) sm
 // extractSmartV2Cap is extractSmartV2Strip with the ask prose cut to proseCap bytes; 0 keeps the default cap.
 // mathStrict reads formula symbols from the prose only and needs two weak math markers.
 func extractSmartV2Cap(req map[string]any, endpoint string, strip []string, proseCap int, mathStrict bool) smartFeatures {
-	var f smartFeatures
+	return extractSmartV2Sample(req, endpoint, strip, proseCap, mathStrict, false)
+}
+
+// extractSmartV2Sample is extractSmartV2Cap where capTail keeps the end of the capped prose too.
+func extractSmartV2Sample(req map[string]any, endpoint string, strip []string, proseCap int, mathStrict, capTail bool) smartFeatures {
+	f := smartFeatures{capTail: capTail}
 	if tools, ok := req["tools"].([]any); ok && len(tools) > 0 {
 		f.hasTools = true
 	}
@@ -170,6 +179,7 @@ func extractSmartV2Cap(req map[string]any, endpoint string, strip []string, pros
 	}
 	f.ask = smartRuneHead(ask, decisionAskCap)
 	f.askBytes = len(ask)
+	f.wholeAsk = ask
 	f.splitAsk(ask, proseCap, mathStrict)
 	f.classifyIntent(mathStrict)
 	return f
@@ -307,7 +317,7 @@ func smartEdgeHasLog(s string) bool {
 }
 
 // splitAsk separates prose from fenced code and paste paragraphs and records the
-// structural sizes. Odd fence segments are code. A positive proseCap keeps only the head of the prose.
+// structural sizes. Odd fence segments are code. A positive proseCap cuts the prose with smartCapAsk.
 func (f *smartFeatures) splitAsk(text string, proseCap int, mathStrict bool) {
 	text = boundSmartText(text, smartAskTextCap)
 	if mathStrict {
@@ -352,7 +362,7 @@ func (f *smartFeatures) splitAsk(text string, proseCap int, mathStrict bool) {
 	}
 	joined := strings.Join(parts, smartParagraphBreak)
 	if proseCap > 0 {
-		f.prose = smartRuneHead(joined, proseCap)
+		f.prose = smartCapAsk(joined, proseCap, f.capTail)
 	} else {
 		f.prose = boundSmartText(joined, smartTextCap)
 	}

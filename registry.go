@@ -22,26 +22,15 @@ const defaultDiscoveryInterval = time.Hour
 // construction indefinitely.
 const warmFillTimeout = 5 * time.Second
 
-// warmFillRetryDelay is how long warmFill waits, after a provider's
-// synchronous initial discovery fetch fails, before retrying that ONE
-// provider once in the background. Production incident (three separate
-// pod-start rollouts, "openai-audio" and "anthropic" both observed):
-// occasional cold-start egress latency lets a provider's listModels call
-// exceed warmFillTimeout (5s) even though the same provider answers fine
-// a few seconds later — without a retry, the provider is left with zero
-// discovered models until the next request-driven maybeRefresh window,
-// which tryBeginRefresh's interval gate can put up to the provider's own
-// discoveryInterval away (defaultDiscoveryInterval: 1h), since
-// finishRefresh advances lastRefresh on a FAILED attempt too, so the
-// clock starts from the failed warm fill, not from whenever a request
-// happens to arrive.
-//
-// A short, fixed delay — not a config knob — because this recovers a
-// one-off cold-start blip, not a steady-state retry policy: a provider
-// that fails again after this single retry falls back to the existing
-// breaker behavior unchanged (recordHealthLocked, reached through the
-// same finishRefresh bookkeeping the retry itself uses).
+// warmFillRetryDelay is the first wait before a provider with no discovered
+// models is listed again. A cold-start blip must not last a whole discoveryInterval.
 const warmFillRetryDelay = 10 * time.Second
+
+// warmFillRetryMaxDelay caps the doubling of warmFillRetryDelay.
+const warmFillRetryMaxDelay = 5 * time.Minute
+
+// warmFillRetryIdleStop parks the retries of a gateway with no request, such as one a config reload replaced.
+const warmFillRetryIdleStop = 10 * time.Minute
 
 // backgroundRefreshTimeout bounds one background refresh goroutine spawned
 // by maybeRefresh. Not specified by the task brief; chosen generously
@@ -224,7 +213,10 @@ type providerState struct {
 	breakerOpenMax      time.Duration
 	health              breakerState
 	discoveryEnabled    bool
-	inFlight            bool
+	// retried is set by the first background retry, retryParked while the retries wait for a request.
+	retried     bool
+	retryParked bool
+	inFlight    bool
 }
 
 // hasModel reports whether id is in this provider's explicit or discovered
@@ -355,8 +347,8 @@ func (st *providerState) tryBeginRefresh(now time.Time) bool {
 	return true
 }
 
-// tryBeginWarmFillRetry reports whether warmFill's one-shot background
-// retry (scheduleWarmFillRetry/retryWarmFill) is still allowed to run
+// tryBeginWarmFillRetry reports whether a background discovery retry
+// (scheduleWarmFillRetry/retryWarmFill) is allowed to run
 // against st, and if so marks it inFlight — the SAME field, and the SAME
 // mutual-exclusion contract, tryBeginRefresh's own doc comment above
 // already establishes for maybeRefresh's request-driven path. Fix 2/3
@@ -372,24 +364,11 @@ func (st *providerState) tryBeginRefresh(now time.Time) bool {
 // observes inFlight already true and refuses — never a race window where
 // both believe they won.
 //
-// sinceWarmFill is the exact finishRefresh timestamp the warm fill that
-// scheduled THIS retry was recorded with (warmFillFailure.at, set once in
-// warmFill and threaded through scheduleWarmFillRetry/
-// scheduleOneWarmFillRetry unchanged). A refresh whose lastRefresh has
-// already moved PAST that instant by the time this retry's timer fires —
-// most plausibly a request-driven refresh admitted by a very short
-// discoveryInterval, but any refresh path qualifies — has already
-// recorded a result superseding whatever this retry would fetch, so the
-// retry is redundant and skips even though inFlight is currently false
-// again. This is also what makes tools/yaegi-check's own "brk" provider
-// probe safe (fix 3, verify-retry.md): its 1ms discoveryInterval means a
-// request-driven refresh reliably beats the 10s retry delay, so the
-// retry always finds lastRefresh already past sinceWarmFill and skips,
-// rather than racing exerciseBreaker's own hit-count assertions.
+// since is when this retry was armed. A refresh recorded after it supersedes
+// this attempt, so the retry skips this turn. tools/yaegi-check relies on this
+// to keep its breaker hit counts exact.
 //
-// The caller must pair a true result with a later finishRefresh call —
-// identical contract to tryBeginRefresh's own — which clears inFlight
-// unconditionally regardless of which of the two guards set it.
+// The caller must pair a true result with finishRefresh or noteRetryFailure.
 func (st *providerState) tryBeginWarmFillRetry(sinceWarmFill time.Time) bool {
 	st.mu.Lock()
 	defer st.mu.Unlock()
@@ -401,6 +380,47 @@ func (st *providerState) tryBeginWarmFillRetry(sinceWarmFill time.Time) bool {
 	}
 	st.inFlight = true
 	return true
+}
+
+// firstRetry reports whether this is the first background retry, the only one
+// whose failure counts towards the breaker and the refresh interval.
+func (st *providerState) firstRetry() bool {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	first := !st.retried
+	st.retried = true
+	return first
+}
+
+// noteRetryFailure releases inFlight and leaves lastRefresh and the breaker to the request path.
+func (st *providerState) noteRetryFailure(err error) {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	st.inFlight = false
+	st.lastErr = err.Error()
+}
+
+func (st *providerState) hasDiscovered() bool {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	return len(st.discovered) > 0
+}
+
+func (st *providerState) parkRetry() {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	st.retryParked = true
+}
+
+// resumeRetry reports whether parked retries must be armed again, and unparks them.
+func (st *providerState) resumeRetry() bool {
+	st.mu.Lock()
+	defer st.mu.Unlock()
+	if !st.retryParked {
+		return false
+	}
+	st.retryParked = false
+	return len(st.discovered) == 0
 }
 
 // upstreamErrLogEvery bounds how often a provider's tolerated upstream failures are logged.
@@ -775,6 +795,8 @@ type modelRegistry struct {
 	// finishRefresh writes it from whichever goroutine (warmFill's caller,
 	// or maybeRefresh's background goroutine) is recording that refresh.
 	modelsGen int64
+	// lastUse is the UnixNano time of the last request, accessed via sync/atomic.
+	lastUse int64
 	// warmFillRetryDelay is the injectable form of the warmFillRetryDelay
 	// constant above (its own doc comment has the full rationale) —
 	// resolved once at construction (newModelRegistry, below) to that
@@ -785,7 +807,9 @@ type modelRegistry struct {
 	// which m.nowFn's overridable fake clock cannot accelerate. Grouped
 	// down here with the other pointer-free fields (fieldalignment), not
 	// beside nowFn above, despite the doc-comment cross-reference.
-	warmFillRetryDelay time.Duration
+	warmFillRetryDelay    time.Duration
+	warmFillRetryMaxDelay time.Duration
+	warmFillRetryIdleStop time.Duration
 	// warmFillTimeout is the injectable form of the warmFillTimeout
 	// constant above (its own doc comment has the full rationale) —
 	// resolved once at construction (newModelRegistry, below) to that
@@ -803,7 +827,8 @@ type modelRegistry struct {
 	modelsCacheMu sync.Mutex
 	// requirePrefix is Config.RequireModelPrefix: resolve and listFor treat
 	// a bare id as unaddressable, leaving "provider/model" and aliases.
-	requirePrefix bool
+	requirePrefix        bool
+	singleDiscoveryRetry bool
 }
 
 // modelsCacheEntry is one cached, encoded GET /v1/models response body
@@ -891,18 +916,21 @@ func newModelRegistry(adapters map[string]providerAdapter, cfg *Config, log func
 	}
 
 	m := &modelRegistry{
-		adapters:           adapters,
-		states:             make(map[string]*providerState, len(adapters)),
-		log:                log,
-		nowFn:              time.Now,
-		warmFillRetryDelay: warmFillRetryDelay,
-		warmFillTimeout:    warmFillTimeout,
-		warned:             make(map[string]bool),
-		upstreamErrLogAt:   make(map[string]time.Time),
-		discoveryDropLogAt: make(map[string]time.Time),
-		routerShadowClean:  make(map[string]int64),
-		providerNames:      make([]string, 0, len(adapters)),
-		modelsCache:        make(map[string]modelsCacheEntry),
+		adapters:              adapters,
+		states:                make(map[string]*providerState, len(adapters)),
+		log:                   log,
+		nowFn:                 time.Now,
+		warmFillRetryDelay:    warmFillRetryDelay,
+		warmFillRetryMaxDelay: warmFillRetryMaxDelay,
+		warmFillRetryIdleStop: warmFillRetryIdleStop,
+		singleDiscoveryRetry:  cfg.Breaker.SingleDiscoveryRetry,
+		warmFillTimeout:       warmFillTimeout,
+		warned:                make(map[string]bool),
+		upstreamErrLogAt:      make(map[string]time.Time),
+		discoveryDropLogAt:    make(map[string]time.Time),
+		routerShadowClean:     make(map[string]int64),
+		providerNames:         make([]string, 0, len(adapters)),
+		modelsCache:           make(map[string]modelsCacheEntry),
 	}
 	for name := range adapters {
 		m.providerNames = append(m.providerNames, name)
@@ -1237,7 +1265,7 @@ func (m *modelRegistry) logUpstreamErrors(name string, now time.Time) {
 
 // warmFillFailure records ONE provider whose synchronous warmFill
 // discovery fetch just failed and is eligible for scheduleWarmFillRetry's
-// one-shot background retry (production incident fix, warmFillRetryDelay's
+// background retries (warmFillRetryDelay's
 // own doc comment). at is the exact finishRefresh timestamp that failed
 // attempt was recorded with — the SAME m.now() value warmFill itself used
 // for THIS provider's finishRefresh call, threaded unchanged through
@@ -1258,16 +1286,11 @@ type warmFillFailure struct {
 // is logged and otherwise non-fatal — construction still succeeds, and the
 // provider's known model set is whatever its explicit config already
 // provides (empty, if it configured neither explicit models nor a
-// reachable discovery endpoint) until either the one-shot retry below
-// recovers it, or the next maybeRefresh window does.
+// reachable discovery endpoint) until either the retries below
+// recover it, or the next maybeRefresh window does.
 //
-// Production incident fix: every provider whose fetch failed here is
-// handed to scheduleWarmFillRetry (below), which retries each of them
-// exactly once, in the background, after warmFillRetryDelay — see that
-// constant's own doc comment for why a plain interval-gated maybeRefresh
-// alone leaves a cold-start blip unrecovered for up to an hour. This adds
-// no cost to warmFill itself: scheduling is a single time.AfterFunc call
-// per failed provider, not a blocking wait.
+// Every provider left with no discovered model, by an error or by an empty
+// list, is handed to scheduleWarmFillRetry.
 //
 // A fetch that failed because the PARENT ctx was canceled (plugin
 // construction itself aborted — shutdown, not a slow/broken upstream) is
@@ -1278,6 +1301,7 @@ type warmFillFailure struct {
 // "Canceled is neutral, not a failure" treatment of the breaker, extended
 // here to the separate scheduling decision.
 func (m *modelRegistry) warmFill(ctx context.Context) {
+	atomic.StoreInt64(&m.lastUse, m.now().UnixNano())
 	var failed []warmFillFailure
 	for _, name := range m.providerNames {
 		st := m.states[name]
@@ -1298,11 +1322,11 @@ func (m *modelRegistry) warmFill(ctx context.Context) {
 			// key material" contract. Security audit run-1, finding F-2.
 			m.log("%s", fmt.Sprintf("model registry: initial discovery for provider %q failed: %v",
 				name, sanitizeProviderErr(err.Error(), m.adapters[name].base())))
-			// Fix 4a (verify-retry.md): see this function's own doc
-			// comment above — a parent-ctx cancellation gets no retry.
-			if !errors.Is(err, context.Canceled) {
-				failed = append(failed, warmFillFailure{name: name, at: now})
-			}
+		}
+		// A canceled parent ctx means shutdown: no retry.
+		// A single retry covers an error only, not an empty list.
+		if !errors.Is(err, context.Canceled) && !st.hasDiscovered() && (err != nil || !m.singleDiscoveryRetry) {
+			failed = append(failed, warmFillFailure{name: name, at: now})
 		}
 		// Own timeout budget, review fix (SHOULD-4): fctx above is
 		// spent by listModels — reusing it here would hand the metadata
@@ -1416,74 +1440,59 @@ func (m *modelRegistry) infof(msg string) {
 	m.log("%s", msg)
 }
 
-// scheduleWarmFillRetry schedules exactly ONE background retry, after
-// m.warmFillRetryDelay, for each provider name in failed — providers
-// whose synchronous warmFill discovery fetch (above) just failed.
-// warmFillRetryDelay's own doc comment has the full production-incident
-// rationale; this method is purely the scheduling mechanics.
+// scheduleWarmFillRetry starts one retry chain for each provider in failed.
+// A chain lists the provider with a doubling, capped delay until it has a
+// model. It ignores the interval and breaker gates of tryBeginRefresh, which
+// would stretch the delay to hours. This plugin has no shutdown hook, so an
+// idle gateway parks its chains instead.
 //
-// Each retry runs on its own goroutine via time.AfterFunc, self-bounded
-// by context.Background() plus its own warmFillTimeout budget in
-// retryWarmFill (below) — the SAME self-terminating shape refreshProvider
-// already uses for its maybeRefresh-spawned goroutine, and for the
-// identical reason documented there: this plugin has no wired shutdown/
-// Close hook a background goroutine could listen on instead (Close,
-// llmgateway.go, only releases redisClient — its own doc comment explains
-// why nothing in this codebase calls it automatically, and Traefik's own
-// plugin contract gives a discarded instance no teardown signal at
-// config-reload swap time either). Binding to a fixed delay+timeout
-// instead of an external cancel signal means a Gateway discarded mid-
-// flight (a config reload landing inside the retry window) leaks at most
-// one goroutine per still-failed provider, for at most
-// warmFillRetryDelay+2×warmFillTimeout (worst case ~20s at the shipped
-// defaults: the retry's own listModels call budgeted by warmFillTimeout,
-// PLUS captureModelMetadata's own separate warmFillTimeout budget within
-// retryWarmFill, below — not merely the first of the two) — bounded, not
-// a steady-state leak, matching refreshProvider's own accepted worst case
-// (its own doc comment, below).
-//
-// The retry goes through the SAME finishRefresh bookkeeping warmFill/
-// refreshProvider already use (retryWarmFill, below), so breaker state
-// (recordHealthLocked) stays consistent: a successful retry is recorded
-// exactly like any other successful discovery attempt, closing an
-// already-open breaker if the failed warm fill alone had somehow tripped
-// one; a failed retry is simply a second consecutive failure toward the
-// ordinary breaker threshold — existing breaker behavior, unchanged.
-//
-// Each iteration calls scheduleOneWarmFillRetry (below) rather than
-// inlining the time.AfterFunc closure directly in this loop — the SAME
-// "close over named parameters, not loop variables" defense
-// refreshProvider's own doc comment already documents for maybeRefresh,
-// below. This is not merely stylistic: an EARLIER version of this method
-// built the closure right here, over this loop's own range variable, and
-// tools/yaegi-check caught it misbehaving under the real interpreter —
-// with two failed providers, BOTH scheduled timers ended up firing
-// against whichever provider's state the range variable held LAST,
-// double-retrying it and never touching the other at all. Compiled Go
-// (go.mod: go 1.22) never showed this: the range variable is per-
-// iteration there, so the bug was invisible to `go test`, only to Yaegi.
+// Each iteration calls scheduleOneWarmFillRetry, not a closure over the range
+// variable: Yaegi binds that closure to the last element for every timer.
 func (m *modelRegistry) scheduleWarmFillRetry(failed []warmFillFailure) {
 	for _, f := range failed {
-		m.scheduleOneWarmFillRetry(f.name, f.at)
+		m.scheduleOneWarmFillRetry(f.name, f.at, 0)
 	}
 }
 
-// scheduleOneWarmFillRetry schedules name's single retry timer
-// (scheduleWarmFillRetry, above). name is a plain function PARAMETER
-// here, not a loop variable of any kind, so the closure below captures a
-// binding that is unambiguously fresh per call under every Go version —
-// and, per this method's own existence, under Yaegi's interpretation of
-// one too.
-func (m *modelRegistry) scheduleOneWarmFillRetry(name string, at time.Time) {
-	st := m.states[name]
-	adapter := m.adapters[name]
-	time.AfterFunc(m.warmFillRetryDelay, func() {
-		m.retryWarmFill(name, st, adapter, at)
+// scheduleOneWarmFillRetry arms name's next retry. The arguments are function
+// parameters, so the closure captures fresh bindings under Yaegi too.
+func (m *modelRegistry) scheduleOneWarmFillRetry(name string, at time.Time, attempt int) {
+	time.AfterFunc(m.retryDelay(attempt), func() {
+		m.warmFillRetryTurn(name, at, attempt)
 	})
 }
 
-// retryWarmFill runs one deferred warm-fill retry (scheduleWarmFillRetry,
-// above) for a single provider whose synchronous warm fill just failed.
+// retryDelay doubles warmFillRetryDelay for each attempt, up to warmFillRetryMaxDelay.
+func (m *modelRegistry) retryDelay(attempt int) time.Duration {
+	d := m.warmFillRetryDelay
+	for i := 0; i < attempt && d < m.warmFillRetryMaxDelay; i++ {
+		d *= 2
+	}
+	if d > m.warmFillRetryMaxDelay {
+		return m.warmFillRetryMaxDelay
+	}
+	return d
+}
+
+// warmFillRetryTurn runs one timer of a chain and arms the next one, also after a refused attempt.
+func (m *modelRegistry) warmFillRetryTurn(name string, at time.Time, attempt int) {
+	st := m.states[name]
+	if st.hasDiscovered() {
+		return
+	}
+	if m.now().UnixNano()-atomic.LoadInt64(&m.lastUse) > int64(m.warmFillRetryIdleStop) {
+		st.parkRetry()
+		return
+	}
+	m.retryWarmFill(name, st, m.adapters[name], at)
+	if !st.hasDiscovered() && !m.singleDiscoveryRetry {
+		m.scheduleOneWarmFillRetry(name, m.now(), attempt+1)
+	}
+}
+
+// retryWarmFill runs one attempt of a retry chain (scheduleWarmFillRetry,
+// above) for a provider with no discovered model. Only the first attempt's
+// failure reaches finishRefresh, see noteRetryFailure.
 // Mirrors warmFill's own per-provider body — including the same
 // captureModelMetadata step — rather than refreshProvider's shape below:
 // this is still a first-DISCOVERY attempt, budgeted by warmFillTimeout,
@@ -1529,13 +1538,18 @@ func (m *modelRegistry) retryWarmFill(name string, st *providerState, adapter pr
 		return
 	}
 
+	first := st.firstRetry()
 	var ids []string
 	var err error
 	defer func() {
 		if rec := recover(); rec != nil {
 			err = fmt.Errorf("panic: %v", rec)
 		}
-		m.finishRefresh(st, m.now(), ids, err)
+		if err == nil || first {
+			m.finishRefresh(st, m.now(), ids, err)
+		} else {
+			st.noteRetryFailure(err)
+		}
 		if err != nil {
 			// Scrubbed for the same reason as warmFill's own
 			// discovery-failure line (security audit run-1, finding F-2).
@@ -1543,7 +1557,9 @@ func (m *modelRegistry) retryWarmFill(name string, st *providerState, adapter pr
 				name, sanitizeProviderErr(err.Error(), adapter.base())))
 			return
 		}
-		m.infof(fmt.Sprintf("model registry: initial discovery for provider %q recovered after retry", name))
+		if len(ids) > 0 {
+			m.infof(fmt.Sprintf("model registry: initial discovery for provider %q recovered after retry", name))
+		}
 	}()
 
 	// Both cancels are deferred, mirroring refreshProvider's own reasoning
@@ -1581,9 +1597,16 @@ func (m *modelRegistry) maybeRefresh(ctx context.Context) {
 		return
 	}
 	now := m.now()
+	atomic.StoreInt64(&m.lastUse, now.UnixNano())
 	for _, name := range m.providerNames {
 		st := m.states[name]
-		if !st.discoveryEnabled || !st.tryBeginRefresh(now) {
+		if !st.discoveryEnabled {
+			continue
+		}
+		if st.resumeRetry() {
+			m.scheduleOneWarmFillRetry(name, now, 1)
+		}
+		if !st.tryBeginRefresh(now) {
 			continue
 		}
 		adapter := m.adapters[name]

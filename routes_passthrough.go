@@ -65,18 +65,9 @@ var utf8BOM = []byte{0xEF, 0xBB, 0xBF}
 // own doc comment for the io.MultiReader restoration that lets the
 // remainder stream straight to the upstream, unread by this gateway.
 //
-// OPERATOR CONTRACT: a group with a non-empty Models list (GroupConfig,
-// llmgateway.go) enforces model authorization on every native passthrough
-// request whose body is inspected (see peekPassthroughModel's own gating)
-// — and a request whose "model" field does not appear within this 64KiB
-// window is DENIED (403), fail-closed, even if it would otherwise have
-// been allowed. This includes a Gemini passthrough request: Gemini's
-// model id lives in the URL path, never the JSON body, so a group with a
-// restricted Models list and Gemini passthrough traffic will see every
-// such request denied under this rule — route Gemini traffic for a
-// model-restricted group through the unified /v1/* API instead, where
-// modelRegistry.resolve enforces the same authorization against the
-// URL-independent "model" field those routes already require.
+// OPERATOR CONTRACT: for a group with a non-empty Models list, a request
+// whose path names no model (passthroughPathModel) and whose "model" field
+// does not appear within this window is DENIED (403), fail-closed.
 const maxModelPeekBytes = 64 << 10
 
 // maxRefusedModelChars bounds caller-supplied model text in a refusal's
@@ -194,6 +185,12 @@ var dangerousClientHeaders = map[string]bool{
 	"X-Remote-User":   true,
 	"X-Remote-Groups": true,
 	"Cookie":          true,
+	"X-Real-Ip":       true,
+	"True-Client-Ip":  true,
+	"Remote-User":     true,
+	"Remote-Groups":   true,
+	"Remote-Email":    true,
+	"Remote-Name":     true,
 }
 
 // dangerousClientHeaderPrefixes lists header-name PREFIXES (canonical
@@ -206,7 +203,7 @@ var dangerousClientHeaders = map[string]bool{
 // assert identity to whatever it fronts. A tenant must never spoof that
 // convention simply by setting the header on their own request to this
 // gateway.
-var dangerousClientHeaderPrefixes = []string{"X-Forwarded-", "X-Auth-"}
+var dangerousClientHeaderPrefixes = []string{"X-Forwarded-", "X-Auth-", "X-Authentik-", "Cf-Access-"}
 
 // providerCredentialRetargetHeaders are additionally stripped from the
 // outgoing request on the NATIVE PROVIDER PASSTHROUGH path only (passed as
@@ -338,6 +335,18 @@ func copyHeadersExcept(dst, src http.Header, excepts ...map[string]bool) {
 		}
 		dst[k] = append([]string(nil), vs...)
 	}
+}
+
+// connectionNamedHeaders lists the headers that h's Connection header marks as
+// hop-by-hop.
+func connectionNamedHeaders(h http.Header) map[string]bool {
+	named := map[string]bool{}
+	for _, v := range h.Values("Connection") {
+		for _, name := range strings.Split(v, ",") {
+			named[http.CanonicalHeaderKey(strings.TrimSpace(name))] = true
+		}
+	}
+	return named
 }
 
 // passthroughRoute splits path into a candidate provider name and the
@@ -672,6 +681,8 @@ type passthroughUsagePayload struct {
 		// this route either.
 		CacheCreationInputTokens int64 `json:"cache_creation_input_tokens"`
 		CacheReadInputTokens     int64 `json:"cache_read_input_tokens"`
+
+		CacheCreation anthropicCacheCreation `json:"cache_creation"`
 		// PromptDetails carries the OpenAI-shaped cached_tokens count.
 		PromptDetails        promptTokenDetails `json:"prompt_tokens_details"`
 		PromptCacheHitTokens int64              `json:"prompt_cache_hit_tokens"`
@@ -759,7 +770,7 @@ func extractPassthroughUsage(typeName, providerName string, body []byte) (usage,
 	case providerTypeOpenAI:
 		return openAIUsageOf(&payload), model, err
 	case providerTypeAnthropic:
-		return usage{prompt: payload.Usage.InputTokens + payload.Usage.CacheCreationInputTokens + payload.Usage.CacheReadInputTokens, completion: payload.Usage.OutputTokens, cached: payload.Usage.CacheReadInputTokens, cacheWrite: payload.Usage.CacheCreationInputTokens}, model, err
+		return usage{prompt: payload.Usage.InputTokens + payload.Usage.CacheCreationInputTokens + payload.Usage.CacheReadInputTokens, completion: payload.Usage.OutputTokens, cached: payload.Usage.CacheReadInputTokens, cacheWrite: payload.Usage.CacheCreationInputTokens, cacheWrite1h: payload.Usage.CacheCreation.Ephemeral1h}, model, err
 	case providerTypeGemini:
 		return geminiUsageOf(&payload), model, err
 	default:
@@ -1068,6 +1079,7 @@ func extractPassthroughSSEUsage(typeName, providerName string, head, tail []byte
 		u.prompt = tailUsage.prompt
 		u.cached = tailUsage.cached
 		u.cacheWrite = tailUsage.cacheWrite
+		u.cacheWrite1h = tailUsage.cacheWrite1h
 	}
 	if tailUsage.completion > 0 {
 		u.completion = tailUsage.completion
@@ -1154,6 +1166,8 @@ func parseSSEUsageChunk(typeName string, raw []byte) (usage, string) {
 							OutputTokens             int64 `json:"output_tokens"`
 							CacheCreationInputTokens int64 `json:"cache_creation_input_tokens"`
 							CacheReadInputTokens     int64 `json:"cache_read_input_tokens"`
+
+							CacheCreation anthropicCacheCreation `json:"cache_creation"`
 						} `json:"usage"`
 					} `json:"message"`
 				}
@@ -1163,6 +1177,7 @@ func parseSSEUsageChunk(typeName string, raw []byte) (usage, string) {
 				u.prompt = payload.Message.Usage.InputTokens + payload.Message.Usage.CacheCreationInputTokens + payload.Message.Usage.CacheReadInputTokens
 				u.cached = payload.Message.Usage.CacheReadInputTokens
 				u.cacheWrite = payload.Message.Usage.CacheCreationInputTokens
+				u.cacheWrite1h = payload.Message.Usage.CacheCreation.Ephemeral1h
 				if payload.Message.Usage.OutputTokens > 0 {
 					u.completion = payload.Message.Usage.OutputTokens
 				}
@@ -1218,25 +1233,11 @@ func parseSSEUsageChunk(typeName string, raw []byte) (usage, string) {
 // Unmarshal requires a complete, valid document — it would reject a
 // legitimately-truncated-but-found "model" as if it were malformed JSON.
 //
-// truncated is the round-3 fix (coordinator ruling, 2026-08-22): it is
-// true exactly when BOTH (a) the read hit the maxModelPeekBytes cap
-// itself — io.ReadFull returned n == len(head) with no error, meaning
-// unread bytes genuinely remain on r.Body beyond what was scanned — AND
-// (b) scanTopLevelModel could not confirm the top-level JSON object
-// actually closed within that window. Only that combination means a
-// LATER "model" key could exist past the peek and this function cannot
-// rule it out; a body that is merely shorter than the window and
-// happens to be malformed (never closes, but nothing more of it exists
-// either) is NOT truncated — there is no hidden byte range to distrust,
-// and returning found=false there already denies via the caller's
-// existing "model could not be determined" branch. See handlePassthrough's
-// own doc comment for what a caller does with truncated=true: DENY,
-// fail-closed, regardless of what model/hasModel came back, because a
-// found model under truncation cannot be trusted — RFC 8259 permits
-// duplicate keys and every mainstream JSON parser an upstream might use
-// resolves them last-wins, so a second "model" sitting just past
-// maxModelPeekBytes would authorize against the first and execute the
-// second: `{"model":"cheap", <64KiB of padding>, "model":"expensive"}`.
+// truncated is true when the body is longer than maxModelPeekBytes. A
+// caller must then DENY whatever model/hasModel say: RFC 8259 permits
+// duplicate keys and mainstream parsers resolve them last-wins, so a second
+// "model" past the window would authorise against the first and execute the
+// second.
 //
 // err is non-nil only for a genuine body-read failure (client disconnect,
 // deadline) distinct from merely reaching the end of a body shorter than
@@ -1248,24 +1249,23 @@ func peekPassthroughModel(r *http.Request) (string, bool, bool, error) {
 }
 
 // peekPassthroughModelUpTo is peekPassthroughModel with an explicit read
-// limit. It also reports a duplicate top-level "model" key, and
-// unparseable: the body opens a JSON object that the scan could not follow
-// to its closing brace (malformed, or cut off by the limit). A later
-// duplicate key could hide behind such a point, so the cost gate treats it
-// as undeterminable. isObject reports that the body opens a JSON object.
+// limit. truncated means the body is longer than limit, so a later "model"
+// cannot be ruled out. It also reports a duplicate top-level "model" key, and
+// unparseable: the body opens a JSON object that is not exactly one whole
+// JSON value. An untruncated unparseable body reports no model, because an
+// upstream can read it differently. isObject reports that the body opens a
+// JSON object.
 func peekPassthroughModelUpTo(r *http.Request, limit int64) (string, bool, bool, bool, bool, bool, error) {
 	if r.Body == nil || isPassthroughBinaryContentType(r.Header.Get("Content-Type")) {
 		return "", false, false, false, false, false, nil
 	}
 
-	head, readErr := io.ReadAll(io.LimitReader(r.Body, limit))
+	// One byte past the limit tells a longer body from one that ends at it.
+	head, readErr := io.ReadAll(io.LimitReader(r.Body, limit+1))
 	if readErr != nil {
 		return "", false, false, false, false, false, readErr
 	}
-	// A full read means the body has at least that much; a LATER "model"
-	// key beyond the window cannot be ruled out unless the scan confirms
-	// the object closed within it. A shorter read is the whole body.
-	capped := int64(len(head)) >= limit
+	truncated := int64(len(head)) > limit
 	r.Body = io.NopCloser(io.MultiReader(bytes.NewReader(head), r.Body))
 
 	// A leading BOM makes the scan fail at the first token; the forwarded
@@ -1274,7 +1274,10 @@ func peekPassthroughModelUpTo(r *http.Request, limit int64) (string, bool, bool,
 	model, hasModel, closed, duplicate := scanTopLevelModel(scanned)
 	isObject := bytes.HasPrefix(bytes.TrimLeft(scanned, " \t\r\n"), []byte("{"))
 	unparseable := !closed && isObject
-	return model, hasModel, capped && !closed, duplicate, unparseable, isObject, nil
+	if unparseable && !truncated {
+		model, hasModel = "", false
+	}
+	return model, hasModel, truncated, duplicate, unparseable, isObject, nil
 }
 
 // scanTopLevelModel walks head — a bounded, possibly-truncated PREFIX of
@@ -1291,7 +1294,7 @@ func peekPassthroughModelUpTo(r *http.Request, limit int64) (string, bool, bool,
 // or "model" is present but its value is not a string.
 //
 // closed reports whether this walk actually confirmed the top-level
-// object's closing '}' within head — round-3 fix (coordinator ruling,
+// object's closing '}' within head, with only whitespace after it — round-3 fix (coordinator ruling,
 // 2026-08-22): every early-return branch below (a token error, a
 // non-string key, a duplicate "model", a nested value that never
 // finishes) sets closed=false, and the ONLY way to reach closed=true is
@@ -1389,6 +1392,10 @@ func scanTopLevelModel(head []byte) (string, bool, bool, bool) {
 	if d, ok := closeTok.(json.Delim); !ok || d != '}' {
 		return model, found, false, false
 	}
+	// Anything but whitespace after the object means head is not one document.
+	if _, err := dec.Token(); err != io.EOF {
+		return model, found, false, false
+	}
 	return model, found, true, false
 }
 
@@ -1399,27 +1406,13 @@ func scanTopLevelModel(head []byte) (string, bool, bool, bool) {
 // round-1 version's approach, produces "openai/openai/x" and false-403s a
 // legitimate client whose body already carries the prefixed form).
 //
-// This reuses modelRegistry.splitConfiguredProvider — the SAME rule
-// resolve/resolveAgainst apply to a client-given model id (registry.go):
-// a leading segment is stripped as a provider prefix ONLY when it names
-// an ACTUALLY CONFIGURED provider, never blindly assumed. Three
-// candidates are checked, covering this package's two established
-// conventions for turning one model reference into every glob form an
-// operator might reasonably write:
-//   - model, exactly as the client's body sent it (resolveAgainst's own
-//     "requestedID" candidate)
-//   - bareModel, model's own suffix once any genuinely-configured
-//     provider prefix is stripped — equal to model when it carried none
-//     (resolveAgainst's own "upstreamModel" candidate)
-//   - providerName+"/"+bareModel, the canonical id for the provider THIS
-//     route is actually pinned to (listFor's own p+"/"+id synthesis) —
-//     lets an operator write their glob against the addressed provider
-//     even when the client sends a bare model id
+// Three candidates are checked, covering this package's two conventions for
+// writing one model as a glob:
+//   - model, exactly as the client sent it
+//   - bareModel, model without the addressed provider's own prefix
+//   - providerName+"/"+bareModel, the canonical id on this route
 func (g *Gateway) allowsPassthroughModel(grp *group, providerName, model string) bool {
-	bareModel := model
-	if _, rest, ok := g.registry.splitConfiguredProvider(model); ok {
-		bareModel = rest
-	}
+	bareModel := ownBareModel(providerName, model)
 	// allowsProviderModel (multi-group/personal-grant feature, auth.go)
 	// requires providerName AND one of the three model candidates to come
 	// from the SAME grant — the no-cross-grant-leak rule. For an ordinary
@@ -1439,10 +1432,7 @@ func (g *Gateway) allowsPassthroughModel(grp *group, providerName, model string)
 // (handlePassthrough, below); a single-grant principal keeps calling
 // allowsPassthroughModel, unchanged.
 func (g *Gateway) allowsPassthroughModelForPath(grp *group, providerName, path, model string) bool {
-	bareModel := model
-	if _, rest, ok := g.registry.splitConfiguredProvider(model); ok {
-		bareModel = rest
-	}
+	bareModel := ownBareModel(providerName, model)
 	return grp.allowsPassthroughModelForPath(providerName, path, model, bareModel, providerName+"/"+bareModel)
 }
 
@@ -1475,6 +1465,47 @@ func (g *Gateway) peekAndValidateModel(w http.ResponseWriter, r *http.Request) (
 		return "", false
 	}
 	return model, true
+}
+
+// passthroughGrantedModel returns the model to authorise for a restricted
+// grant: the path's when it names one, else the body's. ok is false after it
+// wrote the refusal.
+func (g *Gateway) passthroughGrantedModel(w http.ResponseWriter, r *http.Request, providerName, rest string) (string, bool) {
+	adapter := g.adapters[providerName]
+	base, err := passthroughUpstreamBase(r, adapter, rest)
+	if err != nil {
+		writeOAIError(w, http.StatusBadRequest, "invalid_request_error", "cannot read request body")
+		return "", false
+	}
+	model, source := upstreamPathModel(adapter.typeName(), base, rest)
+	switch source {
+	case modelInPath:
+		return model, true
+	case modelAmbiguous:
+		writeOAIError(w, http.StatusForbidden, "invalid_request_error", "model could not be determined")
+		return "", false
+	}
+	return g.peekAndValidateModel(w, r)
+}
+
+// refuseUnpriced writes the 402 for a model with no price under a cost budget,
+// and reports whether it did.
+func (g *Gateway) refuseUnpriced(w http.ResponseWriter, scopes []limitScope, providerName, model string) bool {
+	canonical := providerName + "/" + model
+	if priceKnown(canonical, model, g.cfg.Pricing, g.cfg.ModelMeta) {
+		return false
+	}
+	shown := shortenRefusedText(model)
+	// Only ids the provider is known to serve may name a counter key.
+	counterModel := ""
+	if g.registry.providerHasModel(providerName, model) {
+		counterModel = canonical
+	}
+	g.logf("passthrough: refusing model %q: it has no configured price, and a cost budget applies to this caller that cannot be enforced without one", shown)
+	g.recordUnpricedRefusal(scopes, counterModel, shortenRefusedText(canonical), providerName, routePassthrough) // F3 hook 5 (item 5, this round)
+	writeOAIError(w, http.StatusPaymentRequired, "invalid_request_error",
+		fmt.Sprintf("model %q has no configured price, so the cost budget that applies to this request cannot be enforced; add a \"pricing\" entry for it, or set allowUnpricedWithCostBudget to serve it unbounded", shown))
+	return true
 }
 
 // handlePassthrough implements the native provider passthrough route:
@@ -1538,9 +1569,8 @@ func (g *Gateway) peekAndValidateModel(w http.ResponseWriter, r *http.Request) (
 // from a body with no inspectable model under round 1. This is
 // deliberate: it only affects a group that already opted into model
 // restriction, and a legitimate LLM request always carries "model" well
-// within maxModelPeekBytes. See maxModelPeekBytes' own doc comment for
-// the Gemini-passthrough interaction this creates (its model id lives in
-// the URL, never the body) and the operator-facing contract.
+// within maxModelPeekBytes. A path that names the model
+// (passthroughPathModel) overrides the body.
 //
 // PADDED-DUPLICATE MODEL (round 3, 2026-08-22, coordinator ruling — closes
 // the round-2 fix's own residual gap): round 2 made a duplicate top-level
@@ -1599,7 +1629,7 @@ func (g *Gateway) peekAndValidateModel(w http.ResponseWriter, r *http.Request) (
 // what, so there is nothing to couple.
 //
 // For a Gemini provider, rest is appended to base() exactly as the client
-// sent it: there is no model extraction or URL rewriting here, so a
+// sent it: there is no URL rewriting here, so a
 // Gemini passthrough client must address it with Gemini's own native URL
 // structure, including its "/v1beta/models/{model}:generateContent"
 // paths — injectAuth still sets the same x-goog-api-key header it sets
@@ -1621,7 +1651,7 @@ func (g *Gateway) handlePassthrough(w http.ResponseWriter, r *http.Request, u *u
 			return
 		}
 		if grp.hasModelRestrictionForProviderPath(providerName, rest) {
-			model, ok := g.peekAndValidateModel(w, r)
+			model, ok := g.passthroughGrantedModel(w, r, providerName, rest)
 			if !ok {
 				return
 			}
@@ -1636,7 +1666,7 @@ func (g *Gateway) handlePassthrough(w http.ResponseWriter, r *http.Request, u *u
 		// to combine from, this can never produce the cross-grant leak the
 		// branch above exists to prevent.
 		if grp.hasModelRestriction() {
-			model, ok := g.peekAndValidateModel(w, r)
+			model, ok := g.passthroughGrantedModel(w, r, providerName, rest)
 			if !ok {
 				return
 			}
@@ -1675,7 +1705,7 @@ func (g *Gateway) handlePassthrough(w http.ResponseWriter, r *http.Request, u *u
 		return
 	}
 	if violation != nil {
-		g.recordLimitEvent(scopes, routePassthrough, violation)
+		g.recordLimitEvent(scopes, routePassthrough, violation, recordOf(r.Context()).requestID())
 		writeLimitViolation(w, violation)
 		return
 	}
@@ -1692,16 +1722,37 @@ func (g *Gateway) handlePassthrough(w http.ResponseWriter, r *http.Request, u *u
 	// cost-budget refusal runMeteredCall applies to /v1/chat/completions
 	// must cover native passthrough, or a tenant whose cost budget is
 	// exhausted on the unified routes can keep spending through
-	// "/{provider}/...". Only the model the client's own body names is
-	// known here. A first 64KiB peek settles it when the object closes
+	// "/{provider}/...". A model the path names is the one gated and
+	// billed. Otherwise a first 64KiB peek of the body settles it when the object closes
 	// there; otherwise the body is read up to min(maxRequestBytes, the
 	// passthrough cap) and the request is refused (402 missing or repeated
 	// model, 413 object not closed) rather than served unpriced. Still
 	// ungated: Gemini passthrough (model in the URL), a binary content
 	// type, whose body is never read, and a body under 64KiB that is
 	// not a JSON object.
+	upstreamBase, baseErr := passthroughUpstreamBase(r, adapter, rest)
+	if baseErr != nil {
+		writeOAIError(w, http.StatusBadRequest, "invalid_request_error", "cannot read request body")
+		return
+	}
+	pathModel, pathSource := upstreamPathModel(adapter.typeName(), upstreamBase, rest)
 	var gatedModel string
-	if !g.cfg.AllowUnpricedWithCostBudget && scopesHaveCostBudget(scopes) {
+	if pathSource == modelInPath {
+		gatedModel = pathModel
+	}
+	gated := !g.cfg.AllowUnpricedWithCostBudget && scopesHaveCostBudget(scopes)
+	switch {
+	case gated && pathSource == modelInPath:
+		// Gemini passthrough with the model in the URL is documented as ungated.
+		if adapter.typeName() != providerTypeGemini && g.refuseUnpriced(w, scopes, providerName, pathModel) {
+			return
+		}
+	case gated && pathSource == modelAmbiguous && adapter.typeName() != providerTypeGemini:
+		g.recordUnpricedRefusal(scopes, "", undeterminedModelLabel, providerName, routePassthrough)
+		writeOAIError(w, http.StatusPaymentRequired, "invalid_request_error",
+			"the model cannot be determined from the request path, so the cost budget that applies to this request cannot be enforced; send a path that names one model, or set allowUnpricedWithCostBudget to serve it unbounded")
+		return
+	case gated:
 		model, hasModel, truncated, duplicate, unparseable, isObject, peekErr := peekPassthroughModelUpTo(r, maxModelPeekBytes)
 		widened := peekErr == nil && truncated
 		if widened {
@@ -1719,12 +1770,13 @@ func (g *Gateway) handlePassthrough(w http.ResponseWriter, r *http.Request, u *u
 			}
 			// The scan allocates a few times the body, so it runs inside a
 			// body-admission slot like the unified routes' decode.
-			release, admitted := g.acquireBodyAdmission(&statusTrackingWriter{ResponseWriter: w}, writeOAIError)
+			release, admitted := g.acquireBodyAdmission(r.Context(), &statusTrackingWriter{ResponseWriter: w}, writeOAIError)
 			if !admitted {
 				return
 			}
-			// One byte past the bound tells an over-cap body from one that ends at it.
-			model, hasModel, truncated, duplicate, unparseable, isObject, peekErr = peekPassthroughModelUpTo(r, bound+1)
+			guarded := g.guardBody(r, u.name)
+			model, hasModel, truncated, duplicate, unparseable, isObject, peekErr = peekPassthroughModelUpTo(r, bound)
+			guarded.finish()
 			release()
 			if peekErr != nil {
 				writeOAIError(w, http.StatusBadRequest, "invalid_request_error", "cannot read request body")
@@ -1749,39 +1801,13 @@ func (g *Gateway) handlePassthrough(w http.ResponseWriter, r *http.Request, u *u
 			return
 		}
 		if peekErr == nil && hasModel {
-			canonical := providerName + "/" + model
 			gatedModel = model
-			if !priceKnown(canonical, model, g.cfg.Pricing, g.cfg.ModelMeta) {
-				shown := shortenRefusedText(model)
-				// Only ids the provider is known to serve may name a counter key.
-				counterModel := ""
-				if g.registry.providerHasModel(providerName, model) {
-					counterModel = canonical
-				}
-				g.logf("passthrough: refusing model %q: it has no configured price, and a cost budget applies to this caller that cannot be enforced without one", shown)
-				g.recordUnpricedRefusal(scopes, counterModel, shortenRefusedText(canonical), providerName, routePassthrough) // F3 hook 5 (item 5, this round)
-				writeOAIError(w, http.StatusPaymentRequired, "invalid_request_error",
-					fmt.Sprintf("model %q has no configured price, so the cost budget that applies to this request cannot be enforced; add a \"pricing\" entry for it, or set allowUnpricedWithCostBudget to serve it unbounded", shown))
+			if g.refuseUnpriced(w, scopes, providerName, model) {
 				return
 			}
 		}
 	}
 
-	upstreamBase := adapter.base()
-	if oa, isOpenAI := adapter.(*openaiAdapter); isOpenAI && oa.hasUpstreamOverrides() {
-		var model string
-		if len(oa.modelBases) > 0 {
-			m, hasModel, truncated, peekErr := peekPassthroughModel(r)
-			if peekErr != nil {
-				writeOAIError(w, http.StatusBadRequest, "invalid_request_error", "cannot read request body")
-				return
-			}
-			if hasModel && !truncated {
-				model = m
-			}
-		}
-		upstreamBase = oa.passthroughBase(model, "/"+rest)
-	}
 	upstreamURL := upstreamBase + "/" + rest
 	if r.URL.RawQuery != "" {
 		upstreamURL += "?" + r.URL.RawQuery
@@ -1815,9 +1841,12 @@ func (g *Gateway) handlePassthrough(w http.ResponseWriter, r *http.Request, u *u
 		}))
 	}
 
+	record := recordOf(r.Context())
+	record.setModel(gatedModel, false)
+	record.setAttempt(providerName, gatedModel)
 	result, complete := g.proxyUpstream(w, withConfiguredURL(r, upstreamBase), upstreamURL, adapter.httpClient(), adapter.injectAuth, providerCredentialRetargetHeaders, true, "passthrough (provider "+providerName+")", adapter.requestTimeout(), false)
 	defer result.tee.release()
-	g.recordProxyEvent(scopes, providerName, routePassthrough, result) // F3 hook 3 (v0.3 dashboard task)
+	g.recordProxyEvent(scopes, providerName, routePassthrough, result, record.requestID()) // F3 hook 3 (v0.3 dashboard task)
 
 	// Finding 2 fix (review-routes.md): a build/dial failure that never
 	// produced any response at all (result.status == 0 — proxyUpstream
@@ -1915,6 +1944,9 @@ func (g *Gateway) handlePassthrough(w http.ResponseWriter, r *http.Request, u *u
 		g.logf("passthrough: usage for provider %q logged as estimated (%s)", providerName, estimatedParts)
 	}
 
+	if respModel == "" && pathSource == modelInPath {
+		respModel = gatedModel
+	}
 	canonical := providerName + "/" + respModel
 	billModel := respModel
 	// Gate and bill on the same price: an upstream that echoes a model id
@@ -1923,6 +1955,10 @@ func (g *Gateway) handlePassthrough(w http.ResponseWriter, r *http.Request, u *u
 		billModel = gatedModel
 	}
 	cost := unifiedCostMicros(providerName+"/"+billModel, billModel, respUsage, g.cfg.Pricing, g.cfg.ModelMeta, g.pricingWarn)
+	if record != nil && respModel != "" {
+		record.servedModel = bounded(respModel)
+	}
+	record.addUsage(respUsage, cost)
 	// Only ids the provider is known to serve get a model scope: the id is
 	// read from the upstream response body, so any other value would mint
 	// counter keys without bound.
@@ -2003,6 +2039,8 @@ type proxyResult struct {
 	// instead of never accounting a streamed passthrough response at
 	// all.
 	isSSE bool
+	// refused means the gateway rejected the upstream's reply, so the upstream is at fault.
+	refused bool
 	// clientCanceled is true exactly when either of proxyUpstream's own
 	// errors.Is(err, context.Canceled) branches fired — the CLIENT, not
 	// the upstream, ended the request, whether before the upstream call
@@ -2011,6 +2049,9 @@ type proxyResult struct {
 	// this case (handleTargetProxy's own doc comment, mcp_a2a.go): a
 	// client hanging up says nothing about the target's own health.
 	clientCanceled bool
+	// clientFault is true when the client's own request or connection ended
+	// the attempt, so it says nothing about the upstream's health.
+	clientFault bool
 }
 
 // errPassthroughBodyTooLarge is cappedBodyReader's (below) terminal
@@ -2050,6 +2091,7 @@ type cappedBodyReader struct {
 	r     io.Reader
 	limit int64
 	read  int64
+	fail  int32
 }
 
 // Read implements io.Reader.
@@ -2062,12 +2104,18 @@ func (c *cappedBodyReader) Read(p []byte) (int, error) {
 		p = p[:allowed]
 	}
 	n, err := c.r.Read(p)
+	if err != nil && err != io.EOF {
+		atomic.StoreInt32(&c.fail, 1)
+	}
 	total := atomic.AddInt64(&c.read, int64(n))
 	if total > c.limit && err == nil {
 		return n, errPassthroughBodyTooLarge
 	}
 	return n, err
 }
+
+// readFailed reports that the client's side of the body broke.
+func (c *cappedBodyReader) readFailed() bool { return atomic.LoadInt32(&c.fail) != 0 }
 
 // bytesRead reports the total number of bytes read so far, capped
 // implicitly at limit+1 by Read's own contract above — proxyUpstream's
@@ -2158,7 +2206,7 @@ func (c *cappedBodyReader) bytesRead() int64 {
 func (g *Gateway) proxyUpstream(w http.ResponseWriter, r *http.Request, upstreamURL string, client *http.Client, injectAuth func(*http.Request), extraStrip map[string]bool, accountJSON bool, logPrefix string, timeout time.Duration, idleEventStreams bool) (result proxyResult, ok bool) {
 	if r.ContentLength > maxPassthroughBytes {
 		writeOAIError(w, http.StatusRequestEntityTooLarge, "invalid_request_error", "request body exceeds the maximum allowed size")
-		return proxyResult{}, false
+		return proxyResult{clientFault: true}, false
 	}
 	configuredURL := configuredURLOf(r)
 	body := &cappedBodyReader{r: r.Body, limit: maxPassthroughBytes}
@@ -2197,10 +2245,17 @@ func (g *Gateway) proxyUpstream(w http.ResponseWriter, r *http.Request, upstream
 	// verbatim — no further adjustment needed now that cappedBodyReader,
 	// not a truncating io.LimitReader, is what actually bounds the body.
 	upstreamReq.ContentLength = r.ContentLength
-	copyHeadersExcept(upstreamReq.Header, r.Header, hopByHopHeaders, gatewayCredentialHeaders, clientNegotiationHeaders, dangerousClientHeaders, extraStrip)
+	copyHeadersExcept(upstreamReq.Header, r.Header, hopByHopHeaders, gatewayCredentialHeaders, clientNegotiationHeaders, dangerousClientHeaders, extraStrip, connectionNamedHeaders(r.Header))
 	stripHeaderPrefixes(upstreamReq.Header, dangerousClientHeaderPrefixes)
+	var secrets []string
 	if injectAuth != nil {
+		before := upstreamReq.Header.Clone()
 		injectAuth(upstreamReq)
+		secrets = mcpSecrets(changedHeaders(before, upstreamReq.Header))
+	}
+	// A transport error can quote what the upstream echoed back.
+	scrub := func(err error) string {
+		return redactSecrets(sanitizeProviderErr(err.Error(), configuredURL), secrets)
 	}
 
 	// start: captured just before the request is actually sent, matching
@@ -2229,7 +2284,9 @@ func (g *Gateway) proxyUpstream(w http.ResponseWriter, r *http.Request, upstream
 	// enabled (handlePassthrough's own withLatencyRecorder wiring, above
 	// in this file).
 	latRec := latencyRecorderFromContext(r.Context())
-	if rec != nil {
+	bodyTooLarge := errors.Is(err, errPassthroughBodyTooLarge)
+	cutOff := err != nil && body.readFailed()
+	if rec != nil && !bodyTooLarge && !cutOff {
 		rec(resp, err)
 	}
 	// requestBytes is captured now, regardless of how this call resolves:
@@ -2243,10 +2300,10 @@ func (g *Gateway) proxyUpstream(w http.ResponseWriter, r *http.Request, upstream
 	if err != nil {
 		cancel()
 		if errors.Is(err, context.Canceled) {
-			g.logf("%s: client canceled request: %v", logPrefix, sanitizeProviderErr(err.Error(), configuredURL))
+			g.logf("%s: %s: %v", logPrefix, recordOf(r.Context()).cancelCause(), scrub(err))
 			return proxyResult{clientCanceled: true}, false
 		}
-		if errors.Is(err, errPassthroughBodyTooLarge) {
+		if bodyTooLarge {
 			// Finding 8 fix (review-routes.md): the client's body exceeded
 			// maxPassthroughBytes with an unknown (chunked)
 			// Content-Length — cappedBodyReader's own error aborted the
@@ -2255,7 +2312,12 @@ func (g *Gateway) proxyUpstream(w http.ResponseWriter, r *http.Request, upstream
 			// branch below would otherwise answer with.
 			g.logf("%s: request body exceeded %d bytes; rejecting", logPrefix, maxPassthroughBytes)
 			writeOAIError(w, http.StatusRequestEntityTooLarge, "invalid_request_error", "request body exceeds the maximum allowed size")
-			return proxyResult{}, false
+			return proxyResult{clientFault: true}, false
+		}
+		if cutOff {
+			g.logf("%s: cannot read the client's request body", logPrefix)
+			writeOAIError(w, http.StatusBadRequest, "invalid_request_error", "cannot read request body")
+			return proxyResult{clientFault: true}, false
 		}
 		// P4 (review round 4): upstreamURL carries the merged target
 		// query string — this gateway's own credential channel for an
@@ -2265,7 +2327,7 @@ func (g *Gateway) proxyUpstream(w http.ResponseWriter, r *http.Request, upstream
 		// the same way every other target/upstream-URL-bearing log line
 		// in this codebase is (sanitizeBaseURL/sanitizeProviderErr,
 		// admin.go).
-		g.errorf("%s: upstream connection error: %v", logPrefix, sanitizeProviderErr(err.Error(), configuredURL))
+		g.errorf("%s: upstream connection error: %v", logPrefix, scrub(err))
 		writeOAIError(w, http.StatusBadGateway, "server_error", "upstream connection error")
 		return proxyResult{}, false
 	}
@@ -2303,7 +2365,15 @@ func (g *Gateway) proxyUpstream(w http.ResponseWriter, r *http.Request, upstream
 	defer resp.Body.Close() //nolint:errcheck // read-side close; nothing actionable on failure
 
 	gwRateHeaders := snapshotRateLimitHeaders(w.Header())
-	copyHeadersExcept(w.Header(), resp.Header, hopByHopHeaders, dangerousResponseHeaders)
+	copyHeadersExcept(w.Header(), resp.Header, hopByHopHeaders, dangerousResponseHeaders, connectionNamedHeaders(resp.Header))
+	record := recordOf(r.Context())
+	record.markRelayed()
+	if record != nil {
+		if record.attempts == 0 {
+			record.attempts = 1
+		}
+		keepRequestID(w.Header(), record.idHeader, record.id)
+	}
 	stripHeaderPrefixes(w.Header(), dangerousResponseHeaderPrefixes)
 	restoreRateLimitHeaders(w.Header(), gwRateHeaders)
 	w.WriteHeader(resp.StatusCode)
@@ -2361,13 +2431,35 @@ func (g *Gateway) proxyUpstream(w http.ResponseWriter, r *http.Request, upstream
 		// disconnect from this gateway's own idle-progress watchdog firing
 		// — the latter falls through to the errorf below, unchanged.
 		if errors.Is(err, context.Canceled) {
-			g.logf("%s: client canceled request: %v", logPrefix, sanitizeProviderErr(err.Error(), configuredURL))
+			g.logf("%s: %s: %v", logPrefix, recordOf(r.Context()).cancelCause(), scrub(err))
 			return proxyResult{isJSON: isJSON, isSSE: isSSE, tee: tee, sseTee: sseTee, status: resp.StatusCode, clientCanceled: true, requestBytes: requestBytes}, false
 		}
-		g.errorf("%s: stream response body: %v", logPrefix, sanitizeProviderErr(err.Error(), configuredURL))
-		return proxyResult{isJSON: isJSON, isSSE: isSSE, tee: tee, sseTee: sseTee, status: resp.StatusCode, requestBytes: requestBytes}, false
+		refused := errors.Is(fw.err, errMCPReplyRefused)
+		clientFault := fw.err != nil && !refused
+		switch {
+		case refused:
+			g.errorf("%s: the gateway refused the upstream reply: %v", logPrefix, fw.err)
+			record.markStreamCut()
+		case clientFault:
+			g.logf("%s: client went away during the response: %v", logPrefix, scrub(fw.err))
+		default:
+			g.errorf("%s: stream response body: %v", logPrefix, scrub(err))
+			record.markStreamCut()
+		}
+		return proxyResult{isJSON: isJSON, isSSE: isSSE, tee: tee, sseTee: sseTee, status: resp.StatusCode, requestBytes: requestBytes, clientFault: clientFault, refused: refused}, false
 	}
 	return proxyResult{isJSON: isJSON, isSSE: isSSE, tee: tee, sseTee: sseTee, status: resp.StatusCode, requestBytes: requestBytes}, true
+}
+
+// changedHeaders returns the headers that after sets and before does not.
+func changedHeaders(before, after http.Header) map[string]string {
+	out := make(map[string]string)
+	for name, values := range after {
+		if value := strings.Join(values, ", "); value != strings.Join(before[name], ", ") {
+			out[name] = value
+		}
+	}
+	return out
 }
 
 // proxyMethodAllowed rejects the methods a reverse proxy to a configured

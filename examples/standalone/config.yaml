@@ -20,6 +20,13 @@ metrics:
   # address, so a CIDR allowlist would admit anyone who can reach it.
   # Scrape /metrics with an admin key instead.
   enabled: true
+# The dashboard at /admin, off by default. Uncomment to turn it on, then sign
+# in with the key of a user that has admin: true (users.json, secrets.yaml).
+# admin:
+#   enabled: true
+#   stats:
+#     userModel: false # usage per user and model
+#     latency: false # upstream latency buckets
 # Uncomment to share limits, breakers and metrics across the replicas.
 # redis:
 #   address: redis.example.svc:6379

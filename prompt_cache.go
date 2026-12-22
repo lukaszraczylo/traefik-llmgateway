@@ -154,7 +154,7 @@ func markMessage(messages []any, idx int) ([]any, bool) {
 // never mutates req; touched nodes are copied. A body that already carries
 // any cache_control is returned unchanged.
 func injectCacheControl(req map[string]any) (map[string]any, int) {
-	if hasCacheControl(req["tools"]) || hasCacheControl(req["system"]) || hasCacheControl(req["messages"]) {
+	if req["cache_control"] != nil || hasCacheControl(req["tools"]) || hasCacheControl(req["system"]) || hasCacheControl(req["messages"]) {
 		return req, 0
 	}
 	out := make(map[string]any, len(req))
@@ -203,6 +203,7 @@ const (
 	promptCacheKeyTag     = "pck\x00"
 	promptCacheKeyBytes   = 16
 	promptCacheSep        = "\x1f"
+	promptCacheUserCap    = 2048
 )
 
 // promptCacheSystemText returns the system prompt of an OpenAI or Anthropic body.
@@ -233,7 +234,7 @@ func promptCacheSessionID(req map[string]any, hdr http.Header) string {
 	if id := smartSessionClientID(req, hdr, ""); id != "" {
 		return id
 	}
-	return smartCut(promptCacheSystemText(req), sessionDerivedSys) + promptCacheSep + smartCut(smartFirstUserText(req), sessionDerivedUser)
+	return smartCut(promptCacheSystemText(req), sessionDerivedSys) + promptCacheSep + smartCut(smartFirstUserText(req, nil), promptCacheUserCap)
 }
 
 // hashPromptCacheKey hashes caller and session so the upstream never sees a raw id.

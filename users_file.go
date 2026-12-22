@@ -126,6 +126,8 @@ func (a *authStore) maybeReload() bool {
 	// difference from the last observed mtime, forward or backward, must
 	// trigger a reload; only an unchanged mtime skips it.
 	if info.ModTime().Equal(a.lastModTime) {
+		// The loaded content is current again, for example after a restore.
+		a.noteReload(false)
 		return false
 	}
 
@@ -149,6 +151,7 @@ func (a *authStore) maybeReload() bool {
 	// suppressed by a stale key from a much earlier failure episode.
 	a.lastReloadErrMsg = ""
 	a.lastReloadErrModTime = time.Time{}
+	a.noteReload(false)
 
 	if len(users) != prevCount {
 		a.log.logf("llmgateway: users file %q reload: user count changed from %d to %d", a.usersFile.path, prevCount, len(users))
@@ -169,6 +172,7 @@ func (a *authStore) maybeReload() bool {
 // modTime is compared with Equal, matching maybeReload's own mtime-change
 // convention immediately above.
 func (a *authStore) logReloadError(modTime time.Time, format string, args ...any) {
+	a.noteReload(true)
 	msg := fmt.Sprintf(format, args...)
 	if msg == a.lastReloadErrMsg && modTime.Equal(a.lastReloadErrModTime) {
 		return
@@ -176,4 +180,10 @@ func (a *authStore) logReloadError(modTime time.Time, format string, args ...any
 	a.lastReloadErrMsg = msg
 	a.lastReloadErrModTime = modTime
 	a.log.errorf("%s", msg)
+}
+
+func (a *authStore) noteReload(failed bool) {
+	if a.reloadState != nil {
+		a.reloadState(failed)
+	}
 }

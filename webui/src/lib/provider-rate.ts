@@ -25,6 +25,14 @@ export const PROVIDER_RATE_AMBER_THRESHOLD = 0.99
  */
 export const PROVIDER_RATE_DESTRUCTIVE_THRESHOLD = 0.9
 
+/** Attempts needed today before a failure rate says anything about a provider. */
+export const PROVIDER_FAILING_MIN_ATTEMPTS = 20
+
+/** isProviderFailing reports a provider whose requests fail today, whatever its discovery breaker says. */
+export function isProviderFailing(attemptsDay: number, failuresDay: number): boolean {
+  return attemptsDay >= PROVIDER_FAILING_MIN_ATTEMPTS && providerRateStatus(providerSuccessRate(attemptsDay, failuresDay)) === 'severe'
+}
+
 /**
  * ProviderRateStatus is the Providers tab's badge tier a success rate maps
  * to: 'no-traffic' (attempts === 0 — never a misleadingly perfect 100%),
@@ -180,11 +188,11 @@ export interface BreakerRow {
   state: ProviderHealthState
   openUntil: string
   lastErr: string
-  /** Closed breaker that still reports a last error or a failing upstream. */
+  /** Closed breaker that still reports a last error, a failing upstream or failing requests. */
   degraded: boolean
 }
 
-type BreakerSource = Pick<AdminProviderView, 'name' | 'healthState' | 'openUntil' | 'lastErr' | 'upstreamErrors'>
+type BreakerSource = Pick<AdminProviderView, 'name' | 'healthState' | 'openUntil' | 'lastErr' | 'upstreamErrors' | 'attemptsDay' | 'failuresDay'>
 
 const BREAKER_STATE_ORDER: Record<ProviderHealthState, number> = { open: 0, 'half-open': 1, closed: 2 }
 
@@ -211,7 +219,7 @@ export function breakerRows(overview: { providers: ReadonlyArray<BreakerSource> 
       state: p.healthState,
       openUntil: p.openUntil,
       lastErr,
-      degraded: p.healthState === 'closed' && lastErr !== '',
+      degraded: p.healthState === 'closed' && (lastErr !== '' || isProviderFailing(p.attemptsDay, p.failuresDay)),
     }
   })
   return rows.sort((a, b) => breakerTier(a) - breakerTier(b) || a.provider.localeCompare(b.provider))

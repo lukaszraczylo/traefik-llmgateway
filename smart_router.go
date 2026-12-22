@@ -15,6 +15,8 @@ const (
 
 	smartClassifierV1 = "v1"
 	smartClassifierV2 = "v2"
+	smartClassifierV3 = "v3"
+	smartShadowOff    = "off"
 	// smartIntentForeign is the intentTiers key for text the English markers cannot classify.
 	smartIntentForeign = "foreign"
 
@@ -47,13 +49,17 @@ type SmartRouterConfig struct {
 	// ReasoningHints lets a client reasoning_effort or thinking field floor the tier; nil means on. Off routes on request complexity only.
 	ReasoningHints *bool `json:"reasoningHints,omitempty"`
 	// MaxTokensHints lets the client max_tokens raise the score; nil means on. Off scores the ask alone.
-	MaxTokensHints *bool               `json:"maxTokensHints,omitempty"`
-	Weights        *SmartRouterWeights `json:"weights,omitempty"`
+	MaxTokensHints *bool `json:"maxTokensHints,omitempty"`
+	// AskTextTail makes v2 score the head and the end of an ask longer than askTextCap; nil means on, false the head alone.
+	AskTextTail *bool               `json:"askTextTail,omitempty"`
+	Weights     *SmartRouterWeights `json:"weights,omitempty"`
 	// ShadowWeights scores each request a second time for comparison; it never changes routing.
 	ShadowWeights *SmartRouterWeights `json:"shadowWeights,omitempty"`
-	// Classifier is "v1" (default) or "v2", which scores the prose of the newest ask with an uncertainty margin.
+	// Classifier is "v1" (default), "v2", which scores the prose of the newest ask with an uncertainty margin,
+	// or "v3", which scores that ask with a learned model.
 	Classifier string `json:"classifier,omitempty"`
-	// ShadowClassifier "v2" scores each request with v2 beside a v1 router and never changes routing.
+	// ShadowClassifier "v2" or "v3" scores each request a second time and never changes routing. Empty means
+	// "v3" for a v2 router without shadowWeights, and "off" disables it.
 	ShadowClassifier string `json:"shadowClassifier,omitempty"`
 	// FirstByteTimeout (Go duration, at least 1s) escalates when an upstream sends no body byte, or for a
 	// stream no data event, in time; empty means off.
@@ -92,6 +98,9 @@ type SmartRouterConfig struct {
 	MaxAttempts int `json:"maxAttempts,omitempty"`
 	// AskTextCap caps the bytes of ask prose the scorer reads, between 256 and 8192; 0 means 8192.
 	AskTextCap int `json:"askTextCap,omitempty"`
+	// TargetTopShare sets the top threshold so at most this percent of asks reach the top tier by score;
+	// 0 keeps the configured minScore.
+	TargetTopShare int `json:"targetTopShare,omitempty"`
 	// MathStrict reads formula symbols from the ask prose at a word start and needs two weak math markers.
 	MathStrict bool `json:"mathStrict,omitempty"`
 	// SaturationDowngrade starts a score-routed request one tier lower when its tier has no free capacity.
@@ -133,6 +142,10 @@ type SmartRouterWeights struct {
 // smartRouter is a validated SmartRouterConfig with defaults applied and
 // keywords lowercased; it is immutable after construction.
 type smartRouter struct {
+	// topShare is the score histogram of targetTopShare, or nil without the key.
+	topShare *smartTopShare
+	// v3 is the learned model, loaded when the router routes or shadows with it.
+	v3                *smartV3Model
 	shadow            *smartWeights
 	calibState        *smartCalibState
 	bandit            *smartBandit
@@ -157,6 +170,7 @@ type smartRouter struct {
 	maxAttempts       int
 	askTextCap        int
 	shadowV2          bool
+	shadowV3          bool
 	adaptiveSet       bool
 	satDowngrade      bool
 	timeoutFallback   bool
@@ -167,6 +181,7 @@ type smartRouter struct {
 	ignoreMaxTokens   bool
 	relaxMarkerFloor  bool
 	sessionEnabled    bool
+	askTextTail       bool
 	tierless          bool
 }
 
@@ -407,6 +422,20 @@ func compileSmartRouter(name string, cfg *SmartRouterConfig, routers map[string]
 	if err != nil {
 		return nil, err
 	}
+	shadowV3 := cfg.ShadowClassifier == smartClassifierV3 ||
+		(cfg.ShadowClassifier == "" && classifier == smartClassifierV2 && cfg.ShadowWeights == nil)
+	var model *smartV3Model
+	if shadowV3 || classifier == smartClassifierV3 {
+		model, err = loadSmartV3Model()
+		if err != nil {
+			return nil, err
+		}
+	}
+
+	topShare, err := compileSmartTopShare(name, cfg.TargetTopShare, classifier, len(tiers))
+	if err != nil {
+		return nil, err
+	}
 
 	calib, calibState, err := compileSmartCalibration(name, cfg.Calibration, tiers)
 	if err != nil {
@@ -449,6 +478,9 @@ func compileSmartRouter(name string, cfg *SmartRouterConfig, routers map[string]
 		calibState:        calibState,
 		classifier:        classifier,
 		shadowV2:          shadowV2,
+		shadowV3:          shadowV3,
+		v3:                model,
+		topShare:          topShare,
 		riskZ:             riskZ,
 		session:           session,
 		sessionEnabled:    cfg.Session != nil && cfg.Session.Enabled,
@@ -466,6 +498,7 @@ func compileSmartRouter(name string, cfg *SmartRouterConfig, routers map[string]
 		ignoreHints:       ignoreHints,
 		ignoreMaxTokens:   ignoreMaxTokens,
 		askTextCap:        cfg.AskTextCap,
+		askTextTail:       cfg.AskTextTail == nil || *cfg.AskTextTail,
 		mathStrict:        cfg.MathStrict,
 		relaxMarkerFloor:  cfg.RelaxMarkerFloor,
 		askStrip:          askStrip,
@@ -491,7 +524,7 @@ func compileSmartDowngrade(router string, cfg *SmartRouterConfig, tiers int) (in
 
 // shadowEnabled reports whether the router fills the shadow matrix, by weights or by classifier.
 func (rt *smartRouter) shadowEnabled() bool {
-	return rt.shadow != nil || rt.shadowV2
+	return rt.shadow != nil || rt.shadowV2 || rt.shadowV3
 }
 
 func compileSmartClassifier(router string, cfg *SmartRouterConfig) (classifier string, shadowV2 bool, riskZ int, err error) {
@@ -499,19 +532,19 @@ func compileSmartClassifier(router string, cfg *SmartRouterConfig) (classifier s
 	switch classifier {
 	case "":
 		classifier = smartClassifierV1
-	case smartClassifierV1, smartClassifierV2:
+	case smartClassifierV1, smartClassifierV2, smartClassifierV3:
 	default:
-		return "", false, 0, fmt.Errorf("llmgateway: smartRouters: router %q: classifier %q must be %q or %q", router, cfg.Classifier, smartClassifierV1, smartClassifierV2)
+		return "", false, 0, fmt.Errorf("llmgateway: smartRouters: router %q: classifier %q must be %q, %q or %q", router, cfg.Classifier, smartClassifierV1, smartClassifierV2, smartClassifierV3)
 	}
 	switch cfg.ShadowClassifier {
-	case "":
-	case smartClassifierV2:
+	case "", smartShadowOff:
+	case smartClassifierV2, smartClassifierV3:
 		if cfg.ShadowWeights != nil {
 			return "", false, 0, fmt.Errorf("llmgateway: smartRouters: router %q: shadowClassifier and shadowWeights cannot both be set", router)
 		}
-		shadowV2 = true
+		shadowV2 = cfg.ShadowClassifier == smartClassifierV2
 	default:
-		return "", false, 0, fmt.Errorf("llmgateway: smartRouters: router %q: shadowClassifier %q must be empty or %q", router, cfg.ShadowClassifier, smartClassifierV2)
+		return "", false, 0, fmt.Errorf("llmgateway: smartRouters: router %q: shadowClassifier %q must be empty, %q, %q or %q", router, cfg.ShadowClassifier, smartShadowOff, smartClassifierV2, smartClassifierV3)
 	}
 	riskZ = defaultSmartRiskZ
 	if cfg.RiskZ != nil {
@@ -629,4 +662,17 @@ func compileSmartKeywordRules(router string, raw []SmartRouterKeywordRule, tierR
 		rules = append(rules, smartKeywordRule{rank: rank, keywords: kws})
 	}
 	return rules, nil
+}
+
+func compileSmartTopShare(router string, percent int, classifier string, tiers int) (*smartTopShare, error) {
+	if percent == 0 {
+		return nil, nil
+	}
+	if percent < 0 || percent > maxSmartTopShare {
+		return nil, fmt.Errorf("llmgateway: smartRouters: router %q: targetTopShare must be between 0 and %d, got %d", router, maxSmartTopShare, percent)
+	}
+	if classifier == smartClassifierV1 || tiers < 2 {
+		return nil, fmt.Errorf("llmgateway: smartRouters: router %q: targetTopShare needs at least two tiers and classifier %q or %q", router, smartClassifierV2, smartClassifierV3)
+	}
+	return newSmartTopShare(percent), nil
 }

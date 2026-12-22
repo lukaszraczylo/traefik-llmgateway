@@ -94,17 +94,18 @@ func eventRouteForEndpoint(endpoint string) string {
 // header, or key. Every hook below is written to that constraint; see
 // events_test.go's own credential-scrubbing assertion.
 type gatewayEvent struct {
-	Time     time.Time `json:"time"`
-	Replica  string    `json:"replica"`
-	Instance string    `json:"instance,omitempty"`
-	User     string    `json:"user,omitempty"`
-	Group    string    `json:"group,omitempty"`
-	Model    string    `json:"model,omitempty"`
-	Provider string    `json:"provider,omitempty"`
-	Route    string    `json:"route"`
-	Kind     string    `json:"kind"`
-	Message  string    `json:"message"`
-	Status   int       `json:"status,omitempty"`
+	Time      time.Time `json:"time"`
+	Replica   string    `json:"replica"`
+	Instance  string    `json:"instance,omitempty"`
+	User      string    `json:"user,omitempty"`
+	RequestID string    `json:"requestId,omitempty"`
+	Group     string    `json:"group,omitempty"`
+	Model     string    `json:"model,omitempty"`
+	Provider  string    `json:"provider,omitempty"`
+	Route     string    `json:"route"`
+	Kind      string    `json:"kind"`
+	Message   string    `json:"message"`
+	Status    int       `json:"status,omitempty"`
 }
 
 // adminEventsResponse is the full body of GET /admin/api/events.
@@ -314,6 +315,13 @@ func (g *Gateway) recordEvent(ev gatewayEvent) {
 	el.spawn(func() { el.push(ev) })
 }
 
+// applyRequestID sets ev.RequestID from the optional argument of the record helpers.
+func applyRequestID(ev *gatewayEvent, requestID []string) {
+	if len(requestID) > 0 {
+		ev.RequestID = requestID[0]
+	}
+}
+
 // applyScopeAttribution sets ev.User/ev.Group from the first "user"/
 // "group"-kind scope in scopes (buildLimitScopes' own user-then-group
 // order) — shared by every F3 hook below that records an event alongside
@@ -340,12 +348,13 @@ func applyScopeAttribution(ev *gatewayEvent, scopes []limitScope) {
 // already carry everything else. Status mirrors
 // writeLimitViolationEnvelope's own HTTP mapping (routes_unified.go):
 // 503 for a store-down violation, 429 otherwise.
-func (g *Gateway) recordLimitEvent(scopes []limitScope, route string, v *limitViolation) {
+func (g *Gateway) recordLimitEvent(scopes []limitScope, route string, v *limitViolation, requestID ...string) {
 	status := http.StatusTooManyRequests
 	if v.storeDown {
 		status = http.StatusServiceUnavailable
 	}
 	ev := gatewayEvent{Route: route, Kind: v.kind, Message: v.message, Status: status}
+	applyRequestID(&ev, requestID)
 	applyScopeAttribution(&ev, scopes)
 	g.recordEvent(ev)
 }
@@ -384,7 +393,7 @@ func (g *Gateway) providerBaseURL(name string) string {
 //
 // model is the canonical "provider/model" id being attempted; provider is
 // the provider's own configured name.
-func (g *Gateway) recordUpstreamEvent(scopes []limitScope, model, provider, route string, err error) {
+func (g *Gateway) recordUpstreamEvent(scopes []limitScope, model, provider, route string, err error, requestID ...string) {
 	if err == nil || errors.Is(err, context.Canceled) {
 		return
 	}
@@ -414,6 +423,7 @@ func (g *Gateway) recordUpstreamEvent(scopes []limitScope, model, provider, rout
 	// generic connection error does, and only the generic branch used to
 	// scrub it.
 	ev := gatewayEvent{Model: model, Provider: provider, Route: route}
+	applyRequestID(&ev, requestID)
 	switch {
 	case matchesSentinel(err, errProviderTimeout) || isDeadlineExceeded(err) || isFirstByteTimeout(err):
 		ev.Kind = eventKindTimeout
@@ -447,18 +457,19 @@ func (g *Gateway) recordUpstreamEvent(scopes []limitScope, model, provider, rout
 // already records for the "billed 0" case; Status is what tells the two
 // apart in the feed (402 here, unset/0 there — a billed-0 event carries
 // no HTTP status of its own, since nothing was refused).
-func (g *Gateway) recordUnpricedRefusalEvent(scopes []limitScope, model, provider, route string) {
-	g.recordUnpricedRefusal(scopes, model, model, provider, route)
+func (g *Gateway) recordUnpricedRefusalEvent(scopes []limitScope, model, provider, route string, requestID ...string) {
+	g.recordUnpricedRefusal(scopes, model, model, provider, route, requestID...)
 }
 
 // recordUnpricedRefusal is recordUnpricedRefusalEvent with the counter key
 // and the displayed model split: counterModel names the per-model counter
 // ("" for the total scope only), shownModel goes into the event.
-func (g *Gateway) recordUnpricedRefusal(scopes []limitScope, counterModel, shownModel, provider, route string) {
+func (g *Gateway) recordUnpricedRefusal(scopes []limitScope, counterModel, shownModel, provider, route string, requestID ...string) {
 	ev := gatewayEvent{
 		Model: shownModel, Provider: provider, Route: route, Kind: eventKindUnpriced, Status: http.StatusPaymentRequired,
 		Message: fmt.Sprintf("model %q refused: no configured price, so the cost budget that applies to this caller cannot be enforced", shownModel),
 	}
+	applyRequestID(&ev, requestID)
 	applyScopeAttribution(&ev, scopes)
 	g.recordEvent(ev)
 	// r402 (always-on-with-admin, DECISIONS) — the one chokepoint both
@@ -480,20 +491,26 @@ func (g *Gateway) recordUnpricedRefusal(scopes []limitScope, counterModel, shown
 // fixed, route-scoped string, never upstream body/header/key content. A
 // client-canceled result records nothing, matching hook 2's identical
 // context.Canceled exclusion.
-func (g *Gateway) recordProxyEvent(scopes []limitScope, provider, route string, result proxyResult) {
-	if result.clientCanceled {
+func (g *Gateway) recordProxyEvent(scopes []limitScope, provider, route string, result proxyResult, requestID ...string) {
+	// status 0 with a client fault: the gateway refused the client's body.
+	if result.clientCanceled || (result.clientFault && result.status == 0) {
 		return
 	}
-	if result.status != 0 && result.status != http.StatusTooManyRequests && result.status < http.StatusInternalServerError {
+	if !result.refused && result.status != 0 && result.status != http.StatusTooManyRequests && result.status < http.StatusInternalServerError {
 		return
 	}
 	status := result.status
 	message := fmt.Sprintf("%s upstream returned status %d", route, result.status)
+	if result.refused {
+		status = http.StatusBadGateway
+		message = "upstream reply refused: it exceeds the size limit"
+	}
 	if status == 0 {
 		status = http.StatusBadGateway
 		message = "upstream connection error"
 	}
 	ev := gatewayEvent{Provider: provider, Route: route, Kind: eventKindUpstream, Message: message, Status: status}
+	applyRequestID(&ev, requestID)
 	applyScopeAttribution(&ev, scopes)
 	g.recordEvent(ev)
 }

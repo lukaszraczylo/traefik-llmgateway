@@ -5,7 +5,7 @@
   "tools": [
     {
       "functionDeclarations": [
-        {"name": "noop", "description": "does nothing", "parameters": {"type": "object", "properties": {}}}
+        {"name": "noop", "description": "does nothing", "parametersJsonSchema": {"type": "object", "properties": {}}}
       ]
     }
   ],

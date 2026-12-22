@@ -67,6 +67,7 @@ func (g *Gateway) handleMessages(w http.ResponseWriter, r *http.Request, u *user
 	}
 
 	requestedModel, _ := req["model"].(string)
+	recordOf(r.Context()).setModel(requestedModel, isStreamingRequested(req))
 	if requestedModel == "" {
 		writeAnthropicError(sw, http.StatusBadRequest, "invalid_request_error", "model is required")
 		return
@@ -138,6 +139,31 @@ type responseTranslationError struct {
 // Error implements the error interface.
 func (e *responseTranslationError) Error() string { return "translate response: " + e.err.Error() }
 
+// anthropicPassthroughHeader builds the headers of a native Anthropic call.
+func (g *Gateway) anthropicPassthroughHeader(clientHeaders http.Header, adapter providerAdapter) http.Header {
+	hdr := http.Header{}
+	hdr.Set("Content-Type", "application/json")
+	for _, name := range anthropicPassthroughForwardedHeaders {
+		if g.cfg.StripClientAnthropicBeta && strings.EqualFold(name, "anthropic-beta") {
+			continue
+		}
+		values := clientHeaders.Values(name)
+		// The cache key treats a header of empty tokens as absent, so it must not reach the upstream.
+		if strings.EqualFold(name, "anthropic-beta") && normalizeBetaSet(values) == "" {
+			continue
+		}
+		for _, v := range values {
+			hdr.Add(name, v)
+		}
+	}
+	// injectAuth runs AFTER the allowlist copy above, so it always wins
+	// (item 5 ruling) — in practice the two never collide (the allowlist
+	// carries no auth-shaped header), but the ordering is deliberate and
+	// documented, not incidental.
+	adapter.injectAuth(&http.Request{Header: hdr})
+	return hdr
+}
+
 // callAnthropicMessagesPassthrough handles a /v1/messages request already
 // resolved to an anthropic-type provider: forward req to that provider's
 // own Messages endpoint UNTRANSLATED (brief: "pass through, no
@@ -186,30 +212,11 @@ func (g *Gateway) callAnthropicMessagesPassthrough(ctx context.Context, w http.R
 		retry = aa.retry
 	}
 
-	hdr := http.Header{}
-	hdr.Set("Content-Type", "application/json")
-	for _, name := range anthropicPassthroughForwardedHeaders {
-		if g.cfg.StripClientAnthropicBeta && strings.EqualFold(name, "anthropic-beta") {
-			continue
-		}
-		values := clientHeaders.Values(name)
-		// The cache key treats a header of empty tokens as absent, so it must not reach the upstream.
-		if strings.EqualFold(name, "anthropic-beta") && normalizeBetaSet(values) == "" {
-			continue
-		}
-		for _, v := range values {
-			hdr.Add(name, v)
-		}
-	}
-	// injectAuth runs AFTER the allowlist copy above, so it always wins
-	// (item 5 ruling) — in practice the two never collide (the allowlist
-	// carries no auth-shaped header), but the ordering is deliberate and
-	// documented, not incidental.
-	adapter.injectAuth(&http.Request{Header: hdr})
+	hdr := g.anthropicPassthroughHeader(clientHeaders, adapter)
 
-	upstreamBody := req
+	upstreamBody := withStrippedMessages(req, stripAnthropicMessageSignatures)
 	if g.providerPromptCache(adapter.name()).Inject {
-		injected, _ := injectCacheControl(req)
+		injected, _ := injectCacheControl(upstreamBody)
 		upstreamBody = injected
 	}
 
@@ -261,7 +268,7 @@ func (g *Gateway) callAnthropicMessagesPassthrough(ctx context.Context, w http.R
 		// own doc comment, translate_anthropic.go, for why dropping them
 		// under-bills a cache-heavy caller (the common case for Claude
 		// Code) by orders of magnitude.
-		billed = withAnswerFlags(usage{prompt: parsed.Usage.totalInputTokens(), completion: parsed.Usage.OutputTokens, cached: parsed.Usage.CacheReadInputTokens, cacheWrite: parsed.Usage.CacheCreationInputTokens}, anthropicFinishReason(parsed.StopReason), anthropicHasOutput(parsed.Content))
+		billed = withAnswerFlags(usage{prompt: parsed.Usage.totalInputTokens(), completion: parsed.Usage.OutputTokens, cached: parsed.Usage.CacheReadInputTokens, cacheWrite: parsed.Usage.CacheCreationInputTokens, cacheWrite1h: parsed.Usage.CacheCreation.Ephemeral1h}, anthropicFinishReason(parsed.StopReason), anthropicHasOutput(parsed.Content))
 	}
 
 	out, err := rewriteModelField(raw, requestedModel)
@@ -361,7 +368,7 @@ func rewriteModelField(raw []byte, newModel string) ([]byte, error) {
 	return out.Bytes(), nil
 }
 
-// callTranslatedMessages handles a /v1/messages request resolved to a
+// sendTranslatedMessages handles a /v1/messages request resolved to a
 // non-anthropic-type provider (openai, or gemini — both implement
 // providerAdapter.chatCompletion against the SAME OpenAI-shaped
 // contract, providers.go, regardless of what their own upstream wire
@@ -387,7 +394,7 @@ func rewriteModelField(raw []byte, newModel string) ([]byte, error) {
 // free tokens against any budget, and this route was strictly less
 // robust than /v1/chat/completions, which forwards that same malformed
 // response to the client successfully instead of erroring on it.
-func (g *Gateway) callTranslatedMessages(ctx context.Context, w http.ResponseWriter, adapter providerAdapter, req map[string]any, requestedModel string) (usage, error) {
+func (g *Gateway) sendTranslatedMessages(ctx context.Context, w http.ResponseWriter, adapter providerAdapter, req map[string]any, requestedModel string) (usage, error) {
 	openaiReq, dropped, err := openAIRequestFromAnthropic(req)
 	if err != nil {
 		return usage{}, err
@@ -406,6 +413,9 @@ func (g *Gateway) callTranslatedMessages(ctx context.Context, w http.ResponseWri
 
 	if streaming, _ := openaiReq["stream"].(bool); streaming {
 		aw := newAnthropicStreamWriter(w, requestedModel)
+		aw.pingEvery, _ = g.cfg.Messages.pingInterval() // New already validated the value
+		aw.onPingPanic = func(rec any) { g.errorf("messages route: ping write panicked, pings stopped: %v", rec) }
+		defer aw.stopPings()
 		streamed, serr := adapter.chatCompletion(ctx, aw, openaiReq)
 		if serr != nil {
 			return streamed, serr

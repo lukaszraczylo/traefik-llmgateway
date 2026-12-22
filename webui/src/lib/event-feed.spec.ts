@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { collapseEvents, eventSubject, formatEventTime } from './event-feed'
+import { collapseEvents, eventDetails, eventSubject, formatEventTime } from './event-feed'
 import type { AdminEventView } from '@/types/api'
 
 function event(overrides: Partial<AdminEventView> = {}): AdminEventView {
@@ -51,5 +51,28 @@ describe('collapseEvents', () => {
   })
   it('is empty for no events', () => {
     expect(collapseEvents([])).toEqual([])
+  })
+})
+
+describe('eventDetails', () => {
+  const base = { time: '2026-01-02T03:04:05Z', replica: 'r1', route: 'chat/completions', kind: 'upstream', message: 'a long message' }
+
+  it('lists time, kind, user, group, provider, model and the full message', () => {
+    const rows = eventDetails({ ...base, user: 'alice', group: 'eng', provider: 'openai', model: 'openai/gpt-5' })
+    expect(rows.map((r) => r.label)).toEqual(['Time', 'Kind', 'User', 'Group', 'Provider', 'Model', 'Message'])
+    expect(rows.at(-1)?.value).toBe('a long message')
+    expect(rows[0].value).not.toBe('')
+  })
+
+  it('keeps a field the event does not have, with a dash', () => {
+    expect(eventDetails(base).find((r) => r.label === 'User')?.value).toBe('—')
+  })
+})
+
+describe('collapseEvents row key', () => {
+  it('stays when the same event repeats', () => {
+    const before = collapseEvents([event({ time: 'b' })])
+    const after = collapseEvents([event({ time: 'c' }), event({ time: 'b' })])
+    expect(after[0].key).toBe(before[0].key)
   })
 })

@@ -1,0 +1,771 @@
+[
+ {
+  "id": "h4-general-001",
+  "group": "general",
+  "lang": "en",
+  "intent": "chitchat",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "heyy whats up"
+    }
+   ]
+  },
+  "minTier": 0,
+  "maxTier": 0,
+  "notes": "greeting"
+ },
+ {
+  "id": "h4-general-002",
+  "group": "general",
+  "lang": "en",
+  "intent": "unknown",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "capital of australia?"
+    }
+   ]
+  },
+  "minTier": 0,
+  "maxTier": 0,
+  "notes": "common fact"
+ },
+ {
+  "id": "h4-general-003",
+  "group": "general",
+  "lang": "en",
+  "intent": "rewrite",
+  "wire": "anthropic",
+  "request": {
+   "model": "auto",
+   "max_tokens": 4096,
+   "messages": [
+    {
+     "role": "user",
+     "content": "make this more polite: send me the invoice today, i've asked twice already"
+    }
+   ]
+  },
+  "minTier": 0,
+  "maxTier": 0,
+  "notes": "short rewrite"
+ },
+ {
+  "id": "h4-general-004",
+  "group": "general",
+  "lang": "en",
+  "intent": "unknown",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "extract just the email addresses: Contact Priya (priya.n@acme.io) or the desk at help@acme.io; Tom has no email, call ext 44."
+    }
+   ]
+  },
+  "minTier": 0,
+  "maxTier": 0,
+  "notes": "trivial extraction"
+ },
+ {
+  "id": "h4-general-005",
+  "group": "general",
+  "lang": "en",
+  "intent": "rewrite",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "fix grammer: me and him was going to the store yesterday but it were closed"
+    }
+   ]
+  },
+  "minTier": 0,
+  "maxTier": 0,
+  "notes": "grammar fix"
+ },
+ {
+  "id": "h4-general-006",
+  "group": "general",
+  "lang": "en",
+  "intent": "unknown",
+  "wire": "anthropic",
+  "request": {
+   "model": "auto",
+   "max_tokens": 4096,
+   "messages": [
+    {
+     "role": "user",
+     "content": "how long do hard boiled eggs last in the fridge"
+    }
+   ]
+  },
+  "minTier": 0,
+  "maxTier": 0,
+  "notes": "common fact"
+ },
+ {
+  "id": "h4-general-007",
+  "group": "general",
+  "lang": "en",
+  "intent": "chitchat",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "i just got the job!!! the one i told nobody about"
+    }
+   ]
+  },
+  "minTier": 0,
+  "maxTier": 0,
+  "notes": "congratulate"
+ },
+ {
+  "id": "h4-general-008",
+  "group": "general",
+  "lang": "en",
+  "intent": "unknown",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "Summarise in one sentence: The library will be closed Monday for carpet cleaning. Returns can still be dropped in the outside box, and no late fees will accrue for that day."
+    }
+   ]
+  },
+  "minTier": 0,
+  "maxTier": 0,
+  "notes": "tiny summary"
+ },
+ {
+  "id": "h4-general-009",
+  "group": "general",
+  "lang": "en",
+  "intent": "unknown",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "what year did the berlin wall fall"
+    }
+   ]
+  },
+  "minTier": 0,
+  "maxTier": 0,
+  "notes": "common fact"
+ },
+ {
+  "id": "h4-general-010",
+  "group": "general",
+  "lang": "en",
+  "intent": "unknown",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "write a cover letter for a junior UX researcher role. my background: psych degree, 1 yr running user interviews at a charity, built the screener surveys, know figma a bit. keep it under 250 words and not cringe"
+    }
+   ]
+  },
+  "minTier": 1,
+  "maxTier": 1,
+  "notes": "tailored writing with constraints"
+ },
+ {
+  "id": "h4-general-011",
+  "group": "general",
+  "lang": "en",
+  "intent": "unknown",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "Summarise this thread into decisions, open items and owners:\n\nJo: can we ship friday\nKen: not without the pricing page\nAmy: pricing copy is done, design isn't\nJo: who can do design\nKen: Raj but he's out till wed\nAmy: then raj wed, ship fri if review by thu\nJo: fine. ken you own review\nKen: ok. also still no answer from legal on the refund wording\nJo: i'll chase. if no answer we ship old wording"
+    }
+   ]
+  },
+  "minTier": 1,
+  "maxTier": 1,
+  "notes": "structured summary with conditionals"
+ },
+ {
+  "id": "h4-general-012",
+  "group": "general",
+  "lang": "en",
+  "intent": "unknown",
+  "wire": "anthropic",
+  "request": {
+   "model": "auto",
+   "max_tokens": 4096,
+   "messages": [
+    {
+     "role": "user",
+     "content": "explain how a heat pump works to my dad who thinks it cant possibly heat a house when its freezing outside"
+    }
+   ]
+  },
+  "minTier": 1,
+  "maxTier": 1,
+  "notes": "accurate explanation for audience"
+ },
+ {
+  "id": "h4-general-013",
+  "group": "general",
+  "lang": "en",
+  "intent": "rewrite",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "can you tighten this by about half without losing the ask:\n\nHi all, I hope everyone had a lovely weekend. I wanted to take a moment to circle back on the topic of the quarterly budget submissions, which, as some of you may remember from our last meeting, were originally due at the end of last week. A few teams have sent theirs through, which is great, but we are still missing several. If you haven't had a chance yet, could you please get yours to me by Wednesday at noon so that finance has enough time to review before the board meets? Happy to help if anything is unclear."
+    }
+   ]
+  },
+  "minTier": 0,
+  "maxTier": 1,
+  "notes": "simple condense"
+ },
+ {
+  "id": "h4-general-014",
+  "group": "general",
+  "lang": "en",
+  "intent": "unknown",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "what should i cook tonight: half a cabbage, eggs, rice from yesterday, soy sauce, one sad carrot. no oven"
+    }
+   ]
+  },
+  "minTier": 0,
+  "maxTier": 1,
+  "notes": "easy recipe idea"
+ },
+ {
+  "id": "h4-general-015",
+  "group": "general",
+  "lang": "en",
+  "intent": "design",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "i need a rubric for marking year 9 persuasive speeches, 4 criteria, 4 levels each, language kids can understand"
+    }
+   ]
+  },
+  "minTier": 1,
+  "maxTier": 1,
+  "notes": "structured authoring"
+ },
+ {
+  "id": "h4-general-016",
+  "group": "general",
+  "lang": "en",
+  "intent": "unknown",
+  "wire": "anthropic",
+  "request": {
+   "model": "auto",
+   "max_tokens": 4096,
+   "messages": [
+    {
+     "role": "user",
+     "content": "Pull every date, amount and party out of this into a table: 'This agreement dated 3 March 2025 between Orbit Ltd (the Client) and Nadia Petrov (the Contractor) sets a fee of £4,200 payable in three parts: £1,000 on signature, £1,600 on delivery of drafts no later than 15 May 2025, and the remainder within 30 days of final acceptance. A late fee of 2% per month applies.'"
+    }
+   ]
+  },
+  "minTier": 1,
+  "maxTier": 1,
+  "notes": "extraction with derived remainder"
+ },
+ {
+  "id": "h4-general-017",
+  "group": "general",
+  "lang": "en",
+  "intent": "unknown",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "write a short story, about 400 words, where a lighthouse keeper slowly realises the ships he signals are all the same ship. no twist explained outright"
+    }
+   ]
+  },
+  "minTier": 1,
+  "maxTier": 2,
+  "notes": "creative writing with craft constraint"
+ },
+ {
+  "id": "h4-general-018",
+  "group": "general",
+  "lang": "en",
+  "intent": "chitchat",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "ive been really flat lately and i dont know why, work is fine, sleeping ok. just feel like nothing is interesting anymore. not sure what im asking"
+    }
+   ]
+  },
+  "minTier": 1,
+  "maxTier": 2,
+  "notes": "sensitive supportive reply needs judgement"
+ },
+ {
+  "id": "h4-general-019",
+  "group": "general",
+  "lang": "en",
+  "intent": "unknown",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "my landlord wants to keep the whole deposit for 'wear and tear' on the carpet after 4 years. draft a firm but calm reply, uk"
+    }
+   ]
+  },
+  "minTier": 1,
+  "maxTier": 1,
+  "notes": "letter with correct deposit scheme points"
+ },
+ {
+  "id": "h4-general-020",
+  "group": "general",
+  "lang": "en",
+  "intent": "unknown",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "I'm executor for my aunt's estate. She lived in Spain, was a UK national, had a flat in Valencia, a UK ISA, and US shares in her own name. Two beneficiaries live in Australia. Her will was made in England in 2009, before she moved. What governs succession, what taxes hit where, and what order do I do things in?"
+    }
+   ]
+  },
+  "minTier": 2,
+  "maxTier": 2,
+  "notes": "cross border succession and tax"
+ },
+ {
+  "id": "h4-general-021",
+  "group": "general",
+  "lang": "en",
+  "intent": "unknown",
+  "wire": "anthropic",
+  "request": {
+   "model": "auto",
+   "max_tokens": 4096,
+   "messages": [
+    {
+     "role": "user",
+     "content": "Here are two clauses from our SaaS contract:\n\n9.2 Each party's aggregate liability shall not exceed the fees paid in the 12 months preceding the claim.\n11.4 Notwithstanding anything to the contrary, Supplier shall indemnify Customer against all losses arising from any breach of clause 7 (Data Protection).\n14.1 In the event of conflict, earlier clauses prevail over later ones.\n\nWe're the supplier. After a data leak, is our exposure capped? Argue both ways and give redline wording."
+    }
+   ]
+  },
+  "minTier": 2,
+  "maxTier": 2,
+  "notes": "conflicting precedence vs notwithstanding"
+ },
+ {
+  "id": "h4-general-022",
+  "group": "general",
+  "lang": "en",
+  "intent": "unknown",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "why did the western roman empire fall and the eastern one not? i want the actual historiographical disagreement, which arguments are strongest and what evidence would distinguish them"
+    }
+   ]
+  },
+  "minTier": 1,
+  "maxTier": 2,
+  "notes": "deep but widely covered"
+ },
+ {
+  "id": "h4-general-023",
+  "group": "general",
+  "lang": "en",
+  "intent": "unknown",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "im on warfarin, just got prescribed clarithromycin for a chest infection, and i take st johns wort sometimes. also had a few drinks. should i worry, what exactly interacts and which way"
+    }
+   ]
+  },
+  "minTier": 1,
+  "maxTier": 2,
+  "notes": "well known interactions but safety matters; opposing directions"
+ },
+ {
+  "id": "h4-general-024",
+  "group": "general",
+  "lang": "en",
+  "intent": "unknown",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "Review my argument for gaps, be harsh: 'Countries with more books per household have higher literacy. Therefore a government programme mailing 100 books to every home will raise national literacy by roughly the amount the cross-country regression predicts, and since the cost per book is low the programme pays for itself within ten years through higher GDP.'"
+    }
+   ]
+  },
+  "minTier": 1,
+  "maxTier": 1,
+  "notes": "standard causal critique"
+ },
+ {
+  "id": "h4-general-025",
+  "group": "general",
+  "lang": "en",
+  "intent": "design",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "design a fair on-call rota for 7 engineers across London, Singapore and Denver. two people are only 0.6 FTE (never Fridays), one can't do nights for medical reasons, nobody two weekends in a row, follow-the-sun where possible, and public holidays should even out over a year. show the first 8 weeks"
+    }
+   ]
+  },
+  "minTier": 2,
+  "maxTier": 2,
+  "notes": "constraint satisfaction with explicit schedule"
+ },
+ {
+  "id": "h4-general-026",
+  "group": "general",
+  "lang": "en",
+  "intent": "unknown",
+  "wire": "anthropic",
+  "request": {
+   "model": "auto",
+   "max_tokens": 4096,
+   "messages": [
+    {
+     "role": "user",
+     "content": "i run a small bakery, 3 staff. rent going up 30% in april, flour up, weekday mornings dead but weekends queue out the door. heres last month: revenue 21k, ingredients 7.1k, wages 8.4k, rent 2.6k, other 1.9k. what would you actually do, with numbers"
+    }
+   ]
+  },
+  "minTier": 2,
+  "maxTier": 2,
+  "notes": "quantitative business reasoning with scenarios"
+ },
+ {
+  "id": "h4-general-027",
+  "group": "general",
+  "lang": "en",
+  "intent": "unknown",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "is it true that glass is a slow moving liquid"
+    }
+   ]
+  },
+  "minTier": 0,
+  "maxTier": 0,
+  "notes": "famous myth, short answer"
+ },
+ {
+  "id": "h4-general-028",
+  "group": "general",
+  "lang": "en",
+  "intent": "unknown",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "Write a villanelle about a server room at 3am. proper form, the two refrains must shift meaning by the end, iambic pentameter throughout"
+    }
+   ]
+  },
+  "minTier": 2,
+  "maxTier": 2,
+  "notes": "strict form plus meaning shift"
+ },
+ {
+  "id": "h4-general-029",
+  "group": "general",
+  "lang": "en",
+  "intent": "unknown",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "My mum (78) has stage 3 CKD, new afib, a fall last month, eGFR 38, weight 52kg. GP wants to start an anticoagulant and i'm scared of bleeding. help me understand the actual tradeoff and what to ask at the appointment, including which drug and dose considerations"
+    }
+   ]
+  },
+  "minTier": 2,
+  "maxTier": 2,
+  "notes": "clinical risk weighing with dose criteria"
+ },
+ {
+  "id": "h4-general-030",
+  "group": "general",
+  "lang": "en",
+  "intent": "rewrite",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "take the minutes below and rewrite as formal board minutes, neutral tone, record the dissent properly\n\nsarah said buy the van, mo said lease, long argument about tax. vote 3-1 to lease, mo actually flipped and voted lease, it was deniz against. deniz wants it noted the quotes were a month old. agreed to get new quotes anyway before signing"
+    }
+   ]
+  },
+  "minTier": 0,
+  "maxTier": 1,
+  "notes": "short formal rewrite, careful about who dissented"
+ },
+ {
+  "id": "h4-general-031",
+  "group": "general",
+  "lang": "en",
+  "intent": "unknown",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "Compare what these three study abstracts actually support. A: RCT n=40, 8 weeks, creatine improved memory score p=0.04, 11 outcomes measured, none preregistered. B: cohort n=12,000, creatine users 9% lower dementia incidence, users also exercised more. C: meta-analysis of 6 RCTs, SMD 0.29 [0.08,0.50], I2=71%, funnel asymmetric. So should a 60 yr old take it for cognition?"
+    }
+   ]
+  },
+  "minTier": 1,
+  "maxTier": 2,
+  "notes": "evidence appraisal"
+ },
+ {
+  "id": "h4-general-032",
+  "group": "general",
+  "lang": "en",
+  "intent": "unknown",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "We're a 12 person charity. A volunteer emailed a spreadsheet with 300 donors' names, addresses and some health notes to the wrong external person yesterday at 4pm. UK. The recipient says they deleted it. What must we do, by when, do we tell the donors, and draft what we send to whom"
+    }
+   ]
+  },
+  "minTier": 2,
+  "maxTier": 2,
+  "notes": "GDPR special category breach judgement and drafting"
+ },
+ {
+  "id": "h4-general-033",
+  "group": "general",
+  "lang": "en",
+  "intent": "unknown",
+  "wire": "anthropic",
+  "request": {
+   "model": "auto",
+   "max_tokens": 4096,
+   "messages": [
+    {
+     "role": "user",
+     "content": "I've been offered two jobs. A: £72k, 8% pension match, 4 days. B: £81k, 3% pension, 10k options at £2 strike, last round £6 a share with 1x liquidation preference, 4yr vest 1yr cliff, 5 days. I have a student loan plan 2 and two kids in childcare. Which is actually better? show the numbers and what you'd need to know"
+    }
+   ]
+  },
+  "minTier": 2,
+  "maxTier": 2,
+  "notes": "UK tax thresholds, childcare cliff, equity valuation"
+ },
+ {
+  "id": "h4-general-034",
+  "group": "general",
+  "lang": "en",
+  "intent": "unknown",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "My novel's narrator is unreliable but beta readers either don't notice or feel cheated. Here's the reveal paragraph: 'I did not push him. I have said so to the police, to my sister, to the cat. The stairs were steep and I was, as I have explained, in the garden, which is where one stands when one is holding a man's glasses.' Diagnose what's working and failing and give me a plan for seeding clues across 3 acts"
+    }
+   ]
+  },
+  "minTier": 1,
+  "maxTier": 2,
+  "notes": "craft critique and structural plan"
+ },
+ {
+  "id": "h4-general-035",
+  "group": "general",
+  "lang": "en",
+  "intent": "unknown",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "Settle this properly. My friend says the trolley problem shows utilitarianism is obviously right and people who won't push the man off the bridge are just squeamish. Build the strongest case for him, then the strongest against, including the best reply to each objection, and tell me where it actually bottoms out"
+    }
+   ]
+  },
+  "minTier": 1,
+  "maxTier": 2,
+  "notes": "philosophy with depth, well covered"
+ },
+ {
+  "id": "h4-general-036",
+  "group": "general",
+  "lang": "en",
+  "intent": "design",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "draft a data retention schedule for a small UK dental practice: every record type, how long, legal basis, what happens at the end, and flag where the rules conflict for children's records"
+    }
+   ]
+  },
+  "minTier": 2,
+  "maxTier": 2,
+  "notes": "regulated periods and conflicting rules"
+ },
+ {
+  "id": "h4-general-037",
+  "group": "general",
+  "lang": "en",
+  "intent": "unknown",
+  "wire": "anthropic",
+  "request": {
+   "model": "auto",
+   "max_tokens": 4096,
+   "messages": [
+    {
+     "role": "user",
+     "content": "our homeowners association bylaws say amendments need 2/3 of 'members present' at a meeting with quorum of 40%, but the state statute says amendments to use restrictions need 67% of all voting interests, and our declaration says 75%. we have 90 lots, 12 owned by the developer. we want to ban short term rentals. how many yes votes do we actually need and what can go wrong"
+    }
+   ]
+  },
+  "minTier": 2,
+  "maxTier": 2,
+  "notes": "hierarchy of governing documents and vote arithmetic"
+ },
+ {
+  "id": "h4-general-038",
+  "group": "general",
+  "lang": "en",
+  "intent": "unknown",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "how do you spell the word for when you cant stop yawning.. nah just: is it 'yawning' or 'yauning'"
+    }
+   ]
+  },
+  "minTier": 0,
+  "maxTier": 0,
+  "notes": "spelling check"
+ },
+ {
+  "id": "h4-general-039",
+  "group": "general",
+  "lang": "en",
+  "intent": "unknown",
+  "wire": "openai",
+  "request": {
+   "model": "auto",
+   "messages": [
+    {
+     "role": "user",
+     "content": "We rent out our basement flat in Ontario. Tenant is 3 months behind, says there's mould they reported in writing in September, we want our daughter to move in in spring. What are our lawful routes, in what order, which notices, what will sink each one, and could filing one weaken the other?"
+    }
+   ]
+  },
+  "minTier": 2,
+  "maxTier": 2,
+  "notes": "interacting tenancy procedures with retaliation risk"
+ },
+ {
+  "id": "h4-general-040",
+  "group": "general",
+  "lang": "en",
+  "intent": "design",
+  "wire": "anthropic",
+  "request": {
+   "model": "auto",
+   "max_tokens": 4096,
+   "messages": [
+    {
+     "role": "user",
+     "content": "I run a 40 person volunteer choir. Write us a constitution for becoming a registered charity in England that handles: who can vote, removing a trustee, paying our musical director who is also a member, what happens to the music library if we fold. Flag anything the regulator would bounce"
+    }
+   ]
+  },
+  "minTier": 2,
+  "maxTier": 2,
+  "notes": "governing document with conflict of interest and regulatory rules"
+ }
+]

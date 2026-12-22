@@ -15,6 +15,9 @@ var (
 	finishKey    = []byte(`"finish_reason":`)
 	contentKey   = []byte(`"content":`)
 	toolCallsKey = []byte(`"tool_calls":`)
+
+	functionCallKey = []byte(`"function_call":`)
+	refusalKey      = []byte(`"refusal":`)
 )
 
 // withAnswerFlags sets the answer-quality flags from a finish reason and whether any
@@ -102,9 +105,10 @@ func keyHasValue(data, key []byte) bool {
 	return false
 }
 
-// chunkHasOutput reports whether one stream chunk carries answer text or a tool call.
+// chunkHasOutput reports whether one stream chunk carries answer text, a refusal or a call.
 func chunkHasOutput(data []byte) bool {
-	return keyHasValue(data, contentKey) || keyHasValue(data, toolCallsKey)
+	return keyHasValue(data, contentKey) || keyHasValue(data, toolCallsKey) ||
+		keyHasValue(data, functionCallKey) || keyHasValue(data, refusalKey)
 }
 
 // badResult reports whether a finished attempt counts as a bad outcome: a retryable mid-stream failure,

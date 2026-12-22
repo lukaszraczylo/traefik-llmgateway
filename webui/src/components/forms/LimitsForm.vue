@@ -1,13 +1,24 @@
 <script setup lang="ts">
 import { Callout } from '@perfect-design/ui'
-import { computed, reactive, ref } from 'vue'
+import { computed, ref } from 'vue'
 
 import TargetPicker from '@/components/forms/TargetPicker.vue'
 import NumberField from '@/components/NumberField.vue'
 import SnippetBlock from '@/components/SnippetBlock.vue'
+import { usePrefill } from '@/composables/usePrefill'
+import { useRunningSection } from '@/composables/useRunningSection'
 import { useTargetPicker } from '@/composables/useTargetPicker'
-import { groupLimitsSnippet, groupMemberLimitsSnippet, isValidNonNegative, isValidNonNegativeInt, userLimitsJsonFragment } from '@/lib/snippets'
-import type { LimitKey, LimitsConfig } from '@/types/api'
+import { entryOf, inlineUser } from '@/lib/running-entry'
+import {
+  groupLimitsSnippet,
+  groupMemberLimitsSnippet,
+  isValidNonNegative,
+  isValidNonNegativeInt,
+  limitsFromForm,
+  limitsToForm,
+  userLimitsJsonFragment,
+} from '@/lib/snippets'
+import type { LimitKey } from '@/types/api'
 
 /**
  * LimitsForm (ChangeHelper, redesign-plan.md section 3.4) builds a
@@ -54,55 +65,57 @@ const FIELDS: { key: LimitKey; label: string }[] = [
   { key: 'costPerMonthUSD', label: 'Cost/month (USD)' },
 ]
 
-const raw = reactive<Record<LimitKey, string>>({
-  requestsPerMinute: '',
-  requestsPerDay: '',
-  tokensPerMinute: '',
-  tokensPerDay: '',
-  tokensPerMonth: '',
-  costPerDayUSD: '',
-  costPerMonthUSD: '',
-})
-
-/** invalidFields lists every field whose entered text is non-empty but fails its own domain check (fieldValid above) — surfaced individually rather than one generic "invalid input" message, so the operator can see exactly which field to fix. Split by INTEGER_FIELDS so the error text is accurate for both: a fraction is invalid for requestsPerMinute etc. but perfectly valid for costPerDayUSD/costPerMonthUSD. */
-const invalidFields = computed(() =>
-  FIELDS.filter(({ key }) => String(raw[key]).trim() !== '' && !fieldValid(key, Number(raw[key]))).map((f) => f.label),
-)
-/** fieldInvalid is the per-input twin of invalidFields, so each input can carry aria-invalid. */
-function fieldInvalid(key: (typeof FIELDS)[number]['key']): boolean {
-  return String(raw[key]).trim() !== '' && !fieldValid(key, Number(raw[key]))
-}
-const invalidIntegerFields = computed(() =>
-  FIELDS.filter(({ key }) => INTEGER_FIELDS.has(key) && String(raw[key]).trim() !== '' && !fieldValid(key, Number(raw[key]))).map((f) => f.label),
-)
-const invalidDecimalFields = computed(() =>
-  FIELDS.filter(({ key }) => !INTEGER_FIELDS.has(key) && String(raw[key]).trim() !== '' && !fieldValid(key, Number(raw[key]))).map((f) => f.label),
-)
-
-const limits = computed<LimitsConfig>(() => {
-  const out: LimitsConfig = {}
-  for (const { key } of FIELDS) {
-    const value = Number(raw[key])
-    if (String(raw[key]).trim() !== '' && fieldValid(key, value) && value > 0) out[key] = value
-  }
-  return out
-})
-
 /** perMember emits the group's values as `memberLimits` (one counter per member user) instead of the shared aggregate `limits`; only meaningful for a group target. */
 const perMember = ref(false)
 
+const { entry, ready, loadError } = useRunningSection(null)
+
+// The running block the snippet replaces. A user from a users file has none here.
+const base = computed(() => {
+  const name = targetName.value.trim()
+  if (targetKind.value === 'user') return entryOf(inlineUser(entry('users'), name)?.limits)
+  const group = entryOf(entryOf(entry('groups'))?.[name])
+  return group ? (entryOf(group[perMember.value ? 'memberLimits' : 'limits']) ?? {}) : undefined
+})
+const unknownUser = computed(() => targetKind.value === 'user' && !inlineUser(entry('users'), targetName.value.trim()))
+const target = usePrefill(
+  () => `${targetKind.value} ${targetName.value.trim()} ${perMember.value}`,
+  () => base.value,
+  (current) => limitsToForm(entryOf(current)),
+  limitsToForm(undefined),
+)
+const raw = computed(() => target.value.form)
+
+/** invalidFields lists every field whose entered text is non-empty but fails its own domain check (fieldValid above) — surfaced individually rather than one generic "invalid input" message, so the operator can see exactly which field to fix. Split by INTEGER_FIELDS so the error text is accurate for both: a fraction is invalid for requestsPerMinute etc. but perfectly valid for costPerDayUSD/costPerMonthUSD. */
+const invalidFields = computed(() =>
+  FIELDS.filter(({ key }) => String(raw.value[key]).trim() !== '' && !fieldValid(key, Number(raw.value[key]))).map((f) => f.label),
+)
+/** fieldInvalid is the per-input twin of invalidFields, so each input can carry aria-invalid. */
+function fieldInvalid(key: (typeof FIELDS)[number]['key']): boolean {
+  return String(raw.value[key]).trim() !== '' && !fieldValid(key, Number(raw.value[key]))
+}
+const invalidIntegerFields = computed(() =>
+  FIELDS.filter(({ key }) => INTEGER_FIELDS.has(key) && String(raw.value[key]).trim() !== '' && !fieldValid(key, Number(raw.value[key]))).map((f) => f.label),
+)
+const invalidDecimalFields = computed(() =>
+  FIELDS.filter(({ key }) => !INTEGER_FIELDS.has(key) && String(raw.value[key]).trim() !== '' && !fieldValid(key, Number(raw.value[key]))).map((f) => f.label),
+)
+
+const limits = computed(() => limitsFromForm(raw.value, base.value))
+
 const snippet = computed<string | null>(() => {
-  if (!nameValid.value || invalidFields.value.length > 0) return null
-  if (Object.keys(limits.value).length === 0) return null
-  if (targetKind.value !== 'group') return userLimitsJsonFragment(limits.value)
-  return perMember.value
-    ? groupMemberLimitsSnippet(targetName.value.trim(), limits.value)
-    : groupLimitsSnippet(targetName.value.trim(), limits.value)
+  if (!ready.value || !nameValid.value || invalidFields.value.length > 0) return null
+  if (Object.keys(limits.value).length === 0 && Object.keys(base.value ?? {}).length === 0) return null
+  if (targetKind.value !== 'group') return userLimitsJsonFragment(limits.value, base.value)
+  const build = perMember.value ? groupMemberLimitsSnippet : groupLimitsSnippet
+  return build(targetName.value.trim(), limits.value, base.value)
 })
 </script>
 
 <template>
-  <div class="flex flex-col gap-4">
+  <p v-if="loadError" role="alert" class="text-destructive text-sm">{{ loadError }} No snippet is built, because it could erase settings.</p>
+  <p v-else-if="!ready" class="text-muted-foreground text-sm">Loading the running config…</p>
+  <div v-else class="flex flex-col gap-4">
     <TargetPicker
       :target-kind="targetKind"
       :target-name="targetName"
@@ -139,5 +152,6 @@ const snippet = computed<string | null>(() => {
 
     <SnippetBlock v-if="snippet" :label="snippetLabel" :text="snippet" />
     <p v-else class="text-sm text-muted-foreground">Pick a target and at least one limit to build a snippet.</p>
+    <p v-if="snippet && unknownUser" class="text-xs text-muted-foreground" data-testid="replaces-note">This block replaces the user's whole limits object, whose present values the form cannot read, so enter every limit that must stay.</p>
   </div>
 </template>

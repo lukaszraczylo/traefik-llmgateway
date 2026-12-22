@@ -130,3 +130,28 @@ func TestAdminRouters_ContextTokensAndStats(t *testing.T) {
 		{From: "small", To: "big", Count: 1},
 	}, auto.Stats.Escalations)
 }
+
+func TestAdminRoutersShowTailAndPinKeys(t *testing.T) {
+	t.Parallel()
+	off := false
+	for _, want := range []bool{true, false} {
+		cfg := adminRouterTestConfig()
+		auto := cfg.SmartRouters["auto"]
+		auto.Classifier = smartClassifierV2
+		auto.Session = &SmartRouterSessionConfig{Enabled: true}
+		if !want {
+			auto.AskTextTail, auto.Session.PinIgnoresMargin = &off, &off
+		}
+		h, _ := newAdminGatewayHandle(t, cfg)
+		rec := httptest.NewRecorder()
+		h.ServeHTTP(rec, adminRequest(http.MethodGet, adminOverviewPath, "sk-admin1"))
+		require.Equal(t, http.StatusOK, rec.Code)
+		var ov adminOverviewResponse
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &ov))
+		require.Len(t, ov.Routers, 2)
+		assert.Equal(t, want, ov.Routers[0].AskTextTail)
+		require.NotNil(t, ov.Routers[0].PinIgnoresMargin)
+		assert.Equal(t, want, *ov.Routers[0].PinIgnoresMargin)
+		assert.Nil(t, ov.Routers[1].PinIgnoresMargin, "a router without sessions has no pin")
+	}
+}

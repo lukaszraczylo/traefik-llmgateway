@@ -197,29 +197,40 @@ func (o *oidcAuthenticator) authenticate(ctx context.Context, token string, over
 			return nil, authUnauthorized, oidcReasonIDPUnavailable
 		}
 	} else {
-		// The verification serves every waiter, so no single caller's
-		// cancel may abort it; the provider bounds it with its own timeout.
-		call.slot, call.cacheable = o.verify(context.Background(), token, now)
+		o.lead(key, call, token, now)
 	}
 	slot := call.slot
 
 	o.mu.Lock()
 	defer o.mu.Unlock()
-	if !waiting {
-		delete(o.calls, key)
-		close(call.done)
-		if call.cacheable {
-			if slot.status == authOK {
-				o.tokens.put(key, slot)
-			} else {
-				o.rejects.put(key, slot)
-			}
-		}
-	}
 	if slot.status != authOK {
 		return nil, slot.status, slot.reason
 	}
 	return o.userFor(slot, overrides[slot.identity]), authOK, ""
+}
+
+// lead verifies token for every waiter on call. The release is deferred: a
+// panic in verify must not leave the waiters and later callers blocked.
+func (o *oidcAuthenticator) lead(key string, call *oidcCall, token string, now time.Time) {
+	defer func() {
+		if call.slot == nil {
+			call.slot = o.refuse(authUnauthorized, oidcReasonIDPUnavailable, now)
+		}
+		o.mu.Lock()
+		defer o.mu.Unlock()
+		delete(o.calls, key)
+		close(call.done)
+		if call.cacheable {
+			if call.slot.status == authOK {
+				o.tokens.put(key, call.slot)
+			} else {
+				o.rejects.put(key, call.slot)
+			}
+		}
+	}()
+	// The verification serves every waiter, so no single caller's
+	// cancel may abort it; the provider bounds it with its own timeout.
+	call.slot, call.cacheable = o.verify(context.Background(), token, now)
 }
 
 // verify checks token at the IdP or locally and returns its verdict as a

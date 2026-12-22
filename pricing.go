@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"math"
 	"sort"
+	"strings"
 	"sync"
 )
 
@@ -86,7 +87,26 @@ func costMicrosKnownFor(model string, u usage, overrides map[string]*ModelPricin
 		warnUnknownModelFor(model, warn)
 		return 0, false
 	}
-	return computeCostMicros(price, u), true
+	return computeCostMicros(withAnthropicOneHourRate(model, price), u), true
+}
+
+// anthropicOneHourMultiple is Anthropic's one-hour cache-write price as a
+// multiple of the input price.
+const anthropicOneHourMultiple = 2
+
+// withAnthropicOneHourRate prices an unset one-hour write of a Claude model,
+// never below the five-minute rate.
+func withAnthropicOneHourRate(model string, price ModelPricing) ModelPricing {
+	if price.CacheWrite1hPerM != nil || !strings.Contains(strings.ToLower(model), "claude") {
+		return price
+	}
+	// Yaegi v0.16.1 has no max builtin.
+	rate := anthropicOneHourMultiple * price.InputPerM
+	if price.CacheWritePerM != nil && *price.CacheWritePerM > rate {
+		rate = *price.CacheWritePerM
+	}
+	price.CacheWrite1hPerM = &rate
+	return price
 }
 
 // computeCostMicros is costMicrosKnownFor's arithmetic: price's two per-1M-token rates, each scaled to
@@ -128,10 +148,19 @@ func computeCostMicros(price ModelPricing, u usage) int64 {
 	writeMicrosPerM := cacheRateMicrosPerM(price.CacheWritePerM, inputMicrosPerM)
 
 	cached, write, uncached := splitPromptTokens(u)
+	write1h := u.cacheWrite1h
+	if write1h < 0 {
+		write1h = 0
+	}
+	if write1h > write {
+		write1h = write
+	}
+	oneHourMicrosPerM := int64(math.Round(price.cacheWrite1hPerM() * tokensPerMillion))
 
 	total := saturatingMulInt64(uncached, inputMicrosPerM)
 	total = saturatingAddInt64(total, saturatingMulInt64(cached, cachedMicrosPerM))
-	total = saturatingAddInt64(total, saturatingMulInt64(write, writeMicrosPerM))
+	total = saturatingAddInt64(total, saturatingMulInt64(write-write1h, writeMicrosPerM))
+	total = saturatingAddInt64(total, saturatingMulInt64(write1h, oneHourMicrosPerM))
 	total = saturatingAddInt64(total, saturatingMulInt64(u.completion, outputMicrosPerM))
 
 	return roundedDivInt64(total, tokensPerMillion)

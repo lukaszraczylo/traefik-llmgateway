@@ -11,7 +11,7 @@ import (
 
 // sseScannerInitialBufSize is bufio.Scanner's starting token buffer for
 // readSSE. It grows on demand up to sseScannerMaxLineSize.
-const sseScannerInitialBufSize = 64 * 1024
+const sseScannerInitialBufSize = 4 * 1024
 
 // sseScannerMaxLineSize caps a single text/event-stream field line at
 // 4MiB. Upstream LLM SSE events can carry large data lines — a
@@ -365,6 +365,8 @@ func (s *sseWriter) writeDone() {
 type flushWriter struct {
 	w io.Writer
 	f http.Flusher
+	// err is the first failed write, which tells it from a failed read in io.Copy.
+	err error
 }
 
 // newFlushWriter returns a flushWriter wrapping w, asserting once
@@ -380,6 +382,9 @@ func newFlushWriter(w io.Writer) *flushWriter {
 // non-nil.
 func (fw *flushWriter) Write(b []byte) (int, error) {
 	n, err := fw.w.Write(b)
+	if err != nil && fw.err == nil {
+		fw.err = err
+	}
 	if fw.f != nil {
 		fw.f.Flush()
 	}

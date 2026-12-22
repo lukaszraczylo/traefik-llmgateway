@@ -4,7 +4,7 @@
     {
       "role": "model",
       "parts": [
-        {"functionCall": {"name": "get_weather", "args": {"location": "Paris"}}},
+        {"functionCall": {"name": "get_weather", "args": {"location": "Paris"}}, "thoughtSignature": "skip_thought_signature_validator"},
         {"functionCall": {"name": "get_weather", "args": {"location": "Tokyo"}}}
       ]
     },

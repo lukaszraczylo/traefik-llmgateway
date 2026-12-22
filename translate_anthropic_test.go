@@ -987,7 +987,7 @@ func TestOpenAIToolsFromAnthropic_MapsFieldsAndSkipsMalformedEntries(t *testing.
 		map[string]any{"name": "empty_schema_tool", "input_schema": map[string]any{}},
 	}
 
-	out := openAIToolsFromAnthropic(toolsRaw)
+	out, _ := openAIToolsFromAnthropic(toolsRaw)
 	if len(out) != 3 {
 		t.Fatalf("len(out) = %d, want 3 (the malformed entry must be skipped)", len(out))
 	}
@@ -1221,5 +1221,21 @@ func TestToInt64_Saturates(t *testing.T) {
 				t.Errorf("toInt64(%v) = (%d, %v), want (%d, %v)", tt.in, got, ok, tt.want, tt.wantOK)
 			}
 		})
+	}
+}
+
+func TestAnthropicResponseFormatWithoutATypeIsDropped(t *testing.T) {
+	for _, v := range []any{map[string]any{}, "json_object"} {
+		req := map[string]any{"model": "m", "messages": []any{}, "response_format": v}
+		out, err := anthropicRequestFromOpenAI(req)
+		if err != nil {
+			t.Fatalf("response_format %v: %v", v, err)
+		}
+		if _, ok := out["output_config"]; ok {
+			t.Errorf("response_format %v: output_config sent", v)
+		}
+		if got := anthropicDroppedFields(req); len(got) != 1 || got[0] != "response_format" {
+			t.Errorf("response_format %v: dropped = %v", v, got)
+		}
 	}
 }

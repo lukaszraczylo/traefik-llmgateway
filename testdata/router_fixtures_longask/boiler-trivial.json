@@ -1,0 +1,104 @@
+[
+ {
+  "id": "longask-boiler-trivial-typo",
+  "group": "boiler-trivial",
+  "lang": "en",
+  "wire": "openai",
+  "notes": "written for askTextTail, labels set before measurement",
+  "minTier": 0,
+  "maxTier": 1,
+  "request": {
+   "messages": [
+    {
+     "role": "user",
+     "content": "You are running inside the company assistant. Follow the workspace rules. Keep answers short and polite. Never share internal links with people outside the team.\n\nReminder from the client: the current date is shown in the header, the user prefers British spelling, and the workspace has notifications turned on.\n\nFormatting rules. Use headings only for long answers. Put commands in a block. Do not apologise more than once.\n\nYou are running inside the company assistant. Follow the workspace rules. Keep answers short and polite. Never share internal links with people outside the team.\n\nReminder from the client: the current date is shown in the header, the user prefers British spelling, and the workspace has notifications turned on.\n\nFormatting rules. Use headings only for long answers. Put commands in a block. Do not apologise more than once.\n\nYou are running inside the company assistant. Follow the workspace rules. Keep answers short and polite. Never share internal links with people outside the team.\n\nReminder from the client: the current date is shown in the header, the user prefers British spelling, and the workspace has notifications turned on.\n\nFormatting rules. Use headings only for long answers. Put commands in a block. Do not apologise more than once.\n\nYou are running inside the company assistant. Follow the workspace rules. Keep answers short and polite. Never share internal links with people outside the team.\n\nReminder from the client: the current date is shown in the header, the user prefers British spelling, and the workspace has notifications turned on.\n\nFormatting rules. Use headings only for long answers. Put commands in a block. Do not apologise more than once.\n\nYou are running inside the company assistant. Follow the workspace rules. Keep answers short and polite. Never share internal links with people outside the team.\n\nReminder from the client: the current date is shown in the header, the user prefers British spelling, and the workspace has notifications turned on.\n\nFix the typo: \"recieve\"."
+    }
+   ]
+  }
+ },
+ {
+  "id": "longask-boiler-trivial-hi",
+  "group": "boiler-trivial",
+  "lang": "en",
+  "wire": "openai",
+  "notes": "written for askTextTail, labels set before measurement",
+  "minTier": 0,
+  "maxTier": 1,
+  "request": {
+   "messages": [
+    {
+     "role": "user",
+     "content": "You are running inside the company assistant. Follow the workspace rules. Keep answers short and polite. Never share internal links with people outside the team.\n\nReminder from the client: the current date is shown in the header, the user prefers British spelling, and the workspace has notifications turned on.\n\nFormatting rules. Use headings only for long answers. Put commands in a block. Do not apologise more than once.\n\nYou are running inside the company assistant. Follow the workspace rules. Keep answers short and polite. Never share internal links with people outside the team.\n\nReminder from the client: the current date is shown in the header, the user prefers British spelling, and the workspace has notifications turned on.\n\nFormatting rules. Use headings only for long answers. Put commands in a block. Do not apologise more than once.\n\nYou are running inside the company assistant. Follow the workspace rules. Keep answers short and polite. Never share internal links with people outside the team.\n\nReminder from the client: the current date is shown in the header, the user prefers British spelling, and the workspace has notifications turned on.\n\nFormatting rules. Use headings only for long answers. Put commands in a block. Do not apologise more than once.\n\nYou are running inside the company assistant. Follow the workspace rules. Keep answers short and polite. Never share internal links with people outside the team.\n\nReminder from the client: the current date is shown in the header, the user prefers British spelling, and the workspace has notifications turned on.\n\nFormatting rules. Use headings only for long answers. Put commands in a block. Do not apologise more than once.\n\nYou are running inside the company assistant. Follow the workspace rules. Keep answers short and polite. Never share internal links with people outside the team.\n\nReminder from the client: the current date is shown in the header, the user prefers British spelling, and the workspace has notifications turned on.\n\nService overview. The billing service stores invoices in a database and exposes an interface for the web client. The architecture has two parts, and each part is deployed on its own.\n\nOperations notes. A failed nightly job is retried once. If it fails again the on call engineer checks the dashboard and restarts the worker. The schema changes are reviewed on Mondays.\n\nService overview. The billing service stores invoices in a database and exposes an interface for the web client. The architecture has two parts, and each part is deployed on its own.\n\nOperations notes. A failed nightly job is retried once. If it fails again the on call engineer checks the dashboard and restarts the worker. The schema changes are reviewed on Mondays.\n\nService overview. The billing service stores invoices in a database and exposes an interface for the web client. The architecture has two parts, and each part is deployed on its own.\n\nOperations notes. A failed nightly job is retried once. If it fails again the on call engineer checks the dashboard and restarts the worker. The schema changes are reviewed on Mondays.\n\nService overview. The billing service stores invoices in a database and exposes an interface for the web client. The architecture has two parts, and each part is deployed on its own.\n\nOperations notes. A failed nightly job is retried once. If it fails again the on call engineer checks the dashboard and restarts the worker. The schema changes are reviewed on Mondays.\n\nService overview. The billing service stores invoices in a database and exposes an interface for the web client. The architecture has two parts, and each part is deployed on its own.\n\nOperations notes. A failed nightly job is retried once. If it fails again the on call engineer checks the dashboard and restarts the worker. The schema changes are reviewed on Mondays.\n\nService overview. The billing service stores invoices in a database and exposes an interface for the web client. The architecture has two parts, and each part is deployed on its own.\n\nhello, how are you?"
+    }
+   ]
+  }
+ },
+ {
+  "id": "longask-boiler-trivial-capital",
+  "group": "boiler-trivial",
+  "lang": "en",
+  "wire": "openai",
+  "notes": "written for askTextTail, labels set before measurement",
+  "minTier": 0,
+  "maxTier": 1,
+  "request": {
+   "messages": [
+    {
+     "role": "user",
+     "content": "You are running inside the company assistant. Follow the workspace rules. Keep answers short and polite. Never share internal links with people outside the team.\n\nReminder from the client: the current date is shown in the header, the user prefers British spelling, and the workspace has notifications turned on.\n\nFormatting rules. Use headings only for long answers. Put commands in a block. Do not apologise more than once.\n\nYou are running inside the company assistant. Follow the workspace rules. Keep answers short and polite. Never share internal links with people outside the team.\n\nReminder from the client: the current date is shown in the header, the user prefers British spelling, and the workspace has notifications turned on.\n\nFormatting rules. Use headings only for long answers. Put commands in a block. Do not apologise more than once.\n\nYou are running inside the company assistant. Follow the workspace rules. Keep answers short and polite. Never share internal links with people outside the team.\n\nReminder from the client: the current date is shown in the header, the user prefers British spelling, and the workspace has notifications turned on.\n\nFormatting rules. Use headings only for long answers. Put commands in a block. Do not apologise more than once.\n\nYou are running inside the company assistant. Follow the workspace rules. Keep answers short and polite. Never share internal links with people outside the team.\n\nReminder from the client: the current date is shown in the header, the user prefers British spelling, and the workspace has notifications turned on.\n\nFormatting rules. Use headings only for long answers. Put commands in a block. Do not apologise more than once.\n\nYou are running inside the company assistant. Follow the workspace rules. Keep answers short and polite. Never share internal links with people outside the team.\n\nReminder from the client: the current date is shown in the header, the user prefers British spelling, and the workspace has notifications turned on.\n\nWhat is the capital of Norway?"
+    }
+   ]
+  }
+ },
+ {
+  "id": "longask-boiler-trivial-yes",
+  "group": "boiler-trivial",
+  "lang": "en",
+  "wire": "openai",
+  "notes": "written for askTextTail, labels set before measurement",
+  "minTier": 0,
+  "maxTier": 1,
+  "request": {
+   "messages": [
+    {
+     "role": "user",
+     "content": "You are running inside the company assistant. Follow the workspace rules. Keep answers short and polite. Never share internal links with people outside the team.\n\nReminder from the client: the current date is shown in the header, the user prefers British spelling, and the workspace has notifications turned on.\n\nFormatting rules. Use headings only for long answers. Put commands in a block. Do not apologise more than once.\n\nYou are running inside the company assistant. Follow the workspace rules. Keep answers short and polite. Never share internal links with people outside the team.\n\nReminder from the client: the current date is shown in the header, the user prefers British spelling, and the workspace has notifications turned on.\n\nFormatting rules. Use headings only for long answers. Put commands in a block. Do not apologise more than once.\n\nYou are running inside the company assistant. Follow the workspace rules. Keep answers short and polite. Never share internal links with people outside the team.\n\nReminder from the client: the current date is shown in the header, the user prefers British spelling, and the workspace has notifications turned on.\n\nFormatting rules. Use headings only for long answers. Put commands in a block. Do not apologise more than once.\n\nYou are running inside the company assistant. Follow the workspace rules. Keep answers short and polite. Never share internal links with people outside the team.\n\nReminder from the client: the current date is shown in the header, the user prefers British spelling, and the workspace has notifications turned on.\n\nFormatting rules. Use headings only for long answers. Put commands in a block. Do not apologise more than once.\n\nYou are running inside the company assistant. Follow the workspace rules. Keep answers short and polite. Never share internal links with people outside the team.\n\nReminder from the client: the current date is shown in the header, the user prefers British spelling, and the workspace has notifications turned on.\n\nService overview. The billing service stores invoices in a database and exposes an interface for the web client. The architecture has two parts, and each part is deployed on its own.\n\nOperations notes. A failed nightly job is retried once. If it fails again the on call engineer checks the dashboard and restarts the worker. The schema changes are reviewed on Mondays.\n\nService overview. The billing service stores invoices in a database and exposes an interface for the web client. The architecture has two parts, and each part is deployed on its own.\n\nOperations notes. A failed nightly job is retried once. If it fails again the on call engineer checks the dashboard and restarts the worker. The schema changes are reviewed on Mondays.\n\nService overview. The billing service stores invoices in a database and exposes an interface for the web client. The architecture has two parts, and each part is deployed on its own.\n\nOperations notes. A failed nightly job is retried once. If it fails again the on call engineer checks the dashboard and restarts the worker. The schema changes are reviewed on Mondays.\n\nService overview. The billing service stores invoices in a database and exposes an interface for the web client. The architecture has two parts, and each part is deployed on its own.\n\nOperations notes. A failed nightly job is retried once. If it fails again the on call engineer checks the dashboard and restarts the worker. The schema changes are reviewed on Mondays.\n\nService overview. The billing service stores invoices in a database and exposes an interface for the web client. The architecture has two parts, and each part is deployed on its own.\n\nOperations notes. A failed nightly job is retried once. If it fails again the on call engineer checks the dashboard and restarts the worker. The schema changes are reviewed on Mondays.\n\nService overview. The billing service stores invoices in a database and exposes an interface for the web client. The architecture has two parts, and each part is deployed on its own.\n\nok, sounds good, go on"
+    }
+   ]
+  }
+ },
+ {
+  "id": "longask-boiler-trivial-date",
+  "group": "boiler-trivial",
+  "lang": "en",
+  "wire": "openai",
+  "notes": "written for askTextTail, labels set before measurement",
+  "minTier": 0,
+  "maxTier": 1,
+  "request": {
+   "messages": [
+    {
+     "role": "user",
+     "content": "You are running inside the company assistant. Follow the workspace rules. Keep answers short and polite. Never share internal links with people outside the team.\n\nReminder from the client: the current date is shown in the header, the user prefers British spelling, and the workspace has notifications turned on.\n\nFormatting rules. Use headings only for long answers. Put commands in a block. Do not apologise more than once.\n\nYou are running inside the company assistant. Follow the workspace rules. Keep answers short and polite. Never share internal links with people outside the team.\n\nReminder from the client: the current date is shown in the header, the user prefers British spelling, and the workspace has notifications turned on.\n\nFormatting rules. Use headings only for long answers. Put commands in a block. Do not apologise more than once.\n\nYou are running inside the company assistant. Follow the workspace rules. Keep answers short and polite. Never share internal links with people outside the team.\n\nReminder from the client: the current date is shown in the header, the user prefers British spelling, and the workspace has notifications turned on.\n\nFormatting rules. Use headings only for long answers. Put commands in a block. Do not apologise more than once.\n\nYou are running inside the company assistant. Follow the workspace rules. Keep answers short and polite. Never share internal links with people outside the team.\n\nReminder from the client: the current date is shown in the header, the user prefers British spelling, and the workspace has notifications turned on.\n\nFormatting rules. Use headings only for long answers. Put commands in a block. Do not apologise more than once.\n\nYou are running inside the company assistant. Follow the workspace rules. Keep answers short and polite. Never share internal links with people outside the team.\n\nReminder from the client: the current date is shown in the header, the user prefers British spelling, and the workspace has notifications turned on.\n\nWhat day of the week comes after Monday?"
+    }
+   ]
+  }
+ },
+ {
+  "id": "longask-boiler-trivial-short",
+  "group": "boiler-trivial",
+  "lang": "en",
+  "wire": "openai",
+  "notes": "written for askTextTail, labels set before measurement",
+  "minTier": 0,
+  "maxTier": 1,
+  "request": {
+   "messages": [
+    {
+     "role": "user",
+     "content": "You are running inside the company assistant. Follow the workspace rules. Keep answers short and polite. Never share internal links with people outside the team.\n\nReminder from the client: the current date is shown in the header, the user prefers British spelling, and the workspace has notifications turned on.\n\nFormatting rules. Use headings only for long answers. Put commands in a block. Do not apologise more than once.\n\nYou are running inside the company assistant. Follow the workspace rules. Keep answers short and polite. Never share internal links with people outside the team.\n\nReminder from the client: the current date is shown in the header, the user prefers British spelling, and the workspace has notifications turned on.\n\nFormatting rules. Use headings only for long answers. Put commands in a block. Do not apologise more than once.\n\nYou are running inside the company assistant. Follow the workspace rules. Keep answers short and polite. Never share internal links with people outside the team.\n\nReminder from the client: the current date is shown in the header, the user prefers British spelling, and the workspace has notifications turned on.\n\nFormatting rules. Use headings only for long answers. Put commands in a block. Do not apologise more than once.\n\nYou are running inside the company assistant. Follow the workspace rules. Keep answers short and polite. Never share internal links with people outside the team.\n\nReminder from the client: the current date is shown in the header, the user prefers British spelling, and the workspace has notifications turned on.\n\nFormatting rules. Use headings only for long answers. Put commands in a block. Do not apologise more than once.\n\nYou are running inside the company assistant. Follow the workspace rules. Keep answers short and polite. Never share internal links with people outside the team.\n\nReminder from the client: the current date is shown in the header, the user prefers British spelling, and the workspace has notifications turned on.\n\nService overview. The billing service stores invoices in a database and exposes an interface for the web client. The architecture has two parts, and each part is deployed on its own.\n\nOperations notes. A failed nightly job is retried once. If it fails again the on call engineer checks the dashboard and restarts the worker. The schema changes are reviewed on Mondays.\n\nService overview. The billing service stores invoices in a database and exposes an interface for the web client. The architecture has two parts, and each part is deployed on its own.\n\nOperations notes. A failed nightly job is retried once. If it fails again the on call engineer checks the dashboard and restarts the worker. The schema changes are reviewed on Mondays.\n\nService overview. The billing service stores invoices in a database and exposes an interface for the web client. The architecture has two parts, and each part is deployed on its own.\n\nOperations notes. A failed nightly job is retried once. If it fails again the on call engineer checks the dashboard and restarts the worker. The schema changes are reviewed on Mondays.\n\nService overview. The billing service stores invoices in a database and exposes an interface for the web client. The architecture has two parts, and each part is deployed on its own.\n\nOperations notes. A failed nightly job is retried once. If it fails again the on call engineer checks the dashboard and restarts the worker. The schema changes are reviewed on Mondays.\n\nService overview. The billing service stores invoices in a database and exposes an interface for the web client. The architecture has two parts, and each part is deployed on its own.\n\nOperations notes. A failed nightly job is retried once. If it fails again the on call engineer checks the dashboard and restarts the worker. The schema changes are reviewed on Mondays.\n\nService overview. The billing service stores invoices in a database and exposes an interface for the web client. The architecture has two parts, and each part is deployed on its own.\n\nShorten this line: we are currently in the process of reviewing it."
+    }
+   ]
+  }
+ }
+]
