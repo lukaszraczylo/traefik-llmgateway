@@ -127,6 +127,8 @@ func TestBreakerProbe(t *testing.T) {
 		t.Parallel()
 		tr := newRequestHealthTracker()
 		l := newSharedStateLoop(newMemoryStore(), func(f func()) { f() }, func(string, ...any) {})
+		// A closed loop starts no refresh, which could wipe the applied trip at any moment.
+		l.close()
 		b := newSharedBreaker(l, "req", []string{"a", "b"}, 3, time.Second, time.Minute, time.Minute)
 		tr.share(b)
 		b.apply([]int64{time.Now().Add(-time.Second).UnixMilli(), 0, 1, 0, 0, 0})
