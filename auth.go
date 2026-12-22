@@ -522,8 +522,12 @@ func matchesGlob(patterns []string, candidate string) bool {
 
 // authEntry is the internal record stored per API-key digest.
 type authEntry struct {
-	user   *user
-	group  *group
+	user  *user
+	group *group
+	// expires is zero for a key that does not expire.
+	expires time.Time
+	// more holds the user's further keys, set on the entry buildEntry returns.
+	more   []*authEntry
 	digest [32]byte
 }
 
@@ -750,6 +754,7 @@ type authStore struct {
 	lastReloadErrMsg string
 	failureLog       logGate
 	throttleLog      logGate
+	expiredLog       logGate
 	fileUserCount    int
 	// anonymousAnyKey admits an unknown key as anonymous instead of 401.
 	anonymousAnyKey bool
@@ -861,7 +866,11 @@ func newAuthStore(cfg *Config) (*authStore, error) {
 		if err != nil {
 			return nil, err
 		}
-		for digest, entry := range set.keyed {
+		keys, err := expandKeys(set.keyed)
+		if err != nil {
+			return nil, err
+		}
+		for digest, entry := range keys {
 			a.inline[digest] = entry
 			a.byDigest[digest] = entry
 		}
@@ -1084,27 +1093,26 @@ func (a *authStore) buildEntry(uc *UserConfig) (*authEntry, error) {
 	if err := uc.Limits.validate(); err != nil {
 		return nil, fmt.Errorf("llmgateway: user %q: %w", uc.Name, err)
 	}
-	key, err := resolveSecret(uc.APIKey)
+	entries, err := resolveUserEntries(uc)
 	if err != nil {
-		return nil, fmt.Errorf("llmgateway: user %q: %w", uc.Name, err)
-	}
-	if key == "" {
-		return nil, fmt.Errorf("llmgateway: user %q has an empty API key", uc.Name)
+		return nil, err
 	}
 	effLimits, limitSources := effectiveUserLimits(uc.Limits, members)
-	digest := sha256.Sum256([]byte(key))
-	return &authEntry{
-		digest: digest,
-		user: &user{
-			limits:       effLimits,
-			limitSources: limitSources,
-			groupNames:   groupNames,
-			name:         uc.Name,
-			groupName:    groupNames[0],
-			admin:        uc.Admin,
-		},
-		group: effective,
-	}, nil
+	owner := &user{
+		limits:       effLimits,
+		limitSources: limitSources,
+		groupNames:   groupNames,
+		name:         uc.Name,
+		groupName:    groupNames[0],
+		admin:        uc.Admin,
+	}
+	for _, entry := range entries {
+		entry.user = owner
+		entry.group = effective
+	}
+	primary := entries[0]
+	primary.more = entries[1:]
+	return primary, nil
 }
 
 // replaceFileUsers rebuilds the file-sourced portion of the store from us. A
@@ -1129,6 +1137,10 @@ func (a *authStore) replaceFileUsers(us []*UserConfig) error {
 	a.buildMu.Lock()
 	defer a.buildMu.Unlock()
 
+	// The inline entries are checked with the whole config; a users file is not.
+	if err := validateAPIKeys(&UsersConfig{Inline: us}); err != nil {
+		return err
+	}
 	// buildUserSet rejects duplicate names within the file only: a file user
 	// overriding an inline user of the same name is intended (doc above).
 	set, err := a.buildUserSet(us)
@@ -1142,7 +1154,11 @@ func (a *authStore) replaceFileUsers(us []*UserConfig) error {
 		}
 		next[digest] = entry
 	}
-	for digest, entry := range set.keyed {
+	keys, err := expandKeys(set.keyed)
+	if err != nil {
+		return err
+	}
+	for digest, entry := range keys {
 		if _, exists := next[digest]; exists {
 			return fmt.Errorf("llmgateway: duplicate API key for user %q", entry.user.name)
 		}
@@ -1322,8 +1338,14 @@ func (a *authStore) authenticateDetail(r *http.Request) (*user, *group, authStat
 		a.recordAuthFailure(clientIP(r))
 		return nil, nil, authUnauthorized, ""
 	}
-	if entry, ok := a.lookupKey(r); ok {
+	entry, ok, expired := a.lookupKey(r)
+	if ok {
 		return entry.user, entry.group, authOK, ""
+	}
+	// An expired key is not an unknown one: no OIDC or anonymous fallback.
+	if expired {
+		a.recordAuthFailure(clientIP(r))
+		return nil, nil, authUnauthorized, ""
 	}
 	var reason string
 	if token, ok := bearerToken(r.Header); ok && a.oidcAuth != nil {
@@ -1355,7 +1377,7 @@ func (a *authStore) authenticateDetail(r *http.Request) (*user, *group, authStat
 // identifyKeyed is identify without the anonymous fallback: the request
 // must present a configured user's key. The admin API uses it.
 func (a *authStore) identifyKeyed(r *http.Request) (*user, *group, bool) {
-	if entry, ok := a.lookupKey(r); ok {
+	if entry, ok, _ := a.lookupKey(r); ok {
 		return entry.user, entry.group, true
 	}
 	a.recordAuthFailure(clientIP(r))
@@ -1363,17 +1385,25 @@ func (a *authStore) identifyKeyed(r *http.Request) (*user, *group, bool) {
 }
 
 // lookupKey resolves r's presented key to a configured user. A miss records
-// no auth failure; the caller decides whether it is one.
-func (a *authStore) lookupKey(r *http.Request) (*authEntry, bool) {
+// no auth failure; the caller decides whether it is one. expired is true when
+// the key is configured but no longer valid.
+func (a *authStore) lookupKey(r *http.Request) (found *authEntry, ok, expired bool) {
 	key, ok := presentedKey(r)
 	if !ok {
-		return nil, false
+		return nil, false, false
 	}
 	digest := sha256.Sum256([]byte(key))
 	a.mu.RLock()
-	entry, found := a.byDigest[digest]
+	entry, known := a.byDigest[digest]
 	a.mu.RUnlock()
-	return entry, found
+	if !known {
+		return nil, false, false
+	}
+	if entry.expiredAt(a.nowFn()) {
+		a.noteExpiredKey(entry.user.name)
+		return nil, false, true
+	}
+	return entry, true, false
 }
 
 // hasCredentialHeader reports whether h carries an Authorization or
@@ -1498,7 +1528,12 @@ func (a *authStore) snapshot() ([]userSummary, []groupSummary) {
 	a.mu.RLock()
 	users := make([]userSummary, 0, len(a.byDigest))
 	memberCounts := make(map[string]int, len(a.groups))
+	seen := make(map[*user]bool, len(a.byDigest))
 	for digest, entry := range a.byDigest {
+		if seen[entry.user] {
+			continue
+		}
+		seen[entry.user] = true
 		source := "file"
 		if a.inline[digest] == entry {
 			source = "inline"

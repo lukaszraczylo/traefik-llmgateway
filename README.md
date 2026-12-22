@@ -1039,7 +1039,8 @@ To connect Open WebUI:
 | `name` | `string` | — | Required. |
 | `group` | `string` | — | The user's primary group. May be left empty when `groups` below names at least one group instead — see `groups` for the "at least one" rule. Any non-empty value here or in `groups` must reference a configured group, or construction fails. |
 | `groups` | `[]string` | `[]` | Further member groups, alongside `group` — see [`GroupConfig`](#groupconfig) for the full multi-group authorization/limits/cache contract. Effective membership is `group` first (when non-empty), then `groups`, de-duplicated, order preserved. At least one group, from either field, is required — a user naming none at all fails construction. |
-| `apiKey` | `string` | — | Secret form (see [Secret forms](#secret-forms)); must resolve non-empty and unique across every inline **and** file-sourced user. |
+| `apiKey` | `string` | — | Secret form (see [Secret forms](#secret-forms)). Unique across every key of every user, inline and file-sourced. Required when `apiKeys` is empty. |
+| `apiKeys` | `[]object` | `[]` | Further keys, each with `key` and optional `expiresAt` — see [Key rotation](#key-rotation). Not allowed with `oidcIdentity`. |
 | `oidcIdentity` | `string` | — | Makes this entry a per-person override for an OIDC virtual user, not a keyed user — see [OIDC users (Open WebUI)](#oidc-users-open-webui). Needs `oidc`. The entry must not set `apiKey`, `group`, `groups`, `providers`, `models` or `admin`. |
 | `providers` | `[]string` | `[]` | This user's own personal grant — access beyond whatever their group(s) already allow, glob-matched exactly like a group's own `providers`. Set alone (with `models` left empty), it grants **every** model on those providers — the same empty-`models`-means-all-models contract a group's own `models` carries. The personal grant exists at all only when `providers` is non-empty — leaving it empty/omitted never means "allow everything" on its own, regardless of `models`. |
 | `models` | `[]string` | `[]` | The personal grant's own model glob, narrowing `providers` above — same semantics as a group's own `models`. Requires `providers` to be non-empty too: a `models`-only personal grant (no `providers`) would reach every configured provider, not just the ones already covered — a construction error naming the user. |
@@ -1228,10 +1229,36 @@ own mtime alone. Rotating just the *referenced* secret file, leaving
 `users.json` itself untouched, is not picked up until something else also
 changes `users.json`'s mtime.
 
+### Key rotation
+
+A user can have more than one key. `apiKey` is one key. `apiKeys` is a list
+of further keys, each with `key` and an optional `expiresAt` (RFC3339). A
+user needs at least one of the two. Both work in `users.inline` and in the
+users file, and `key` accepts the [secret forms](#secret-forms).
+
+```json
+{"name": "alice", "group": "engineering", "apiKeys": [
+  {"key": "env:ALICE_NEW"},
+  {"key": "env:ALICE_OLD", "expiresAt": "2027-01-31T00:00:00Z"}
+]}
+```
+
+- All keys of a user are the same user: same limits, counters and groups.
+- A key is refused from its `expiresAt` instant. The gateway checks this on
+  each request, the admin API and metrics included.
+- An expired key gets **401**, also with `users.anonymousAcceptAnyKey`. It
+  does not fall back to OIDC or to `anonymous`. The log line says that the
+  key is expired and names the user.
+- A key that you remove is an unknown key after the reload. With
+  `users.anonymousAcceptAnyKey`, it runs as `anonymous`.
+- Each key must be unique across all users, both sources and expired keys.
+- A users file that holds an expired entry loads.
+- A users file that the gateway cannot load or accept does not change any
+  access.
+
 ### Keys that have no effect yet
 
 The gateway reads and checks these keys. It does not act on them yet. Do
-not rely on `apiKeys` to control access.
 
 | Key | Default | Value that keeps the old behaviour |
 |---|---|---|
@@ -1242,7 +1269,6 @@ not rely on `apiKeys` to control access.
 | `bodyReadTimeout` | `5m` | `0` |
 | `maxBodySlotsPerUser` | `0` (half of the global slots, at least 1) | The value of the global slot count, or more |
 | `messages.countTokens` | `true` | `false` |
-| `users.inline[].apiKeys` | none. Entries are `key` and optional `expiresAt` (RFC3339). `apiKey` stays required. | none |
 | `geminiKeyHeaders` | `true` | `false` |
 | `pricing.<model>.cacheWrite1hPerM` | none (the `cacheWritePerM` rate, then `inputPerM`) | none |
 
