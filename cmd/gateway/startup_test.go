@@ -43,7 +43,11 @@ func TestReloaderDoesNotSwapAfterCancel(t *testing.T) {
 			sw := &swapHandler{}
 			first := newGeneration(okHandler(), func() {})
 			sw.cur.Store(first)
-			newReloader(path, []byte("one"), build, sw, time.Hour, newLogger("error")).check(ctx, force)
+			r := newReloader(path, []byte("one"), build, sw, time.Hour, newLogger("error"))
+			if !force {
+				r.check(ctx, false)
+			}
+			r.check(ctx, force)
 			if sw.cur.Load() != first {
 				t.Error("a cancelled rebuild swapped the gateway")
 			}

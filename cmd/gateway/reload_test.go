@@ -285,20 +285,23 @@ func TestReloaderAppliesOnlyChangedValidConfig(t *testing.T) {
 		name      string
 		content   string
 		wantBody  string
+		polls     int // a changed file applies on its second identical read
 		wantCalls int32
 		force     bool
 	}{
-		{"same content does not rebuild", "one", "one", 0, false},
-		{"changed content applies", "two", "two", 1, false},
-		{"rejected config keeps the old gateway", "bad", "two", 2, false},
-		{"rejected content is retried on the next check", "bad", "two", 3, false},
-		{"a fixed file applies", "three", "three", 4, false},
-		{"applied content is not rebuilt again", "three", "three", 4, false},
-		{"force rebuilds unchanged content", "three", "three", 5, true},
+		{"same content does not rebuild", "one", "one", 1, 0, false},
+		{"changed content applies", "two", "two", 2, 1, false},
+		{"rejected config keeps the old gateway", "bad", "two", 2, 2, false},
+		{"rejected content is retried on the next check", "bad", "two", 1, 3, false},
+		{"a fixed file applies", "three", "three", 2, 4, false},
+		{"applied content is not rebuilt again", "three", "three", 1, 4, false},
+		{"force rebuilds unchanged content", "three", "three", 1, 5, true},
 	}
 	for _, s := range steps {
 		write(s.content)
-		r.check(context.Background(), s.force)
+		for range s.polls {
+			r.check(context.Background(), s.force)
+		}
 		if got := serveBody(t, sw); got != s.wantBody {
 			t.Errorf("%s: served %q, want %q", s.name, got, s.wantBody)
 		}
@@ -375,6 +378,7 @@ users:
 	if err := os.WriteFile(path, cfgFor("model-b"), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	r.check(context.Background(), false)
 	r.check(context.Background(), false)
 	body := models()
 	if !strings.Contains(body, "model-b") || strings.Contains(body, "model-a") {

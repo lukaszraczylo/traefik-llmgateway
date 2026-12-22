@@ -234,10 +234,6 @@ func run() error {
 	}
 	log := newLogger(opts.logLevel)
 
-	raw, err := os.ReadFile(opts.configPath)
-	if err != nil {
-		return fmt.Errorf("read config: %w", err)
-	}
 	log.info("starting version=%s name=%s config=%s listen=%s", version, opts.name, opts.configPath, opts.listenAddr)
 	logTelemetryOptOut(log)
 
@@ -253,6 +249,11 @@ func run() error {
 	hup := make(chan os.Signal, 1)
 	signal.Notify(hup, syscall.SIGHUP)
 	defer signal.Stop(hup)
+
+	raw, err := readStable(ctx, func() ([]byte, error) { return os.ReadFile(opts.configPath) }, stablePause) // #nosec G703 -- operator-supplied config path
+	if err != nil {
+		return fmt.Errorf("read config: %w", err)
+	}
 
 	build := gatewayBuilder(ctx, opts.configPath, opts.name, log)
 	handler, err := build(raw)

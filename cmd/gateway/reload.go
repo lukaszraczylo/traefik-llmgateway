@@ -200,25 +200,39 @@ type reloader struct {
 	buildErr string
 	drain    time.Duration
 	last     [sha256.Size]byte
+	// prev is the previous read, which a polled change must match before it applies.
+	prev [sha256.Size]byte
 }
 
 // newReloader starts from the content the serving gateway was built from.
 func newReloader(path string, raw []byte, build func([]byte) (http.Handler, error), swap *swapHandler, drain time.Duration, log *logger) *reloader {
-	return &reloader{build: build, swap: swap, log: log, path: path, drain: drain, last: sha256.Sum256(raw)}
+	sum := sha256.Sum256(raw)
+	return &reloader{build: build, swap: swap, log: log, path: path, drain: drain, last: sum, prev: sum}
 }
 
-// check rebuilds when the file content differs from the serving config, or always when force is set.
+// check rebuilds when two reads in a row agree on content that differs from the serving config, or always when force is set.
+// A forced check makes both reads itself; a polled one compares with the previous poll.
 // A gateway built after ctx ended is closed, never swapped in. A rejected config keeps the old gateway serving. It is retried on every check, because the cause can be outside
 // the file (a secret file not mounted yet); each distinct error is logged once.
 func (r *reloader) check(ctx context.Context, force bool) {
-	raw, err := os.ReadFile(r.path)
+	read := func() ([]byte, error) { return os.ReadFile(r.path) } // #nosec G703 -- operator-supplied config path
+	var raw []byte
+	var err error
+	if force {
+		raw, err = readStable(ctx, read, stablePause)
+	} else {
+		raw, err = read()
+	}
 	if err != nil {
+		r.prev = r.last
 		r.readErr = r.logOnce(r.readErr, fmt.Sprintf("reload: read %s: %v; still serving the previous config", r.path, err))
 		return
 	}
 	r.readErr = ""
 	sum := sha256.Sum256(raw)
-	if sum == r.last && !force {
+	seen := r.prev
+	r.prev = sum
+	if !force && (sum == r.last || sum != seen) {
 		return
 	}
 	h, err := r.build(raw)
