@@ -505,6 +505,11 @@ config accepts them as YAML, which decodes to the same JSON shape.
 | `limitExemptKinds` | `[]string` | `[]` | Request kinds that skip every limit but still count in usage. See [Exempt kinds](#exempt-kinds). A blank entry fails construction. |
 | `passthroughUnknown` | `bool` | `false` | `false`: a request matching none of the plugin's routes gets a 404 JSON envelope. `true`: it falls through to the router's own backing service. **Does not cover the three media routes** — see the upgrade note below. |
 | `maxRequestBytes` | `int` | `0` (4 MiB) | Raises the unified chat/embeddings request-body cap. `0` or negative keeps 4 MiB; a positive value is clamped to 64 MiB. Pair with `maxInFlightBodyRequests` and the pod memory limit: an adversarial body decodes to ~12x live heap. |
+| `requestLog` | `object` | enabled, no headers | `enabled` and `headers` — see [Request log](#request-log). |
+| `requestIdHeader` | `string` | `X-Request-Id` | Header of the request ID, or `off` — see [Request ID](#request-id). |
+| `maxTotalDuration` | `string` (Go duration) | empty | Limit for one request before its first response byte — see [Total request duration](#total-request-duration). |
+| `bodyReadTimeout` | `string` (Go duration) | `5m` | Limit for a slow request body — see [Body-admission limit](#body-admission-limit). `0` turns it off. |
+| `maxBodySlotsPerUser` | `int` | `0` (half) | Body-admission slots of one user — see [Body-admission limit](#body-admission-limit). |
 | `maxInFlightBodyRequests` | `int` | `0` (self-tuned) | Caps how many unified/media requests may concurrently be inside their own request-body read+decode step — see [Body-admission limit](#body-admission-limit). `0` self-tunes from the host's own `GOMAXPROCS`; a positive value pins an exact cap instead, clamped to a maximum of 10,000. |
 
 > **Upgrading from v0.1**: `POST /v1/images/generations`, `POST
@@ -1299,19 +1304,6 @@ there:
 Set `geminiKeyHeaders: false` to ignore both places and to forward them as
 received. The access log of Traefik can record a `?key=` value before the
 gateway sees the request, so use the header when you can.
-
-### Keys that have no effect yet
-
-The gateway reads and checks these keys. It does not act on them yet.
-
-| Key | Default | Value that keeps the old behaviour |
-|---|---|---|
-| `requestLog.enabled` | `true` | `false` |
-| `requestLog.headers` | `[]` | `[]`. Credential headers such as `Authorization` are refused. |
-| `requestIdHeader` | `X-Request-Id` | `off` |
-| `maxTotalDuration` | empty (no deadline) | empty |
-| `bodyReadTimeout` | `5m` | `0` |
-| `maxBodySlotsPerUser` | `0` (half of the global slots, at least 1) | The value of the global slot count, or more |
 
 The admin config view redacts `apiKeys[].key` and all target header values.
 It keeps `env:` and `file:` references.
@@ -2413,11 +2405,21 @@ cache, and the upstream call itself (which can run for seconds to
 minutes on a real completion) all happen with the slot already
 released, so this never becomes a ceiling on total concurrent requests.
 
-- A client that stalls its request body holds its slot until the
-  connection ends. The standalone binary sets no inbound body timeout, so
-  put a proxy with a request read timeout in front of it (Traefik or Cilium
-  Envoy) and do not expose port 8080 directly. The gateway has no cap on
-  slots held by one client.
+- `bodyReadTimeout` (default `5m`, `0` turns it off) limits the read of a
+  body while it holds a slot. The limit moves with progress: each 64 KiB that
+  arrives adds one second. A client that sends 64 KiB each second or faster is
+  never cut, whatever the body size. The largest unified body, 64 MiB, needs
+  67 seconds at 1 MB each second. A body that is too slow gets `408` and the
+  gateway closes the connection.
+- Under Traefik the plugin does not always control the connection deadline.
+  The gateway always stops the read and frees the slot. The read itself can
+  stay open until the client disconnects, or until the entrypoint read
+  timeout of Traefik ends it.
+- `maxBodySlotsPerUser` caps the slots that one user holds. `0` (the default)
+  means half of the slots of one replica, and at least 1. A user over the cap
+  gets `503` with `Retry-After`. Each replica counts its own slots. Set the
+  value to the global slot count to remove the cap. All anonymous callers count
+  as one user.
 - On exhaustion (every slot in use at that instant), the request gets an
   immediate **503** with a `Retry-After` header — never queued, never
   blocked.
@@ -2642,6 +2644,44 @@ never a second candidate to try.
   in the Traefik plugin form comes from the entrypoint's
   `respondingTimeouts` and in the standalone binary must come from a
   fronting proxy. A per-request outbound-call budget is not implemented.
+
+## Request log, request ID and response metrics
+
+### Request log
+
+The gateway writes one JSON line to stderr for each request that it answers. It writes the line when the request ends: success, error, refusal, panic, client cancel or cache hit. A request that `passthroughUnknown` gives to the next handler gets no line.
+
+| Field | Content |
+|---|---|
+| `time`, `log`, `gateway` | Arrival time (UTC), the constant `request`, the middleware name |
+| `requestId`, `method`, `path`, `route` | The request ID, the method, the path without the query string, the route name |
+| `user`, `group` | The authenticated caller |
+| `model`, `servedModel`, `provider` | The model that the client asked for, the model and provider that served it |
+| `tier`, `routerReason` | The smart router result |
+| `attempts`, `status`, `outcome` | Upstream attempts, response status, one of `ok`, `error`, `denied`, `canceled`, `deadline`, `panic` |
+| `clientCanceled` | `true` when the client left. The status is `0` when the gateway sent nothing |
+| `stream`, `streamCut`, `cacheHit` | A stream, a stream that failed after it started, a response cache hit |
+| `promptTokens`, `completionTokens`, `costMicroUsd` | Usage that the gateway accounted |
+| `firstByteMs`, `durationMs` | Time to the first response byte, and total time |
+| `headers` | The request headers that `requestLog.headers` names |
+
+The line never holds a prompt, an answer, a key, an `Authorization` value or a query string. The gateway cuts each value that a client controls to 256 bytes and JSON escapes it. `requestLog.enabled: false` turns the log off. `requestLog.headers` is empty by default. The gateway refuses a credential header in that list at start.
+
+### Request ID
+
+The header is `X-Request-Id`, and `requestIdHeader` changes the name. The gateway keeps a client value that has 1 to 128 characters from `A-Z a-z 0-9 - _ . :`. Otherwise it makes a new ID. It returns the ID on the response, and writes it to the log line and to events. It does not add the ID to a request that it sends upstream. When a relayed response has its own value in the same header, the gateway moves that value to `X-Upstream-Request-Id`. `requestIdHeader: off` removes the response header and keeps the upstream header as it is.
+
+### Denial events
+
+The admin event feed records a refusal with kind `denied`: a `401`, a `403`, or a `404` for an unknown model. The gateway records at most one event for each status in each rate window, with the number of events that it did not record.
+
+### Response metrics
+
+With `metrics.enabled`, the endpoint also gives `llmgateway_responses_total{endpoint,code_class,stream}` and the histogram `llmgateway_response_duration_seconds{endpoint,stream}`. `code_class` is `2xx`, `3xx`, `4xx`, `5xx`, `canceled` (the client left before a response) or `stream_cut` (a stream that failed after it started). Each label value comes from a fixed set. These counters are per process, so add them with `sum()`.
+
+## Total request duration
+
+`maxTotalDuration` (a Go duration, empty by default) limits one request, with all its retries and failover attempts. The first write to the client stops the limit. Thus the gateway never cuts a response that started. When the limit ends first, the gateway cancels the upstream call and answers `504`. Empty or `0` means no limit.
 
 ## Request timeout
 

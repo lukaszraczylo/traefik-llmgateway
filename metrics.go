@@ -502,6 +502,7 @@ func (g *Gateway) renderMetrics() []byte {
 	g.writeProviderMetrics(&m)
 	g.writeTargetMetrics(&m)
 	g.writeLatencyMetrics(&m)
+	g.writeResponseMetrics(&m)
 	g.writeProvenanceMetrics(&m)
 	g.writeRouterMetrics(&m)
 	g.writeRouterOutcomeMetrics(&m)

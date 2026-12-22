@@ -1,0 +1,164 @@
+package traefikllmgateway
+
+import (
+	"bufio"
+	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"net/http/httptest"
+	"testing"
+	"time"
+)
+
+// openUpload sends the headers of a messages request and the first bytes of its body.
+func openUpload(t *testing.T, addr, key, sent string, length int) net.Conn {
+	t.Helper()
+	conn, err := net.Dial("tcp", addr)
+	if err != nil {
+		t.Fatalf("dial: %v", err)
+	}
+	t.Cleanup(func() { _ = conn.Close() })
+	_, err = fmt.Fprintf(conn, "POST /v1/messages HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer %s\r\nContent-Length: %d\r\n\r\n%s", key, length, sent)
+	if err != nil {
+		t.Fatalf("write: %v", err)
+	}
+	return conn
+}
+
+func readStatus(t *testing.T, conn net.Conn) int {
+	t.Helper()
+	_ = conn.SetReadDeadline(time.Now().Add(5 * time.Second))
+	resp, err := http.ReadResponse(bufio.NewReader(conn), nil)
+	if err != nil {
+		t.Fatalf("no response: %v", err)
+	}
+	defer func() { _ = resp.Body.Close() }()
+	_, _ = io.ReadAll(resp.Body)
+	return resp.StatusCode
+}
+
+func waitHeld(t *testing.T, gw *Gateway, user string, n int) {
+	t.Helper()
+	for deadline := time.Now().Add(3 * time.Second); ; time.Sleep(5 * time.Millisecond) {
+		gw.userSlots.mu.Lock()
+		got := gw.userSlots.held[user]
+		gw.userSlots.mu.Unlock()
+		if got == n {
+			return
+		}
+		if time.Now().After(deadline) {
+			t.Fatalf("slots held by %s = %d, want %d", user, got, n)
+		}
+	}
+}
+
+func TestBodyReadTimeout(t *testing.T) {
+	gw, sink := newLogGateway(t, nil, func(c *Config) { c.BodyReadTimeout = "200ms" })
+	srv := httptest.NewServer(gw)
+	t.Cleanup(srv.Close)
+	conn := openUpload(t, srv.Listener.Addr().String(), "sk-alice-secret", `{"model":`, 100)
+	if got := readStatus(t, conn); got != http.StatusRequestTimeout {
+		t.Fatalf("status = %d, want 408", got)
+	}
+	waitHeld(t, gw, "alice", 0)
+	if len(gw.bodyAdmission) != 0 {
+		t.Errorf("global slots held = %d", len(gw.bodyAdmission))
+	}
+	for deadline := time.Now().Add(3 * time.Second); sink.String() == "" && time.Now().Before(deadline); {
+		time.Sleep(5 * time.Millisecond)
+	}
+	if line := sink.one(t); line["status"] != 408.0 {
+		t.Errorf("line = %v", line)
+	}
+}
+
+func TestBodyReadTimeout_Off(t *testing.T) {
+	gw, _ := newLogGateway(t, nil, func(c *Config) { c.BodyReadTimeout = "0" })
+	srv := httptest.NewServer(gw)
+	t.Cleanup(srv.Close)
+	body := deadlineBody
+	conn := openUpload(t, srv.Listener.Addr().String(), "sk-alice-secret", body[:10], len(body))
+	time.Sleep(300 * time.Millisecond)
+	_, _ = io.WriteString(conn, body[10:])
+	if got := readStatus(t, conn); got != http.StatusOK {
+		t.Fatalf("status = %d, want 200", got)
+	}
+}
+
+// pacedReader hands out chunk bytes after each pause.
+type pacedReader struct {
+	pause time.Duration
+	left  int
+	chunk int
+}
+
+func (p *pacedReader) Read(b []byte) (int, error) {
+	if p.left == 0 {
+		return 0, io.EOF
+	}
+	time.Sleep(p.pause)
+	n := p.chunk
+	if n > len(b) {
+		n = len(b)
+	}
+	if n > p.left {
+		n = p.left
+	}
+	p.left -= n
+	return n, nil
+}
+
+func (p *pacedReader) Close() error { return nil }
+
+func TestBodyReadTimeout_MovesWithProgress(t *testing.T) {
+	gw, _ := newLogGateway(t, nil, nil)
+	_, rw, r := gw.beginRequest(httptest.NewRecorder(), logRequest("POST", "/v1/messages", "", ""))
+	// 40 KiB every 100 ms is above the floor rate, for longer than the 200 ms grace.
+	r.Body = &pacedReader{pause: 100 * time.Millisecond, chunk: 40 << 10, left: 320 << 10}
+	gw.bodyReadTimeout = 200 * time.Millisecond
+	b := gw.guardBody(r, "alice")
+	defer b.finish()
+	n, err := io.Copy(io.Discard, r.Body)
+	if err != nil || n != 320<<10 || rw.sealed {
+		t.Errorf("read %d bytes, err %v, sealed %v", n, err, rw.sealed)
+	}
+}
+
+func TestMaxBodySlotsPerUser(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		limit int
+		want  int
+	}{{"default is half", 0, 503}, {"global count restores", 4, 200}} {
+		t.Run(tc.name, func(t *testing.T) {
+			gw, _ := newLogGateway(t, nil, func(c *Config) {
+				c.MaxInFlightBodyRequests = 4
+				c.MaxBodySlotsPerUser = tc.limit
+			})
+			srv := httptest.NewServer(gw)
+			t.Cleanup(srv.Close)
+			addr := srv.Listener.Addr().String()
+			openUpload(t, addr, "sk-alice-secret", "{", 100)
+			openUpload(t, addr, "sk-alice-secret", "{", 100)
+			waitHeld(t, gw, "alice", 2)
+			conn := openUpload(t, addr, "sk-alice-secret", deadlineBody, len(deadlineBody))
+			if got := readStatus(t, conn); got != tc.want {
+				t.Fatalf("third request of alice = %d, want %d", got, tc.want)
+			}
+			// Another user still has room.
+			other := openUpload(t, addr, "sk-bob-secret", deadlineBody, len(deadlineBody))
+			if got := readStatus(t, other); got == http.StatusServiceUnavailable {
+				t.Errorf("bob = %d", got)
+			}
+		})
+	}
+}
+
+func TestMaxBodySlotsPerUser_Default(t *testing.T) {
+	gw, _ := newLogGateway(t, nil, nil)
+	want := cap(gw.bodyAdmission) / 2
+	if gw.userSlots.limit != want {
+		t.Errorf("limit = %d, want %d", gw.userSlots.limit, want)
+	}
+}

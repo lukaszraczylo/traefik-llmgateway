@@ -7,6 +7,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"io"
 	"net"
 	"net/http"
 	"net/url"
@@ -931,6 +932,14 @@ type Gateway struct {
 	sharedState                   *sharedStateLoop
 	tokenCalib                    *smartTokenCalibrator
 	parseHitUsage                 func([]byte) usage
+	requestOut                    io.Writer
+	responses                     *responseStore
+	userSlots                     *userSlots
+	unauthorizedGate              logGate
+	forbiddenGate                 logGate
+	unknownModelGate              logGate
+	maxTotalDuration              time.Duration
+	bodyReadTimeout               time.Duration
 	name                          string
 	replica                       string
 	failoverLogGate               logGate
@@ -1229,6 +1238,11 @@ func newGateway(ctx context.Context, next http.Handler, config *Config, name str
 		}
 	}
 	g.bodyAdmission = make(chan struct{}, bodyAdmissionCap)
+	g.userSlots = newUserSlots(config.bodySlotsPerUser(bodyAdmissionCap))
+	// Both parse: validateWave2Config checked them.
+	g.maxTotalDuration, _ = config.maxTotalDuration()
+	g.bodyReadTimeout, _ = config.bodyReadTimeout()
+	g.responses = newResponseStore()
 	g.unifiedRequestBytes = maxUnifiedRequestBytes
 	if config.MaxRequestBytes > 0 {
 		g.unifiedRequestBytes = config.MaxRequestBytes
@@ -1548,10 +1562,20 @@ func attachUsersFile(auth *authStore, path string, log gatewayLogger) error {
 	return nil
 }
 
-// ServeHTTP is the internal router. It grows in later tasks.
+// ServeHTTP records and answers one request. finishRequest is deferred first, so that it runs
+// after recoverPanic and sees the status of a recovered panic.
 func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	sw := &statusTrackingWriter{ResponseWriter: w}
+	client := r.Context()
+	rec, rw, r := g.beginRequest(w, r)
+	defer g.finishRequest(rec, client)
+	sw := &statusTrackingWriter{ResponseWriter: rw}
 	defer recoverPanic(sw, g)
+	g.route(sw, r, rec)
+	rec.returned = true
+}
+
+// route is the internal router.
+func (g *Gateway) route(sw *statusTrackingWriter, r *http.Request, rec *requestRecord) {
 	if g.cfg.MaxConcurrency > 0 {
 		sw.Header().Set(rateLimitPolicyHeader, concurrencyPolicyValue(g.cfg.MaxConcurrency))
 	}
@@ -1575,15 +1599,25 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	g.registry.maybeRefresh(r.Context())
 
 	if r.Method == http.MethodGet && r.URL.Path == "/v1/models" {
+		rec.route = routeModels
 		g.handleModels(sw, r)
 		return
 	}
 
 	if r.Method == http.MethodPost && (r.URL.Path == "/v1/chat/completions" || r.URL.Path == "/v1/embeddings" || r.URL.Path == rerankPath) {
+		switch r.URL.Path {
+		case "/v1/chat/completions":
+			rec.route = routeChatCompletions
+		case "/v1/embeddings":
+			rec.route = routeEmbeddings
+		default:
+			rec.route = routeRerank
+		}
 		u, grp, ok := g.requireAuth(sw, r, false)
 		if !ok {
 			return
 		}
+		defer g.guardBody(r, u.name).finish()
 		switch r.URL.Path {
 		case "/v1/chat/completions":
 			g.handleChat(sw, r, u, grp)
@@ -1596,10 +1630,12 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if r.Method == http.MethodPost && r.URL.Path == countTokensPath && g.cfg.Messages.countTokensEnabled() {
+		rec.route = routeCountTokens
 		u, grp, ok := g.requireAuth(sw, r, true)
 		if !ok {
 			return
 		}
+		defer g.guardBody(r, u.name).finish()
 		g.handleCountTokens(sw, r, u, grp)
 		return
 	}
@@ -1613,19 +1649,30 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// makes. A failed auth gets the Anthropic error shape
 		// (writeAnthropicError, routes_messages.go), not writeOAIError's
 		// — the one thing that differs from every route above.
+		rec.route = routeMessages
 		u, grp, ok := g.requireAuth(sw, r, true)
 		if !ok {
 			return
 		}
+		defer g.guardBody(r, u.name).finish()
 		g.handleMessages(sw, r, u, grp)
 		return
 	}
 
 	if r.Method == http.MethodPost && (r.URL.Path == imagesGenerationsPath || r.URL.Path == audioSpeechPath || r.URL.Path == audioTranscriptionsPath) {
+		switch r.URL.Path {
+		case imagesGenerationsPath:
+			rec.route = routeImages
+		case audioSpeechPath:
+			rec.route = routeAudioSpeech
+		default:
+			rec.route = routeAudioTranscriptions
+		}
 		u, grp, ok := g.requireAuth(sw, r, false)
 		if !ok {
 			return
 		}
+		defer g.guardBody(r, u.name).finish()
 		switch r.URL.Path {
 		case imagesGenerationsPath:
 			g.handleImagesGenerations(sw, r, u, grp)
@@ -1643,6 +1690,7 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// same 404/passthroughUnknown handling as any other unrecognized
 	// path — no special-casing needed for the disabled case.
 	if adminEnabled(g.cfg) && r.Method == http.MethodGet && isAdminPath(r.URL.Path) {
+		rec.route = routeAdmin
 		g.handleAdmin(sw, r)
 		return
 	}
@@ -1651,11 +1699,16 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// nil or disabled Config.Metrics means the configured path is not
 	// registered at all, mirroring the admin route's own gate above.
 	if metricsEnabled(g.cfg) && r.Method == http.MethodGet && r.URL.Path == metricsPath(g.cfg) {
+		rec.route = routeMetrics
 		g.handleMetrics(sw, r)
 		return
 	}
 
 	if r.Method == http.MethodGet && (r.URL.Path == "/v1/mcp/servers" || r.URL.Path == "/v1/agents") {
+		rec.route = routeMCPServers
+		if r.URL.Path == "/v1/agents" {
+			rec.route = routeAgents
+		}
 		_, grp, ok := g.requireAuth(sw, r, false)
 		if !ok {
 			return
@@ -1685,6 +1738,7 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	// unauthenticated request-shape information, not something worth
 	// gating behind a valid API key.
 	if r.URL.Path == federatedMCPPath {
+		rec.route = routeMCPFederated
 		if r.Method != http.MethodPost {
 			sw.Header().Set("Allow", http.MethodPost)
 			writeOAIError(sw, http.StatusMethodNotAllowed, "invalid_request_error", "method not allowed")
@@ -1702,6 +1756,7 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if name, rest, ok := targetRoute(r.URL.EscapedPath(), targetKindMCP); ok {
+		rec.route = targetKindMCP
 		u, grp, authed := g.requireAuth(sw, r, false)
 		if !authed || g.refuseAnonymousOrigin(sw, r, u) {
 			return
@@ -1710,6 +1765,7 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if name, rest, ok := targetRoute(r.URL.EscapedPath(), targetKindAgent); ok {
+		rec.route = targetKindAgent
 		u, grp, authed := g.requireAuth(sw, r, false)
 		if !authed || g.refuseAnonymousOrigin(sw, r, u) {
 			return
@@ -1725,6 +1781,7 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		// request falls through to the same unknown-route 404 below,
 		// without even reaching auth.identify.
 		if _, known := g.adapters[providerName]; known && providerPassthroughEnabled(g.cfg, providerName) {
+			rec.route = routePassthrough
 			u, grp, ok := g.requireAuth(sw, r, false)
 			if !ok {
 				return
@@ -1737,6 +1794,12 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if g.cfg.PassthroughUnknown {
 		// The downstream app owns its own response headers.
 		restoreRelayHardeningHeaders(sw.Header(), outerHardening)
+		// Not this gateway's request: no log line, no id, no deadline.
+		rec.notOurs = true
+		if rec.idHeader != "" {
+			sw.Header().Del(rec.idHeader)
+		}
+		rec.writer.guard.commit()
 		g.next.ServeHTTP(sw, r)
 		return
 	}

@@ -67,6 +67,7 @@ func (g *Gateway) handleMessages(w http.ResponseWriter, r *http.Request, u *user
 	}
 
 	requestedModel, _ := req["model"].(string)
+	recordOf(r.Context()).setModel(requestedModel, isStreamingRequested(req))
 	if requestedModel == "" {
 		writeAnthropicError(sw, http.StatusBadRequest, "invalid_request_error", "model is required")
 		return

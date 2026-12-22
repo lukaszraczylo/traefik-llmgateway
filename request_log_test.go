@@ -1,0 +1,296 @@
+package traefikllmgateway
+
+import (
+	"bytes"
+	"context"
+	"encoding/json"
+	"io"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"sync"
+	"testing"
+	"time"
+)
+
+type logSink struct {
+	buf bytes.Buffer
+	mu  sync.Mutex
+}
+
+func (s *logSink) Write(p []byte) (int, error) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.buf.Write(p)
+}
+
+func (s *logSink) lines(t *testing.T) []map[string]any {
+	t.Helper()
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	var out []map[string]any
+	for _, l := range strings.Split(strings.TrimRight(s.buf.String(), "\n"), "\n") {
+		if l == "" {
+			continue
+		}
+		m := map[string]any{}
+		if err := json.Unmarshal([]byte(l), &m); err != nil {
+			t.Fatalf("not one JSON object per line: %q: %v", l, err)
+		}
+		out = append(out, m)
+	}
+	return out
+}
+
+func (s *logSink) one(t *testing.T) map[string]any {
+	t.Helper()
+	l := s.lines(t)
+	if len(l) != 1 {
+		t.Fatalf("log lines = %d, want 1: %v", len(l), l)
+	}
+	return l[0]
+}
+
+func (s *logSink) String() string {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.buf.String()
+}
+
+const upstreamReply = `{"id":"c","object":"chat.completion","model":"m1","choices":[{"index":0,"message":{"role":"assistant","content":"SECRET-ANSWER"},"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":2,"total_tokens":5}}`
+
+func newLogGateway(t *testing.T, upstream http.HandlerFunc, mutate func(*Config)) (*Gateway, *logSink) {
+	t.Helper()
+	if upstream == nil {
+		upstream = func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			w.Header().Set("X-Request-Id", "up-123")
+			_, _ = io.WriteString(w, upstreamReply)
+		}
+	}
+	srv := httptest.NewServer(upstream)
+	t.Cleanup(srv.Close)
+	cfg := CreateConfig()
+	cfg.Providers = map[string]*ProviderConfig{"openai": {Type: "openai", BaseURL: srv.URL, APIKey: "sk-up-Z9", Models: []string{"m1"}}} // #nosec G101 -- test key
+	cfg.Groups = map[string]*GroupConfig{"default": {}, "none": {Providers: []string{"-none-"}}}
+	cfg.Users = &UsersConfig{Inline: []*UserConfig{
+		{Name: "alice", Group: "default", APIKey: "sk-alice-secret"},
+		{Name: "bob", Group: "none", APIKey: "sk-bob-secret"},
+	}}
+	if mutate != nil {
+		mutate(cfg)
+	}
+	next := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusTeapot) })
+	h, err := New(context.Background(), next, cfg, "llmgw")
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	gw, ok := h.(*Gateway)
+	if !ok {
+		t.Fatal("handler is not *Gateway")
+	}
+	sink := &logSink{}
+	gw.requestOut = sink
+	return gw, sink
+}
+
+func logRequest(method, path, key, body string) *http.Request {
+	r := httptest.NewRequest(method, path, strings.NewReader(body))
+	if key != "" {
+		r.Header.Set("Authorization", "Bearer "+key)
+	}
+	return r
+}
+
+func TestRequestLog_Exits(t *testing.T) {
+	tests := []struct {
+		name, method, path, key, body string
+		route, outcome                string
+		status                        float64
+	}{
+		{"success", "GET", "/v1/models", "sk-alice-secret", "", "models", "ok", 200},
+		{"bad key", "GET", "/v1/models", "sk-wrong", "", "models", "denied", 401},
+		{"provider denied", "POST", "/openai/v1/x", "sk-bob-secret", "{}", "passthrough", "denied", 403},
+		{"unknown route", "GET", "/nothing", "", "", "unknown", "error", 404},
+		{"passthrough", "POST", "/openai/v1/chat/completions", "sk-alice-secret", `{"model":"m1","messages":[{"role":"user","content":"SECRET-PROMPT"}]}`, "passthrough", "ok", 200},
+		{"messages", "POST", "/v1/messages", "sk-alice-secret", `{"model":"openai/m1","max_tokens":5,"messages":[{"role":"user","content":"SECRET-PROMPT"}]}`, "messages", "ok", 200},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			gw, sink := newLogGateway(t, nil, nil)
+			r := logRequest(tc.method, tc.path+"?q=SECRET-QUERY", tc.key, tc.body)
+			rec := httptest.NewRecorder()
+			gw.ServeHTTP(rec, r)
+			line := sink.one(t)
+			if line["status"] != tc.status || line["route"] != tc.route || line["outcome"] != tc.outcome {
+				t.Errorf("line = %v, want status %v route %s outcome %s", line, tc.status, tc.route, tc.outcome)
+			}
+			if rec.Code != int(tc.status) {
+				t.Errorf("response status = %d, want %v", rec.Code, tc.status)
+			}
+			if id := rec.Header().Get("X-Request-Id"); id == "" || id != line["requestId"] {
+				t.Errorf("response id %q, logged %v", id, line["requestId"])
+			}
+			for _, secret := range []string{"SECRET", "sk-alice", "sk-bob", "sk-wrong", "sk-up-", "Bearer"} {
+				if strings.Contains(sink.String(), secret) {
+					t.Errorf("log holds %q: %s", secret, sink.String())
+				}
+			}
+		})
+	}
+}
+
+func TestRequestLog_PassthroughFields(t *testing.T) {
+	gw, sink := newLogGateway(t, nil, nil)
+	rec := httptest.NewRecorder()
+	gw.ServeHTTP(rec, logRequest("POST", "/openai/v1/chat/completions", "sk-alice-secret", `{"model":"m1"}`))
+	line := sink.one(t)
+	want := map[string]any{"user": "alice", "group": "default", "provider": "openai", "servedModel": "m1", "attempts": 1.0, "promptTokens": 3.0, "completionTokens": 2.0}
+	for k, v := range want {
+		if line[k] != v {
+			t.Errorf("%s = %v, want %v", k, line[k], v)
+		}
+	}
+	if got := rec.Header().Get(upstreamIDHeader); got != "up-123" {
+		t.Errorf("upstream id = %q, want up-123", got)
+	}
+}
+
+type panicWriter struct{ *httptest.ResponseRecorder }
+
+func (panicWriter) Write([]byte) (int, error) { panic("boom") }
+
+type panicBody struct{}
+
+func (panicBody) Read([]byte) (int, error) { panic("boom") }
+
+func TestRequestLog_Panic(t *testing.T) {
+	t.Run("before headers", func(t *testing.T) {
+		gw, sink := newLogGateway(t, nil, nil)
+		r := logRequest("POST", "/v1/messages", "sk-alice-secret", "")
+		r.Body = io.NopCloser(panicBody{})
+		gw.ServeHTTP(httptest.NewRecorder(), r)
+		line := sink.one(t)
+		if line["status"] != 500.0 || line["outcome"] != "panic" {
+			t.Errorf("line = %v, want 500 panic", line)
+		}
+	})
+	t.Run("after headers", func(t *testing.T) {
+		gw, sink := newLogGateway(t, nil, nil)
+		gw.ServeHTTP(panicWriter{httptest.NewRecorder()}, logRequest("GET", "/v1/models", "sk-alice-secret", ""))
+		line := sink.one(t)
+		if line["status"] != 200.0 || line["outcome"] != "panic" {
+			t.Errorf("line = %v, want 200 panic", line)
+		}
+	})
+}
+
+func TestRequestLog_ClientCancel(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	gw, sink := newLogGateway(t, func(_ http.ResponseWriter, r *http.Request) {
+		// The server sees a closed connection only after the body is read.
+		_, _ = io.ReadAll(r.Body)
+		cancel()
+		<-r.Context().Done()
+	}, nil)
+	body := `{"model":"openai/m1","max_tokens":5,"messages":[{"role":"user","content":"x"}]}`
+	gw.ServeHTTP(httptest.NewRecorder(), logRequest("POST", "/v1/messages", "sk-alice-secret", body).WithContext(ctx))
+	line := sink.one(t)
+	if line["clientCanceled"] != true || line["outcome"] != "canceled" || line["status"] != 0.0 {
+		t.Errorf("line = %v, want a cancel with status 0", line)
+	}
+}
+
+func TestRequestLog_NotOurs(t *testing.T) {
+	gw, sink := newLogGateway(t, nil, func(c *Config) { c.PassthroughUnknown = true })
+	rec := httptest.NewRecorder()
+	gw.ServeHTTP(rec, logRequest("GET", "/app", "", ""))
+	if rec.Code != http.StatusTeapot || len(sink.lines(t)) != 0 || rec.Header().Get("X-Request-Id") != "" {
+		t.Errorf("status %d, lines %d, id %q; want 418, none, none", rec.Code, len(sink.lines(t)), rec.Header().Get("X-Request-Id"))
+	}
+}
+
+func TestRequestLog_Stream(t *testing.T) {
+	gw, sink := newLogGateway(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, "data: {}\n\n")
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
+		time.Sleep(50 * time.Millisecond)
+		_, _ = io.WriteString(w, "data: [DONE]\n\n")
+	}, nil)
+	rec := httptest.NewRecorder()
+	gw.ServeHTTP(rec, logRequest("POST", "/openai/v1/chat/completions", "sk-alice-secret", `{"model":"m1","stream":true}`))
+	line := sink.one(t)
+	if line["stream"] != true || !rec.Flushed {
+		t.Errorf("line = %v, flushed = %v", line, rec.Flushed)
+	}
+	if first, total := line["firstByteMs"].(float64), line["durationMs"].(float64); total-first < 40 {
+		t.Errorf("firstByteMs %v, durationMs %v: want the first byte well before the end", first, total)
+	}
+}
+
+func TestRequestLog_HeadersAndBounds(t *testing.T) {
+	gw, sink := newLogGateway(t, nil, func(c *Config) { c.RequestLog = &RequestLogConfig{Headers: []string{"x-trace"}} })
+	r := logRequest("POST", "/v1/messages", "sk-alice-secret",
+		`{"model":"a\n{\"log\":\"request\"}`+strings.Repeat("m", 4000)+`","max_tokens":1,"messages":[]}`)
+	r.URL.Path = "/v1/messages"
+	r.Header.Set("X-Trace", strings.Repeat("t", 4000))
+	r.Header.Set("X-Other", "SECRET-OTHER")
+	gw.ServeHTTP(httptest.NewRecorder(), r)
+	line := sink.one(t)
+	if m, _ := line["model"].(string); len(m) > maxLogFieldLen {
+		t.Errorf("model = %d bytes", len(m))
+	}
+	h, _ := line["headers"].(map[string]any)
+	if v, _ := h["X-Trace"].(string); len(v) != maxLogFieldLen {
+		t.Errorf("headers = %d bytes of X-Trace", len(v))
+	}
+	if strings.Contains(sink.String(), "SECRET-OTHER") {
+		t.Error("an unlisted header was logged")
+	}
+}
+
+func TestRequestLog_Disabled(t *testing.T) {
+	off := false
+	gw, sink := newLogGateway(t, nil, func(c *Config) { c.RequestLog = &RequestLogConfig{Enabled: &off} })
+	gw.ServeHTTP(httptest.NewRecorder(), logRequest("GET", "/v1/models", "sk-alice-secret", ""))
+	if sink.String() != "" {
+		t.Errorf("log = %q, want none", sink.String())
+	}
+}
+
+func TestDenialEvents(t *testing.T) {
+	gw, _ := newLogGateway(t, nil, nil)
+	for i := 0; i < 5; i++ {
+		gw.ServeHTTP(httptest.NewRecorder(), logRequest("GET", "/v1/models", "sk-wrong", ""))
+	}
+	r := logRequest("POST", "/openai/v1/x", "sk-bob-secret", "{}")
+	r.Header.Set("X-Request-Id", "trace-403")
+	gw.ServeHTTP(httptest.NewRecorder(), r)
+	gw.ServeHTTP(httptest.NewRecorder(), logRequest("GET", "/nothing", "", ""))
+	events := gw.events.ring.snapshot(eventRingCap)
+	if len(events) != 2 {
+		t.Fatalf("events = %+v, want one for 401 and one for 403", events)
+	}
+	if e := events[0]; e.Kind != eventKindDenied || e.Status != 403 || e.User != "bob" || e.RequestID != "trace-403" || e.Message == "" {
+		t.Errorf("403 event = %+v", e)
+	}
+	if e := events[1]; e.Status != 401 || e.RequestID == "" || strings.Contains(e.Message, "sk-") {
+		t.Errorf("401 event = %+v", e)
+	}
+}
+
+func TestDenialEvents_UnknownModel(t *testing.T) {
+	gw, sink := newLogGateway(t, nil, nil)
+	body := `{"model":"nope","max_tokens":1,"messages":[{"role":"user","content":"x"}]}`
+	gw.ServeHTTP(httptest.NewRecorder(), logRequest("POST", "/v1/messages", "sk-alice-secret", body))
+	if line := sink.one(t); line["outcome"] != "denied" || line["status"] != 404.0 {
+		t.Errorf("line = %v", line)
+	}
+	events := gw.events.ring.snapshot(1)
+	if len(events) != 1 || events[0].Model != "nope" || events[0].Status != 404 {
+		t.Errorf("events = %+v", events)
+	}
+}

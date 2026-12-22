@@ -1705,7 +1705,7 @@ func (g *Gateway) handlePassthrough(w http.ResponseWriter, r *http.Request, u *u
 		return
 	}
 	if violation != nil {
-		g.recordLimitEvent(scopes, routePassthrough, violation)
+		g.recordLimitEvent(scopes, routePassthrough, violation, recordOf(r.Context()).requestID())
 		writeLimitViolation(w, violation)
 		return
 	}
@@ -1769,7 +1769,9 @@ func (g *Gateway) handlePassthrough(w http.ResponseWriter, r *http.Request, u *u
 			if !admitted {
 				return
 			}
+			guarded := g.guardBody(r, u.name)
 			model, hasModel, truncated, duplicate, unparseable, isObject, peekErr = peekPassthroughModelUpTo(r, bound)
+			guarded.finish()
 			release()
 			if peekErr != nil {
 				writeOAIError(w, http.StatusBadRequest, "invalid_request_error", "cannot read request body")
@@ -1834,9 +1836,12 @@ func (g *Gateway) handlePassthrough(w http.ResponseWriter, r *http.Request, u *u
 		}))
 	}
 
+	record := recordOf(r.Context())
+	record.setModel(gatedModel, false)
+	record.setAttempt(providerName, gatedModel)
 	result, complete := g.proxyUpstream(w, withConfiguredURL(r, upstreamBase), upstreamURL, adapter.httpClient(), adapter.injectAuth, providerCredentialRetargetHeaders, true, "passthrough (provider "+providerName+")", adapter.requestTimeout(), false)
 	defer result.tee.release()
-	g.recordProxyEvent(scopes, providerName, routePassthrough, result) // F3 hook 3 (v0.3 dashboard task)
+	g.recordProxyEvent(scopes, providerName, routePassthrough, result, record.requestID()) // F3 hook 3 (v0.3 dashboard task)
 
 	// Finding 2 fix (review-routes.md): a build/dial failure that never
 	// produced any response at all (result.status == 0 — proxyUpstream
@@ -1945,6 +1950,10 @@ func (g *Gateway) handlePassthrough(w http.ResponseWriter, r *http.Request, u *u
 		billModel = gatedModel
 	}
 	cost := unifiedCostMicros(providerName+"/"+billModel, billModel, respUsage, g.cfg.Pricing, g.cfg.ModelMeta, g.pricingWarn)
+	if record != nil && respModel != "" {
+		record.servedModel = bounded(respModel)
+	}
+	record.addUsage(respUsage, cost)
 	// Only ids the provider is known to serve get a model scope: the id is
 	// read from the upstream response body, so any other value would mint
 	// counter keys without bound.
@@ -2350,6 +2359,11 @@ func (g *Gateway) proxyUpstream(w http.ResponseWriter, r *http.Request, upstream
 
 	gwRateHeaders := snapshotRateLimitHeaders(w.Header())
 	copyHeadersExcept(w.Header(), resp.Header, hopByHopHeaders, dangerousResponseHeaders, connectionNamedHeaders(resp.Header))
+	record := recordOf(r.Context())
+	record.markRelayed()
+	if record != nil {
+		keepRequestID(w.Header(), record.idHeader, record.id)
+	}
 	stripHeaderPrefixes(w.Header(), dangerousResponseHeaderPrefixes)
 	restoreRateLimitHeaders(w.Header(), gwRateHeaders)
 	w.WriteHeader(resp.StatusCode)
@@ -2415,6 +2429,7 @@ func (g *Gateway) proxyUpstream(w http.ResponseWriter, r *http.Request, upstream
 			g.logf("%s: client went away during the response: %v", logPrefix, scrub(fw.err))
 		} else {
 			g.errorf("%s: stream response body: %v", logPrefix, scrub(err))
+			record.markStreamCut()
 		}
 		return proxyResult{isJSON: isJSON, isSSE: isSSE, tee: tee, sseTee: sseTee, status: resp.StatusCode, requestBytes: requestBytes, clientFault: clientFault}, false
 	}
