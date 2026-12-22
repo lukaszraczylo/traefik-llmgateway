@@ -299,14 +299,16 @@ func exerciseRouterSaturation(handler http.Handler, hold *rv2Hold) error {
 // failure climbs to t1.
 func exerciseRouterToolFail(handler http.Handler) error {
 	for _, c := range []struct{ user, result, tier string }{
-		{"tf-hit", `errors.go:42: return fmt.Errorf(\"error: %w\", err)`, "t0"},
-		{"tf-bad", `bash: line 1: foo: command not found`, "t1"},
+		{"tf-hit", `"errors.go:42: return fmt.Errorf(\"error: %w\", err)"`, "t0"},
+		{"tf-bad", `"bash: line 1: foo: command not found"`, "t1"},
+		{"tf-blocks-hit", `[{"type":"text","text":"a.go"}]`, "t0"},
+		{"tf-blocks-bad", `[{"type":"text","text":"a.go"},{"type":"text","text":"bash: line 1: foo: command not found"}]`, "t1"},
 	} {
 		msgs := `{"role":"user","content":"list the files"}`
 		tier := ""
 		for step := 0; step < rv2AffSteps; step++ {
 			id := "c" + strconv.Itoa(step)
-			msgs += `,{"role":"assistant","content":null,"tool_calls":[{"id":"` + id + `","type":"function","function":{"name":"g","arguments":"{}"}}]},{"role":"tool","tool_call_id":"` + id + `","content":"` + c.result + `"}`
+			msgs += `,{"role":"assistant","content":null,"tool_calls":[{"id":"` + id + `","type":"function","function":{"name":"g","arguments":"{}"}}]},{"role":"tool","tool_call_id":"` + id + `","content":` + c.result + `}`
 			body := `{"model":"` + rv2Fail + `","metadata":{"user_id":"` + c.user + `"},"messages":[` + msgs + `]}`
 			req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(body))
 			req.Header.Set("Authorization", "Bearer "+rv2UserKey)
@@ -321,7 +323,7 @@ func exerciseRouterToolFail(handler http.Handler) error {
 			return fmt.Errorf("router %q %s: tier=%q after %d steps, want %q", rv2Fail, c.user, tier, rv2AffSteps, c.tier)
 		}
 	}
-	fmt.Println("yaegi-check: a repeated search hit stayed on t0 and a repeated shell failure climbed to t1 under the interpreter")
+	fmt.Println("yaegi-check: a repeated search hit stayed on t0 and a repeated shell failure climbed to t1, as a string and as text blocks, under the interpreter")
 	return nil
 }
 

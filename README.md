@@ -1811,7 +1811,8 @@ A failed tool result raises the score of a tool loop. `toolFailStreak` failed re
 - **`true` (default)**: an Anthropic `is_error` flag decides when it is present. `false` means success. Plain text counts only by a failure form at the start of a line, or in a full known shape. Examples are `bash: x: command not found`, `fatal: ...`, `--- FAIL`, a compiler `file:line:col: error:` and a test summary with a failure count. A search hit, a commit subject or prose that names an error does not count.
 - **`false`**: `is_error: true` counts, and words such as `error:`, `FAIL` or `Exception` count anywhere in the text.
 - **Read**: both rules read the first and the last 2048 bytes of a result.
-- **Limits**: a document or a program that prints a line such as `error: none` still counts. A command that fails without a message, or with its own wording, does not count. A `tool_result` whose content is a list of text blocks is judged only by `is_error`.
+- **Text blocks**: `true` also reads a result that is a list of text blocks, as one text. It reads at most 32 blocks from each end. Text beside a `tool_result` block in a user message is the user's own text, and the rule does not read it. `false` does not read text blocks.
+- **Limits**: a document or a program that prints a line such as `error: none` still counts. A command that fails without a message, or with its own wording, does not count. Past 64 candidate lines in one result, the rule reads no further and does not count the result.
 - **Measured**: the test runs on 226 recorded command outputs, labelled by exit code. See `tools/router-train/tool_outputs.py`. On the 84 held-out outputs, the old rule marks 9 of 29 successes and misses 29 of 55 failures. The new rule marks 3 and misses 9. These are local commands, not live traffic.
 - **Model**: the `v3` model was trained with the old rule.
 

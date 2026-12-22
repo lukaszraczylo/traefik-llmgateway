@@ -2,6 +2,13 @@ package traefikllmgateway
 
 import "strings"
 
+const (
+	// smartToolFailLines caps the lines examined in one result: each costs about 15 µs under Yaegi.
+	smartToolFailLines = 64
+	// smartToolBlockScan caps the blocks read from each end of a result.
+	smartToolBlockScan = 32
+)
+
 // The anchored rule for a failed tool result. An is_error flag decides when present. Plain text
 // counts only by a failure form at the start of a line or in a full known shape, so a search hit,
 // a commit subject or prose that names an error does not count.
@@ -35,7 +42,8 @@ var (
 	}
 )
 
-// smartToolResultFailedAnchored is smartToolResultFailed with structure ahead of words.
+// smartToolResultFailedAnchored judges a tool result, or the tool_result blocks of a user message.
+// Text beside those blocks is the user's own words and is not read.
 func smartToolResultFailedAnchored(content any) bool {
 	switch c := content.(type) {
 	case string:
@@ -61,23 +69,80 @@ func smartToolPartFailed(v any) bool {
 	if flag, present := part["is_error"].(bool); present {
 		return flag
 	}
-	return smartToolResultFailedAnchored(part["content"])
+	return smartToolOutputFailed(part["content"])
+}
+
+// smartToolOutputFailed judges the output of one tool: a string, or the text blocks of a list
+// read as one text with the same head and tail edges.
+func smartToolOutputFailed(content any) bool {
+	blocks, ok := content.([]any)
+	if !ok {
+		return smartToolResultFailedAnchored(content)
+	}
+	var texts []string
+	head, size := 0, 0
+	for head < len(blocks) && head < smartToolBlockScan && size < smartToolResultEdge {
+		if smartToolPartFailed(blocks[head]) {
+			return true
+		}
+		if text := smartBlockText(blocks[head]); text != "" {
+			texts = append(texts, text)
+			size += len(text)
+		}
+		head++
+	}
+	var tail []string
+	size = 0
+	for i := len(blocks) - 1; i >= head && i >= len(blocks)-smartToolBlockScan && size < smartToolResultEdge; i-- {
+		if smartToolPartFailed(blocks[i]) {
+			return true
+		}
+		if text := smartBlockText(blocks[i]); text != "" {
+			tail = append(tail, text)
+			size += len(text)
+		}
+	}
+	for i := len(tail) - 1; i >= 0; i-- {
+		texts = append(texts, tail[i])
+	}
+	return smartEdgeHasFailure(strings.Join(texts, "\n"))
+}
+
+// smartBlockText returns the edges of a text block, "" for any other block.
+func smartBlockText(v any) string {
+	part, ok := v.(map[string]any)
+	if !ok {
+		return ""
+	}
+	if typ, _ := part["type"].(string); typ != "text" {
+		return ""
+	}
+	text, _ := part["text"].(string)
+	return smartEdges(text)
+}
+
+// smartEdges keeps the head and the tail that smartEdgeHasLog reads.
+func smartEdges(s string) string {
+	if len(s) <= 2*smartToolResultEdge {
+		return s
+	}
+	return s[:smartToolResultEdge] + "\n" + s[len(s)-smartToolResultEdge:]
 }
 
 // smartEdgeHasFailure reads the head and the tail that smartEdgeHasLog reads. Only a line that holds a
 // trigger is examined: the substring search is native, a walk over every line is slow under Yaegi.
+// The line-start lists run first, so the line budget does not hide their forms.
 func smartEdgeHasFailure(s string) bool {
-	if len(s) > 2*smartToolResultEdge {
-		s = s[:smartToolResultEdge] + "\n" + s[len(s)-smartToolResultEdge:]
-	}
-	s = "\n" + s
-	return smartAnyLineFails(s, "\n", toolFailStarts) || smartAnyLineFails(s, "\n", toolFailMarks) ||
-		smartAnyLineFails(s, "\n", toolFailShells) || smartAnyLineFails(s, "", toolFailParts) ||
-		smartAnyLineFails(s, "", toolFailEnds) || smartAnyLineFails(s, "", toolFailCompiler)
+	s = "\n" + smartEdges(s)
+	seen := map[int]bool{}
+	return smartAnyLineFails(s, "\n", toolFailStarts, seen) || smartAnyLineFails(s, "\n", toolFailMarks, seen) ||
+		smartAnyLineFails(s, "\n", toolFailShells, seen) || smartAnyLineFails(s, "", toolFailParts, seen) ||
+		smartAnyLineFails(s, "", toolFailEnds, seen) || smartAnyLineFails(s, "", toolFailCompiler, seen)
 }
 
-// smartAnyLineFails examines each line that holds lead plus one of the triggers.
-func smartAnyLineFails(s, lead string, triggers []string) bool {
+// smartAnyLineFails examines each line that holds lead plus one of the triggers. seen holds the
+// lines already found clean, by their start.
+func smartAnyLineFails(s, lead string, triggers []string, seen map[int]bool) bool {
 	for i := 0; i < len(triggers); i++ {
 		trigger := lead + triggers[i]
 		from := 0
@@ -94,8 +159,11 @@ func smartAnyLineFails(s, lead string, triggers []string) bool {
 			} else {
 				end += at
 			}
-			if smartFailureLine(strings.TrimSuffix(s[start:end], "\r")) {
-				return true
+			if !seen[start] && len(seen) < smartToolFailLines {
+				if smartFailureLine(strings.TrimSuffix(s[start:end], "\r")) {
+					return true
+				}
+				seen[start] = true
 			}
 			from = end
 		}
