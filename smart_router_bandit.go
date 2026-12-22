@@ -289,9 +289,9 @@ func routerBanditKeyFor(router, tier, hash, metric, bucket string) string {
 }
 
 // observeBandit scores one finished attempt for its arm and counts the reward off the request path.
-// An attempt the client or the request itself ended says nothing about the model and is skipped.
+// An attempt that says nothing about the model is skipped: the client, the request or the client's cap ended it.
 func (g *Gateway) observeBandit(plan *routerPlan, i int, callErr error, bad bool, lat latencySample, hasLat bool) {
-	if callErr != nil && !failoverEligible(callErr) {
+	if plan.capCut || (callErr != nil && !failoverEligible(callErr)) {
 		return
 	}
 	failed := callErr != nil || bad

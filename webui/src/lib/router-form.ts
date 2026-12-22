@@ -30,6 +30,7 @@ export interface RouterFormState {
   contextEscalation: boolean
   askTextTail: boolean
   toolFailAnchored: boolean
+  capCutNeutral: boolean
   /** Edited only when the router keeps a session. */
   pinIgnoresMargin: boolean
   /** Percent; blank means off. */
@@ -52,6 +53,7 @@ export function emptyRouterForm(): RouterFormState {
     contextEscalation: true,
     askTextTail: true,
     toolFailAnchored: true,
+    capCutNeutral: true,
     pinIgnoresMargin: true,
     targetTopShare: '',
     shadowClassifier: '',
@@ -93,6 +95,7 @@ export function routerFormFromConfig(config: unknown): RouterFormState {
     contextEscalation: base.contextEscalation !== false,
     askTextTail: base.askTextTail !== false,
     toolFailAnchored: base.toolFailAnchored !== false,
+    capCutNeutral: base.capCutNeutral !== false,
     pinIgnoresMargin: record(base.session).pinIgnoresMargin !== false,
     targetTopShare: base.targetTopShare ? String(base.targetTopShare) : '',
     shadowClassifier: String(base.shadowClassifier ?? ''),
@@ -110,6 +113,7 @@ function editedBase(form: RouterFormState): Record<string, unknown> {
   const base = { ...form.base }
   if (form.askTextTail !== (base.askTextTail !== false)) base.askTextTail = form.askTextTail
   if (form.toolFailAnchored !== (base.toolFailAnchored !== false)) base.toolFailAnchored = form.toolFailAnchored
+  if (form.capCutNeutral !== (base.capCutNeutral !== false)) base.capCutNeutral = form.capCutNeutral
   const session = record(base.session)
   if (keepsSession(form) && form.pinIgnoresMargin !== (session.pinIgnoresMargin !== false)) {
     base.session = { ...session, pinIgnoresMargin: form.pinIgnoresMargin }

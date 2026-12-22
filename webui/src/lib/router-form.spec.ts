@@ -138,29 +138,30 @@ describe('classifier and session keys', () => {
 
   it('prefills the defaults of absent keys', () => {
     const form = routerFormFromConfig(config)
-    expect([form.askTextTail, form.toolFailAnchored, form.pinIgnoresMargin, form.targetTopShare, form.shadowClassifier]).toEqual([true, true, true, '', ''])
+    expect([form.askTextTail, form.toolFailAnchored, form.capCutNeutral, form.pinIgnoresMargin, form.targetTopShare, form.shadowClassifier]).toEqual([true, true, true, true, '', ''])
   })
 
   it('keeps the set values', () => {
-    const base = { ...config, askTextTail: false, toolFailAnchored: false, targetTopShare: 20, shadowClassifier: 'off', session: { enabled: true, pinIgnoresMargin: false } }
+    const base = { ...config, askTextTail: false, toolFailAnchored: false, capCutNeutral: false, targetTopShare: 20, shadowClassifier: 'off', session: { enabled: true, pinIgnoresMargin: false } }
     const out = emitted(() => {}, base)
-    for (const line of ['askTextTail: false', 'toolFailAnchored: false', 'targetTopShare: 20', 'shadowClassifier: "off"', 'pinIgnoresMargin: false']) expect(out.replace(/: off\b/, ': "off"')).toContain(line)
+    for (const line of ['askTextTail: false', 'toolFailAnchored: false', 'capCutNeutral: false', 'targetTopShare: 20', 'shadowClassifier: "off"', 'pinIgnoresMargin: false']) expect(out.replace(/: off\b/, ': "off"')).toContain(line)
   })
 
   it('adds no key for an untouched form', () => {
     const out = emitted(() => {})
-    for (const key of ['askTextTail', 'toolFailAnchored', 'pinIgnoresMargin', 'targetTopShare', 'shadowClassifier']) expect(out).not.toContain(key)
+    for (const key of ['askTextTail', 'toolFailAnchored', 'capCutNeutral', 'pinIgnoresMargin', 'targetTopShare', 'shadowClassifier']) expect(out).not.toContain(key)
   })
 
   it('writes each edit and keeps the other session keys', () => {
     const out = emitted((form) => {
       form.askTextTail = false
       form.toolFailAnchored = false
+      form.capCutNeutral = false
       form.pinIgnoresMargin = false
       form.targetTopShare = '15'
       form.shadowClassifier = 'v3'
     })
-    for (const line of ['askTextTail: false', 'toolFailAnchored: false', 'pinIgnoresMargin: false', 'targetTopShare: 15', 'shadowClassifier: v3', 'ttlSeconds: 900']) expect(out).toContain(line)
+    for (const line of ['askTextTail: false', 'toolFailAnchored: false', 'capCutNeutral: false', 'pinIgnoresMargin: false', 'targetTopShare: 15', 'shadowClassifier: v3', 'ttlSeconds: 900']) expect(out).toContain(line)
   })
 
   it('writes the default back and removes a cleared value', () => {

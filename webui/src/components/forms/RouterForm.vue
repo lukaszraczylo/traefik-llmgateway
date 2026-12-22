@@ -150,6 +150,10 @@ function addRule(): void {
           <input id="router-tool-fail" v-model="form.toolFailAnchored" type="checkbox" class="size-4 rounded border-input" />
           <label for="router-tool-fail" class="text-xs font-medium text-muted-foreground">Judge tool failures by line shape</label>
         </div>
+        <div class="flex items-center gap-2">
+          <input id="router-cap-cut" v-model="form.capCutNeutral" type="checkbox" class="size-4 rounded border-input" />
+          <label for="router-cap-cut" class="text-xs font-medium text-muted-foreground">Ignore cuts at the client's own output cap</label>
+        </div>
         <div v-if="keepsSession(form)" class="flex items-center gap-2">
           <input id="router-pin-margin" v-model="form.pinIgnoresMargin" type="checkbox" class="size-4 rounded border-input" />
           <label for="router-pin-margin" class="text-xs font-medium text-muted-foreground">Session pin ignores the risk margin</label>

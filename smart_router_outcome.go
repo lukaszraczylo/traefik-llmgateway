@@ -6,6 +6,8 @@ const (
 	// routerBadLengthMinTokens is the completion size from which a length cut counts as bad;
 	// a small client max_tokens cutting a short answer is the client's choice.
 	routerBadLengthMinTokens = 512
+	// routerCapSlackDiv lets a cut a tenth under the cap still count as the cap, because providers count differently.
+	routerCapSlackDiv = 10
 
 	finishReasonLength        = "length"
 	finishReasonContentFilter = "content_filter"
@@ -111,8 +113,13 @@ func chunkHasOutput(data []byte) bool {
 		keyHasValue(data, functionCallKey) || keyHasValue(data, refusalKey)
 }
 
+// clientCapCut reports a length cut that the client's cap explains; a cut well below it is the model's own limit.
+func (p *routerPlan) clientCapCut(u usage) bool {
+	return p.clientCap > 0 && u.finishLength && !u.emptyOutput && u.completion >= p.clientCap-p.clientCap/routerCapSlackDiv
+}
+
 // badResult reports whether a finished attempt counts as a bad outcome: a retryable mid-stream failure,
-// an empty answer, or a length cut that is not the client's small max_tokens.
+// an empty answer, or a length cut that the client's cap does not explain.
 func (p *routerPlan) badResult(u usage, callErr error, wroteHeader bool) bool {
 	if callErr != nil {
 		return wroteHeader && failoverEligible(callErr)
@@ -120,5 +127,5 @@ func (p *routerPlan) badResult(u usage, callErr error, wroteHeader bool) bool {
 	if u.emptyOutput {
 		return true
 	}
-	return u.finishLength && (u.completion >= routerBadLengthMinTokens || !p.maxTokensSet)
+	return u.finishLength && !p.clientCapCut(u) && (u.completion >= routerBadLengthMinTokens || !p.maxTokensSet)
 }

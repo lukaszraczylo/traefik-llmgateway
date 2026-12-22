@@ -52,6 +52,8 @@ type SmartRouterConfig struct {
 	MaxTokensHints *bool `json:"maxTokensHints,omitempty"`
 	// ToolFailAnchored reads is_error and line-start failure forms in tool results; nil means on.
 	ToolFailAnchored *bool `json:"toolFailAnchored,omitempty"`
+	// CapCutNeutral reads a length cut at the client's own cap as no evidence about the model; nil means on.
+	CapCutNeutral *bool `json:"capCutNeutral,omitempty"`
 	// AskTextTail makes v2 score the head and the end of an ask longer than askTextCap; nil means on, false the head alone.
 	AskTextTail *bool               `json:"askTextTail,omitempty"`
 	Weights     *SmartRouterWeights `json:"weights,omitempty"`
@@ -185,6 +187,7 @@ type smartRouter struct {
 	sessionEnabled    bool
 	askTextTail       bool
 	toolFailAnchored  bool
+	capCutNeutral     bool
 	tierless          bool
 }
 
@@ -503,6 +506,7 @@ func compileSmartRouter(name string, cfg *SmartRouterConfig, routers map[string]
 		askTextCap:        cfg.AskTextCap,
 		askTextTail:       cfg.AskTextTail == nil || *cfg.AskTextTail,
 		toolFailAnchored:  cfg.ToolFailAnchored == nil || *cfg.ToolFailAnchored,
+		capCutNeutral:     cfg.CapCutNeutral == nil || *cfg.CapCutNeutral,
 		mathStrict:        cfg.MathStrict,
 		relaxMarkerFloor:  cfg.RelaxMarkerFloor,
 		askStrip:          askStrip,

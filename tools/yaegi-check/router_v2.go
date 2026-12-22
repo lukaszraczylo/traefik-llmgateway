@@ -33,6 +33,7 @@ const (
 	rv2Sat   = "rv2-sat"
 	rv2Aff   = "rv2-aff"
 	rv2Fail  = "rv2-toolfail"
+	rv2Cap   = "rv2-lengthcut"
 
 	// rv2Ask scores 151 under the default v1 weights: below the rv2-calib t1 minScore (200)
 	// until calibration lowers that threshold by 100, and 51 points above the rv2-sat t1 minScore.
@@ -48,6 +49,7 @@ const (
 	rv2HoldArrival  = 5 * time.Second
 	rv2GoodBody     = `{"id":"c","object":"chat.completion","model":"m","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":2}}`
 	rv2EmptyBody    = `{"id":"c","object":"chat.completion","model":"m","choices":[{"index":0,"message":{"role":"assistant","content":""},"finish_reason":"stop"}],"usage":{"prompt_tokens":3,"completion_tokens":0}}`
+	rv2CutBody      = `{"id":"c","object":"chat.completion","model":"m","choices":[{"index":0,"message":{"role":"assistant","content":"part"},"finish_reason":"length"}],"usage":{"prompt_tokens":3,"completion_tokens":1500}}`
 	rv2HoldProvider = "rv2-hold"
 )
 
@@ -173,6 +175,7 @@ func rv2Config(urls map[string]string) string {
 		`"` + rv2Adapt + `":{"selection":"adaptive","adaptive":{"explorePct":0},"tiers":[{"name":"t0","minScore":0,"models":["rv2-good/m","rv2-flaky/m"]}]},` +
 		`"` + rv2Aff + `":{"selection":"adaptive","adaptive":{"explorePct":0},"classifier":"v2","session":{"enabled":true},"tiers":[{"name":"t0","minScore":0,"models":["rv2-fast/m","rv2-hi/m"]}]},` +
 		`"` + rv2Fail + `":{"classifier":"v2","session":{"enabled":true},"tiers":[{"name":"t0","minScore":0,"models":["rv2-fast/m"]},{"name":"t1","minScore":900,"models":["rv2-hi/m"]}]},` +
+		`"` + rv2Cap + `":{"classifier":"v2","session":{"enabled":true},"tiers":[{"name":"t0","minScore":0,"models":["rv2-cut/m"]},{"name":"t1","minScore":900,"models":["rv2-hi/m"]}]},` +
 		`"` + rv2Sat + `":{"saturationDowngrade":true,"tiers":[{"name":"t0","minScore":0,"models":["rv2-fast/m"]},{"name":"t1","minScore":100,"models":["` + rv2HoldProvider + `/m"]}]}}}`
 }
 
@@ -180,14 +183,16 @@ func rv2Config(urls map[string]string) string {
 // dedicated interpreted Gateway.
 func exerciseRouterV2(i *interp.Interpreter, pkgName string) error {
 	good, empty := rv2Upstream(rv2GoodBody), rv2Upstream(rv2EmptyBody)
+	cut := rv2Upstream(rv2CutBody)
 	hold := newRV2Hold()
+	defer cut.Close()
 	defer good.Close()
 	defer empty.Close()
 	defer hold.srv.Close()
 
 	handler, err := newRouterV2Handler(i, pkgName, rv2Config(map[string]string{
 		"rv2-low": empty.URL, "rv2-hi": good.URL, "rv2-good": good.URL, "rv2-flaky": empty.URL,
-		"rv2-fast": good.URL, rv2HoldProvider: hold.srv.URL,
+		"rv2-fast": good.URL, "rv2-cut": cut.URL, rv2HoldProvider: hold.srv.URL,
 	}))
 	if err != nil {
 		return err
@@ -196,6 +201,9 @@ func exerciseRouterV2(i *interp.Interpreter, pkgName string) error {
 		return err
 	}
 	if err := exerciseRouterAffinity(i, handler); err != nil {
+		return err
+	}
+	if err := exerciseRouterLengthCut(handler); err != nil {
 		return err
 	}
 	return exerciseRouterLearning(handler)
@@ -314,6 +322,35 @@ func exerciseRouterToolFail(handler http.Handler) error {
 		}
 	}
 	fmt.Println("yaegi-check: a repeated search hit stayed on t0 and a repeated shell failure climbed to t1 under the interpreter")
+	return nil
+}
+
+// exerciseRouterLengthCut cuts every t0 answer at 1500 tokens: the next ask stays on t0 only when
+// the client set that cap.
+func exerciseRouterLengthCut(handler http.Handler) error {
+	for _, c := range []struct{ user, limit, tier string }{
+		{"cut-capped", `"max_tokens":1500,`, "t0"},
+		{"cut-free", "", "t1"},
+	} {
+		msgs := `{"role":"user","content":"hi"}`
+		tier := ""
+		for turn := 0; turn < 2; turn++ {
+			body := `{"model":"` + rv2Cap + `",` + c.limit + `"metadata":{"user_id":"` + c.user + `"},"messages":[` + msgs + `]}`
+			req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(body))
+			req.Header.Set("Authorization", "Bearer "+rv2UserKey)
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, req)
+			if rec.Code != http.StatusOK {
+				return fmt.Errorf("router %q %s turn %d: status=%d body=%s", rv2Cap, c.user, turn, rec.Code, rec.Body.String())
+			}
+			tier = rec.Header().Get("X-Llmgw-Router-Tier")
+			msgs += `,{"role":"assistant","content":"part"},{"role":"user","content":"and again"}`
+		}
+		if tier != c.tier {
+			return fmt.Errorf("router %q %s: tier=%q on the next ask, want %q", rv2Cap, c.user, tier, c.tier)
+		}
+	}
+	fmt.Println("yaegi-check: a cut at the client's cap stayed on t0 and a cut without a cap climbed to t1 under the interpreter")
 	return nil
 }
 

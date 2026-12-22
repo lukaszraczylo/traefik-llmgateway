@@ -78,6 +78,8 @@ type routerPlan struct {
 	firstByte time.Duration
 	// fallbackAt is the index of the extra attempt in entries; 0 means none.
 	fallbackAt int
+	// clientCap is the client's own output cap, 0 when absent or capCutNeutral is off.
+	clientCap int64
 	// calibrate is true when the router counts this request's outcome for threshold calibration.
 	calibrate bool
 	// maxTokensSet is true when the client capped the output; a length cut is then its own choice.
@@ -88,6 +90,8 @@ type routerPlan struct {
 	newAsk bool
 	// clientEnded is set when the last attempt ended for a reason that says nothing about its model.
 	clientEnded bool
+	// capCut is set when the client's own cap cut the last answer.
+	capCut bool
 	// cacheHit is set when the response cache answered, so no model gave a sample.
 	cacheHit bool
 	hasImage bool
@@ -172,6 +176,9 @@ func (g *Gateway) planSmartRouter(ctx context.Context, rt *smartRouter, req map[
 		costBudget:   !g.cfg.AllowUnpricedWithCostBudget && scopesHaveCostBudget(scopes),
 	}
 	plan := &routerPlan{router: rt.name, reason: reason, floorCause: cls.floorCause, scoreBand: smartScoreBand(cls.score), startTier: rt.tiers[start].name, promptBytes: promptBytes, hasImage: hasImage, maxTokensSet: facts.outputTokens > 0, sess: sess, calibrate: rt.calibState != nil, bandit: rt.bandit, firstByte: rt.firstByte}
+	if rt.capCutNeutral {
+		plan.clientCap = clientOutputCap(req, endpoint, facts.outputTokens)
+	}
 	plan.margin, plan.bumpCause = cls.margin, cls.bumpCause
 	if !rt.tierless {
 		plan.askSize, plan.askIntent, plan.mathHits = smartAskSize(cls.askBytes), smartAskIntent(cls.intent), cls.mathHits
@@ -467,6 +474,18 @@ func requestedOutputTokens(req map[string]any, endpoint string) int64 {
 		return n
 	}
 	return 0
+}
+
+// clientOutputCap adds the Responses spelling, which some clients send to the chat route.
+func clientOutputCap(req map[string]any, endpoint string, requested int64) int64 {
+	if requested > 0 || endpoint != cacheEndpointChat {
+		return requested
+	}
+	n, ok := toInt64(req["max_output_tokens"])
+	if !ok || n < 0 || n > smartOutputTokensCap {
+		return 0
+	}
+	return n
 }
 
 // contextFits reports whether the text tokens (the candidate's own estimate),

@@ -12,6 +12,7 @@ function view(over: Partial<AdminRouterView> = {}): AdminRouterView {
     riskZ: 128,
     askTextTail: true,
     toolFailAnchored: true,
+    capCutNeutral: true,
     firstByteTimeout: '40s',
     selection: 'ordered',
     calibration: { mode: 'off', delta: [], maxLower: 0, maxRaise: 0, freeze: false },
@@ -153,7 +154,7 @@ describe('classifier and session settings', () => {
     Object.fromEntries(routerPanelModel(view(over)).settings.map((s) => [s.key, s.value]))
 
   it('shows the set values', () => {
-    expect(rows({ askTextTail: false, toolFailAnchored: false, pinIgnoresMargin: true, targetTopShare: 20 })).toMatchObject({ askTextTail: 'off', toolFailAnchored: 'off', pinIgnoresMargin: 'on', targetTopShare: '20%' })
+    expect(rows({ askTextTail: false, toolFailAnchored: false, capCutNeutral: false, pinIgnoresMargin: true, targetTopShare: 20 })).toMatchObject({ askTextTail: 'off', toolFailAnchored: 'off', capCutNeutral: 'off', pinIgnoresMargin: 'on', targetTopShare: '20%' })
   })
 
   it('shows a dash without a session and off without a top share', () => {

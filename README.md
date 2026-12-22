@@ -1571,6 +1571,7 @@ All keys sit under `smartRouters.<name>`. The gateway refuses the config when a 
 | `askTextCap` | `0` | Use `0` for the default text sampling, or set a byte limit from `256` to `8192`. See [The shape of the ask](#the-shape-of-the-ask). |
 | `askTextTail` | `true` | `v2` scores the start and the end of an ask longer than `askTextCap`. `false` scores the start only. See [The shape of the ask](#the-shape-of-the-ask). |
 | `toolFailAnchored` | `true` | `v2` and `v3` judge a failed tool result by `is_error` and by the shape of its lines. `false` matches words anywhere. See [Tool failures](#tool-failures). |
+| `capCutNeutral` | `true` | A length cut at the client's own output cap is no evidence about the model. `false` judges it by size. See [Outcomes](#outcomes). |
 | `mathStrict` | `false` | Tighten math matching in classifier v2. See [Strict math intent](#strict-math-intent). |
 | `intentTiers` | none | Pin a v2 intent to a tier by name. |
 | `shadowWeights` | none | Second v1 scoring for comparison. Never changes routing. |
@@ -1852,12 +1853,34 @@ Each request counts once by first attempted tier, routing reason, and outcome.
 | `ok` | The first attempted tier served a 2xx. |
 | `escalated` | A higher tier served a 2xx. |
 | `error` | The final response was not a 2xx. |
-| `bad` | The answer was cut at the output cap, came back empty, or broke after the first byte. |
+| `bad` | The answer was cut for length, came back empty, or broke after the first byte. |
 | `slow` | An attempt missed `firstByteTimeout`, whatever the final result. |
 
 A request that took the timeout-fallback attempt counts under the routing reason `fallback`, with outcome `slow`.
 
-`bad` overrides `slow`, and `slow` overrides the other three. A length cut counts as bad only when the completion has at least 512 tokens or the client sent no `max_tokens`. A short answer cut by a small client limit is the client's choice. `bad` changes routing only through live session pins and live calibration.
+`bad` overrides `slow`, and `slow` overrides the other three. `bad` changes routing through live session pins, live calibration, session affinity and the `adaptive` reward.
+
+#### Length cuts
+
+An answer is cut at the client's cap when the completion reaches 90% of that cap or more. `capCutNeutral` picks what such a cut means.
+
+| Case | `capCutNeutral: true` (default) | `false` |
+|---|---|---|
+| Cut at the client's cap, 512 tokens or more | No evidence | `bad` |
+| Cut at the client's cap, under 512 tokens | No evidence | `ok`, and a success sample |
+| Cut under 90% of the cap, 512 tokens or more | `bad` | `bad` |
+| Cut under 90% of the cap, under 512 tokens | `ok` | `ok` |
+| Cut with no client cap | `bad` | `bad` |
+| Empty answer | `bad` | `bad` |
+
+No evidence has these effects:
+
+- **Outcome metric**: the request counts as `ok`, or as `escalated` or `slow` when that applies.
+- **Bandit**: the attempt adds no reward sample and no first-byte sample.
+- **Calibration**: the request adds no sample.
+- **Session**: the pin does not rise, and affinity keeps the model. The response cache can store the answer.
+
+The client's cap is `max_completion_tokens` or `max_tokens`. On the chat route, `max_output_tokens` counts too. The Messages route requires `max_tokens`, so each request on it has a cap. The default cap that the gateway adds for an Anthropic provider is not a client cap. A cut without token usage is not proven to be at the cap.
 
 ### Calibration
 
@@ -2015,7 +2038,7 @@ The response body keeps the real model that served the request.
 
 - **Metrics**: `llmgateway_router_requests_total{router,tier,reason}` counts each request once. `llmgateway_router_escalations_total{router,from_tier,to_tier}` counts each move to a higher tier. Same-tier failover does not count. `llmgateway_router_outcomes_total{router,tier,reason,outcome}` counts the finished requests by outcome. `llmgateway_router_calibration_delta{router,tier,mode}` is a gauge of the calibration offsets. Labels come only from configured names.
 - **Events**: the admin events feed records a `router_escalation` event on a cross-tier escalation or when a router exhausts its attempts. A rate gate allows one event per 30 seconds on each instance. The next event reports how many it suppressed. The event names the slow model after a first-byte miss.
-- **Admin API**: `GET /admin/api/overview` and `GET /admin/api/catalog` list routers. Each router row shows its tiers, keyword rules, `selection`, `classifier`, `shadowClassifier`, `riskZ`, `toolsMinTier`, `firstByteTimeout`, `maxAttempts`, `saturationDowngrade`, `downgradeBand`, `downgraded`, `timeoutFallback`, and `fellBack`. It also shows `calibration` (mode and offset per tier), the `adaptive` settings, the effective `maxTokensHints` value, `askTextTail`, `toolFailAnchored`, `pinIgnoresMargin` when the router keeps sessions, `targetTopShare` when set, `askTextCap` when nonzero, and `mathStrict` when enabled.
+- **Admin API**: `GET /admin/api/overview` and `GET /admin/api/catalog` list routers. Each router row shows its tiers, keyword rules, `selection`, `classifier`, `shadowClassifier`, `riskZ`, `toolsMinTier`, `firstByteTimeout`, `maxAttempts`, `saturationDowngrade`, `downgradeBand`, `downgraded`, `timeoutFallback`, and `fellBack`. It also shows `calibration` (mode and offset per tier), the `adaptive` settings, the effective `maxTokensHints` value, `askTextTail`, `toolFailAnchored`, `capCutNeutral`, `pinIgnoresMargin` when the router keeps sessions, `targetTopShare` when set, `askTextCap` when nonzero, and `mathStrict` when enabled.
 - **Admin stats**: each row has `stats` with request counts per tier and reason, escalations, the shadow matrix, and the outcome counts. `stats.scope` is `shared` when the counters come from Redis, summed over all instances this month. It is `instance` when they come from this process since start.
 - **Admin UI**: the Smart routers page lists the routers and reads the counters again every 15 seconds while it is visible. It shows the time of the data and has a Refresh button. The panel of a router shows the tiers, the shadow agreement matrix, the outcomes, and `firstByteTimeout` when set. Each tier shows its configured `minScore` and, when calibration is on, the offset and the mode. The panel builds a snippet for that router. The snippet starts from the running config and keeps the keys that the form does not edit. The Config page has a Smart router helper that builds a snippet for a new router.
 
@@ -4146,7 +4169,7 @@ Page details:
   refuses the name of a configured provider. The smart router form starts
   from the running settings when you type the name of a configured router.
   For a tiered router, the form also edits `shadowClassifier`,
-  `targetTopShare`, `askTextTail`, `toolFailAnchored` and, when sessions are on,
+  `targetTopShare`, `askTextTail`, `toolFailAnchored`, `capCutNeutral` and, when sessions are on,
   `session.pinIgnoresMargin`. The router panel shows these settings.
   `targetTopShare` shows only for a router with classifier `v2` or `v3`.
   The limits, access grant, pricing and model metadata forms also start from
