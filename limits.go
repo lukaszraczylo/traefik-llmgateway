@@ -32,7 +32,8 @@ const storeErrorLogEvery = 30 * time.Second
 const storeDownLatchFor = 5 * time.Second
 
 // A store answer later than defaultStoreSlowAfter is slow. storeSlowStreak slow answers one after another,
-// with no fast answer between them, open the store-down latch.
+// with no fast answer between them, open the store-down latch. One pause longer than about three times
+// slowAfter can also open it, because calls that start during the pause count again.
 const (
 	defaultStoreSlowAfter = 500 * time.Millisecond
 	storeSlowStreak       = 3
@@ -581,7 +582,8 @@ func (m *memoryStore) sweepLocked(now time.Time) {
 	}
 	for n := 0; n < sweepSlice && m.cursor < len(m.keys); n++ {
 		k := m.keys[m.cursor]
-		if now.Before(m.data[k].expiry) {
+		// The pass start, not now: a caller can read its clock before the pass began.
+		if m.lastSweep.Before(m.data[k].expiry) {
 			m.cursor++
 			continue
 		}

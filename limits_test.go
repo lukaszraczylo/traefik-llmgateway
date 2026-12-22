@@ -3674,3 +3674,18 @@ func TestMemoryStore_SweepWorksInBoundedSlices(t *testing.T) {
 		t.Fatalf("live = %d, want 5", v)
 	}
 }
+
+// A writer that read the clock before the pass started must not keep an entry that had expired by then.
+func TestMemorySweepUsesPassStart(t *testing.T) {
+	t.Parallel()
+	m := newMemoryStore()
+	_, _ = m.incrMulti([]counterIncr{{key: "old", delta: 1, ttl: time.Minute}})
+	now := time.Now()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.sweeping, m.cursor, m.lastSweep = true, 0, now.Add(time.Hour)
+	m.sweepLocked(now)
+	if _, ok := m.data["old"]; ok {
+		t.Fatal("expired entry kept")
+	}
+}
