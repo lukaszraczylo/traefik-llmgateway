@@ -1499,7 +1499,7 @@ All keys sit under `smartRouters.<name>`. The gateway refuses the config when a 
 | `defaultTier` | first tier | Tier for a request with no user text. |
 | `toolsMinTier` | none | Floor for a request that carries tools or tool history. |
 | `weights` | see [Tiers, scoring and floors](#tiers-scoring-and-floors) | Override the v1 weights, each 0 to 1000. |
-| `classifier` | `v1` | `v1` or `v2`. |
+| `classifier` | `v1` | `v1`, `v2` or `v3`. See [Classifier v3](#classifier-v3). |
 | `riskZ` | `128` | v2 uncertainty margin, 0 to 400. `0` turns the margin off. |
 | `sizeBonus` | `true` | v2 score points for a large prompt and a long history. See [Size bonus](#size-bonus). |
 | `reasoningHints` | `true` | `false` stops a client `reasoning_effort` of `medium` or `high`, or `thinking` of type `enabled`, from raising a request to the top tier. See [Reasoning hints and the marker floor](#reasoning-hints-and-the-marker-floor). |
@@ -1511,7 +1511,8 @@ All keys sit under `smartRouters.<name>`. The gateway refuses the config when a 
 | `mathStrict` | `false` | Tighten math matching in classifier v2. See [Strict math intent](#strict-math-intent). |
 | `intentTiers` | none | Pin a v2 intent to a tier by name. |
 | `shadowWeights` | none | Second v1 scoring for comparison. Never changes routing. |
-| `shadowClassifier` | none | `v2` scores each request with v2 for comparison. Cannot be set with `shadowWeights`. |
+| `shadowClassifier` | `v3` with `classifier: v2`, else none | `v2` or `v3` scores requests a second time for comparison. `off` disables it. `v2` and `v3` cannot be set with `shadowWeights`. See [Shadow comparison](#shadow-comparison). |
+| `targetTopShare` | `0` | Highest percent of asks that reach the top tier by score, 1 to 99. `0` keeps the top `minScore`. See [Target top share](#target-top-share). |
 | `session.enabled` | `false` | Keep a tier pin per conversation. |
 | `session.header` | `X-Session-Id` | Request header that carries a client session id. |
 | `session.ttlSeconds` | `21600` | Idle lifetime of a session record, 60 to 604800. |
@@ -1673,12 +1674,31 @@ smartRouters:
 
 ### Shadow comparison
 
-A shadow scoring runs beside the live one and never changes routing. Use one of two keys. They exclude each other, and the gateway refuses a router that sets both.
+A shadow scoring runs beside the live one and never changes routing. Use one of two keys. The gateway refuses a router that sets `shadowWeights` and also sets `shadowClassifier` to `v2` or `v3`.
 
 - **`shadowWeights`**: scores each request a second time with other v1 weights, for example `{code: 0}`.
-- **`shadowClassifier: v2`**: scores each request with v2 on a v1 router.
+- **`shadowClassifier: v2`**: scores each request with v2 on a v1 or v3 router.
+- **`shadowClassifier: v3`**: scores one request in eight with the v3 model. This is the default for a router with `classifier: v2` and no `shadowWeights`. The sample keeps the speed under Yaegi. A score for every request costs about as much as v2 itself. The agreement matrix counts the sampled requests only.
+- **`shadowClassifier: off`**: no shadow.
+
+The v3 shadow uses its learned thresholds and the configured `minScore` values. It does not use calibration offsets or `targetTopShare`. It reads the session pin of the live router and writes no session. On a v1 router it reads no session.
 
 For each request the gateway counts the live tier against the shadow tier. It stores no prompt text and no per-request record. The counters use monthly buckets, shared through Redis when configured and kept per instance otherwise. The router panel on the admin Smart routers page shows the counts as an agreement matrix: rows hold the live tier, columns hold the shadow tier, and the diagonal holds the requests where both agree. Mass below the diagonal means the shadow routes lower. Mass above it means the shadow routes higher. The panel also shows the number of requests that the shadow routes lower and higher.
+
+### Classifier v3
+
+`classifier: v3` scores the newest ask with a small linear model over hashed words. It is not the default, because it did not beat v2 on asks of a source that it did not see. The score has no `riskZ` margin. The model has two learned thresholds. The router maps them to the second `minScore` and the top `minScore`. Floors, keyword rules and sessions work as with v2. The key `decision` needs `classifier: v2`.
+
+The model was trained on asks and labels that a language model wrote. See `tools/router-train/README.md` for the data and the results.
+
+### Target top share
+
+Set `targetTopShare` on a tiered router with `classifier: v2` or `v3` to hold the top tier near a share of the asks.
+
+- **Threshold**: the router keeps a histogram of the score plus the margin of new asks. The top threshold is the upper edge of the highest group that does not fit the target. So at most the target share of the sampled scores reaches the threshold. It can be much less, because many asks have the same score.
+- **Start**: the configured top `minScore` applies until the router has 500 samples. The histogram halves at 20000 samples. Each instance keeps its own histogram, and a restart empties it.
+- **Limits**: the threshold stays above the second highest tier. It can go below the configured `minScore` when the target is above the present share. Floors, keyword rules and session pins still raise a request to the top tier, so the routed share can be above the target. The `decision` key still looks for requests near the configured thresholds.
+- **Intent bases**: the `design` intent scores exactly the top `minScore`. A raised threshold passes it, and the ask goes one tier down. There is no exception, because an exception breaks the target. On 1169 seen asks with the layout `0/150/350` and a target of 10, the top share falls from 21.2% to 8.5%. Under-routing rises from 17.9% to 21.4%. 10 of 69 design asks stay at the top. With an exception for design asks, the share is 13.5%, above the target.
 
 ### Decision model assist
 
@@ -1723,13 +1743,23 @@ decision:
 
 Set `session.enabled: true` to keep a tier pin per conversation. The default is off.
 
-- **Needs v2**: sessions change live routing only with `classifier: v2`. With only `shadowClassifier: v2`, the session changes the shadow rank and never live routing. A router with neither ignores the setting, and the gateway logs a warning.
+- **Needs v2 or v3**: sessions change live routing only with `classifier: v2` or `v3`. With only `shadowClassifier: v2`, the session changes the shadow rank and never live routing. A router with neither ignores the setting, and the gateway logs a warning.
 - **Key**: the conversation key is a SHA-256 of the router, the caller, a client id, and the first 256 bytes of the system prompt. The caller is the user scope, else a digest of the presented API key. The client id is `metadata.user_id`, else `prompt_cache_key`, else the `session.header` header. With none of them, the key uses the system prompt and the whole first user message. The gateway removes the `askStripTags` blocks from that message first.
 - **Privacy**: the gateway stores the 32-character digest and a few small numbers. It stores no prompt text.
 - **Storage**: with Redis, the value lives at `llmgw:rsess:{router}:{hash}` and expires after `ttlSeconds`. Each turn does one `GET` and renews the expiry with an asynchronous `SET`. A bounded in-process cache of 4096 sessions sits in front. Without Redis it is the only store, and each instance keeps its own sessions. A Redis error counts as a session miss and never fails a request. A shadow-only router still does the `GET` on each request.
 - **Ratchet**: the pin only rises within a conversation. A bad answer pins the next turn one tier above the tier that gave it. An escalation pins the tier that served it. These outcome pins apply to routers with live sessions only.
 - **Margin**: with `pinIgnoresMargin`, which is on by default, a turn pins at most the higher of two tiers: the tier of its score without the risk margin, and the tier of its floors and keyword rules. It never pins above the served tier. The uncertain ask itself still gets the higher tier, and its tool loop keeps it. A turn that is not a new ask never lowers the tier of that loop. Regenerate, tool-failure and outcome raises do not change. Set `pinIgnoresMargin: false` to restore the earlier behaviour, which pins the served tier. The new pin is not always lower than the earlier one, because the decay counters of the two can differ.
 - **Measured trade of the margin rule**: the test replays 600 generated conversations of older labelled asks, with the layout `0/150/350`. The top tier share of all turns falls from 66.5% to 58.3%, and under-routing rises from 0.1% to 0.8%. The loss is on follow-ups. On a follow-up such as "do it" after a hard ask, under-routing rises from 0.9% to 28.9%, and the top tier share falls from 99.1% to 71.1%. These are shares only, not graded answers.
+- **Measured with `askTextTail`**: the two rules move the top share in opposite directions. A test replays 600 generated conversations with `askTextCap: 1024` and the layout `0/150/350`. The table weights long asks at 46%. This is the smallest share of long asks that the live size counts allow. The labels of the asks come from a language model, and nobody graded an answer. A hard follow-up is a follow-up after an ask that needs the top tier.
+
+  | `askTextTail` | `pinIgnoresMargin` | Top share of all turns | Under-routed new asks | Under-routed hard follow-ups |
+  | --- | --- | --- | --- | --- |
+  | `false` | `false` | 72.3% | 0.5% | 8.6% |
+  | `true` | `false` | 75.1% | 0.1% | 0.5% |
+  | `false` | `true` | 63.8% | 0.7% | 28.9% |
+  | `true` | `true` (default) | 66.6% | 0.1% | 25.7% |
+
+  On conversations made from 39 long asks with the layout `0/300/600`, the default pair under-routes 34.7% of hard follow-ups. Run the test with `ROUTER_JOINT_REPORT=1 go test -v -run JointTailPin .`.
 - **Regenerate**: a repeat of the same ask inside `regenWindowSeconds` goes up one tier, with reason `bump`. The repeat counts only after an earlier request for that ask got a 2xx in this session. A retry after a `429`, a 5xx or a timeout does not count. Parallel identical requests do not count while none has an answer. The gateway compares the whole ask and its length.
 - **Rolling upgrade**: instances with and without this rule can share Redis. Each decodes the value of the other. They fingerprint an ask differently, so a repeat that moves between versions counts as a new ask.
 - **Decay**: after `decayAsks` new asks that classify below the pin, the pin drops one tier.
@@ -1898,7 +1928,7 @@ The response body keeps the real model that served the request.
 
 - **Metrics**: `llmgateway_router_requests_total{router,tier,reason}` counts each request once. `llmgateway_router_escalations_total{router,from_tier,to_tier}` counts each move to a higher tier. Same-tier failover does not count. `llmgateway_router_outcomes_total{router,tier,reason,outcome}` counts the finished requests by outcome. `llmgateway_router_calibration_delta{router,tier,mode}` is a gauge of the calibration offsets. Labels come only from configured names.
 - **Events**: the admin events feed records a `router_escalation` event on a cross-tier escalation or when a router exhausts its attempts. A rate gate allows one event per 30 seconds on each instance. The next event reports how many it suppressed. The event names the slow model after a first-byte miss.
-- **Admin API**: `GET /admin/api/overview` and `GET /admin/api/catalog` list routers. Each router row shows its tiers, keyword rules, `selection`, `classifier`, `shadowClassifier`, `riskZ`, `toolsMinTier`, `firstByteTimeout`, `maxAttempts`, `saturationDowngrade`, `downgradeBand`, `downgraded`, `timeoutFallback`, and `fellBack`. It also shows `calibration` (mode and offset per tier), the `adaptive` settings, the effective `maxTokensHints` value, `askTextCap` when nonzero, and `mathStrict` when enabled.
+- **Admin API**: `GET /admin/api/overview` and `GET /admin/api/catalog` list routers. Each router row shows its tiers, keyword rules, `selection`, `classifier`, `shadowClassifier`, `riskZ`, `toolsMinTier`, `firstByteTimeout`, `maxAttempts`, `saturationDowngrade`, `downgradeBand`, `downgraded`, `timeoutFallback`, and `fellBack`. It also shows `calibration` (mode and offset per tier), the `adaptive` settings, the effective `maxTokensHints` value, `askTextTail`, `pinIgnoresMargin` when the router keeps sessions, `targetTopShare` when set, `askTextCap` when nonzero, and `mathStrict` when enabled.
 - **Admin stats**: each row has `stats` with request counts per tier and reason, escalations, the shadow matrix, and the outcome counts. `stats.scope` is `shared` when the counters come from Redis, summed over all instances this month. It is `instance` when they come from this process since start.
 - **Admin UI**: the Smart routers page lists the routers and reads the counters again every 15 seconds while it is visible. It shows the time of the data and has a Refresh button. The panel of a router shows the tiers, the shadow agreement matrix, the outcomes, and `firstByteTimeout` when set. Each tier shows its configured `minScore` and, when calibration is on, the offset and the mode. The panel builds a snippet for that router. The snippet starts from the running config and keeps the keys that the form does not edit. The Config page has a Smart router helper that builds a snippet for a new router.
 
@@ -1906,11 +1936,20 @@ The response body keeps the real model that served the request.
 
 The classifier ships with fixture sets and gates in Go tests. Run them with `go test -run 'Router|ScoreV2' ./...`.
 
+A language model wrote the asks and the labels. Nobody graded a model answer. The gates show that v2 keeps its results on asks that it was tuned on. They do not show the quality of routing on your traffic. On asks outside its tuning sets, v2 under-routes much more:
+
+| Set | Asks | Seen | v2 under / over, layout `0/150/350` |
+| --- | --- | --- | --- |
+| `tools/router-train/data` | 640 | yes, by v3 training | 32.7% / 15.3% |
+| `router_fixtures_holdout4` | 240 | yes | 32.1% / 11.7% |
+
+v3 against v2, with the same number of asks in each tier, is in `tools/router-train/README.md`.
+
 - **Fixtures**: each file under `testdata/router_fixtures*/` holds a JSON array of requests with an expected tier range. A fixture has `id`, `group`, `lang`, `intent`, `wire` (`openai` or `anthropic`), `request`, `minTier`, `maxTier`, `notes`, and an optional `session`.
-- **Sets**: `router_fixtures` is the main set. `router_fixtures_dev` holds the dev set. `router_fixtures_holdout2` and `router_fixtures_holdout3` are former blind holdouts, now training sets.
+- **Sets**: `router_fixtures` is the main set. `router_fixtures_dev` holds the dev set. `router_fixtures_holdout2` and `router_fixtures_holdout3` are former blind holdouts, now training sets. `router_fixtures_holdout4` is a seen set. It has no gate, and nobody tunes on it.
 - **Gates**: `TestRouterFixturesGate`, `TestRouterDevGate`, `TestRouterHoldout2Gate`, and `TestRouterHoldout3Gate` run v2 on two layouts, `deployed` (tiers at 0, 150, 350) and `wide` (0, 300, 600). Each gate allows at most 2% under-routes and 25% over-routes overall. The `toolloop` and `nonenglish` groups allow no under-route. v1 results print without a gate.
 - **Pins**: `TestRouterFixturesV1Unchanged` pins v1 output against `testdata/router_v1_golden.json`. `TestScoreV2NeverBelowV1Fixtures` checks that v2 never scores below the v1 signals.
-- **Interpreter speed**: `make yaegi-bench` times v2 decisions under Yaegi, as Traefik loads the plugin. It fails below 2000 decisions per second. To time another set, run `cd tools/yaegi-bench && GOWORK=off go run . -fixtures testdata/router_fixtures_dev ../..`.
+- **Interpreter speed**: `make yaegi-bench` times v2 decisions with the default shadow under Yaegi, as Traefik loads the plugin. It fails below 2000 decisions per second. To time another set, run `cd tools/yaegi-bench && GOWORK=off go run . -fixtures testdata/router_fixtures_dev ../..`.
 - **Add a blind holdout**: write the fixtures in a new `testdata/router_fixtures_holdoutN/` directory before you read any classifier output for them. Add a glob constant and a gate test next to `TestRouterHoldout3Gate`. Run it once. A pass is the honest result. After you tune the classifier on a failure, treat the set as a training set and write a fresh holdout for the next change.
 
 ### Rollout order
@@ -1918,7 +1957,7 @@ The classifier ships with fixture sets and gates in Go tests. Run them with `go 
 This order changes one thing at a time and keeps a way back at each step.
 
 1. Define the tiers with the default classifier. Check the admin tier counts.
-2. Add `shadowClassifier: v2`. Read the agreement matrix and the outcome table for a few days.
+2. Add `shadowClassifier: v2`. Read the agreement matrix and the outcome table for a few days. A v2 router then shadows v3 by default.
 3. Switch to `classifier: v2`. Set `riskZ` and `intentTiers` only if the counts call for it.
 4. Add `session.enabled: true`. Use Redis so several instances share sessions.
 5. Add `calibration: {mode: shadow}`. Read the offsets, then move to `live` if they look right.
