@@ -366,16 +366,31 @@ func (c *responseCache) store(key string, status int, contentType string, body [
 // counts (chit), it simply has nothing to value (csave stays 0 and is
 // skipped, mirroring account's own "skip a zero direction" rule).
 func cachedUsage(body []byte) usage {
+	// OpenAI names on chat bodies, Anthropic names on /v1/messages bodies.
 	var parsed struct {
 		Usage *struct {
 			Prompt     int64 `json:"prompt_tokens"`
 			Completion int64 `json:"completion_tokens"`
+			Input      int64 `json:"input_tokens"`
+			Output     int64 `json:"output_tokens"`
+			CacheRead  int64 `json:"cache_read_input_tokens"`
+			CacheWrite int64 `json:"cache_creation_input_tokens"`
 		} `json:"usage"`
 	}
 	if err := json.Unmarshal(body, &parsed); err != nil || parsed.Usage == nil {
 		return usage{}
 	}
-	return usage{prompt: parsed.Usage.Prompt, completion: parsed.Usage.Completion}
+	p := parsed.Usage
+	u := usage{prompt: p.Prompt, completion: p.Completion}
+	if u.prompt == 0 {
+		u.prompt = p.Input + p.CacheRead + p.CacheWrite
+		u.cached = p.CacheRead
+		u.cacheWrite = p.CacheWrite
+	}
+	if u.completion == 0 {
+		u.completion = p.Output
+	}
+	return u
 }
 
 // cachedHitUsage parses a cached body's usage on a response-cache hit.

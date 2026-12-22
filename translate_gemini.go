@@ -711,11 +711,7 @@ func openAIResponseFromGemini(body []byte, model string, created int64) (map[str
 			"message":       message,
 			"finish_reason": finishReason,
 		}},
-		"usage": map[string]any{
-			"prompt_tokens":     u.prompt,
-			"completion_tokens": u.completion,
-			"total_tokens":      u.total(),
-		},
+		"usage": openAIUsageMap(u),
 	}
 	return out, u, nil
 }
@@ -841,11 +837,7 @@ func (st *geminiStreamState) usageChunk() []byte {
 		"created": st.created,
 		"model":   st.model,
 		"choices": []any{},
-		"usage": map[string]any{
-			"prompt_tokens":     st.u.prompt,
-			"completion_tokens": st.u.completion,
-			"total_tokens":      st.u.total(),
-		},
+		"usage":   openAIUsageMap(st.u),
 	})
 	if err != nil {
 		// Built entirely from this file's own map[string]any/string/int64

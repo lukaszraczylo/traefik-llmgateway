@@ -171,7 +171,7 @@ func (s *anthropicStreamWriter) emit(name string, payload map[string]any) error 
 	return s.sse.writeEvent(name, b)
 }
 
-func (s *anthropicStreamWriter) start(id string, inputTokens int64) error {
+func (s *anthropicStreamWriter) start(id string, inputTokens, cached int64) error {
 	if s.started {
 		return nil
 	}
@@ -186,7 +186,7 @@ func (s *anthropicStreamWriter) start(id string, inputTokens int64) error {
 			"content":       []any{},
 			"stop_reason":   nil,
 			"stop_sequence": nil,
-			"usage":         map[string]any{"input_tokens": inputTokens, "output_tokens": 0},
+			"usage":         anthropicUsageMap(inputTokens, cached, 0),
 		},
 	})
 }
@@ -223,11 +223,12 @@ func (s *anthropicStreamWriter) handleChunk(data []byte) error {
 	if e := bytes.TrimSpace(c.Error); len(e) > 0 && string(e) != "null" {
 		return fmt.Errorf("%w: upstream stream error: %s", errUpstream, e)
 	}
-	var input int64
+	var input, cached int64
 	if c.Usage != nil {
 		input = c.Usage.PromptTokens
+		cached = cachedPromptTokens(c.Usage.PromptDetails.CachedTokens, c.Usage.PromptCacheHitTokens)
 	}
-	if err := s.start(anthropicMessageIDFromOpenAI(c.ID), input); err != nil {
+	if err := s.start(anthropicMessageIDFromOpenAI(c.ID), input, cached); err != nil {
 		return err
 	}
 	if len(c.Choices) == 0 {
@@ -362,13 +363,13 @@ func (s *anthropicStreamWriter) finish(u usage) error {
 	if s.mode == streamModeJSON {
 		return s.replayJSON()
 	}
-	if err := s.start("", 0); err != nil {
+	if err := s.start("", 0, 0); err != nil {
 		return err
 	}
-	return s.stop(anthropicStopReasonFromOpenAI(s.finishR), u.prompt, u.completion)
+	return s.stop(anthropicStopReasonFromOpenAI(s.finishR), anthropicUsageMap(u.prompt, u.cached, u.completion))
 }
 
-func (s *anthropicStreamWriter) stop(stopReason string, input, output int64) error {
+func (s *anthropicStreamWriter) stop(stopReason string, usageMap map[string]any) error {
 	if err := s.closeBlock(); err != nil {
 		return err
 	}
@@ -378,7 +379,7 @@ func (s *anthropicStreamWriter) stop(stopReason string, input, output int64) err
 	err := s.emit("message_delta", map[string]any{
 		"type":  "message_delta",
 		"delta": map[string]any{"stop_reason": stopReason, "stop_sequence": nil},
-		"usage": map[string]any{"input_tokens": input, "output_tokens": output},
+		"usage": usageMap,
 	})
 	if err != nil {
 		return err
@@ -395,9 +396,9 @@ func (s *anthropicStreamWriter) replayJSON() error {
 	s.sse = newSSEWriter(s.rw)
 	usageMap, _ := out["usage"].(map[string]any)
 	input, _ := usageMap["input_tokens"].(int64)
-	output, _ := usageMap["output_tokens"].(int64)
+	cached, _ := usageMap["cache_read_input_tokens"].(int64)
 	id, _ := out["id"].(string)
-	if err := s.start(id, input); err != nil {
+	if err := s.start(id, input+cached, cached); err != nil {
 		return err
 	}
 	blocks, _ := out["content"].([]any)
@@ -425,7 +426,7 @@ func (s *anthropicStreamWriter) replayJSON() error {
 		}
 	}
 	stopReason, _ := out["stop_reason"].(string)
-	return s.stop(stopReason, input, output)
+	return s.stop(stopReason, usageMap)
 }
 
 // writeAnthropicStreamError emits an Anthropic error event on an already-started stream.

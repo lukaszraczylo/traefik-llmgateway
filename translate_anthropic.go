@@ -768,11 +768,7 @@ func openAIResponseFromAnthropic(body []byte, model string, created int64) (map[
 			"message":       message,
 			"finish_reason": finish,
 		}},
-		"usage": map[string]any{
-			"prompt_tokens":     u.prompt,
-			"completion_tokens": u.completion,
-			"total_tokens":      u.total(),
-		},
+		"usage": openAIUsageMap(u),
 	}
 	return out, u, nil
 }
@@ -818,6 +814,8 @@ type anthropicStreamState struct {
 	created         int64
 	nextToolOrdinal int
 	hasOutput       bool
+	// input holds the highest input-side counts reported so far.
+	input anthropicUsagePayload
 	// complete latches once the upstream reported a stop reason or message_stop.
 	complete bool
 	// outBytes counts forwarded delta text, for the estimate when the stream aborts before message_delta.
@@ -986,11 +984,7 @@ func (st *anthropicStreamState) usageChunk() []byte {
 		"created": st.created,
 		"model":   st.model,
 		"choices": []any{},
-		"usage": map[string]any{
-			"prompt_tokens":     st.u.prompt,
-			"completion_tokens": st.u.completion,
-			"total_tokens":      st.u.total(),
-		},
+		"usage":   openAIUsageMap(st.u),
 	})
 	if err != nil {
 		// Built entirely from this file's own map[string]any/string/int64
@@ -1049,6 +1043,23 @@ type anthropicErrorEventPayload struct {
 	} `json:"error"`
 }
 
+// mergeInputUsage keeps the highest value of each input count: message_delta repeats them cumulatively,
+// and an absent one decodes to 0.
+func (st *anthropicStreamState) mergeInputUsage(p anthropicUsagePayload) {
+	if p.InputTokens > st.input.InputTokens {
+		st.input.InputTokens = p.InputTokens
+	}
+	if p.CacheCreationInputTokens > st.input.CacheCreationInputTokens {
+		st.input.CacheCreationInputTokens = p.CacheCreationInputTokens
+	}
+	if p.CacheReadInputTokens > st.input.CacheReadInputTokens {
+		st.input.CacheReadInputTokens = p.CacheReadInputTokens
+	}
+	st.u.prompt = st.input.totalInputTokens()
+	st.u.cached = st.input.CacheReadInputTokens
+	st.u.cacheWrite = st.input.CacheCreationInputTokens
+}
+
 // translate maps one upstream Anthropic SSE event to zero or more
 // OpenAI-shaped "chat.completion.chunk" payloads, per this file's stream
 // mapping table:
@@ -1087,9 +1098,7 @@ func (st *anthropicStreamState) translate(ev sseEvent) ([][]byte, error) {
 		}
 		st.id = p.Message.ID
 		st.content.set(chatCompletionIDPrefix+st.id, st.model, st.created)
-		st.u.prompt = p.Message.Usage.totalInputTokens()
-		st.u.cached = p.Message.Usage.CacheReadInputTokens
-		st.u.cacheWrite = p.Message.Usage.CacheCreationInputTokens
+		st.mergeInputUsage(p.Message.Usage)
 		return [][]byte{st.chunk(map[string]any{"role": "assistant"}, nil)}, nil
 
 	case "content_block_start":
@@ -1156,6 +1165,7 @@ func (st *anthropicStreamState) translate(ev sseEvent) ([][]byte, error) {
 		if err := json.Unmarshal(ev.data, &p); err != nil {
 			return nil, fmt.Errorf("%w: decode anthropic message_delta event: %w", errUpstream, err)
 		}
+		st.mergeInputUsage(p.Usage)
 		st.u.completion = p.Usage.OutputTokens
 		reason := anthropicFinishReason(p.Delta.StopReason)
 		st.finish = reason
@@ -1839,10 +1849,9 @@ func anthropicResponseFromOpenAI(body []byte, model string) (map[string]any, err
 		"content":       content,
 		"stop_reason":   stopReason,
 		"stop_sequence": nil,
-		"usage": map[string]any{
-			"input_tokens":  resp.Usage.PromptTokens,
-			"output_tokens": resp.Usage.CompletionTokens,
-		},
+		"usage": anthropicUsageMap(resp.Usage.PromptTokens,
+			cachedPromptTokens(resp.Usage.PromptDetails.CachedTokens, resp.Usage.PromptCacheHitTokens),
+			resp.Usage.CompletionTokens),
 	}
 	return out, nil
 }
