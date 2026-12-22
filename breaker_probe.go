@@ -34,11 +34,11 @@ func (t *requestHealthTracker) probing(provider string) bool {
 	return st.halfOpenLocked(now, fleet) && now.Before(st.probeUntil)
 }
 
-// claimProbe takes the probe lease of a half-open provider for the attempt that follows. A true result
-// makes the caller the holder, which must record an outcome or call releaseProbe.
-func (t *requestHealthTracker) claimProbe(provider string) bool {
+// claimProbe takes the probe lease of a half-open provider for the attempt that follows. A non-zero deadline
+// makes the caller the holder, which records the outcome and then passes the deadline to releaseProbe.
+func (t *requestHealthTracker) claimProbe(provider string) time.Time {
 	if t == nil || t.probeLease <= 0 {
-		return false
+		return time.Time{}
 	}
 	fleet := t.fleetHalfOpen(provider)
 	st := t.stateFor(provider)
@@ -46,18 +46,23 @@ func (t *requestHealthTracker) claimProbe(provider string) bool {
 	defer st.mu.Unlock()
 	now := t.nowFn()
 	if !st.halfOpenLocked(now, fleet) || now.Before(st.probeUntil) {
-		return false
+		return time.Time{}
 	}
 	st.probeUntil = now.Add(t.probeLease)
-	return true
+	return st.probeUntil
 }
 
-// releaseProbe ends the lease of an attempt that told nothing about the provider.
-func (t *requestHealthTracker) releaseProbe(provider string) {
+// releaseProbe ends the lease that claimProbe gave with this deadline, and no later one.
+func (t *requestHealthTracker) releaseProbe(provider string, lease time.Time) {
+	if t == nil || lease.IsZero() {
+		return
+	}
 	st := t.stateFor(provider)
 	st.mu.Lock()
 	defer st.mu.Unlock()
-	st.probeUntil = time.Time{}
+	if st.probeUntil.Equal(lease) {
+		st.probeUntil = time.Time{}
+	}
 }
 
 func (t *requestHealthTracker) fleetHalfOpen(provider string) bool {

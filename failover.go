@@ -323,11 +323,6 @@ func (m *modelRegistry) failoverCandidates(bareID, extraID, primaryProvider stri
 // cost filtering, so a cap never re-admits an expensive candidate purely
 // because a cheaper one ahead of it was removed on cost.
 func (g *Gateway) orderedFailoverCandidates(primary resolveCandidate, extra []resolveCandidate) []resolveCandidate {
-	return g.failoverHealth.gateProbes(g.healthOrderedCandidates(primary, extra))
-}
-
-// healthOrderedCandidates is the ordering without the probe gate, for a caller that must gate after it filters and caps.
-func (g *Gateway) healthOrderedCandidates(primary resolveCandidate, extra []resolveCandidate) []resolveCandidate {
 	if !g.failover.enabled || len(extra) == 0 {
 		return []resolveCandidate{primary}
 	}
@@ -721,11 +716,10 @@ func (t *requestHealthTracker) record(provider string, success bool) {
 	defer st.mu.Unlock()
 	now := t.nowFn()
 
-	// Every outcome ends the probe lease.
-	st.probeUntil = time.Time{}
-
 	sb := t.shared
 	if success {
+		// A failure can come from an older request, so only its holder ends a lease then.
+		st.probeUntil = time.Time{}
 		st.open = false
 		st.consecutiveFailures = 0
 		st.backoff = 0

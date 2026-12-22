@@ -2123,3 +2123,46 @@ func TestIsContextOverflowBody_LlamaCpp(t *testing.T) {
 		})
 	}
 }
+
+// The cost guard takes its reference price from the real primary, also while another request probes it.
+func TestHandleChat_Failover_ProbedPrimaryIsStillTried(t *testing.T) {
+	for _, tc := range []struct {
+		name string
+		max  int
+		want int
+	}{
+		{name: "cost guard", max: 2, want: http.StatusOK},
+		{name: "attempt cap", max: 1, want: http.StatusOK},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			alpha := jsonServer(http.StatusOK, successRespBody)
+			defer alpha.Close()
+			beta := jsonServer(http.StatusInternalServerError, `{"error":{"message":"down","type":"server_error"}}`)
+			defer beta.Close()
+			cfg := CreateConfig()
+			cfg.Providers = map[string]*ProviderConfig{
+				"alpha": {Type: "openai", BaseURL: alpha.URL, APIKey: "k", Models: []string{"m"}},
+				"beta":  {Type: "openai", BaseURL: beta.URL, APIKey: "k", Models: []string{"m"}},
+			}
+			cfg.Pricing = map[string]*ModelPricing{"alpha/m": {InputPerM: 10, OutputPerM: 10}, "beta/m": {InputPerM: 1, OutputPerM: 1}}
+			cfg.Failover = FailoverConfig{Enabled: boolPtr(true), MaxAttempts: tc.max}
+			cfg.Groups = map[string]*GroupConfig{"default": {}}
+			cfg.Users = &UsersConfig{Inline: []*UserConfig{{Name: "alice", Group: "default", APIKey: "sk-alice", Limits: &LimitsConfig{}}}}
+			h, err := New(context.Background(), http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}), cfg, "llmgw")
+			require.NoError(t, err)
+			gw, ok := h.(*Gateway)
+			require.True(t, ok)
+			now := time.Unix(1_800_000_000, 0)
+			gw.failoverHealth.nowFn = func() time.Time { return now }
+			for i := 0; i < requestBreakerFailureThreshold; i++ {
+				gw.failoverHealth.record("alpha", false)
+			}
+			now = now.Add(requestBreakerOpenDuration)
+			require.False(t, gw.failoverHealth.claimProbe("alpha").IsZero())
+
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, newUnifiedRequest(t, http.MethodPost, "/v1/chat/completions", "sk-alice", map[string]any{"model": "m", "messages": []any{}}))
+			assert.Equal(t, tc.want, rec.Code, rec.Body.String())
+		})
+	}
+}

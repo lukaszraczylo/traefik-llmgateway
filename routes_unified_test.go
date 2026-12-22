@@ -3423,5 +3423,5 @@ func TestHandleChat_BreakerProbe_ClientCancelReleasesTheLease(t *testing.T) {
 	cancel()
 	<-done
 
-	assert.True(t, gw.failoverHealth.claimProbe("alpha"), "a canceled probe must free the lease")
+	assert.False(t, gw.failoverHealth.claimProbe("alpha").IsZero(), "a canceled probe must free the lease")
 }

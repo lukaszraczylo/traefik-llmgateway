@@ -365,7 +365,7 @@ func (g *Gateway) routerTargetCandidates(rt *smartRouter, tier, target string, f
 		return nil
 	}
 
-	ordered := g.healthOrderedCandidates(primary, extra)
+	ordered := g.orderedFailoverCandidates(primary, extra)
 	usable := make([]resolveCandidate, 0, len(ordered))
 	for _, cand := range ordered {
 		if g.routerCandidateSkipped(cand, target, tier, rt, facts, skips) {

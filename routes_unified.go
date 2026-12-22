@@ -330,6 +330,8 @@ func (g *Gateway) runMeteredCall(sw *statusTrackingWriter, r *http.Request, scop
 		candidates = g.orderedFailoverCandidates(primary, extra)
 		candidates = g.filterCandidatesByCost(candidates, requestedModel)
 		candidates = capFailoverCandidates(candidates, g.failover.maxAttempts)
+		// Gated last: the probe changes the order, never which candidates are tried.
+		candidates = g.failoverHealth.gateProbes(candidates)
 	}
 
 	// cacheable/streaming gate every cache step below on spec §2's scope,
@@ -681,7 +683,10 @@ func (g *Gateway) runMeteredCall(sw *statusTrackingWriter, r *http.Request, scop
 			ctx = withFirstByteGuard(ctx, fbGuard)
 		}
 		// Claimed here, not when the candidates are ordered: only this attempt is certain to reach the provider.
-		probing := g.failover.enabled && g.failoverHealth.claimProbe(providerName)
+		var lease time.Time
+		if g.failover.enabled {
+			lease = g.failoverHealth.claimProbe(providerName)
+		}
 		result, callErr := call(cand.adapter, ctx, respWriter, attemptReq)
 		endUpstream()
 		if fbGuard != nil {
@@ -718,9 +723,9 @@ func (g *Gateway) runMeteredCall(sw *statusTrackingWriter, r *http.Request, scop
 		if g.failover.enabled {
 			if success, ok := requestHealthOutcome(callErr); ok {
 				g.failoverHealth.record(providerName, success)
-			} else if probing {
-				g.failoverHealth.releaseProbe(providerName)
 			}
+			// After record, so that the breaker is up to date before the next probe can start.
+			g.failoverHealth.releaseProbe(providerName, lease)
 		}
 
 		// Usage is accounted before the error branch below runs, not
