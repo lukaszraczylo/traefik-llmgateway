@@ -557,6 +557,9 @@ func TestMaybeSweepTargetHealth_IntervalEnforcedAcrossRapidCalls(t *testing.T) {
 		t.Errorf("hits = %d, want exactly 1 (a burst of concurrent callers inside probeInterval must not start a second sweep)", got)
 	}
 
+	// The sweep records state before it releases the single-flight flag.
+	waitForCondition(t, func() bool { return atomic.LoadInt32(&gw.targetHealthSweeping) == 0 }, time.Second)
+
 	// Force the interval to read as elapsed directly, rather than
 	// sleeping for real: a call after that must start a second sweep.
 	atomic.StoreInt64(&gw.targetHealthLastSweepUnixNano, time.Now().Add(-2*time.Hour).UnixNano())
