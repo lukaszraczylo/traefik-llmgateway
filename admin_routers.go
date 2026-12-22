@@ -95,6 +95,8 @@ type adminRouterAdaptiveView struct {
 	ExplorePct       int `json:"explorePct"`
 	WindowHours      int `json:"windowHours"`
 	LatencyWeightPct int `json:"latencyWeightPct"`
+	// LoopAffinity is the setting; it acts only on a router with a live session.
+	LoopAffinity bool `json:"loopAffinity"`
 }
 
 // adminRouterView is one smart router's read-only row. Keywords are routing
@@ -131,6 +133,10 @@ type adminRouterView struct {
 	RelaxMarkerFloor    bool  `json:"relaxMarkerFloor"`
 	ShadowEnabled       bool  `json:"shadowEnabled"`
 	AskTextTail         bool  `json:"askTextTail"`
+	ToolFailAnchored    bool  `json:"toolFailAnchored"`
+	CapCutNeutral       bool  `json:"capCutNeutral"`
+	FirstOutputSignal   bool  `json:"firstOutputSignal"`
+	FirstOutputDeadline bool  `json:"firstOutputDeadline"`
 	MathStrict          bool  `json:"mathStrict,omitempty"`
 	SaturationDowngrade bool  `json:"saturationDowngrade"`
 	TimeoutFallback     bool  `json:"timeoutFallback"`
@@ -153,6 +159,10 @@ func (g *Gateway) buildAdminRouterViews() []adminRouterView {
 			MaxTokensHints:      !rt.ignoreMaxTokens,
 			AskTextCap:          rt.askTextCap,
 			AskTextTail:         rt.askTextTail,
+			ToolFailAnchored:    rt.toolFailAnchored,
+			CapCutNeutral:       rt.capCutNeutral,
+			FirstOutputSignal:   rt.firstOutput,
+			FirstOutputDeadline: rt.outputDeadline,
 			MathStrict:          rt.mathStrict,
 			RelaxMarkerFloor:    rt.relaxMarkerFloor,
 			AskStripTags:        rt.askStrip,
@@ -186,7 +196,7 @@ func (g *Gateway) buildAdminRouterViews() []adminRouterView {
 			v.Decision = buildAdminRouterDecision(rt.decision)
 		}
 		if rt.bandit != nil {
-			v.Adaptive = &adminRouterAdaptiveView{ExplorePct: rt.bandit.cfg.explorePct, WindowHours: rt.bandit.cfg.windowHours, LatencyWeightPct: rt.bandit.cfg.latencyPct}
+			v.Adaptive = &adminRouterAdaptiveView{ExplorePct: rt.bandit.cfg.explorePct, WindowHours: rt.bandit.cfg.windowHours, LatencyWeightPct: rt.bandit.cfg.latencyPct, LoopAffinity: rt.bandit.cfg.loopAffinity}
 		}
 		if rt.defaultRank >= 0 && rt.defaultRank < len(rt.tiers) {
 			v.DefaultTier = rt.tiers[rt.defaultRank].name

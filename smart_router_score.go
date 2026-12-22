@@ -52,6 +52,8 @@ type smartVerdict struct {
 	rank   int
 	// freeRank is the rank of the score without the risk margin.
 	freeRank int
+	// margin is the score points that the risk margin added.
+	margin int
 }
 
 // smartLadderScore turns an intent position into a score on the router's own tiers:
@@ -149,7 +151,8 @@ func scoreSmartV2(rt *smartRouter, f *smartFeatures, w smartWeights, sess smartS
 	if f.intentSpread {
 		sigma += smartSigmaSpread
 	}
-	return smartVerdict{score: score, sigma: sigma, rank: smartTierForScore(rt, score+smartScaled(rt, rt.riskZ*sigma/100, score)), reason: smartReasonScore, freeRank: smartTierForScore(rt, score)}
+	margin := smartScaled(rt, rt.riskZ*sigma/100, score)
+	return smartVerdict{score: score, sigma: sigma, margin: margin, rank: smartTierForScore(rt, score+margin), reason: smartReasonScore, freeRank: smartTierForScore(rt, score)}
 }
 
 // smartSizeBonus is the part of the bonuses that grows with the conversation, not with the ask:

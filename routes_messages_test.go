@@ -8,6 +8,8 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -414,7 +416,7 @@ func TestHandleMessages_RateLimited_Returns429(t *testing.T) {
 // switched from the route-blind admitRequest to admitRequestForRoute
 // (routes_unified.go) with routeMessages, so recordLimitEvent now runs
 // on this route's own rejection path too. Mirrors
-// admin_events_test.go's TestAdminEvents_RateLimitEvent, scoped to this
+// events_test.go's TestAdminEvents_RateLimitEvent, scoped to this
 // route's own Anthropic-shaped request/response.
 func TestHandleMessages_RateLimited_RecordsRateLimitEvent(t *testing.T) {
 	const anthResp = `{"id":"msg_1","type":"message","role":"assistant","content":[{"type":"text","text":"ok"}],"model":"claude-real","stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":1}}`
@@ -715,5 +717,161 @@ func TestWriteAnthropicProviderUpstreamError_EmbedsStatusTypeAndDecodedBody(t *t
 	inner, _ := upstream["error"].(map[string]any)
 	if inner["message"] != "overloaded" {
 		t.Errorf(`error.upstream decoded body = %v, want the parsed provider body {"error":{"message":"overloaded"}}`, errObj["upstream"])
+	}
+}
+
+func upstreamBetaHeaders(t *testing.T, sent ...string) [][]string {
+	t.Helper()
+	var mu sync.Mutex
+	var seen [][]string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		mu.Lock()
+		seen = append(seen, append([]string(nil), r.Header.Values("anthropic-beta")...))
+		mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(betaCacheResp))
+	}))
+	t.Cleanup(srv.Close)
+	gw := newMessagesTestGateway(t, srv.URL, "")
+	body := map[string]any{"model": "claude-test", "max_tokens": 10, "messages": []any{map[string]any{"role": "user", "content": "hi"}}}
+	req := newMessagesRequest(t, body, "x-api-key", "sk-alice")
+	for _, v := range sent {
+		req.Header.Add("anthropic-beta", v)
+	}
+	rec := httptest.NewRecorder()
+	gw.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("status = %d, body=%s", rec.Code, rec.Body.String())
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	return seen
+}
+
+func TestMessages_EmptyTokenBetaHeaderNotForwarded(t *testing.T) {
+	for _, v := range []string{",", " , ,"} {
+		seen := upstreamBetaHeaders(t, v)
+		if len(seen) != 1 || len(seen[0]) != 0 {
+			t.Errorf("sent %q: upstream saw %q, want no anthropic-beta header", v, seen)
+		}
+	}
+}
+
+func TestMessages_BetaHeaderForwardedVerbatim(t *testing.T) {
+	seen := upstreamBetaHeaders(t, "b-two, b-one", "b-three")
+	if len(seen) != 1 || len(seen[0]) != 2 || seen[0][0] != "b-two, b-one" || seen[0][1] != "b-three" {
+		t.Fatalf("upstream saw %q, want both values verbatim", seen)
+	}
+}
+
+type rawCacheFixture struct {
+	gw    *Gateway
+	calls atomic.Int32
+}
+
+func newRawCacheFixture(t *testing.T, body string) *rawCacheFixture {
+	t.Helper()
+	f := &rawCacheFixture{}
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		f.calls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(body))
+	}))
+	t.Cleanup(srv.Close)
+	redisLn := newBehavioralRedisServer(t)
+	cfg := CreateConfig()
+	cfg.Providers = map[string]*ProviderConfig{
+		"anthropic": {Type: providerTypeAnthropic, BaseURL: srv.URL, APIKey: "k", Models: []string{"claude-test"}},
+	}
+	cfg.Groups = map[string]*GroupConfig{"default": {}}
+	cfg.Users = &UsersConfig{Inline: []*UserConfig{{Name: "alice", Group: "default", APIKey: "sk-alice", Limits: &LimitsConfig{}}}}
+	cfg.Redis = &RedisConfig{Address: redisLn.Addr().String()}
+	cfg.Cache = CacheConfig{Enabled: true, TTL: "1m"}
+	h, err := New(context.Background(), http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}), cfg, "llmgw")
+	if err != nil {
+		t.Fatalf("New: %v", err)
+	}
+	gw, ok := h.(*Gateway)
+	if !ok {
+		t.Fatal("handler is not *Gateway")
+	}
+	f.gw = gw
+	return f
+}
+
+func (f *rawCacheFixture) send(t *testing.T) *httptest.ResponseRecorder {
+	t.Helper()
+	body := map[string]any{"model": "claude-test", "max_tokens": 10, "messages": []any{map[string]any{"role": "user", "content": "hello"}}}
+	rec := httptest.NewRecorder()
+	f.gw.ServeHTTP(rec, newMessagesRequest(t, body, "x-api-key", "sk-alice"))
+	return rec
+}
+
+func TestMessagesPassthrough_UnrewrittenBodyHandling(t *testing.T) {
+	overCap := "[" + strings.Repeat("0,", maxResponseBytes/2+10) + "0]"
+	cases := []struct {
+		name     string
+		body     string
+		wantCode int
+	}{
+		{"truncated over cap", overCap, http.StatusBadGateway},
+		{"malformed", `{"id":`, http.StatusBadGateway},
+		{"empty", ``, http.StatusBadGateway},
+		{"html", `<html>oops</html>`, http.StatusBadGateway},
+		{"valid array", `[1,2,3]`, http.StatusOK},
+	}
+	for _, tc := range cases {
+		t.Run(tc.name, func(t *testing.T) {
+			f := newRawCacheFixture(t, tc.body)
+			for i := 0; i < 2; i++ {
+				rec := f.send(t)
+				if rec.Code != tc.wantCode {
+					t.Fatalf("send %d: status = %d, want %d", i, rec.Code, tc.wantCode)
+				}
+				if tc.wantCode == http.StatusOK && rec.Body.String() != tc.body {
+					t.Fatalf("body = %q, want verbatim", rec.Body.String())
+				}
+				if rec.Header().Get("X-Llmgw-Cache") == "hit" {
+					t.Fatalf("send %d: an unrewritten reply was served from the cache", i)
+				}
+			}
+			if got := f.calls.Load(); got != 2 {
+				t.Fatalf("upstream calls = %d, want 2 (nothing cached)", got)
+			}
+		})
+	}
+}
+
+const nonObjectUpstreamBody = `[1,2,3]`
+
+func serveNonObjectMessages(t *testing.T) (*Gateway, *httptest.ResponseRecorder) {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(nonObjectUpstreamBody))
+	}))
+	t.Cleanup(srv.Close)
+	gw := newMessagesTestGateway(t, srv.URL, "")
+	body := map[string]any{"model": "claude-test", "max_tokens": 10, "messages": []any{map[string]any{"role": "user", "content": strings.Repeat("hello ", 400)}}}
+	rec := httptest.NewRecorder()
+	gw.ServeHTTP(rec, newMessagesRequest(t, body, "x-api-key", "sk-alice"))
+	return gw, rec
+}
+
+func TestMessagesPassthrough_NonObjectBodyDeliveredVerbatim(t *testing.T) {
+	_, rec := serveNonObjectMessages(t)
+	if rec.Code != http.StatusOK || rec.Body.String() != nonObjectUpstreamBody {
+		t.Fatalf("status=%d body=%q, want 200 and the upstream body verbatim", rec.Code, rec.Body.String())
+	}
+	if ct := rec.Header().Get("Content-Type"); ct != "application/json" {
+		t.Errorf("Content-Type = %q, want application/json", ct)
+	}
+}
+
+func TestMessagesPassthrough_NonObjectBodyStillBilledEstimate(t *testing.T) {
+	gw, _ := serveNonObjectMessages(t)
+	tokIn, ok := gw.limiter.getCounter("user", "alice", metricTokIn, windowDay, time.Now())
+	if !ok || tokIn <= 0 {
+		t.Fatalf("tokin/day = %d (ok=%v), want a positive request-size estimate", tokIn, ok)
 	}
 }

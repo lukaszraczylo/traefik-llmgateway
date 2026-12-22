@@ -324,6 +324,7 @@ export interface AdminRouterAdaptiveView {
   explorePct: number
   windowHours: number
   latencyWeightPct: number
+  loopAffinity: boolean
 }
 
 /** One configured smart router, read-only (admin_routers.go: adminRouterView). */
@@ -340,6 +341,13 @@ export interface AdminRouterView {
   shadowClassifier?: string
   /** True when v2 also scores the end of an ask longer than askTextCap. */
   askTextTail: boolean
+  /** True when a tool result counts as failed by is_error or by the shape of its lines. */
+  toolFailAnchored: boolean
+  /** True when a length cut at the client's own cap is no evidence about the model. */
+  capCutNeutral: boolean
+  /** True when a stream is timed to its first output, not its first byte. */
+  firstOutputSignal: boolean
+  firstOutputDeadline: boolean
   /** True when the session pin leaves out the risk margin; absent when the router keeps no session. */
   pinIgnoresMargin?: boolean
   /** Highest percent of asks that reach the top tier by score; absent when off. */

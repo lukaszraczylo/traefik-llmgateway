@@ -24,8 +24,20 @@ const (
 	maxAdaptiveLatencyPct     = 100
 
 	banditMetricPrefix = "bd"
-	banditArmsMax      = 256
-	banditMilli        = 1000
+	// banditSuccessMetric and banditCountMetric name the reward counters; first-output rewards use their
+	// own names, so samples that were timed to the first byte do not mix with them.
+	banditSuccessMetric = "a"
+	banditCountMetric   = "n"
+	banditOutputSuffix  = "2"
+	// banditSpeedMinTokens is the shortest answer whose time per token says something.
+	banditSpeedMinTokens = 32
+	// affinitySlowFactor and affinitySlowGap: a candidate this far behind another one in the time for
+	// an answer of affinityAnswerTokens costs more than the prompt cache that affinity saves.
+	affinitySlowFactor   = 3.0
+	affinitySlowGap      = 2.0 // seconds
+	affinityAnswerTokens = 200
+	banditArmsMax        = 256
+	banditMilli          = 1000
 	// banditPriorA and banditPriorB give a new arm an optimistic Beta(2,1) prior, so it gets tried.
 	banditPriorA = 2.0
 	banditPriorB = 1.0
@@ -43,6 +55,8 @@ type SmartRouterAdaptiveConfig struct {
 	ExplorePct *int `json:"explorePct,omitempty"`
 	// LatencyWeightPct is the share of the reward a slow first byte can take away; nil means 30.
 	LatencyWeightPct *int `json:"latencyWeightPct,omitempty"`
+	// LoopAffinity keeps a conversation on the candidate that served it last; nil means true.
+	LoopAffinity *bool `json:"loopAffinity,omitempty"`
 	// WindowHours is how many hourly buckets of reward counters count; 0 means 6.
 	WindowHours int `json:"windowHours,omitempty"`
 }
@@ -50,10 +64,11 @@ type SmartRouterAdaptiveConfig struct {
 // smartAdaptiveCfg is the validated adaptive config with defaults applied.
 type smartAdaptiveCfg struct {
 	explorePct, windowHours, latencyPct int
+	loopAffinity                        bool
 }
 
 func compileSmartAdaptive(router string, cfg *SmartRouterAdaptiveConfig) (smartAdaptiveCfg, error) {
-	c := smartAdaptiveCfg{explorePct: defaultAdaptiveExplorePct, windowHours: defaultAdaptiveWindow, latencyPct: defaultAdaptiveLatencyPct}
+	c := smartAdaptiveCfg{explorePct: defaultAdaptiveExplorePct, windowHours: defaultAdaptiveWindow, latencyPct: defaultAdaptiveLatencyPct, loopAffinity: true}
 	if cfg == nil {
 		return c, nil
 	}
@@ -63,6 +78,7 @@ func compileSmartAdaptive(router string, cfg *SmartRouterAdaptiveConfig) (smartA
 	if cfg.LatencyWeightPct != nil {
 		c.latencyPct = *cfg.LatencyWeightPct
 	}
+	c.loopAffinity = cfg.LoopAffinity == nil || *cfg.LoopAffinity
 	c.windowHours = sessionOrDefault(cfg.WindowHours, defaultAdaptiveWindow)
 	ranges := []struct {
 		name      string
@@ -86,6 +102,8 @@ type smartArm struct {
 	tier, hash     string
 	aMilli, nMilli int64
 	ttfbEWMA       float64
+	// tokenEWMA is the generation time per output token, in seconds.
+	tokenEWMA float64
 }
 
 // smartRandom is an injectable random source; its funcs run under the bandit lock.
@@ -106,10 +124,14 @@ type smartBandit struct {
 	rnd  *smartRandom
 	cfg  smartAdaptiveCfg
 	mu   sync.Mutex
+	// firstOutput times streams to their first output.
+	firstOutput bool
+	// slowGap is affinitySlowGap in seconds.
+	slowGap float64
 }
 
 func newSmartBandit(cfg smartAdaptiveCfg) *smartBandit {
-	return &smartBandit{arms: make(map[string]*smartArm), rnd: newSmartRandom(time.Now().UnixNano()), cfg: cfg}
+	return &smartBandit{arms: make(map[string]*smartArm), rnd: newSmartRandom(time.Now().UnixNano()), cfg: cfg, slowGap: affinitySlowGap}
 }
 
 func smartArmKey(tier string, cand resolveCandidate) string {
@@ -249,35 +271,104 @@ func (b *smartBandit) order(tier string, cands []resolveCandidate, load func(pro
 	return out
 }
 
-// observe folds one attempt's first-byte time into the arm's average and returns the attempt's reward.
+// metric names one reward counter of this bandit.
+func (b *smartBandit) metric(name string) string {
+	if b.firstOutput {
+		return name + banditOutputSuffix
+	}
+	return name
+}
+
+// tooSlow reports that cand is far behind another eligible candidate in the time for a typical
+// answer. It is false until both have a sample on this instance.
+func (b *smartBandit) tooSlow(tier string, cand resolveCandidate, cands []resolveCandidate, eligible func(resolveCandidate) bool) bool {
+	if !b.firstOutput {
+		return false
+	}
+	start, perToken := b.averages(tier, cand)
+	for i := 0; i < len(cands); i++ {
+		if !eligible(cands[i]) {
+			continue
+		}
+		mine := start
+		other, otherToken := b.averages(tier, cands[i])
+		if other <= 0 {
+			continue
+		}
+		// One unknown generation time says nothing about the other, so only the starts compare.
+		if perToken > 0 && otherToken > 0 {
+			mine += perToken * affinityAnswerTokens
+			other += otherToken * affinityAnswerTokens
+		}
+		if mine > affinitySlowFactor*other && mine-other > b.slowGap {
+			return true
+		}
+	}
+	return false
+}
+
+// averages returns the first-output time and the time per output token, each 0 without a sample.
+func (b *smartBandit) averages(tier string, cand resolveCandidate) (float64, float64) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	if arm := b.arms[smartArmKey(tier, cand)]; arm != nil {
+		return arm.ttfbEWMA, arm.tokenEWMA
+	}
+	return 0, 0
+}
+
+// observe folds one attempt's first-byte or first-output time into the arm's average and returns the
+// attempt's reward.
 func (b *smartBandit) observe(tier string, cand resolveCandidate, failed bool, ttfb float64) float64 {
+	return b.observeSpeed(tier, cand, failed, ttfb, 0)
+}
+
+// observeSpeed also scores the time per output token, 0 when the answer says nothing about it.
+func (b *smartBandit) observeSpeed(tier string, cand resolveCandidate, failed bool, ttfb, perToken float64) float64 {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	arm := b.armLocked(tier, cand)
 	if arm == nil {
 		return smartBanditReward(failed, 0, 0, b.cfg.latencyPct)
 	}
-	var sum float64
-	var count int
+	var sum, tokenSum float64
+	var count, tokenCount int
 	for _, other := range b.arms {
 		if other.tier == tier && other.ttfbEWMA > 0 {
 			sum += other.ttfbEWMA
 			count++
 		}
+		if other.tier == tier && other.tokenEWMA > 0 {
+			tokenSum += other.tokenEWMA
+			tokenCount++
+		}
 	}
-	tierTTFB := 0.0
+	tierTTFB, tierToken := 0.0, 0.0
 	if count > 0 {
 		tierTTFB = sum / float64(count)
 	}
+	if tokenCount > 0 {
+		tierToken = tokenSum / float64(tokenCount)
+	}
+	// The slower of the two ratios counts, so one penalty covers a slow start and slow generation.
 	reward := smartBanditReward(failed, ttfb, tierTTFB, b.cfg.latencyPct)
+	if byToken := smartBanditReward(failed, perToken, tierToken, b.cfg.latencyPct); byToken < reward {
+		reward = byToken
+	}
 	if !failed && ttfb > 0 {
-		if arm.ttfbEWMA == 0 {
-			arm.ttfbEWMA = ttfb
-		} else {
-			arm.ttfbEWMA += banditTTFBAlpha * (ttfb - arm.ttfbEWMA)
-		}
+		arm.ttfbEWMA = smartEWMA(arm.ttfbEWMA, ttfb)
+	}
+	if !failed && perToken > 0 {
+		arm.tokenEWMA = smartEWMA(arm.tokenEWMA, perToken)
 	}
 	return reward
+}
+
+func smartEWMA(old, sample float64) float64 {
+	if old == 0 {
+		return sample
+	}
+	return old + banditTTFBAlpha*(sample-old)
 }
 
 func routerBanditKeyFor(router, tier, hash, metric, bucket string) string {
@@ -285,27 +376,35 @@ func routerBanditKeyFor(router, tier, hash, metric, bucket string) string {
 }
 
 // observeBandit scores one finished attempt for its arm and counts the reward off the request path.
-// An attempt the client or the request itself ended says nothing about the model and is skipped.
+// An attempt that says nothing about the model is skipped: the client, the request or the client's cap ended it.
 func (g *Gateway) observeBandit(plan *routerPlan, i int, callErr error, bad bool, lat latencySample, hasLat bool) {
-	if callErr != nil && !failoverEligible(callErr) {
+	if plan.capCut || (callErr != nil && !failoverEligible(callErr)) {
 		return
 	}
 	failed := callErr != nil || bad
-	ttfb := 0.0
+	ttfb, perToken := 0.0, 0.0
 	// A buffered first byte arrives after the whole generation, so only streams compare.
-	if !failed && hasLat && lat.hasTTFB && lat.streaming {
-		ttfb = lat.ttfb.Seconds()
+	if !failed && hasLat && lat.streaming {
+		if !plan.bandit.firstOutput && lat.hasTTFB {
+			ttfb = lat.ttfb.Seconds()
+		}
+		if plan.bandit.firstOutput && lat.hasFirstOutput {
+			ttfb = lat.firstOutput.Seconds()
+			if lat.tokens >= banditSpeedMinTokens && lat.duration > lat.firstOutput {
+				perToken = (lat.duration - lat.firstOutput).Seconds() / float64(lat.tokens)
+			}
+		}
 	}
 	e := plan.entries[i]
-	reward := plan.bandit.observe(e.tier, e.cand, failed, ttfb)
+	reward := plan.bandit.observeSpeed(e.tier, e.cand, failed, ttfb, perToken)
 	if g.limiter == nil {
 		return
 	}
 	bucket := bucketFor(g.limiter.now(), windowHour)
 	hash := smartArmHash(e.cand)
 	g.limiter.countAsync([]counterIncr{
-		{key: routerBanditKeyFor(plan.router, e.tier, hash, "a", bucket), delta: int64(math.Round(reward * banditMilli)), ttl: banditCounterTTL, enforceTTL: enforceTTLHourWindow},
-		{key: routerBanditKeyFor(plan.router, e.tier, hash, "n", bucket), delta: banditMilli, ttl: banditCounterTTL, enforceTTL: enforceTTLHourWindow},
+		{key: routerBanditKeyFor(plan.router, e.tier, hash, plan.bandit.metric(banditSuccessMetric), bucket), delta: int64(math.Round(reward * banditMilli)), ttl: banditCounterTTL, enforceTTL: enforceTTLHourWindow},
+		{key: routerBanditKeyFor(plan.router, e.tier, hash, plan.bandit.metric(banditCountMetric), bucket), delta: banditMilli, ttl: banditCounterTTL, enforceTTL: enforceTTLHourWindow},
 	})
 }
 
@@ -344,7 +443,7 @@ func (g *Gateway) refreshBandit(rt *smartRouter, now time.Time) {
 	names := make([]string, 0, len(arms)*len(buckets)*2)
 	for _, a := range arms {
 		for _, bucket := range buckets {
-			names = append(names, routerBanditKeyFor(rt.name, a.tier, a.hash, "a", bucket), routerBanditKeyFor(rt.name, a.tier, a.hash, "n", bucket))
+			names = append(names, routerBanditKeyFor(rt.name, a.tier, a.hash, b.metric(banditSuccessMetric), bucket), routerBanditKeyFor(rt.name, a.tier, a.hash, b.metric(banditCountMetric), bucket))
 		}
 	}
 	vals, ok := g.limiter.chunkedGetMulti(names, usageModelsChunkKeys)

@@ -17,12 +17,13 @@ const (
 type deadlineGuard struct {
 	timer  *time.Timer
 	cancel context.CancelFunc
+	end    time.Time
 	state  int32
 }
 
 func startDeadline(ctx context.Context, d time.Duration) (context.Context, *deadlineGuard) {
 	ctx, cancel := context.WithCancel(ctx)
-	g := &deadlineGuard{cancel: cancel}
+	g := &deadlineGuard{cancel: cancel, end: time.Now().Add(d)}
 	g.timer = time.AfterFunc(d, func() {
 		if atomic.CompareAndSwapInt32(&g.state, deadlineArmed, deadlineFired) {
 			g.cancel()
@@ -40,6 +41,18 @@ func (g *deadlineGuard) commit() bool {
 		return true
 	}
 	return atomic.LoadInt32(&g.state) == deadlineCommitted
+}
+
+// resume arms a deadline again after a commit whose response never went out.
+func (g *deadlineGuard) resume() {
+	if g == nil || !atomic.CompareAndSwapInt32(&g.state, deadlineCommitted, deadlineArmed) {
+		return
+	}
+	if left := time.Until(g.end); left > 0 {
+		g.timer.Reset(left)
+	} else if atomic.CompareAndSwapInt32(&g.state, deadlineArmed, deadlineFired) {
+		g.cancel()
+	}
 }
 
 func (g *deadlineGuard) fired() bool {

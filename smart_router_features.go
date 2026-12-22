@@ -101,6 +101,8 @@ type smartFeatures struct {
 	truncated    bool
 	toolLoopTurn bool
 	toolErr      bool
+	// anchoredFail selects the tool failure rule.
+	anchoredFail bool
 	// toolFail is set when any of the newest tool results shows a failure, not only the last one.
 	toolFail bool
 	hasTools bool
@@ -142,12 +144,12 @@ func extractSmartV2Strip(req map[string]any, endpoint string, strip []string) sm
 // extractSmartV2Cap is extractSmartV2Strip with the ask prose cut to proseCap bytes; 0 keeps the default cap.
 // mathStrict reads formula symbols from the prose only and needs two weak math markers.
 func extractSmartV2Cap(req map[string]any, endpoint string, strip []string, proseCap int, mathStrict bool) smartFeatures {
-	return extractSmartV2Sample(req, endpoint, strip, proseCap, mathStrict, false)
+	return extractSmartV2Sample(req, endpoint, strip, proseCap, mathStrict, false, true)
 }
 
 // extractSmartV2Sample is extractSmartV2Cap where capTail keeps the end of the capped prose too.
-func extractSmartV2Sample(req map[string]any, endpoint string, strip []string, proseCap int, mathStrict, capTail bool) smartFeatures {
-	f := smartFeatures{capTail: capTail}
+func extractSmartV2Sample(req map[string]any, endpoint string, strip []string, proseCap int, mathStrict, capTail, anchored bool) smartFeatures {
+	f := smartFeatures{capTail: capTail, anchoredFail: anchored}
 	if tools, ok := req["tools"].([]any); ok && len(tools) > 0 {
 		f.hasTools = true
 	}
@@ -217,7 +219,7 @@ func (f *smartFeatures) findAsk(msgs []any, strip []string) string {
 		switch role {
 		case "tool", "function":
 			f.toolHist = true
-			f.noteToolResult(msg["content"], newest)
+			f.noteToolResult(msg["content"], true, newest)
 		case "user":
 			text, _, toolParts := smartContentText(msg["content"])
 			if len(strip) > 0 && !toolParts {
@@ -225,7 +227,7 @@ func (f *smartFeatures) findAsk(msgs []any, strip []string) string {
 			}
 			if toolParts {
 				f.toolHist = true
-				f.noteToolResult(msg["content"], newest)
+				f.noteToolResult(msg["content"], false, newest)
 			} else if text != "" {
 				f.found = true
 				f.history = i > leadingSystemCount(msgs)
@@ -236,8 +238,20 @@ func (f *smartFeatures) findAsk(msgs []any, strip []string) string {
 	return ""
 }
 
+// resultFailed applies the router's tool failure rule. output says that content is one tool's
+// output, not a user message.
+func (f *smartFeatures) resultFailed(content any, output bool) bool {
+	if !f.anchoredFail {
+		return smartToolResultFailed(content)
+	}
+	if output {
+		return smartToolOutputFailed(content)
+	}
+	return smartToolResultFailedAnchored(content)
+}
+
 // noteToolResult records the loop state and, for the newest few results, whether they failed.
-func (f *smartFeatures) noteToolResult(content any, newest bool) {
+func (f *smartFeatures) noteToolResult(content any, output, newest bool) {
 	if newest {
 		f.toolLoopTurn = true
 	}
@@ -245,7 +259,7 @@ func (f *smartFeatures) noteToolResult(content any, newest bool) {
 		return
 	}
 	f.toolSeen++
-	failed := smartToolResultFailed(content)
+	failed := f.resultFailed(content, output)
 	if newest {
 		f.toolErr = failed
 	}

@@ -851,7 +851,7 @@ func TestNewGateway_RetryDisabledByDefault_Unwired(t *testing.T) {
 
 // TestRetryConfig_JSONDecode_WiresIntoGateway proves RetryConfig decodes
 // correctly off the wire (JSON — Traefik's YAML dynamic config decodes
-// to the same shape, per manifest_test.go's own note) and that
+// to the same shape, per repository_test.go's own note) and that
 // newGateway builds a policy reflecting exactly what was decoded:
 // attempts=2 means 2 retries (3 total tries), not the literal number of
 // tries.

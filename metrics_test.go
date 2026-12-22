@@ -1251,7 +1251,7 @@ func TestMetrics_BudgetConsumedRatio_ReflectsUsageVsLimit(t *testing.T) {
 //
 // Observations are seeded directly via gw.recordLatency (bypassing
 // watchdogBody's own real-clock capture, already covered by
-// latency_test.go's TestWatchdogBody_ArmLatency_TTFBAtFirstRead_
+// metrics_latency_test.go's TestWatchdogBody_ArmLatency_TTFBAtFirstRead_
 // NotConstructionOrClose) so each one lands in a KNOWN bucket
 // deterministically, including one past every configured bound (the
 // overflow/+Inf case) — a real network delay could not reliably hit

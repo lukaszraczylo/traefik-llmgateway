@@ -42,9 +42,11 @@ type requestRecordKey struct{ _ [7]byte }
 // it, so it has no lock. Every method accepts a nil record.
 type requestRecord struct {
 	start        time.Time
+	firstOutput  time.Time
 	writer       *responseRecorder
 	raw          http.ResponseWriter
 	headers      map[string]string
+	router       *requestLogRouter
 	id           string
 	idHeader     string
 	method       string
@@ -58,14 +60,18 @@ type requestRecord struct {
 	tier         string
 	routerReason string
 	denyReason   string
-	priorID      []string
-	attempts     int
-	promptTokens int64
-	outputTokens int64
-	costMicroUSD int64
-	stream       bool
-	streamCut    bool
-	cacheHit     bool
+	// upstreamError describes the last refused attempt, nil when none was refused.
+	upstreamError *requestLogUpstreamError
+	priorID       []string
+	attempts      int
+	promptTokens  int64
+	outputTokens  int64
+	costMicroUSD  int64
+	cachedTokens  int64
+	stream        bool
+	streamCut     bool
+	cacheHit      bool
+	answered      bool
 	// relayed means the status is the upstream's, so a 401 or 403 is not this gateway's denial.
 	relayed bool
 	// returned stays false when a panic unwinds the router.
@@ -101,6 +107,20 @@ func (rec *requestRecord) setModel(model string, stream bool) {
 	rec.stream = stream
 }
 
+// setFirstOutput records when the first event with output arrived from the upstream.
+func (rec *requestRecord) setFirstOutput(at time.Time) {
+	if rec != nil {
+		rec.firstOutput = at
+	}
+}
+
+// markAnswered records that the finish reason of the answer reached the client.
+func (rec *requestRecord) markAnswered() {
+	if rec != nil {
+		rec.answered = true
+	}
+}
+
 // setAttempt names the provider and model of one upstream attempt.
 func (rec *requestRecord) setAttempt(provider, model string) {
 	if rec == nil {
@@ -126,6 +146,20 @@ func (rec *requestRecord) setRoute(tier, reason string) {
 	}
 	rec.tier = tier
 	rec.routerReason = bounded(reason)
+}
+
+// holdDeadline disarms maxTotalDuration for a held stream, as its first write did without the hold.
+func (rec *requestRecord) holdDeadline() {
+	if rec != nil && rec.writer != nil {
+		rec.writer.guard.commit()
+	}
+}
+
+// resumeDeadline arms it again when the held attempt is dropped.
+func (rec *requestRecord) resumeDeadline() {
+	if rec != nil && rec.writer != nil {
+		rec.writer.guard.resume()
+	}
 }
 
 // errTotalDeadline replaces the context error in the log when maxTotalDuration ended the request.
@@ -161,6 +195,7 @@ func (rec *requestRecord) addUsage(u usage, costMicroUSD int64) {
 	rec.promptTokens += u.prompt
 	rec.outputTokens += u.completion
 	rec.costMicroUSD += costMicroUSD
+	rec.cachedTokens += u.cached
 }
 
 func (rec *requestRecord) markStreamCut() {
@@ -275,34 +310,37 @@ func (g *Gateway) beginRequest(w http.ResponseWriter, r *http.Request) (*request
 }
 
 type requestLogLine struct {
-	Headers        map[string]string `json:"headers,omitempty"`
-	Time           string            `json:"time"`
-	Log            string            `json:"log"`
-	Gateway        string            `json:"gateway"`
-	RequestID      string            `json:"requestId"`
-	Method         string            `json:"method"`
-	Path           string            `json:"path"`
-	Route          string            `json:"route"`
-	User           string            `json:"user,omitempty"`
-	Group          string            `json:"group,omitempty"`
-	Model          string            `json:"model,omitempty"`
-	ServedModel    string            `json:"servedModel,omitempty"`
-	Provider       string            `json:"provider,omitempty"`
-	Tier           string            `json:"tier,omitempty"`
-	RouterReason   string            `json:"routerReason,omitempty"`
-	Outcome        string            `json:"outcome"`
-	Reason         string            `json:"reason,omitempty"`
-	Attempts       int               `json:"attempts"`
-	Status         int               `json:"status"`
-	PromptTokens   int64             `json:"promptTokens"`
-	OutputTokens   int64             `json:"completionTokens"`
-	CostMicroUSD   int64             `json:"costMicroUsd"`
-	FirstByteMs    int64             `json:"firstByteMs"`
-	DurationMs     int64             `json:"durationMs"`
-	Stream         bool              `json:"stream"`
-	StreamCut      bool              `json:"streamCut,omitempty"`
-	CacheHit       bool              `json:"cacheHit,omitempty"`
-	ClientCanceled bool              `json:"clientCanceled"`
+	Headers        map[string]string        `json:"headers,omitempty"`
+	Router         *requestLogRouter        `json:"router,omitempty"`
+	UpstreamError  *requestLogUpstreamError `json:"upstreamError,omitempty"`
+	Time           string                   `json:"time"`
+	Log            string                   `json:"log"`
+	Gateway        string                   `json:"gateway"`
+	RequestID      string                   `json:"requestId"`
+	Method         string                   `json:"method"`
+	Path           string                   `json:"path"`
+	Route          string                   `json:"route"`
+	User           string                   `json:"user,omitempty"`
+	Group          string                   `json:"group,omitempty"`
+	Model          string                   `json:"model,omitempty"`
+	ServedModel    string                   `json:"servedModel,omitempty"`
+	Provider       string                   `json:"provider,omitempty"`
+	Tier           string                   `json:"tier,omitempty"`
+	RouterReason   string                   `json:"routerReason,omitempty"`
+	Outcome        string                   `json:"outcome"`
+	Reason         string                   `json:"reason,omitempty"`
+	Attempts       int                      `json:"attempts"`
+	Status         int                      `json:"status"`
+	PromptTokens   int64                    `json:"promptTokens"`
+	OutputTokens   int64                    `json:"completionTokens"`
+	CostMicroUSD   int64                    `json:"costMicroUsd"`
+	FirstByteMs    int64                    `json:"firstByteMs"`
+	FirstOutputMs  int64                    `json:"firstOutputMs,omitempty"`
+	DurationMs     int64                    `json:"durationMs"`
+	Stream         bool                     `json:"stream"`
+	StreamCut      bool                     `json:"streamCut,omitempty"`
+	CacheHit       bool                     `json:"cacheHit,omitempty"`
+	ClientCanceled bool                     `json:"clientCanceled"`
 }
 
 // releaseResponseID puts back what the response held before beginRequest, for a request that is
@@ -343,7 +381,7 @@ func (g *Gateway) finishRequest(rec *requestRecord, client context.Context) {
 		outcome = outcomePanic
 	case fired:
 		outcome = outcomeDeadline
-	case canceled:
+	case canceled && !rec.answered:
 		outcome = outcomeCanceled
 	case g.deniedStatus(rec, status):
 		outcome = outcomeDenied
@@ -368,10 +406,17 @@ func (g *Gateway) finishRequest(rec *requestRecord, client context.Context) {
 		Headers: rec.headers, Attempts: rec.attempts, Status: status,
 		PromptTokens: rec.promptTokens, OutputTokens: rec.outputTokens, CostMicroUSD: rec.costMicroUSD,
 		DurationMs: elapsed.Milliseconds(), Stream: stream, StreamCut: cut, CacheHit: rec.cacheHit,
-		ClientCanceled: canceled,
+		ClientCanceled: canceled, UpstreamError: rec.upstreamError,
+	}
+	if !rec.firstOutput.IsZero() {
+		line.FirstOutputMs = rec.firstOutput.Sub(rec.start).Milliseconds()
 	}
 	if !rw.firstByte.IsZero() {
 		line.FirstByteMs = rw.firstByte.Sub(rec.start).Milliseconds()
+	}
+	if rec.router != nil {
+		rec.router.CachedPromptTokens = rec.cachedTokens
+		line.Router = rec.router
 	}
 	b, err := json.Marshal(line)
 	if err != nil {

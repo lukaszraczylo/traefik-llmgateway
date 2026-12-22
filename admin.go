@@ -1680,7 +1680,7 @@ const usageModelsChunkKeys = 1600
 // kind=kindModel wrapper over limits.go's spanTotalsMulti — the ONE
 // production span-sum reader this function's own chunking logic used to
 // duplicate (byte-for-byte) against admin.go's own separate
-// chunkedModelSpanTotalsMulti below AND limits_helpers_test.go's
+// chunkedModelSpanTotalsMulti below AND helpers_test.go's
 // test-only modelSpanTotals/modelSpanTotalsMulti. See spanTotalsMulti's
 // own doc comment for the chunking contract this preserves unchanged.
 func (g *Gateway) chunkedModelSpanTotals(ids []string, metric, window string, now time.Time, span, offset int) ([]int64, bool) {

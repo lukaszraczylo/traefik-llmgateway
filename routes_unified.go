@@ -313,6 +313,7 @@ func (g *Gateway) runMeteredCall(sw *statusTrackingWriter, r *http.Request, scop
 			return
 		}
 		candidates = plan.candidates()
+		g.logRouterDetail(rec, plan)
 	} else {
 		var primary resolveCandidate
 		var extra []resolveCandidate
@@ -398,6 +399,8 @@ func (g *Gateway) runMeteredCall(sw *statusTrackingWriter, r *http.Request, scop
 	preFailoverHeaders := sw.Header().Clone()
 
 	var lastErr error
+	// One budget for the whole request: a proxy in front counts the wait from its start.
+	holdUntil := time.Now().Add(g.holdMax)
 	var lastProviderName string
 	for i := 0; i < len(candidates); i++ {
 		cand := candidates[i]
@@ -694,19 +697,64 @@ func (g *Gateway) runMeteredCall(sw *statusTrackingWriter, r *http.Request, scop
 			fbGuard = newFirstByteGuard(fbCancel, plan.firstByte)
 			ctx = withFirstByteGuard(ctx, fbGuard)
 		}
+		var probe *outputProbe
+		measure := streaming && (plan == nil || plan.firstOutput)
+		await := streaming && plan != nil && plan.outputDeadline && fbGuard != nil
+		var hold *holdWriter
+		if measure || await {
+			probe = &outputProbe{}
+			if await {
+				probe.fb = fbGuard
+				if budget := time.Until(holdUntil); budget > 0 {
+					hold = newHoldWriter(respWriter, budget, func(rec any) { g.errorf("%s: held response write panicked: %v", logPrefix, rec) }, rec.holdDeadline)
+					probe.hold = hold
+					respWriter = hold
+				}
+			}
+			ctx = withOutputProbe(ctx, probe)
+		}
 		// Claimed here, not when the candidates are ordered: only this attempt is certain to reach the provider.
 		var lease time.Time
 		if g.failover.enabled {
 			lease = g.failoverHealth.claimProbe(providerName)
 		}
 		rec.setAttempt(providerName, upstreamModel)
-		result, callErr := call(cand.adapter, ctx, respWriter, attemptReq)
-		endUpstream()
+		timers := attemptTimers{hold: hold, guard: fbGuard, cancel: fbCancel, end: endUpstream}
+		result, callErr := timers.run(call, cand.adapter, ctx, respWriter, attemptReq)
 		if fbGuard != nil {
-			callErr = g.finishFirstByteAttempt(fbGuard, fbCancel, ctx, r, sw, plan, i, endpoint, scopes, cand, callErr)
+			callErr = g.finishFirstByteAttempt(fbGuard, await, fbCancel, ctx, r, sw, plan, i, endpoint, scopes, cand, callErr)
+		}
+		// Any failure another model could answer drops an attempt that sent nothing, and it costs nothing.
+		dropped := await && !sw.wroteHeader && failoverEligible(callErr)
+		if hold != nil {
+			hold.finish(dropped)
+		}
+		if dropped {
+			rec.resumeDeadline()
+		}
+		if measure && probe.seen {
+			latSample.firstOutput, latSample.hasFirstOutput = probe.after, true
+			rec.setFirstOutput(probe.at)
+			if metricsEnabled(g.cfg) {
+				g.recordFirstOutput(providerName, upstreamModel, probe.after)
+			}
 		}
 		callErr = sw.clientError(callErr)
+		// A client that leaves after the finish reason has its answer. billErr keeps the accounting as it was.
+		billErr := callErr
+		if streaming && sw.finish != "" && !errors.Is(rec.nameDeadline(callErr), errTotalDeadline) {
+			rec.markAnswered()
+			if errors.Is(callErr, context.Canceled) {
+				callErr = nil
+				result = withAnswerFlags(result, chatFinishReason(sw.finish), probe == nil || probe.seen)
+			}
+		}
+		rec.setUpstreamError(providerName, callErr)
 		bad := plan != nil && plan.badResult(result, callErr, sw.wroteHeader)
+		if plan != nil {
+			plan.clientEnded = callErr != nil && !routerEscalatable(callErr, true)
+			plan.capCut = callErr == nil && plan.clientCapCut(result)
+		}
 
 		// Request-path health, recorded ONCE per candidate per logical
 		// request (F3/F6 fix, adversarial-review) — see
@@ -734,7 +782,7 @@ func (g *Gateway) runMeteredCall(sw *statusTrackingWriter, r *http.Request, scop
 		// reach requestBreakerFailureThreshold, so failover never routed
 		// around it.
 		if g.failover.enabled {
-			if success, ok := requestHealthOutcome(callErr); ok {
+			if success, ok := requestHealthOutcome(billErr); ok {
 				g.failoverHealth.record(providerName, success)
 			}
 			// After record, so that the breaker is up to date before the next probe can start.
@@ -766,10 +814,13 @@ func (g *Gateway) runMeteredCall(sw *statusTrackingWriter, r *http.Request, scop
 		// only when it is genuinely zero (a non-streaming failure), never
 		// skipped, so a later successful candidate's real usage is never
 		// silently doubled with a phantom first entry either.
+		if dropped {
+			result = usage{}
+		}
 		completionEstimated := result.estimated && result.completion > 0
 		promptEstimated := false
 		inputEstimated := result.estimated && result.completion == 0 && result.prompt > 0
-		if streaming && callErr != nil && sw.wroteHeader && result.prompt == 0 && result.total() != 0 {
+		if streaming && billErr != nil && sw.wroteHeader && result.prompt == 0 && result.total() != 0 {
 			// An estimated completion must not suppress the prompt estimate.
 			result.prompt = estimatePromptTokens(int64(len(body)))
 			result.estimated = true
@@ -777,7 +828,8 @@ func (g *Gateway) runMeteredCall(sw *statusTrackingWriter, r *http.Request, scop
 		}
 		if result.total() == 0 {
 			switch {
-			case streaming && callErr != nil && sw.wroteHeader:
+			case dropped:
+			case streaming && billErr != nil && sw.wroteHeader:
 				// Finding 1 fix (review-routes.md): a streaming response
 				// that fails or is canceled before its usage chunk
 				// arrives — most commonly the client itself disconnecting
@@ -807,7 +859,7 @@ func (g *Gateway) runMeteredCall(sw *statusTrackingWriter, r *http.Request, scop
 				g.logf("%s: streaming response from model %q failed or was canceled after starting to write to the client with zero usage reported; accounting an estimate derived from request body size", logPrefix, cand.canonical)
 			case streaming:
 				g.logf("%s: zero usage reported for a streaming response from model %q; accounting the request only", logPrefix, cand.canonical)
-			case callErr == nil || sw.writeErr != nil:
+			case billErr == nil || sw.writeErr != nil:
 				// A client that stops reading is still billed.
 				result.prompt = estimatePromptTokens(int64(len(body)))
 				result.estimated = true
@@ -820,16 +872,16 @@ func (g *Gateway) runMeteredCall(sw *statusTrackingWriter, r *http.Request, scop
 		// chain of 3 candidates where only the last succeeded inflated
 		// that model's served-request count by 2 phantom attempts. Adding
 		// the model scope only when this candidate actually served
-		// something (callErr == nil: a genuine 2xx, even a zero-usage
+		// something (billErr == nil: a genuine 2xx, even a zero-usage
 		// streaming one) or reported nonzero usage (result.total() > 0: a
 		// mid-stream failure that still delivered content, billed via the
 		// estimate branch above) excludes exactly the one remaining case —
-		// callErr != nil && result.total() == 0, a candidate that failed
+		// billErr != nil && result.total() == 0, a candidate that failed
 		// with nothing to show for it — from ever touching kindModel's req
 		// counter at all. Token/cost counters were never affected by this
 		// bug: they were already gated on nonzero usage independently.
 		acctScopes := scopes
-		if callErr == nil || result.total() > 0 {
+		if billErr == nil || result.total() > 0 {
 			acctScopes = withModelScope(scopes, cand.canonical)
 		}
 		// P3 fix (admin dashboard redesign verify round): cacheMiss used to
@@ -844,7 +896,7 @@ func (g *Gateway) runMeteredCall(sw *statusTrackingWriter, r *http.Request, scop
 		// actually gets served/billed (or that reported nonzero usage
 		// before failing) ever reports a miss, matching plan §2(d)'s "miss
 		// -> cacheMiss extras in served candidate's account".
-		extras := accountExtras{provider: providerName, cacheMiss: cacheable && (callErr == nil || result.total() > 0)}
+		extras := accountExtras{provider: providerName, cacheMiss: cacheable && (billErr == nil || result.total() > 0)}
 		if i > 0 {
 			extras.failoverFrom = candidates[i-1].providerName
 		}
@@ -856,7 +908,7 @@ func (g *Gateway) runMeteredCall(sw *statusTrackingWriter, r *http.Request, scop
 		// mirror rides accountWith's own batch; the in-memory record below
 		// stays after it.
 		var provenance string
-		if callErr == nil && metricsEnabled(g.cfg) {
+		if billErr == nil && metricsEnabled(g.cfg) {
 			provenance = provenanceReported
 			switch {
 			case result.estimated:
@@ -867,7 +919,7 @@ func (g *Gateway) runMeteredCall(sw *statusTrackingWriter, r *http.Request, scop
 			extras.provenance = provenance
 			extras.provenanceTokens = result.total()
 		}
-		calibrate := plan != nil && callErr == nil && !plan.hasImage && !result.estimated
+		calibrate := plan != nil && billErr == nil && !plan.hasImage && !result.estimated
 		if calibrate {
 			extras.calibration = g.tokenCalib.fleetEntries(providerName, cand.upstreamModel, plan.promptBytes, result.prompt)
 		}
@@ -885,6 +937,7 @@ func (g *Gateway) runMeteredCall(sw *statusTrackingWriter, r *http.Request, scop
 			g.tokenCalib.observe(providerName, cand.upstreamModel, plan.promptBytes, result.prompt)
 		}
 		if plan != nil && plan.bandit != nil {
+			latSample.tokens = result.completion
 			g.observeBandit(plan, i, callErr, bad, latSample, hasLat)
 		}
 
@@ -926,13 +979,16 @@ func (g *Gateway) runMeteredCall(sw *statusTrackingWriter, r *http.Request, scop
 		// own re-encoding (an unrewritten /v1/messages body): storing it
 		// would let a later request get a copy of a reply that was never
 		// valid for the cache's own key.
-		if cacheable && callErr == nil && capture.status == http.StatusOK && !capture.oversize && !result.noStore && !bad {
+		if cacheable && billErr == nil && capture.status == http.StatusOK && !capture.oversize && !result.noStore && !bad {
 			g.cache.store(cacheKeyStr, capture.status, capture.contentType, capture.buf.Bytes(), effectiveTTL(g.cache, grp))
 		}
 
 		if callErr == nil {
 			if plan != nil {
 				g.recordRouterOutcome(plan, i, true, bad)
+			}
+			if billErr != nil {
+				g.logf("%s: the client left after the finish reason of model %q", logPrefix, cand.canonical)
 			}
 			return
 		}
@@ -990,6 +1046,38 @@ func (g *Gateway) runMeteredCall(sw *statusTrackingWriter, r *http.Request, scop
 		}
 		// Falls through to the next candidate.
 	}
+}
+
+// attemptTimers is what one upstream attempt must end on every way out, a panic included.
+type attemptTimers struct {
+	hold   *holdWriter
+	guard  *firstByteGuard
+	cancel context.CancelFunc
+	end    func()
+}
+
+// run calls the adapter. A panic drops what is held, so that no timer writes after the handler.
+func (t attemptTimers) run(call adapterCall, adapter providerAdapter, ctx context.Context, w http.ResponseWriter, req map[string]any) (usage, error) {
+	returned := false
+	defer func() {
+		t.end()
+		if returned {
+			if t.hold != nil {
+				t.hold.stopTimer()
+			}
+			return
+		}
+		if t.hold != nil {
+			t.hold.abandon()
+		}
+		if t.guard != nil {
+			t.guard.stop()
+			t.cancel()
+		}
+	}()
+	result, err := call(adapter, ctx, w, req)
+	returned = true
+	return result, err
 }
 
 // buildLimitScopes returns the limitScope slice runUnified passes to the
@@ -1421,6 +1509,9 @@ func midStreamErrorMessage(err error, providerName string) (msg, errType string,
 	}
 	if _, isRTerr := err.(*responseTranslationError); isRTerr {
 		return "failed to translate provider response", "server_error", true
+	}
+	if isFirstByteTimeout(err) {
+		return routerSlowMessage, "timeout_error", true
 	}
 	if errors.Is(err, errStreamTruncated) {
 		return "upstream stream ended before the response finished", "server_error", true

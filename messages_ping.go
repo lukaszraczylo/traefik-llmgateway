@@ -33,6 +33,10 @@ func (s *anthropicStreamWriter) ping() {
 		s.pingTimer.Reset(s.pingEvery - quiet)
 		return
 	}
+	if s.muted != nil && s.muted() {
+		s.pingTimer.Reset(s.pingEvery)
+		return
+	}
 	if err := s.sse.writeEvent("ping", []byte(anthropicPingData)); err != nil {
 		s.pingsDone = true // the client is gone, and the status writer kept the error
 		return

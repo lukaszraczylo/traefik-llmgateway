@@ -31,6 +31,8 @@ var credentialHeaders = map[string]bool{
 type RequestLogConfig struct {
 	Enabled *bool    `json:"enabled,omitempty"`
 	Headers []string `json:"headers,omitempty"`
+	// Router adds routing facts and hashes to the line of a routed request.
+	Router bool `json:"router,omitempty"`
 }
 
 // MessagesConfig controls the Anthropic-style /v1/messages route.
@@ -47,6 +49,10 @@ type APIKeyConfig struct {
 
 func (c *RequestLogConfig) enabled() bool {
 	return c == nil || c.Enabled == nil || *c.Enabled
+}
+
+func (c *RequestLogConfig) router() bool {
+	return c != nil && c.Router
 }
 
 func (c *RequestLogConfig) headers() []string {

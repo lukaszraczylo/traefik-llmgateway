@@ -146,6 +146,22 @@ function addRule(): void {
           <input id="router-ask-tail" v-model="form.askTextTail" type="checkbox" class="size-4 rounded border-input" />
           <label for="router-ask-tail" class="text-xs font-medium text-muted-foreground">Score the end of a long ask</label>
         </div>
+        <div class="flex items-center gap-2">
+          <input id="router-tool-fail" v-model="form.toolFailAnchored" type="checkbox" class="size-4 rounded border-input" />
+          <label for="router-tool-fail" class="text-xs font-medium text-muted-foreground">Judge tool failures by line shape</label>
+        </div>
+        <div class="flex items-center gap-2">
+          <input id="router-cap-cut" v-model="form.capCutNeutral" type="checkbox" class="size-4 rounded border-input" />
+          <label for="router-cap-cut" class="text-xs font-medium text-muted-foreground">Ignore cuts at the client's own output cap</label>
+        </div>
+        <div class="flex items-center gap-2">
+          <input id="router-first-output" v-model="form.firstOutputSignal" type="checkbox" class="size-4 rounded border-input" />
+          <label for="router-first-output" class="text-xs font-medium text-muted-foreground">Time streams to their first output</label>
+        </div>
+        <div class="flex items-center gap-2">
+          <input id="router-output-deadline" v-model="form.firstOutputDeadline" type="checkbox" class="size-4 rounded border-input" />
+          <label for="router-output-deadline" class="text-xs font-medium text-muted-foreground">Hold streams until first output (needs a first byte timeout)</label>
+        </div>
         <div v-if="keepsSession(form)" class="flex items-center gap-2">
           <input id="router-pin-margin" v-model="form.pinIgnoresMargin" type="checkbox" class="size-4 rounded border-input" />
           <label for="router-pin-margin" class="text-xs font-medium text-muted-foreground">Session pin ignores the risk margin</label>

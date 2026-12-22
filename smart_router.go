@@ -50,6 +50,12 @@ type SmartRouterConfig struct {
 	ReasoningHints *bool `json:"reasoningHints,omitempty"`
 	// MaxTokensHints lets the client max_tokens raise the score; nil means on. Off scores the ask alone.
 	MaxTokensHints *bool `json:"maxTokensHints,omitempty"`
+	// ToolFailAnchored reads is_error and line-start failure forms in tool results; nil means on.
+	ToolFailAnchored *bool `json:"toolFailAnchored,omitempty"`
+	// CapCutNeutral reads a length cut at the client's own cap as no evidence about the model; nil means on.
+	CapCutNeutral *bool `json:"capCutNeutral,omitempty"`
+	// FirstOutputSignal times a stream to its first output, not its first byte; nil means on.
+	FirstOutputSignal *bool `json:"firstOutputSignal,omitempty"`
 	// AskTextTail makes v2 score the head and the end of an ask longer than askTextCap; nil means on, false the head alone.
 	AskTextTail *bool               `json:"askTextTail,omitempty"`
 	Weights     *SmartRouterWeights `json:"weights,omitempty"`
@@ -110,6 +116,8 @@ type SmartRouterConfig struct {
 	TimeoutFallback bool `json:"timeoutFallback,omitempty"`
 	// RelaxMarkerFloor lowers the two-reasoning-words floor from the top tier to the one below it.
 	RelaxMarkerFloor bool `json:"relaxMarkerFloor,omitempty"`
+	// FirstOutputDeadline makes firstByteTimeout wait for first output and holds a stream until then; off by default.
+	FirstOutputDeadline bool `json:"firstOutputDeadline,omitempty"`
 }
 
 // SmartRouterTier is one rung of a router. Models must be disjoint across tiers.
@@ -182,6 +190,10 @@ type smartRouter struct {
 	relaxMarkerFloor  bool
 	sessionEnabled    bool
 	askTextTail       bool
+	toolFailAnchored  bool
+	capCutNeutral     bool
+	firstOutput       bool
+	outputDeadline    bool
 	tierless          bool
 }
 
@@ -449,6 +461,9 @@ func compileSmartRouter(name string, cfg *SmartRouterConfig, routers map[string]
 	if err != nil {
 		return nil, err
 	}
+	if cfg.FirstOutputDeadline && firstByte == 0 {
+		return nil, fmt.Errorf("llmgateway: smartRouters: router %q: firstOutputDeadline needs firstByteTimeout", name)
+	}
 	if err = validateSmartTimeoutFallback(name, cfg, len(tiers), firstByte); err != nil {
 		return nil, err
 	}
@@ -459,6 +474,7 @@ func compileSmartRouter(name string, cfg *SmartRouterConfig, routers map[string]
 	var bandit *smartBandit
 	if selection == smartSelectionAdaptive {
 		bandit = newSmartBandit(adaptive)
+		bandit.firstOutput = cfg.FirstOutputSignal == nil || *cfg.FirstOutputSignal
 	}
 	var balancer *smartBalancer
 	if selection == smartSelectionBalanced {
@@ -499,6 +515,10 @@ func compileSmartRouter(name string, cfg *SmartRouterConfig, routers map[string]
 		ignoreMaxTokens:   ignoreMaxTokens,
 		askTextCap:        cfg.AskTextCap,
 		askTextTail:       cfg.AskTextTail == nil || *cfg.AskTextTail,
+		toolFailAnchored:  cfg.ToolFailAnchored == nil || *cfg.ToolFailAnchored,
+		capCutNeutral:     cfg.CapCutNeutral == nil || *cfg.CapCutNeutral,
+		firstOutput:       cfg.FirstOutputSignal == nil || *cfg.FirstOutputSignal,
+		outputDeadline:    cfg.FirstOutputDeadline,
 		mathStrict:        cfg.MathStrict,
 		relaxMarkerFloor:  cfg.RelaxMarkerFloor,
 		askStrip:          askStrip,

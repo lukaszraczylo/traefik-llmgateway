@@ -1152,7 +1152,7 @@ func TestLimiter_FailPolicyIncrBy(t *testing.T) {
 
 // fixedStore is a counterStore stub whose incrMulti/getMulti always
 // succeed with a fixed value per entry/key, independent of key/n/ttl —
-// used to prove storeIncrBy/storeGet (limits_helpers_test.go, built on
+// used to prove storeIncrBy/storeGet (helpers_test.go, built on
 // the batched storeIncrMulti/storeGetMulti production paths) return the
 // STORE's own reported value on success, rather than silently
 // substituting the in-process fallback's.

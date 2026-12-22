@@ -505,7 +505,7 @@ config accepts them as YAML, which decodes to the same JSON shape.
 | `limitExemptKinds` | `[]string` | `[]` | Request kinds that skip every limit but still count in usage. See [Exempt kinds](#exempt-kinds). A blank entry fails construction. |
 | `passthroughUnknown` | `bool` | `false` | `false`: a request matching none of the plugin's routes gets a 404 JSON envelope. `true`: it falls through to the router's own backing service. **Does not cover the three media routes** — see the upgrade note below. |
 | `maxRequestBytes` | `int` | `0` (4 MiB) | Raises the unified chat/embeddings request-body cap. `0` or negative keeps 4 MiB; a positive value is clamped to 64 MiB. Pair with `maxInFlightBodyRequests` and the pod memory limit: an adversarial body decodes to ~12x live heap. |
-| `requestLog` | `object` | enabled, no headers | `enabled` and `headers` — see [Request log](#request-log). |
+| `requestLog` | `object` | enabled, no headers | `enabled`, `headers` and `router` — see [Request log](#request-log). |
 | `requestIdHeader` | `string` | `X-Request-Id` | Header of the request ID, or `off` — see [Request ID](#request-id). |
 | `maxTotalDuration` | `string` (Go duration) | empty | Limit for one request before its first response byte — see [Total request duration](#total-request-duration). |
 | `bodyReadTimeout` | `string` (Go duration) | `5m` | Limit for a slow request body — see [Body-admission limit](#body-admission-limit). `0` turns it off. |
@@ -1570,6 +1570,10 @@ All keys sit under `smartRouters.<name>`. The gateway refuses the config when a 
 | `maxTokensHints` | `true` | `false` stops the client `max_tokens` and `max_completion_tokens` from adding score. See [The shape of the ask](#the-shape-of-the-ask). |
 | `askTextCap` | `0` | Use `0` for the default text sampling, or set a byte limit from `256` to `8192`. See [The shape of the ask](#the-shape-of-the-ask). |
 | `askTextTail` | `true` | `v2` scores the start and the end of an ask longer than `askTextCap`. `false` scores the start only. See [The shape of the ask](#the-shape-of-the-ask). |
+| `toolFailAnchored` | `true` | `v2` and `v3` judge a failed tool result by `is_error` and by the shape of its lines. `false` matches words anywhere. See [Tool failures](#tool-failures). |
+| `capCutNeutral` | `true` | A length cut at the client's own output cap is no evidence about the model. `false` judges it by size. See [Outcomes](#outcomes). |
+| `firstOutputSignal` | `true` | Measure a stream to its first output, not to its first byte. See [First output](#first-output). |
+| `firstOutputDeadline` | `false` | Make `firstByteTimeout` wait for first output, and hold a stream until then. Needs `firstByteTimeout`. See [First output](#first-output). |
 | `mathStrict` | `false` | Tighten math matching in classifier v2. See [Strict math intent](#strict-math-intent). |
 | `intentTiers` | none | Pin a v2 intent to a tier by name. |
 | `shadowWeights` | none | Second v1 scoring for comparison. Never changes routing. |
@@ -1592,6 +1596,7 @@ All keys sit under `smartRouters.<name>`. The gateway refuses the config when a 
 | `calibration.freeze` | `false` | Set every offset to zero. |
 | `selection` | `ordered` with `tiers`, `balanced` with `models` | `ordered`, `hash`, `adaptive`, or `balanced`. |
 | `adaptive.explorePct` | `5` | Chance in percent that a random candidate goes first, 0 to 50. |
+| `adaptive.loopAffinity` | `true` | A conversation stays on the model that answered it last. See [Loop affinity](#loop-affinity). |
 | `adaptive.windowHours` | `6` | Hours of reward counters that count, 1 to 12. |
 | `adaptive.latencyWeightPct` | `30` | Share of the reward a slow first byte can remove, 0 to 100. Only streaming answers take this penalty and feed the first-byte average. |
 | `maxAttempts` | `4` | Upstream attempts per request. |
@@ -1627,7 +1632,7 @@ Set `classifier: v2` to score the newest real ask. The v1 output does not change
 - **Request shape**: v2 also reads the size, the history length, the requested output, JSON mode, and non-Latin or unrecognised language.
 - **Intents**: the prose gets one intent: chit-chat, rewrite, edit, debug, design, or math. Each intent has a base score on the router's own ladder. The same intent lands on the same relative tier for any `minScore` layout. The v1 score is a lower bound.
 - **Hard subjects**: a request whose subject needs a stronger model, whatever its wording, lifts the score to the `debug` or `design` base.
-- **Tool-output failure**: when one of the newest three tool results shows an error, v2 raises the score to at least the `edit` base. An Anthropic `is_error` result or a log signature at the head or tail of the text counts as a failure.
+- **Tool-output failure**: when one of the newest three tool results shows a failure, v2 raises the score to at least the `edit` base. See [Tool failures](#tool-failures).
 - **Ladder positions**: a position runs from 0 (score 0) to 1000 (the first boundary above tier 0) to 2000 (the top boundary). The defaults are chit-chat 0, rewrite 400, edit 1000, debug 1500, design 1800, math 2000. Text the English markers cannot classify uses 1000.
 - **`intentTiers`**: map an intent to a tier name to pin it to that tier's `minScore`. The keys are `chitchat`, `rewrite`, `edit`, `debug`, `design`, `math`, and `foreign`. A key that is not an intent, or a name that is not a tier, fails validation.
 - **Uncertainty margin**: v2 computes a spread `sigma` and routes on `score + riskZ * sigma / 100`, scaled to the router's tier spacing. Doubt routes up. `sigma` grows for non-Latin text, long text with no recognised intent, a truncated history, a very short follow-up, and conflicting intents. The default `riskZ` of 128 means 1.28 sigma. Set `riskZ: 0` to turn the margin off.
@@ -1801,6 +1806,49 @@ decision:
 - **Admin panel**: the router panel shows the decision settings and the outcome counts. It also shows a grid with the heuristic tier in the rows and the model tier in the columns. Mass off the diagonal shows where the model disagrees.
 - **No retention**: the gateway does not store or log prompt text for this feature. No log line, event, or counter holds it. The decision call writes no log line.
 
+### Tool failures
+
+A failed tool result raises the score of a tool loop. `toolFailStreak` failed results in a row raise the loop one tier. `toolFailAnchored` picks the rule.
+
+- **`true` (default)**: an Anthropic `is_error` flag decides when it is present. `false` means success. Plain text counts only by a failure form at the start of a line, or in a full known shape. Examples are `bash: x: command not found`, `fatal: ...`, `--- FAIL`, a compiler `file:line:col: error:` and a test summary with a failure count. A search hit, a commit subject or prose that names an error does not count.
+- **`false`**: `is_error: true` counts, and words such as `error:`, `FAIL` or `Exception` count anywhere in the text.
+- **Read**: both rules read the first and the last 2048 bytes of a result.
+- **Text blocks**: `true` also reads a result that is a list of text blocks, as one text. It reads at most 32 blocks from each end. Text beside a `tool_result` block in a user message is the user's own text, and the rule does not read it. `false` does not read text blocks.
+- **Limits**: a document or a program that prints a line such as `error: none` still counts. A command that fails without a message, or with its own wording, does not count. Past 64 candidate lines in one result, the rule reads no further and does not count the result.
+- **Measured**: the test runs on 226 recorded command outputs, labelled by exit code. See `tools/router-train/tool_outputs.py`. On the 84 held-out outputs, the old rule marks 9 of 29 successes and misses 29 of 55 failures. The new rule marks 3 and misses 9. These are local commands, not live traffic.
+- **Model**: the `v3` model was trained with the old rule.
+
+### First output
+
+Some servers send a role-only event before they read the prompt. The first byte then comes after some milliseconds, while the first token can take minutes. First output is the first stream event with text, reasoning text, a refusal, an image, audio or a tool call. The start of a thinking block also counts, even when the block is empty. A role delta, an empty content, a comment, a ping, `message_start` and an empty text block do not count.
+
+Two keys use first output. `firstOutputSignal` only measures it. `firstOutputDeadline` changes how a stream is delivered.
+
+With `firstOutputSignal: true`, the default, a router does these things for a stream. It does not change what the client receives, or when.
+
+- **Adaptive selection**: the reward uses first output, and the generation time per output token for answers of 32 tokens or more. The slower of the two ratios sets the penalty. These samples use new counters, so each arm starts again after the upgrade. The reward counts an empty thinking block as first output, because the model has read the prompt by then. The output token count includes thinking, so the generation time must start there too.
+- **Affinity**: a conversation leaves its model when that model needs more than 3 times, and more than 2 seconds more, than another eligible model for an answer of 200 tokens. The estimate adds the average first output and the average time per token. If a model has no time per token yet, only the first output counts. The averages live in each instance.
+
+With `firstOutputDeadline: true`, the default is `false`, the router also does these things. The key needs `firstByteTimeout`.
+
+- **Deadline**: `firstByteTimeout` waits for first output, not for the first `data:` line.
+- **Hold-back**: the gateway keeps the response headers and events until first output. Then it sends them in order and byte for byte. A deadline that fires while nothing went out tries the next model.
+- **Cost**: an attempt that is dropped costs the user nothing. It adds no tokens or cost to limits, budgets or the request log. The provider counters still count the attempt and the failure.
+- **Hold limit**: the hold ends 90 seconds after the request started, or at 64 KiB for one attempt. A proxy in front, for example Cloudflare at 100 seconds, would cut a silent request. After the hold ends, the deadline still applies. It ends the stream with a `timeout_error` event, and the gateway cannot try another model.
+- **Total duration**: `maxTotalDuration` stops counting against a held stream when the upstream answers, as without the hold.
+- **Pings**: the gateway sends no ping of its own while it holds. An early ping would commit the response.
+- **Early headers**: a client that needs response headers before the first token must wait up to the hold limit.
+
+Use `firstOutputDeadline` for models that can stall after the first event, when a second model can answer. A model that thinks without showing it sends no output while it thinks. `firstByteTimeout` must then be longer than its thinking time. If it is shorter, the router drops a working request and starts it again on another model.
+
+A stream without output gives no first-output sample. A non-stream request does not change.
+
+The request log adds `firstOutputMs` for each stream with output, on routed and direct requests. `firstByteMs` keeps its meaning, the first byte to the client. With `firstOutputDeadline`, `firstByteMs` of a routed stream is close to `firstOutputMs`. The metrics `llmgateway_upstream_first_output_seconds` and, with `metrics.modelLabel`, `llmgateway_upstream_model_first_output_seconds` have the labels of the TTFB families. They live in memory on each instance and cost Redis nothing. `llmgateway_upstream_ttfb_seconds` does not change.
+
+**Plugin mode**: the gateway reads the upstream stream as it arrives, so the signal and the deadline are correct. Traefik delivers the plugin response in larger blocks, so the client does not see each event at once. The hold-back thus adds little delay there.
+
+With `firstOutputSignal: false`, the reward and the affinity rule use the first byte.
+
 ### Sessions
 
 Set `session.enabled: true` to keep a tier pin per conversation. The default is off.
@@ -1839,12 +1887,36 @@ Each request counts once by first attempted tier, routing reason, and outcome.
 | `ok` | The first attempted tier served a 2xx. |
 | `escalated` | A higher tier served a 2xx. |
 | `error` | The final response was not a 2xx. |
-| `bad` | The answer was cut at the output cap, came back empty, or broke after the first byte. |
+| `bad` | The answer was cut for length, came back empty, or broke after the first byte. |
 | `slow` | An attempt missed `firstByteTimeout`, whatever the final result. |
 
 A request that took the timeout-fallback attempt counts under the routing reason `fallback`, with outcome `slow`.
 
-`bad` overrides `slow`, and `slow` overrides the other three. A length cut counts as bad only when the completion has at least 512 tokens or the client sent no `max_tokens`. A short answer cut by a small client limit is the client's choice. `bad` changes routing only through live session pins and live calibration.
+`bad` overrides `slow`, and `slow` overrides the other three. **Client leaves**: some clients close a stream after the finish reason and before the last events. When the finish reason reached the client, such a request is a success. It counts as `ok` or by its answer in the outcome metric, session, affinity, `adaptive` reward and calibration. The request log shows `outcome: "ok"` with `clientCanceled: true`. A close before the finish reason stays `canceled`. Billing does not change: it uses the usage that arrived, else the estimates for a cut stream.
+
+`bad` changes routing through live session pins, live calibration, session affinity and the `adaptive` reward.
+
+#### Length cuts
+
+An answer is cut at the client's cap when the completion reaches 90% of that cap or more. `capCutNeutral` picks what such a cut means.
+
+| Case | `capCutNeutral: true` (default) | `false` |
+|---|---|---|
+| Cut at the client's cap, 512 tokens or more | No evidence | `bad` |
+| Cut at the client's cap, under 512 tokens | No evidence | `ok`, and a success sample |
+| Cut under 90% of the cap, 512 tokens or more | `bad` | `bad` |
+| Cut under 90% of the cap, under 512 tokens | `ok` | `ok` |
+| Cut with no client cap | `bad` | `bad` |
+| Empty answer | `bad` | `bad` |
+
+No evidence has these effects:
+
+- **Outcome metric**: the request counts as `ok`, or as `escalated` or `slow` when that applies.
+- **Bandit**: the attempt adds no reward sample and no first-byte sample.
+- **Calibration**: the request adds no sample.
+- **Session**: the pin does not rise, and affinity keeps the model. The response cache can store the answer.
+
+The client's cap is `max_completion_tokens` or `max_tokens`. On the chat route, `max_output_tokens` counts too. The Messages route requires `max_tokens`, so each request on it has a cap. The default cap that the gateway adds for an Anthropic provider is not a client cap. A cut without token usage is not proven to be at the cap.
 
 ### Calibration
 
@@ -1880,12 +1952,24 @@ Balanced details:
 
 Adaptive details:
 
-- **Reward**: a bad answer or an upstream error earns 0. A slow attempt that missed `firstByteTimeout` counts as a failure. Any other attempt earns `1 - latencyWeightPct/100 * clamp(ttfb / tierAverage - 1, 0, 1)`. A client cancel or an upstream `400` is not counted.
+- **Reward**: a bad answer or an upstream error earns 0. A slow attempt that missed `firstByteTimeout` counts as a failure. Any other attempt earns `1 - latencyWeightPct/100 * clamp(ttfb / tierAverage - 1, 0, 1)`. A client cancel or an upstream `400` is not counted. With `firstOutputSignal`, `ttfb` is the time to [first output](#first-output).
 - **Order**: each candidate draws a score from a normal approximation of Beta(2+a, 1+n-a). Here a is the reward sum and n the attempt count over the last `windowHours` hourly buckets. The optimistic prior means a new candidate gets tried.
 - **Load**: with `concurrencyAutodetect` on, the score drops by `0.5 * utilisation^2` of the candidate's provider. A provider at its known limit goes last.
 - **Explore**: with probability `explorePct` percent, a random unsaturated candidate goes first.
 - **Storage**: counters live at `llmgw:router:{router}:bd/{tier}/{candidateHash}/a` and `/n`, with `:hour:{yyyymmddhh}` appended, a 12 hour expiry, and rewards in thousandths. The window refreshes every 60 seconds with the calibration job. A router keeps at most 256 candidates. Each instance keeps its own counters without Redis.
 - **Warning**: the `adaptive` settings have no effect with another selection, and the gateway logs a warning.
+
+#### Loop affinity
+
+A provider keeps a prompt cache for each conversation. A new draw on each request can move a tool loop to another provider, which has no cache. With `adaptive.loopAffinity: true` (the default), the model that answered last goes first. The other candidates keep the bandit order behind it, so failover works as before.
+
+- **Scope**: affinity covers each request that continues a conversation in the same tier. This includes tool steps and new asks.
+- **Exploration**: the bandit chooses freely on the first request of a conversation in a tier. It also chooses freely after a failure or an idle reset. An `explorePct` pick does not move a conversation with affinity.
+- **Release**: the gateway does not keep a model whose provider is saturated or has an open breaker. A failed model loses the affinity to the model that answered. A client cancel does not change it.
+- **Requirements**: the router needs a live session, which is classifier `v2` or `v3` with `session.enabled: true`. A router with `models` keeps no session, so affinity has no effect there.
+- **Storage**: the session record holds a hash of the tier and the model. Redis shares it between instances. Two instances that write in the same second can each keep their own value for one request.
+- **Upgrade**: older releases ignore the hash. A request that an older instance serves can remove it.
+- **Off**: `adaptive.loopAffinity: false` draws a new order on each request.
 
 ### Routers with models
 
@@ -1912,7 +1996,7 @@ The example shows both forms. `embed` balances every request across two provider
 - **Embeddings and rerank**: a router with `models` serves `POST /v1/embeddings`, `POST /v1/rerank`, `POST /v1/chat/completions` and `POST /v1/messages`. A router with `tiers` answers `400` on `/v1/embeddings` and `/v1/rerank`.
 - **Failover**: a retryable failure moves to the next model of the list, up to `maxAttempts`.
 - **Allowed keys**: `models`, `selection`, `adaptive`, `maxAttempts`, `firstByteTimeout` and `contextEscalation`.
-- **Refused keys**: every key that needs tiers or the classifier. The gateway refuses the config when one is set: `keywordRules`, `defaultTier`, `toolsMinTier`, `weights`, `shadowWeights`, `classifier`, `shadowClassifier`, `riskZ`, `intentTiers`, `session`, `decision`, `calibration`, `downgradeBand`, `sizeBonus`, `reasoningHints` (either value), `relaxMarkerFloor: true`, nonempty `askStripTags`, `maxTokensHints` (either value), nonzero `askTextCap`, `askTextTail` (either value), `mathStrict: true`, `saturationDowngrade` and `timeoutFallback`.
+- **Refused keys**: every key that needs tiers or the classifier. The gateway refuses the config when one is set: `keywordRules`, `defaultTier`, `toolsMinTier`, `weights`, `shadowWeights`, `classifier`, `shadowClassifier`, `riskZ`, `intentTiers`, `session`, `decision`, `calibration`, `downgradeBand`, `sizeBonus`, `reasoningHints` (either value), `relaxMarkerFloor: true`, nonempty `askStripTags`, `maxTokensHints` (either value), nonzero `askTextCap`, `askTextTail` (either value), `toolFailAnchored` (either value), `mathStrict: true`, `saturationDowngrade` and `timeoutFallback`.
 - **Reporting**: the tier name is `pool` in `X-Llmgw-Router-Tier`, the metrics and the admin view. The routing reason is `default`.
 - **Context check**: the gateway does not estimate the size of an embeddings `input`, so `contextEscalation` skips no model for an embeddings request.
 
@@ -1990,7 +2074,7 @@ The response body keeps the real model that served the request.
 
 - **Metrics**: `llmgateway_router_requests_total{router,tier,reason}` counts each request once. `llmgateway_router_escalations_total{router,from_tier,to_tier}` counts each move to a higher tier. Same-tier failover does not count. `llmgateway_router_outcomes_total{router,tier,reason,outcome}` counts the finished requests by outcome. `llmgateway_router_calibration_delta{router,tier,mode}` is a gauge of the calibration offsets. Labels come only from configured names.
 - **Events**: the admin events feed records a `router_escalation` event on a cross-tier escalation or when a router exhausts its attempts. A rate gate allows one event per 30 seconds on each instance. The next event reports how many it suppressed. The event names the slow model after a first-byte miss.
-- **Admin API**: `GET /admin/api/overview` and `GET /admin/api/catalog` list routers. Each router row shows its tiers, keyword rules, `selection`, `classifier`, `shadowClassifier`, `riskZ`, `toolsMinTier`, `firstByteTimeout`, `maxAttempts`, `saturationDowngrade`, `downgradeBand`, `downgraded`, `timeoutFallback`, and `fellBack`. It also shows `calibration` (mode and offset per tier), the `adaptive` settings, the effective `maxTokensHints` value, `askTextTail`, `pinIgnoresMargin` when the router keeps sessions, `targetTopShare` when set, `askTextCap` when nonzero, and `mathStrict` when enabled.
+- **Admin API**: `GET /admin/api/overview` and `GET /admin/api/catalog` list routers. Each router row shows its tiers, keyword rules, `selection`, `classifier`, `shadowClassifier`, `riskZ`, `toolsMinTier`, `firstByteTimeout`, `maxAttempts`, `saturationDowngrade`, `downgradeBand`, `downgraded`, `timeoutFallback`, and `fellBack`. It also shows `calibration` (mode and offset per tier), the `adaptive` settings, the effective `maxTokensHints` value, `askTextTail`, `toolFailAnchored`, `capCutNeutral`, `firstOutputSignal`, `firstOutputDeadline`, `pinIgnoresMargin` when the router keeps sessions, `targetTopShare` when set, `askTextCap` when nonzero, and `mathStrict` when enabled.
 - **Admin stats**: each row has `stats` with request counts per tier and reason, escalations, the shadow matrix, and the outcome counts. `stats.scope` is `shared` when the counters come from Redis, summed over all instances this month. It is `instance` when they come from this process since start.
 - **Admin UI**: the Smart routers page lists the routers and reads the counters again every 15 seconds while it is visible. It shows the time of the data and has a Refresh button. The panel of a router shows the tiers, the shadow agreement matrix, the outcomes, and `firstByteTimeout` when set. Each tier shows its configured `minScore` and, when calibration is on, the offset and the mode. The panel builds a snippet for that router. The snippet starts from the running config and keeps the keys that the form does not edit. The Config page has a Smart router helper that builds a snippet for a new router.
 
@@ -2674,7 +2758,35 @@ The gateway writes one JSON line to stderr for each request that it answers. It 
 | `promptTokens`, `completionTokens`, `costMicroUsd` | Usage that the gateway accounted |
 | `firstByteMs`, `durationMs` | Time to the first response byte, and total time |
 | `reason` | Why the gateway refused the request, when it has one |
+| `upstreamError` | The last attempt that a provider refused, on the chat completions, messages, embeddings and rerank routes. See [Upstream errors](#upstream-errors) |
 | `headers` | The request headers that `requestLog.headers` names |
+| `router` | Routing facts of a smart router request, only with `requestLog.router: true` |
+
+#### Upstream errors
+
+`upstreamError` can be there with status `200`, when another provider answered. It can also name a different provider than the `provider` field, when the next attempt failed without a response.
+
+| Field | Content |
+|---|---|
+| `provider`, `status` | The provider that refused the attempt, and its HTTP status |
+| `type`, `code` | The error type and code of the provider, or `other` when the gateway does not know the value |
+| `param` | The request field that the provider names, without indexes. An unknown part is `other` |
+| `cause` | A guess from the message of a 400, 413 or 422, for example `contextOverflow` or `systemOrder` |
+
+A provider can repeat the prompt or a key in its error. Thus the log holds only values from fixed lists, and never the message.
+
+`requestLog.router` is off by default. With it on, a routed request gets a `router` object. Use it to join the steps of one conversation.
+
+| Field | Content |
+|---|---|
+| `sessionHash` | The conversation, only for a router with sessions |
+| `askHash` | The newest ask of the conversation, only for a router with sessions |
+| `score`, `margin` | The score before the risk margin and the points that the margin added, only for a router with tiers |
+| `floorCause` | Why the tier is above the score tier, or `none` |
+| `bumpCause` | `toolFail` or `regenerate` when the session raised the tier |
+| `cachedPromptTokens` | Prompt tokens that the provider served from its prompt cache |
+
+The two hashes are HMAC-SHA-256 values with `redis.password` as the key. All instances with the same password write the same hashes. A change of the password changes the hashes. Without a Redis password, the hashes are plain SHA-256 values. Then a person with the log can test a guess. The session input holds the router, the caller, the client id and the start of the system prompt. The ask hash comes from a 31-bit fingerprint, so a test of short asks is easy and two asks can share a value. Set a long random Redis password before you turn this key on, if the log readers must not test guesses.
 
 The line never holds a prompt, an answer, a key, an `Authorization` value or a query string. The gateway cuts each value that a client controls to 256 bytes and JSON escapes it. `requestLog.enabled: false` turns the log off. `requestLog.headers` is empty by default. The gateway refuses a credential header in that list at start.
 
@@ -3951,7 +4063,7 @@ chooses explicitly).
   histograms) — see [`AdminStatsConfig`](#adminstatsconfig-adminstats)
   above.
 
-**Redis cost — measured, not estimated** (`stats_write_test.go`, a real
+**Redis cost — measured, not estimated** (`stats_read_test.go`, a real
 `Gateway` driven through one single-group chat request, counting calls to
 its `counterStore`; a `redisStore` call always pipelines its whole batch
 into ONE network round trip regardless of how many entries it carries, so
@@ -3959,9 +4071,9 @@ counting calls is exactly counting round trips):
 
 | Configuration | `counterStore` round trips per request |
 |---|---|
-| `admin.enabled: false` | 3 (2 sync — `checkAndCount`, `accountWith` — + 1 async — `recordProviderAttempt`) — `l.statsAdmin` (`adminEnabled(cfg)`, `newConfiguredLimiter`) is false, so no "always-on-with-admin" family, last-seen included, ever writes (`TestRoundTrips_SingleGroupChat_Defaults_TwoSyncOneAsync`, `stats_write_test.go`) |
+| `admin.enabled: false` | 3 (2 sync — `checkAndCount`, `accountWith` — + 1 async — `recordProviderAttempt`) — `l.statsAdmin` (`adminEnabled(cfg)`, `newConfiguredLimiter`) is false, so no "always-on-with-admin" family, last-seen included, ever writes (`TestRoundTrips_SingleGroupChat_Defaults_TwoSyncOneAsync`, `stats_read_test.go`) |
 | `admin.enabled: true` (`admin.stats.userModel`/`latency` on or off — **both default off, and neither changes this row**: `l.statsAdmin` is `adminEnabled(cfg)` alone, so last-seen and the rest of the always-on family are gated on `admin.enabled` by itself), cache miss or no cache, this scope's last-seen already written within `lastSeenGateThrottle` by this replica | 3 — every new counter family except last-seen rides one of the two existing sync batches above, never a new round trip; `userModel`/`latency`, when on, add entries to those SAME batches, never a new call |
-| Same as above, but this scope's last-seen is DUE (its first admitted request ever, or `lastSeenGateThrottle` — 60s — has elapsed since this replica's last write for it) | 4 — adds `recordLastSeen`'s own async write (P9 fix, moved off `checkAndCount`'s own batch — see [Limits and accounting](#limits-and-accounting)). This is the common case for a request from a SCOPE'S FIRST admitted request under a fresh limiter, `admin.enabled: true` regardless of the opt-in stats (`TestRoundTrips_SingleGroupChat_AdminEnabledStatsOff_FourRoundTripsWhenLastSeenDue`, `TestRoundTrips_SingleGroupChat_AllStatsOn_NoNewSyncRoundTrips`, `stats_write_test.go`) |
+| Same as above, but this scope's last-seen is DUE (its first admitted request ever, or `lastSeenGateThrottle` — 60s — has elapsed since this replica's last write for it) | 4 — adds `recordLastSeen`'s own async write (P9 fix, moved off `checkAndCount`'s own batch — see [Limits and accounting](#limits-and-accounting)). This is the common case for a request from a SCOPE'S FIRST admitted request under a fresh limiter, `admin.enabled: true` regardless of the opt-in stats (`TestRoundTrips_SingleGroupChat_AdminEnabledStatsOff_FourRoundTripsWhenLastSeenDue`, `TestRoundTrips_SingleGroupChat_AllStatsOn_NoNewSyncRoundTrips`, `stats_read_test.go`) |
 | Cache hit (`cache.enabled: true`, `admin.enabled: true`), last-seen already throttled | 2 (`checkAndCount` + `recordCacheHit`'s async write) — `accountWith`/`recordProviderAttempt` never run at all, since the hit branch returns before either is reached |
 | Cache hit, last-seen due | 3 — adds `recordLastSeen`'s own async write, same condition as the row above |
 
@@ -4107,7 +4219,7 @@ Page details:
   refuses the name of a configured provider. The smart router form starts
   from the running settings when you type the name of a configured router.
   For a tiered router, the form also edits `shadowClassifier`,
-  `targetTopShare`, `askTextTail` and, when sessions are on,
+  `targetTopShare`, `askTextTail`, `toolFailAnchored`, `capCutNeutral`, `firstOutputSignal`, `firstOutputDeadline` and, when sessions are on,
   `session.pinIgnoresMargin`. The router panel shows these settings.
   `targetTopShare` shows only for a router with classifier `v2` or `v3`.
   The limits, access grant, pricing and model metadata forms also start from
@@ -4963,6 +5075,12 @@ make build-binary     # builds the standalone binary (form B) to bin/llmgateway
 make docker-build     # multi-arch image via buildx; override IMAGE/PLATFORMS/DOCKER_OUTPUT
 make run-local        # builds, then runs the binary against LLMGW_CONFIG
 ```
+
+The tests stay beside the code, because they use private code of the package.
+Name a test file after the source file that it tests: `limits.go` has
+`limits_test.go`. If that file is too long, add a topic: `limits_store_test.go`.
+Put shared test helpers in `helpers_test.go`. The repository checks are in
+`repository_test.go`, and the security regressions are in `security_test.go`.
 
 `make admin-ui` needs Node (developed against v22 / npm 11) but nothing
 else does: `admin_assets_gen.go` is committed, so `make test`/`make

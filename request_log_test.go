@@ -411,3 +411,85 @@ func TestDeadline_IsNotLoggedAsAClientCancel(t *testing.T) {
 		})
 	}
 }
+
+func TestRequestLog_UpstreamError(t *testing.T) {
+	refused := func(status float64, extra map[string]any) map[string]any {
+		out := map[string]any{"provider": "openai", "status": status}
+		for k, v := range extra {
+			out[k] = v
+		}
+		return out
+	}
+	tests := []struct {
+		want       map[string]any
+		name, body string
+	}{
+		{refused(400, map[string]any{"type": "BadRequestError", "param": "messages.role", "cause": "systemOrder"}), "nested", `{"error":{"message":"System message must be at the beginning. SECRET","type":"BadRequestError","param":"messages[0].role","code":400}}`},
+		{refused(400, map[string]any{"type": "invalid_request_error", "code": "model_not_found"}), "flat", `{"object":"error","message":"SECRET","type":"invalid_request_error","param":null,"code":"model_not_found"}`},
+		{refused(400, map[string]any{"type": "INVALID_ARGUMENT"}), "gemini", `{"error":{"code":400,"message":"SECRET","status":"INVALID_ARGUMENT"}}`},
+		{refused(400, map[string]any{"type": "other", "code": "other", "param": "other"}), "one word and a key", `{"error":{"type":"SECRET","code":"sk-alice-secret","param":"SECRET"}}`},
+		{refused(400, map[string]any{"param": "tools.other.name"}), "unknown name inside a path", `{"error":{"param":"tools.SECRET.name"}}`},
+		{refused(400, map[string]any{"param": "other"}), "deep path", `{"error":{"param":"` + strings.Repeat("messages.", 40) + `role"}}`},
+		{refused(400, nil), "numbers and objects", `{"error":{"type":{"SECRET":1},"code":4111111111111111,"param":1e308}}`},
+		{refused(400, nil), "echo outside the message", `{"error":{"message":"bad temperature","input":"my tool choice, the context window"}}`},
+		{refused(429, nil), "rate limit is not an overflow", `{"error":{"message":"Too many tokens, please wait"}}`},
+		{refused(413, map[string]any{"cause": "contextOverflow"}), "overflow", `{"error":{"message":"maximum context length is 5"}}`},
+		{refused(400, nil), "plain text", `maximum context length SECRET`},
+		{refused(400, nil), "empty", ``},
+		{refused(400, nil), "over the decode limit", `{"error":{"type":"BadRequestError","message":"` + strings.Repeat("x", 70<<10) + `"}}`},
+	}
+	for _, tc := range tests {
+		for _, stream := range []string{"false", "true"} {
+			t.Run(tc.name+" stream "+stream, func(t *testing.T) {
+				gw, sink := newLogGateway(t, func(w http.ResponseWriter, _ *http.Request) {
+					status, _ := tc.want["status"].(float64)
+					w.WriteHeader(int(status))
+					_, _ = io.WriteString(w, tc.body)
+				}, nil)
+				body := `{"model":"openai/m1","stream":` + stream + `,"messages":[{"role":"user","content":"hi"}]}`
+				gw.ServeHTTP(httptest.NewRecorder(), logRequest("POST", "/v1/chat/completions", "sk-alice-secret", body))
+				assert.Equal(t, tc.want, sink.one(t)["upstreamError"])
+				for _, secret := range []string{"SECRET", "sk-alice", "4111"} {
+					assert.NotContains(t, sink.String(), secret)
+				}
+			})
+		}
+	}
+}
+
+func TestRequestLog_UpstreamErrorNamesTheRefusingProvider(t *testing.T) {
+	tests := []struct {
+		next http.HandlerFunc
+		name string
+	}{
+		{func(w http.ResponseWriter, _ *http.Request) {
+			w.Header().Set("Content-Type", "application/json")
+			_, _ = io.WriteString(w, upstreamReply)
+		}, "the next one answers"},
+		{func(http.ResponseWriter, *http.Request) { panic(http.ErrAbortHandler) }, "the next one drops the connection"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			srv := httptest.NewServer(tc.next)
+			t.Cleanup(srv.Close)
+			gw, sink := newLogGateway(t, func(w http.ResponseWriter, _ *http.Request) {
+				w.WriteHeader(http.StatusTooManyRequests)
+				_, _ = io.WriteString(w, `{"error":{"type":"rate_limit_error"}}`)
+			}, func(cfg *Config) {
+				yes := true
+				cfg.Failover = FailoverConfig{Enabled: &yes}
+				cfg.Providers["zeta"] = &ProviderConfig{Type: "openai", BaseURL: srv.URL, APIKey: "sk-up-B", Models: []string{"m1"}} // #nosec G101 -- test key
+			})
+			gw.ServeHTTP(httptest.NewRecorder(), logRequest("POST", "/v1/chat/completions", "sk-alice-secret", `{"model":"m1","messages":[{"role":"user","content":"hi"}]}`))
+			line := sink.one(t)
+			assert.Equal(t, "zeta", line["provider"])
+			assert.Equal(t, map[string]any{"provider": "openai", "status": 429.0, "type": "rate_limit_error"}, line["upstreamError"])
+		})
+	}
+}
+
+func TestRequestLog_UpstreamErrorAbsentOnSuccess(t *testing.T) {
+	gw, sink := newLogGateway(t, nil, nil)
+	gw.ServeHTTP(httptest.NewRecorder(), logRequest("POST", "/v1/chat/completions", "sk-alice-secret", `{"model":"openai/m1","messages":[{"role":"user","content":"hi"}]}`))
+	assert.NotContains(t, sink.one(t), "upstreamError")
+}

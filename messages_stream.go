@@ -82,25 +82,27 @@ type anthropicStreamWriter struct {
 	// pingTimer, lastWrite and pingsDone are guarded by mu.
 	pingTimer   *time.Timer
 	onPingPanic func(rec any)
-	lastWrite   time.Time
-	model       string
-	finishR     string
-	queue       []*queuedBlock
-	raw         bytes.Buffer
-	pingEvery   time.Duration
-	mu          sync.Mutex
-	queueCap    int
-	queued      int
-	blocks      int
-	mode        int
-	next        int
-	openIdx     int
-	started     bool
-	done        bool
-	hasOpen     bool
-	textOpen    bool
-	toolOpen    bool
-	pingsDone   bool
+	// muted is true while the response is held back, so a ping would only pile up.
+	muted     func() bool
+	lastWrite time.Time
+	model     string
+	finishR   string
+	queue     []*queuedBlock
+	raw       bytes.Buffer
+	pingEvery time.Duration
+	mu        sync.Mutex
+	queueCap  int
+	queued    int
+	blocks    int
+	mode      int
+	next      int
+	openIdx   int
+	started   bool
+	done      bool
+	hasOpen   bool
+	textOpen  bool
+	toolOpen  bool
+	pingsDone bool
 }
 
 func newAnthropicStreamWriter(rw http.ResponseWriter, model string) *anthropicStreamWriter {

@@ -142,8 +142,8 @@ func sessionOrDefault(v, def int) int {
 
 // smartSession is the whole stored state of one conversation: small integers only.
 type smartSession struct {
-	askAt, seenAt                                         int64
-	pin, loop, streak, calm, lastScore, msgCount, askHash int
+	askAt, seenAt                                               int64
+	pin, loop, streak, calm, lastScore, msgCount, askHash, cand int
 	// found is false for a miss and is never stored.
 	found bool
 	// answered marks that a request for askHash got a 2xx.
@@ -154,6 +154,9 @@ type smartSession struct {
 // shape that older instances decode. They read a different hash, which counts as a new ask.
 const sessionAnsweredBit = int64(1) << 31
 
+// sessionCandShift puts the 31-bit candidate hash above the answered bit; release 1.0.331 masks it away.
+const sessionCandShift = 32
+
 // smartSessionEncode writes the value stored under a session key.
 func smartSessionEncode(s smartSession) []byte {
 	b := make([]byte, 0, sessionValueMax)
@@ -162,6 +165,7 @@ func smartSessionEncode(s smartSession) []byte {
 	if s.answered {
 		hash |= sessionAnsweredBit
 	}
+	hash |= int64(s.cand) << sessionCandShift
 	for _, n := range []int64{int64(s.pin), int64(s.loop), int64(s.streak), int64(s.calm), int64(s.lastScore), int64(s.msgCount), hash, s.askAt, s.seenAt} {
 		b = append(b, '|')
 		b = strconv.AppendInt(b, n, 10)
@@ -188,18 +192,18 @@ func smartSessionDecode(b []byte) (smartSession, bool) {
 	}
 	return smartSession{
 		pin: int(n[0]), loop: int(n[1]), streak: int(n[2]), calm: int(n[3]), lastScore: int(n[4]),
-		msgCount: int(n[5]), askHash: int(n[6] & (sessionAnsweredBit - 1)), answered: n[6]&sessionAnsweredBit != 0, askAt: n[7], seenAt: n[8], found: true,
+		msgCount: int(n[5]), askHash: int(n[6] & (sessionAnsweredBit - 1)), answered: n[6]&sessionAnsweredBit != 0, cand: int(n[6] >> sessionCandShift), askAt: n[7], seenAt: n[8], found: true,
 	}, true
 }
 
 // smartSessionMerge returns the newer of two views of one session, so a decay recorded
-// elsewhere is not undone. Equal times keep the higher pin.
+// elsewhere is not undone. Equal times keep the higher pin. A view without a candidate takes the other's.
 func smartSessionMerge(a, b smartSession) smartSession {
-	switch {
-	case b.seenAt > a.seenAt:
-		return b
-	case b.seenAt == a.seenAt && b.pin > a.pin:
+	if b.seenAt > a.seenAt || (b.seenAt == a.seenAt && b.pin > a.pin) {
 		a, b = b, a
+	}
+	if a.cand == 0 {
+		a.cand = b.cand
 	}
 	// An answer recorded in the same second as the plan is not lost.
 	if a.seenAt == b.seenAt && a.askHash == b.askHash && b.answered {
@@ -737,6 +741,11 @@ func (g *Gateway) onRouterOutcome(plan *routerPlan, attempt int, served, bad boo
 	}
 	outcomePins := rt.session.live && plan.fallbackAt == 0
 	top, askHash := len(rt.tiers)-1, sc.next.askHash
+	affinity := rt.loopAffinity()
+	answered, failed := 0, []int(nil)
+	if affinity {
+		answered, failed = planAffinity(plan, attempt, served, bad)
+	}
 	g.routerSessions.update(sc.key, base, time.Duration(rt.session.ttl)*time.Second, func(st smartSession) (smartSession, bool) {
 		changed := false
 		if outcomePins {
@@ -745,6 +754,12 @@ func (g *Gateway) onRouterOutcome(plan *routerPlan, attempt int, served, bad boo
 		if served && !st.answered && st.askHash == askHash {
 			st.answered = true
 			changed = true
+		}
+		if affinity {
+			if cand := smartAffinityAfter(st.cand, answered, failed); cand != st.cand {
+				st.cand = cand
+				changed = true
+			}
 		}
 		return st, changed
 	})

@@ -502,6 +502,7 @@ func (g *Gateway) renderMetrics() []byte {
 	g.writeProviderMetrics(&m)
 	g.writeTargetMetrics(&m)
 	g.writeLatencyMetrics(&m)
+	g.writeFirstOutputMetrics(&m)
 	g.writeResponseMetrics(&m)
 	g.writeProvenanceMetrics(&m)
 	g.writeRouterMetrics(&m)
@@ -868,10 +869,14 @@ const aggregationNoteLatency = " AGGREGATION ACROSS REPLICAS: this histogram liv
 // label the task brief requires, derived once by the caller from the
 // response's own Content-Type (isEventStreamResponse, timeout.go).
 type latencySample struct {
-	duration  time.Duration
-	ttfb      time.Duration
-	hasTTFB   bool
-	streaming bool
+	duration time.Duration
+	ttfb     time.Duration
+	// firstOutput is set by the route, not by the watchdog body.
+	firstOutput    time.Duration
+	tokens         int64
+	hasTTFB        bool
+	streaming      bool
+	hasFirstOutput bool
 }
 
 // latencyKey identifies one label set's histogram pair within
@@ -1062,6 +1067,45 @@ func (g *Gateway) recordLatency(provider, model string, sample latencySample) {
 	g.latency.record(latencyKey{provider: provider, streaming: sample.streaming}, sample)
 	if model != "" && g.cfg.Metrics != nil && g.cfg.Metrics.ModelLabel {
 		g.latency.record(latencyKey{provider: provider, streaming: sample.streaming, model: model}, sample)
+	}
+}
+
+// recordFirstOutput keeps the first-output histogram in memory only, so it costs Redis nothing.
+func (g *Gateway) recordFirstOutput(provider, model string, after time.Duration) {
+	sample := latencySample{ttfb: after, hasTTFB: true, streaming: true}
+	g.firstOutput.record(latencyKey{provider: provider, streaming: true}, sample)
+	if model != "" && g.cfg.Metrics != nil && g.cfg.Metrics.ModelLabel {
+		g.firstOutput.record(latencyKey{provider: provider, streaming: true, model: model}, sample)
+	}
+}
+
+func (g *Gateway) writeFirstOutputMetrics(m *metricWriter) {
+	snaps := g.firstOutput.snapshot()
+	sort.Slice(snaps, func(i, j int) bool {
+		a, b := snaps[i].key, snaps[j].key
+		if a.provider != b.provider {
+			return a.provider < b.provider
+		}
+		return a.model < b.model
+	})
+	writeFirstOutputFamily(m, "llmgateway_upstream_first_output_seconds", snaps, false)
+	writeFirstOutputFamily(m, "llmgateway_upstream_model_first_output_seconds", snaps, true)
+}
+
+func writeFirstOutputFamily(m *metricWriter, name string, snaps []latencySnapshot, models bool) {
+	declared := false
+	for _, s := range snaps {
+		if (s.key.model != "") == models {
+			if !declared {
+				m.family(name, "histogram", "Time from the upstream request to the first stream event with text, reasoning, a refusal or a tool call, in seconds."+aggregationNoteLatency)
+				declared = true
+			}
+			labels := []metricLabel{{"provider", s.key.provider}, {"stream", "true"}}
+			if models {
+				labels = append(labels, metricLabel{"model", s.key.model})
+			}
+			m.histogram(name, labels, s.ttfbBuckets, s.ttfbOverflow, s.ttfbSum)
+		}
 	}
 }
 

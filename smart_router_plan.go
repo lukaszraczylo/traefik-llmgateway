@@ -47,6 +47,8 @@ type routerPlan struct {
 	startTier string
 	// floorCause is the closed-set reason the request sits above its score tier; empty for tierless routers.
 	floorCause string
+	// bumpCause is why the session raised the tier; empty when it did not.
+	bumpCause string
 	// scoreBand is the 50-point step of the score before the risk margin; empty for tierless routers.
 	scoreBand string
 	// askSize and askIntent label the ask counter; askSize is empty for tierless routers.
@@ -68,12 +70,16 @@ type routerPlan struct {
 	// fallbackFrom is the first attempted tier once the extra attempt was added; empty before.
 	fallbackFrom string
 	entries      []routerPlanEntry
+	// margin is the score points that the risk margin added.
+	margin int
 	// promptBytes is the size estimate that calibration compares with reported usage.
 	promptBytes int64
 	// firstByte is the router's per-attempt first-byte deadline; 0 means none.
 	firstByte time.Duration
 	// fallbackAt is the index of the extra attempt in entries; 0 means none.
 	fallbackAt int
+	// clientCap is the client's own output cap, 0 when absent or capCutNeutral is off.
+	clientCap int64
 	// calibrate is true when the router counts this request's outcome for threshold calibration.
 	calibrate bool
 	// maxTokensSet is true when the client capped the output; a length cut is then its own choice.
@@ -82,6 +88,14 @@ type routerPlan struct {
 	slowSeen bool
 	// newAsk is true when the request brings a new ask, not a tool-loop step.
 	newAsk bool
+	// clientEnded is set when the last attempt ended for a reason that says nothing about its model.
+	clientEnded bool
+	// capCut is set when the client's own cap cut the last answer.
+	capCut bool
+	// firstOutput times each attempt to its first output instead of its first byte.
+	firstOutput bool
+	// outputDeadline makes firstByteTimeout wait for first output and holds the stream until then.
+	outputDeadline bool
 	// cacheHit is set when the response cache answered, so no model gave a sample.
 	cacheHit bool
 	hasImage bool
@@ -166,6 +180,12 @@ func (g *Gateway) planSmartRouter(ctx context.Context, rt *smartRouter, req map[
 		costBudget:   !g.cfg.AllowUnpricedWithCostBudget && scopesHaveCostBudget(scopes),
 	}
 	plan := &routerPlan{router: rt.name, reason: reason, floorCause: cls.floorCause, scoreBand: smartScoreBand(cls.score), startTier: rt.tiers[start].name, promptBytes: promptBytes, hasImage: hasImage, maxTokensSet: facts.outputTokens > 0, sess: sess, calibrate: rt.calibState != nil, bandit: rt.bandit, firstByte: rt.firstByte}
+	plan.firstOutput = rt.firstOutput
+	plan.outputDeadline = rt.outputDeadline
+	if rt.capCutNeutral {
+		plan.clientCap = clientOutputCap(req, endpoint, facts.outputTokens)
+	}
+	plan.margin, plan.bumpCause = cls.margin, cls.bumpCause
 	if !rt.tierless {
 		plan.askSize, plan.askIntent, plan.mathHits = smartAskSize(cls.askBytes), smartAskIntent(cls.intent), cls.mathHits
 		plan.score, plan.newAsk = strconv.Itoa(cls.score), smartIsNewAsk(req, rt.askStrip)
@@ -214,6 +234,7 @@ func (g *Gateway) planSmartRouter(ctx context.Context, rt *smartRouter, req map[
 			continue
 		}
 		cands = g.balancedOrder(rt, rank, cands, len(plan.entries) == 0)
+		cands = g.affinityOrder(rt, rt.tiers[rank].name, cands, sess)
 		room := rt.maxAttempts - len(plan.entries)
 		take := len(cands)
 		if take > room {
@@ -459,6 +480,18 @@ func requestedOutputTokens(req map[string]any, endpoint string) int64 {
 		return n
 	}
 	return 0
+}
+
+// clientOutputCap adds the Responses spelling, which some clients send to the chat route.
+func clientOutputCap(req map[string]any, endpoint string, requested int64) int64 {
+	if requested > 0 || endpoint != cacheEndpointChat {
+		return requested
+	}
+	n, ok := toInt64(req["max_output_tokens"])
+	if !ok || n < 0 || n > smartOutputTokensCap {
+		return 0
+	}
+	return n
 }
 
 // contextFits reports whether the text tokens (the candidate's own estimate),

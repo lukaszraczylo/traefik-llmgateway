@@ -80,6 +80,8 @@ type smartClassification struct {
 	decisionOutcome string
 	// floorCause is the strongest reason the rank sits above the score tier; smartCauseNone when nothing raised it.
 	floorCause string
+	// bumpCause is why the session raised the tier; empty when it did not.
+	bumpCause string
 	// mathHits lists the math markers that the ask matched when the ask has the math intent.
 	mathHits []string
 	rank     int
@@ -95,6 +97,8 @@ type smartClassification struct {
 	heuristicRank int
 	// askBytes is the byte length of the newest user ask after tag stripping.
 	askBytes int
+	// margin is the score points that the risk margin added.
+	margin   int
 	hasImage bool
 }
 
@@ -608,7 +612,7 @@ func classifySmartV2With(rt *smartRouter, req map[string]any, endpoint string, f
 		verdict = scoreSmartV2(rt, f, rt.weights, hint)
 	}
 	verdict = rt.applyTopShare(verdict, f.found && !f.toolLoopTurn)
-	out.score = verdict.score
+	out.score, out.margin = verdict.score, verdict.margin
 	out.hardRank = smartMaxInt(floorRank, kwRank)
 	rank, reason := verdict.rank, smartReasonScore
 	var next smartSession
@@ -617,6 +621,7 @@ func classifySmartV2With(rt *smartRouter, req map[string]any, endpoint string, f
 		out.hardRank = smartMaxInt(out.hardRank, next.pin)
 	}
 	routeRank, routeReason := rank, reason
+	out.bumpCause = smartBumpCause(routeReason, f.toolLoopTurn)
 	if assist != nil && reason == smartReasonScore && f.found && smartNearBoundary(rt, verdict.score) &&
 		(!rt.decision.live || smartMaxInt(floorRank, kwRank) < smartMinInt(rank+1, top)) {
 		ans := assist(f)
@@ -650,7 +655,7 @@ func classifySmartV2With(rt *smartRouter, req map[string]any, endpoint string, f
 
 // extractV2 extracts the v2 features with the router's strip tags and ask text cap.
 func (rt *smartRouter) extractV2(req map[string]any, endpoint string) smartFeatures {
-	return extractSmartV2Sample(req, endpoint, rt.askStrip, rt.askTextCap, rt.mathStrict, rt.askTextTail)
+	return extractSmartV2Sample(req, endpoint, rt.askStrip, rt.askTextCap, rt.mathStrict, rt.askTextTail, rt.toolFailAnchored)
 }
 
 // textCap is the byte cap on the text the v1 scorer reads.
