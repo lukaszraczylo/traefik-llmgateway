@@ -479,10 +479,6 @@ func geminiRequestFromOpenAI(req map[string]any) (map[string]any, error) {
 	if toolsRaw, ok := req["tools"].([]any); ok && len(toolsRaw) > 0 {
 		out["tools"] = geminiToolsFromOpenAI(toolsRaw)
 	}
-	// Gemini has no switch for parallel calls. Without tools there is nothing to disable.
-	if toolsRaw, _ := req["tools"].([]any); len(toolsRaw) > 0 && req["parallel_tool_calls"] == false {
-		return nil, geminiUnsupportedFieldError("parallel_tool_calls")
-	}
 	if tc, ok := req["tool_choice"]; ok {
 		if toolConfig := geminiToolConfigFromOpenAI(tc); toolConfig != nil {
 			out["toolConfig"] = toolConfig
@@ -566,6 +562,15 @@ type geminiPromptFeedback struct {
 	BlockReason string `json:"blockReason"`
 }
 
+// geminiDroppedFields names the request fields that geminiRequestFromOpenAI leaves out.
+// Gemini has no switch for parallel calls, and without tools there is nothing to disable.
+func geminiDroppedFields(req map[string]any) []string {
+	if tools, _ := req["tools"].([]any); len(tools) > 0 && req["parallel_tool_calls"] == false {
+		return []string{"parallel_tool_calls"}
+	}
+	return nil
+}
+
 // geminiFinishReason maps a Gemini finishReason to an OpenAI finish_reason,
 // per the response mapping table: MAX_TOKENS -> "length"; SAFETY,
 // RECITATION, BLOCKLIST, PROHIBITED_CONTENT, and SPII -> "content_filter";
@@ -577,9 +582,10 @@ type geminiPromptFeedback struct {
 // translator uses instead.
 func geminiFinishReason(reason string, hasFunctionCall bool) string {
 	switch reason {
-	case "MAX_TOKENS":
+	case "MAX_TOKENS", "CONTINUATION":
 		return "length"
-	case "SAFETY", "RECITATION", "BLOCKLIST", "PROHIBITED_CONTENT", "SPII":
+	case "SAFETY", "RECITATION", "BLOCKLIST", "PROHIBITED_CONTENT", "SPII", "LANGUAGE", "ESCALATION",
+		"IMAGE_SAFETY", "IMAGE_PROHIBITED_CONTENT", "IMAGE_RECITATION":
 		return "content_filter"
 	default:
 		if hasFunctionCall {
@@ -589,11 +595,18 @@ func geminiFinishReason(reason string, hasFunctionCall bool) string {
 	}
 }
 
-// geminiMalformedFunctionCall is a failed generation that OpenAI's finish reasons cannot express.
-const geminiMalformedFunctionCall = "MALFORMED_FUNCTION_CALL"
+// geminiFailedFinish reports a failed generation, which OpenAI's finish reasons cannot express.
+func geminiFailedFinish(reason string) bool {
+	switch reason {
+	case "MALFORMED_FUNCTION_CALL", "UNEXPECTED_TOOL_CALL", "TOO_MANY_TOOL_CALLS", "MISSING_THOUGHT_SIGNATURE",
+		"MALFORMED_RESPONSE", "OTHER", "IMAGE_OTHER", "NO_IMAGE", "PUP_LIMITED_DISABLED":
+		return true
+	}
+	return false
+}
 
-func errGeminiMalformedFunctionCall() error {
-	return fmt.Errorf("%w: gemini stopped with %s", errUpstream, geminiMalformedFunctionCall)
+func errGeminiFailedFinish(reason string) error {
+	return fmt.Errorf("%w: gemini stopped with %s", errUpstream, reason)
 }
 
 // geminiToolCallID returns a synthesized tool_calls[].id: tag is random per response, so ids never repeat across turns.
@@ -697,8 +710,8 @@ func openAIResponseFromGemini(body []byte, model string, created int64) (map[str
 
 	u := withAnswerFlags(usage{prompt: resp.UsageMetadata.safePrompt(), completion: resp.UsageMetadata.safeCompletion(), cached: resp.UsageMetadata.safeCached()}, finishReason, len(textParts) > 0 || len(toolCalls) > 0)
 
-	if finishReasonRaw == geminiMalformedFunctionCall {
-		return nil, u, errGeminiMalformedFunctionCall()
+	if geminiFailedFinish(finishReasonRaw) {
+		return nil, u, errGeminiFailedFinish(finishReasonRaw)
 	}
 
 	out := map[string]any{
@@ -943,8 +956,8 @@ func (st *geminiStreamState) translate(ev sseEvent) ([][]byte, error) {
 		}
 	}
 
-	if c.FinishReason == geminiMalformedFunctionCall {
-		return chunks, errGeminiMalformedFunctionCall()
+	if geminiFailedFinish(c.FinishReason) {
+		return chunks, errGeminiFailedFinish(c.FinishReason)
 	}
 	if c.FinishReason != "" {
 		reason := geminiFinishReason(c.FinishReason, st.sawFunctionCall)

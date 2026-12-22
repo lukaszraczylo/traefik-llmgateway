@@ -31,6 +31,8 @@ type anthropicAdapter struct {
 	adapterName string
 	baseURL     string
 	apiKey      string
+	// warn logs a request field that translation left out; nil logs nothing.
+	warn func(msg string)
 	// timeout is this adapter's resolved per-request timeout —
 	// resolveProviderTimeout, timeout.go; see openaiAdapter.timeout's own
 	// doc comment (provider_openai.go) for why this is set to
@@ -97,6 +99,16 @@ func (a *anthropicAdapter) requestHeaders(hasBody bool) http.Header {
 	return h
 }
 
+// warnDropped reports request fields that the upstream request does not carry.
+func warnDropped(warn func(string), provider string, fields []string) {
+	if warn == nil {
+		return
+	}
+	for _, field := range fields {
+		warn(fmt.Sprintf("chat route: request field %q is not supported for provider %q and was dropped in translation", field, provider))
+	}
+}
+
 // chatCompletion implements providerAdapter: translates req to an
 // Anthropic Messages API request via anthropicRequestFromOpenAI, then
 // forwards the (possibly streamed) response back translated to OpenAI's
@@ -131,6 +143,7 @@ func (a *anthropicAdapter) chatCompletion(ctx context.Context, w http.ResponseWr
 	if err != nil {
 		return usage{}, err
 	}
+	warnDropped(a.warn, a.adapterName, anthropicDroppedFields(req))
 
 	if a.cacheInject {
 		injected, _ := injectCacheControl(body)
@@ -147,6 +160,19 @@ func (a *anthropicAdapter) chatCompletion(ctx context.Context, w http.ResponseWr
 	resp, err := upstreamJSON(ctx, a.client, http.MethodPost, a.baseURL+anthropicMessagesPath, hdr, body, a.retry, a.timeout, a.adapterName)
 	if err != nil {
 		return usage{}, err
+	}
+	// Anthropic takes a subset of JSON Schema. A schema it refuses must not fail a
+	// request that was served before the schema was sent, so send it once without.
+	if resp.StatusCode == http.StatusBadRequest && body["output_config"] != nil {
+		_ = resp.Body.Close()
+		delete(body, "output_config")
+		resp, err = upstreamJSON(ctx, a.client, http.MethodPost, a.baseURL+anthropicMessagesPath, hdr, body, a.retry, a.timeout, a.adapterName)
+		if err != nil {
+			return usage{}, err
+		}
+		if resp.StatusCode < http.StatusMultipleChoices {
+			warnDropped(a.warn, a.adapterName, []string{"response_format"})
+		}
 	}
 	defer resp.Body.Close() //nolint:errcheck // read-side close; nothing actionable on failure
 

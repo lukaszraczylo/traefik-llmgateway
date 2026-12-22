@@ -24,6 +24,8 @@ type geminiAdapter struct {
 	adapterName string
 	baseURL     string
 	apiKey      string
+	// warn logs a request field that translation left out; nil logs nothing.
+	warn func(msg string)
 	// timeout is this adapter's resolved per-request timeout —
 	// resolveProviderTimeout, timeout.go; see openaiAdapter.timeout's own
 	// doc comment (provider_openai.go) for why this is set to
@@ -132,6 +134,7 @@ func (a *geminiAdapter) chatCompletion(ctx context.Context, w http.ResponseWrite
 	if err != nil {
 		return usage{}, err
 	}
+	warnDropped(a.warn, a.adapterName, geminiDroppedFields(req))
 
 	hdr := a.requestHeaders(true)
 	// escapedModel guards against a model id smuggling extra path segments

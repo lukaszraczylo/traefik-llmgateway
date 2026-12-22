@@ -443,6 +443,14 @@ func responseFormatFrom(req map[string]any) (kind string, schema any, supported 
 	return "", nil, false
 }
 
+// anthropicDroppedFields names the request fields that anthropicRequestFromOpenAI leaves out.
+func anthropicDroppedFields(req map[string]any) []string {
+	if kind, schema, _ := responseFormatFrom(req); kind != "" && schema == nil {
+		return []string{"response_format"}
+	}
+	return nil
+}
+
 // anthropicRequestFromOpenAI maps an OpenAI chat-completion request body
 // to an Anthropic Messages API request body, per this file's request
 // mapping table. It returns a *translateError — never wrapped — for a
@@ -614,9 +622,10 @@ func anthropicRequestFromOpenAI(req map[string]any) (map[string]any, error) {
 		}
 	}
 
-	kind, schema, supported := responseFormatFrom(req)
-	// Anthropic's structured output needs a schema, so json_object has no equivalent.
-	if !supported || (kind != "" && schema == nil) {
+	_, schema, supported := responseFormatFrom(req)
+	// Anthropic's structured output needs a schema. A format without one is dropped
+	// (anthropicDroppedFields), because such requests were always served.
+	if !supported {
 		return nil, unsupportedFieldError("response_format")
 	}
 	if schema != nil {
@@ -1705,6 +1714,10 @@ func openAIRequestFromAnthropic(req map[string]any) (map[string]any, []string, e
 			// field with no warning.
 			addDropped("tool_choice:none")
 		}
+	}
+
+	if tm, ok := req["tool_choice"].(map[string]any); ok && tm["disable_parallel_tool_use"] == true && out["tools"] != nil {
+		out["parallel_tool_calls"] = false
 	}
 
 	if meta, ok := req["metadata"].(map[string]any); ok {

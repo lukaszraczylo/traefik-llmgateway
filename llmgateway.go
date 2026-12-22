@@ -1273,6 +1273,15 @@ func newGateway(ctx context.Context, next http.Handler, config *Config, name str
 		return nil, err
 	}
 	g.adapters = adapters
+	warn := func(msg string) { g.warnf("%s", msg) }
+	for _, adapter := range adapters {
+		if a, ok := adapter.(*anthropicAdapter); ok {
+			a.warn = warn
+		}
+		if a, ok := adapter.(*geminiAdapter); ok {
+			a.warn = warn
+		}
+	}
 
 	// P5 fix, additive part (admin dashboard redesign verify round): warn
 	// — never fail construction — about a provider baseUrl that does not

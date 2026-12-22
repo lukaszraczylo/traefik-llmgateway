@@ -30,8 +30,11 @@ func TestAnthropicResponseFormat(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, map[string]any{"format": map[string]any{"type": "json_schema", "schema": testSchema}}, out["output_config"])
 
-	_, err = anthropicRequestFromOpenAI(withField("response_format", map[string]any{"type": "json_object"}))
-	assert.IsType(t, &translateError{}, err)
+	object := withField("response_format", map[string]any{"type": "json_object"})
+	out, err = anthropicRequestFromOpenAI(object)
+	require.NoError(t, err)
+	assert.NotContains(t, out, "output_config")
+	assert.Equal(t, []string{"response_format"}, anthropicDroppedFields(object))
 }
 
 func TestDefaultAndUnknownResponseFormat(t *testing.T) {
@@ -62,7 +65,8 @@ func TestParallelToolCalls(t *testing.T) {
 	assert.Equal(t, map[string]any{"type": "any", "disable_parallel_tool_use": true}, out["tool_choice"])
 
 	_, err = geminiRequestFromOpenAI(withField("parallel_tool_calls", false))
-	assert.IsType(t, &translateError{}, err)
+	require.NoError(t, err)
+	assert.Equal(t, []string{"parallel_tool_calls"}, geminiDroppedFields(withField("parallel_tool_calls", false)))
 
 	for _, v := range []any{true, nil} {
 		out, err = anthropicRequestFromOpenAI(withField("parallel_tool_calls", v))
