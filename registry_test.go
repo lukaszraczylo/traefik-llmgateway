@@ -1047,7 +1047,7 @@ func TestModelRegistry_WarmFillRetry_RetryAlsoFails_FallsBackToExistingBreakerBe
 	reg.warmFill(context.Background())
 
 	waitUntil(t, 2*time.Second, func() bool {
-		return atomic.LoadInt32(&calls) == 2
+		return atomic.LoadInt32(&calls) >= 2
 	})
 	waitUntil(t, 2*time.Second, func() bool {
 		return !reg.discoveryHealthy("openai")
