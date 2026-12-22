@@ -137,7 +137,7 @@ func parseMetricsCIDRs(mc *MetricsConfig) ([]*net.IPNet, error) {
 // like a sustained attack against itself.
 func (g *Gateway) handleMetrics(sw *statusTrackingWriter, r *http.Request) {
 	if g.metricsSourceAllowed(r) {
-		g.serveMetrics(sw, r.Context())
+		g.serveMetrics(r.Context(), sw)
 		return
 	}
 	u, _, ok := g.auth.identifyKeyed(r)
@@ -150,7 +150,7 @@ func (g *Gateway) handleMetrics(sw *statusTrackingWriter, r *http.Request) {
 		writeOAIError(sw, http.StatusForbidden, "invalid_request_error", "admin access required")
 		return
 	}
-	g.serveMetrics(sw, r.Context())
+	g.serveMetrics(r.Context(), sw)
 }
 
 // metricsSourceAllowed reports whether r's source address (clientIP,
@@ -179,14 +179,14 @@ func (g *Gateway) metricsSourceAllowed(r *http.Request) bool {
 // fresh per request from live state and must never linger in a shared or
 // disk cache, and its declared Content-Type must never be second-guessed
 // by a client's MIME sniffer.
-func (g *Gateway) serveMetrics(w http.ResponseWriter, ctx context.Context) {
+func (g *Gateway) serveMetrics(ctx context.Context, w http.ResponseWriter) {
 	g.maybeSweepTargetHealth()
 	w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Cache-Control", "no-store")
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write(g.renderMetrics()) // headers already committed; nothing useful to do on write failure
-	writeReloadStatusMetric(w, ctx)
+	writeReloadStatusMetric(ctx, w)
 }
 
 // Sized on purpose: Yaegi treats distinct empty struct types as one context key.
@@ -198,7 +198,7 @@ func WithReloadStatus(ctx context.Context, failed *atomic.Bool) context.Context 
 }
 
 // The status belongs to the process, not to a gateway: a rejected config never becomes one.
-func writeReloadStatusMetric(w io.Writer, ctx context.Context) {
+func writeReloadStatusMetric(ctx context.Context, w io.Writer) {
 	failed, ok := ctx.Value(reloadStatusCtxKey{}).(*atomic.Bool)
 	if !ok {
 		return
