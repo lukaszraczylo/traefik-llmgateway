@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Card, CardAction, CardContent, CardHeader, CardTitle, Pagination, SearchInput, SegmentedControl } from '@perfect-design/ui'
+import { Button, Card, CardAction, CardContent, CardHeader, CardTitle, Pagination, SearchInput, SegmentedControl } from '@perfect-design/ui'
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 
 import { useNow } from '@/composables/useNow'
@@ -188,7 +188,7 @@ onUnmounted(stopClock)
       <CardContent class="flex flex-col gap-2">
         <div class="flex flex-wrap items-center gap-2">
           <SearchInput v-model="query" size="sm" class="max-w-sm" :placeholder="tab === 'users' ? 'Filter by name or group' : 'Filter by name'" :aria-label="`Filter ${tab}`" />
-          <Button v-if="tab === 'users' && groupFilter" variant="outline" size="sm" :aria-label="`Clear group filter ${groupFilter}`" @click="clearGroup">Group: {{ groupFilter }} ×</Button>
+          <Button v-if="tab === 'users' && groupFilter" variant="outline" size="sm" @click="clearGroup">Clear group filter {{ groupFilter }} <span aria-hidden="true">×</span></Button>
         </div>
         <StateView :state="state" :empty-title="emptyTitle" :error-message="dashboard.error" :updated-at="dashboard.lastUpdated ?? undefined" @retry="dashboard.refresh()">
           <WbTable
