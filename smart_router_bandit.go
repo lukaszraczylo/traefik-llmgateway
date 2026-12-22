@@ -292,7 +292,8 @@ func (g *Gateway) observeBandit(plan *routerPlan, i int, callErr error, bad bool
 	}
 	failed := callErr != nil || bad
 	ttfb := 0.0
-	if !failed && hasLat && lat.hasTTFB {
+	// A buffered first byte arrives after the whole generation, so only streams compare.
+	if !failed && hasLat && lat.hasTTFB && lat.streaming {
 		ttfb = lat.ttfb.Seconds()
 	}
 	e := plan.entries[i]

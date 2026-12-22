@@ -1503,7 +1503,7 @@ All keys sit under `smartRouters.<name>`. The gateway refuses the config when a 
 | `selection` | `ordered` with `tiers`, `balanced` with `models` | `ordered`, `hash`, `adaptive`, or `balanced`. |
 | `adaptive.explorePct` | `5` | Chance in percent that a random candidate goes first, 0 to 50. |
 | `adaptive.windowHours` | `6` | Hours of reward counters that count, 1 to 12. |
-| `adaptive.latencyWeightPct` | `30` | Share of the reward a slow first byte can remove, 0 to 100. |
+| `adaptive.latencyWeightPct` | `30` | Share of the reward a slow first byte can remove, 0 to 100. Only streaming answers take this penalty and feed the first-byte average. |
 | `maxAttempts` | `4` | Upstream attempts per request. |
 | `firstByteTimeout` | off | Go duration of at least `1s`. Escalate when an attempt starts too slowly. |
 | `timeoutFallback` | `false` | After every attempt misses `firstByteTimeout`, add one attempt on a lower tier. Needs `firstByteTimeout` and two tiers. |

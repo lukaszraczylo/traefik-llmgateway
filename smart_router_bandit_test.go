@@ -415,3 +415,21 @@ func TestBanditCountsServedRequest(t *testing.T) {
 	require.True(t, ok)
 	assert.Equal(t, []int64{1000, 1000}, v, "one served request adds one full-reward sample to its arm")
 }
+
+func TestBanditFirstByteAverageTakesStreamingSamplesOnly(t *testing.T) {
+	gw, rt := banditGateway(t, smartSelectionAdaptive, &SmartRouterAdaptiveConfig{ExplorePct: zeroPct()})
+	plan, err := gw.planSmartRouter(context.Background(), rt, userReq("hi"), cacheEndpointChat, nil, &group{}, nil)
+	require.NoError(t, err)
+	e := plan.entries[0]
+	average := func() float64 {
+		rt.bandit.mu.Lock()
+		defer rt.bandit.mu.Unlock()
+		return rt.bandit.armLocked(e.tier, e.cand).ttfbEWMA
+	}
+
+	gw.observeBandit(plan, 0, nil, false, latencySample{ttfb: 20 * time.Second, hasTTFB: true}, true)
+	assert.Zero(t, average(), "a buffered answer's first byte measures the whole generation")
+
+	gw.observeBandit(plan, 0, nil, false, latencySample{ttfb: time.Second, hasTTFB: true, streaming: true}, true)
+	assert.InDelta(t, 1.0, average(), 1e-9)
+}
