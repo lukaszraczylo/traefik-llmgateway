@@ -6,10 +6,11 @@ import LimitsForm from '@/components/forms/LimitsForm.vue'
 import { useNow } from '@/composables/useNow'
 import { providerAccessCell } from '@/lib/access-matrix'
 import { kindLabel } from '@/lib/events-filter'
-import { formatCompactCount, userSourceLabel } from '@/lib/format'
+import { formatCompactCount, formatCostDisplay, userSourceLabel } from '@/lib/format'
 import { formatLastSeen } from '@/lib/last-seen'
 import { loadState } from '@/lib/load-state'
 import { effectiveLimitRows, meterModel } from '@/lib/meters'
+import { userModelRows } from '@/lib/user-models'
 import { useConsumersStore } from '@/stores/consumers'
 import { useDashboardStore } from '@/stores/dashboard'
 import { useEventsStore } from '@/stores/events'
@@ -49,9 +50,7 @@ const exempt = computed(() => entry.value?.exemptRequestsPerMonth ?? 0)
 
 const userModelStats = computed(() => dashboard.overview?.features.userModelStats ?? false)
 const detail = computed(() => consumers.models[props.id])
-const modelRows = computed(() =>
-  [...(detail.value?.totals?.rows ?? [])].sort((a, b) => (b.values.req ?? 0) - (a.values.req ?? 0)),
-)
+const modelRows = computed(() => userModelRows(detail.value?.totals?.rows ?? []))
 const modelsState = computed<ViewState>(() => {
   if (dashboard.overview !== null && (!userModelStats.value || detail.value?.unavailable)) return 'empty'
   const s = loadState({ loading: detail.value?.loading ?? true, hasData: detail.value?.totals != null, error: detail.value?.error ?? '' })
@@ -177,7 +176,7 @@ onUnmounted(() => {
             <ul class="m-0 flex list-none flex-col p-0" aria-label="Models used">
               <li v-for="m in modelRows" :key="m.id" class="flex h-8 items-center justify-between gap-3 px-2 text-sm">
                 <ModelName :id="m.id" class="min-w-0" />
-                <span class="shrink-0 text-right font-mono text-xs tabular-nums">{{ formatCompactCount(m.values.req ?? 0) }} req</span>
+                <span class="shrink-0 text-right font-mono text-xs tabular-nums">{{ formatCompactCount(m.req) }} req · {{ formatCostDisplay(m.cost) }}</span>
               </li>
             </ul>
           </StateView>
