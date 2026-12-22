@@ -240,8 +240,16 @@ func validateWave2Config(c *Config) error {
 		if p == nil || p.CacheWrite1hPerM == nil {
 			continue
 		}
-		if v := p.cacheWrite1hPerM(); math.IsNaN(v) || math.IsInf(v, 0) || v < 0 {
+		v := p.cacheWrite1hPerM()
+		if math.IsNaN(v) || math.IsInf(v, 0) || v < 0 {
 			return fmt.Errorf("llmgateway: pricing %q: cacheWrite1hPerM must be a finite number, 0 or more", model)
+		}
+		fiveMinute := p.InputPerM
+		if p.CacheWritePerM != nil {
+			fiveMinute = *p.CacheWritePerM
+		}
+		if v < fiveMinute {
+			return fmt.Errorf("llmgateway: pricing %q: cacheWrite1hPerM must not be below the five-minute price (cacheWritePerM, else inputPerM)", model)
 		}
 	}
 	return nil

@@ -1191,6 +1191,7 @@ gates only the background probe sweep.
 | `outputPerM` | `float64` | USD per 1,000,000 output/completion tokens. |
 | `cachedInputPerM` | `*float64` | Optional. USD per 1,000,000 prompt tokens read from the provider prompt cache. Must be 0 or more. Absent: the `inputPerM` rate applies. See [Prompt caching](#prompt-caching). |
 | `cacheWritePerM` | `*float64` | Optional. USD per 1,000,000 prompt tokens written to the provider prompt cache (Anthropic). Must be 0 or more. Absent: the `inputPerM` rate applies. |
+| `cacheWrite1hPerM` | `*float64` | Optional. USD per 1,000,000 prompt tokens written with a one-hour lifetime. Must not be below the five-minute price. Absent: see [Cost](#cost). |
 
 ### `ModelMetaConfig` (a `modelMeta` entry)
 
@@ -1309,7 +1310,6 @@ The gateway reads and checks these keys. It does not act on them yet.
 | `maxTotalDuration` | empty (no deadline) | empty |
 | `bodyReadTimeout` | `5m` | `0` |
 | `maxBodySlotsPerUser` | `0` (half of the global slots, at least 1) | The value of the global slot count, or more |
-| `pricing.<model>.cacheWrite1hPerM` | none (the `cacheWritePerM` rate, then `inputPerM`) | none |
 
 The admin config view redacts `apiKeys[].key` and all target header values.
 It keeps `env:` and `file:` references.
@@ -2831,11 +2831,23 @@ Set `cachedInputPerM` and `cacheWritePerM` under `pricing.<model>` (USD per mill
 ```
 cost = (prompt - cached - cacheWrite) * inputPerM
      + cached * cachedInputPerM
-     + cacheWrite * cacheWritePerM
+     + (cacheWrite - cacheWrite1h) * cacheWritePerM
+     + cacheWrite1h * cacheWrite1hPerM
      + completion * outputPerM
 ```
 
 The gateway clamps `cached` and `cacheWrite` to the prompt size, so the uncached share is never negative. Cache writes can cost more than plain input, so a write-heavy first turn can cost more than an uncached one.
+
+#### One-hour cache writes
+
+Anthropic splits a cache write into a five-minute part and a one-hour part. The gateway reads `cache_creation.ephemeral_1h_input_tokens` and prices that part with `cacheWrite1hPerM`. When the key is unset:
+
+- For a Claude model (the id contains `claude`), the price is twice the effective `inputPerM`, and never below the five-minute price.
+- For any other model, the five-minute price applies.
+
+A provider that reports only the total, without the split, is priced as before. The five-minute price does not change.
+
+Release note: the spend figures of Claude one-hour cache writes rise, so cost budgets are consumed faster. To keep the earlier figure for a model, set `cacheWrite1hPerM` to its five-minute price.
 
 Release note: cost now drops for cached traffic wherever a cached price is known. This corrects a prior over-count. Cost budgets (`costPerDayUSD`, `costPerMonthUSD`) therefore consume more slowly for cached traffic.
 

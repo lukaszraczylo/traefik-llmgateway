@@ -621,6 +621,8 @@ type usage struct {
 	// cacheWrite is the part of prompt the provider wrote to its prompt
 	// cache (Anthropic cache_creation_input_tokens); included in prompt.
 	cacheWrite int64
+	// cacheWrite1h is the part of cacheWrite with a one-hour lifetime.
+	cacheWrite1h int64
 }
 
 // uncachedPrompt returns the prompt tokens billed at the full input price.

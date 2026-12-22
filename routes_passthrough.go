@@ -681,6 +681,8 @@ type passthroughUsagePayload struct {
 		// this route either.
 		CacheCreationInputTokens int64 `json:"cache_creation_input_tokens"`
 		CacheReadInputTokens     int64 `json:"cache_read_input_tokens"`
+
+		CacheCreation anthropicCacheCreation `json:"cache_creation"`
 		// PromptDetails carries the OpenAI-shaped cached_tokens count.
 		PromptDetails        promptTokenDetails `json:"prompt_tokens_details"`
 		PromptCacheHitTokens int64              `json:"prompt_cache_hit_tokens"`
@@ -768,7 +770,7 @@ func extractPassthroughUsage(typeName, providerName string, body []byte) (usage,
 	case providerTypeOpenAI:
 		return openAIUsageOf(&payload), model, err
 	case providerTypeAnthropic:
-		return usage{prompt: payload.Usage.InputTokens + payload.Usage.CacheCreationInputTokens + payload.Usage.CacheReadInputTokens, completion: payload.Usage.OutputTokens, cached: payload.Usage.CacheReadInputTokens, cacheWrite: payload.Usage.CacheCreationInputTokens}, model, err
+		return usage{prompt: payload.Usage.InputTokens + payload.Usage.CacheCreationInputTokens + payload.Usage.CacheReadInputTokens, completion: payload.Usage.OutputTokens, cached: payload.Usage.CacheReadInputTokens, cacheWrite: payload.Usage.CacheCreationInputTokens, cacheWrite1h: payload.Usage.CacheCreation.Ephemeral1h}, model, err
 	case providerTypeGemini:
 		return geminiUsageOf(&payload), model, err
 	default:
@@ -1077,6 +1079,7 @@ func extractPassthroughSSEUsage(typeName, providerName string, head, tail []byte
 		u.prompt = tailUsage.prompt
 		u.cached = tailUsage.cached
 		u.cacheWrite = tailUsage.cacheWrite
+		u.cacheWrite1h = tailUsage.cacheWrite1h
 	}
 	if tailUsage.completion > 0 {
 		u.completion = tailUsage.completion
@@ -1163,6 +1166,8 @@ func parseSSEUsageChunk(typeName string, raw []byte) (usage, string) {
 							OutputTokens             int64 `json:"output_tokens"`
 							CacheCreationInputTokens int64 `json:"cache_creation_input_tokens"`
 							CacheReadInputTokens     int64 `json:"cache_read_input_tokens"`
+
+							CacheCreation anthropicCacheCreation `json:"cache_creation"`
 						} `json:"usage"`
 					} `json:"message"`
 				}
@@ -1172,6 +1177,7 @@ func parseSSEUsageChunk(typeName string, raw []byte) (usage, string) {
 				u.prompt = payload.Message.Usage.InputTokens + payload.Message.Usage.CacheCreationInputTokens + payload.Message.Usage.CacheReadInputTokens
 				u.cached = payload.Message.Usage.CacheReadInputTokens
 				u.cacheWrite = payload.Message.Usage.CacheCreationInputTokens
+				u.cacheWrite1h = payload.Message.Usage.CacheCreation.Ephemeral1h
 				if payload.Message.Usage.OutputTokens > 0 {
 					u.completion = payload.Message.Usage.OutputTokens
 				}

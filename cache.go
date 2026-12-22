@@ -375,6 +375,8 @@ func cachedUsage(body []byte) usage {
 			Output     int64 `json:"output_tokens"`
 			CacheRead  int64 `json:"cache_read_input_tokens"`
 			CacheWrite int64 `json:"cache_creation_input_tokens"`
+
+			CacheCreation anthropicCacheCreation `json:"cache_creation"`
 		} `json:"usage"`
 	}
 	if err := json.Unmarshal(body, &parsed); err != nil || parsed.Usage == nil {
@@ -386,6 +388,7 @@ func cachedUsage(body []byte) usage {
 		u.prompt = p.Input + p.CacheRead + p.CacheWrite
 		u.cached = p.CacheRead
 		u.cacheWrite = p.CacheWrite
+		u.cacheWrite1h = p.CacheCreation.Ephemeral1h
 	}
 	if u.completion == 0 {
 		u.completion = p.Output

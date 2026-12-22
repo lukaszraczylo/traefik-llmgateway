@@ -681,6 +681,14 @@ type anthropicUsagePayload struct {
 	OutputTokens             int64 `json:"output_tokens"`
 	CacheCreationInputTokens int64 `json:"cache_creation_input_tokens"`
 	CacheReadInputTokens     int64 `json:"cache_read_input_tokens"`
+
+	CacheCreation anthropicCacheCreation `json:"cache_creation"`
+}
+
+// anthropicCacheCreation splits cache_creation_input_tokens by lifetime. The
+// five-minute part is the rest of the total, so only the one-hour part is read.
+type anthropicCacheCreation struct {
+	Ephemeral1h int64 `json:"ephemeral_1h_input_tokens"`
 }
 
 // totalInputTokens returns the full input-side token count Anthropic
@@ -780,7 +788,7 @@ func openAIResponseFromAnthropic(body []byte, model string, created int64) (map[
 	}
 
 	finish := anthropicFinishReason(resp.StopReason)
-	u := withAnswerFlags(usage{prompt: resp.Usage.totalInputTokens(), completion: resp.Usage.OutputTokens, cached: resp.Usage.CacheReadInputTokens, cacheWrite: resp.Usage.CacheCreationInputTokens}, finish, anthropicHasOutput(resp.Content))
+	u := withAnswerFlags(usage{prompt: resp.Usage.totalInputTokens(), completion: resp.Usage.OutputTokens, cached: resp.Usage.CacheReadInputTokens, cacheWrite: resp.Usage.CacheCreationInputTokens, cacheWrite1h: resp.Usage.CacheCreation.Ephemeral1h}, finish, anthropicHasOutput(resp.Content))
 
 	out := map[string]any{
 		"id":      chatCompletionIDPrefix + resp.ID,
@@ -1079,9 +1087,13 @@ func (st *anthropicStreamState) mergeInputUsage(p anthropicUsagePayload) {
 	if p.CacheReadInputTokens > st.input.CacheReadInputTokens {
 		st.input.CacheReadInputTokens = p.CacheReadInputTokens
 	}
+	if p.CacheCreation.Ephemeral1h > st.input.CacheCreation.Ephemeral1h {
+		st.input.CacheCreation.Ephemeral1h = p.CacheCreation.Ephemeral1h
+	}
 	st.u.prompt = st.input.totalInputTokens()
 	st.u.cached = st.input.CacheReadInputTokens
 	st.u.cacheWrite = st.input.CacheCreationInputTokens
+	st.u.cacheWrite1h = st.input.CacheCreation.Ephemeral1h
 }
 
 // translate maps one upstream Anthropic SSE event to zero or more
