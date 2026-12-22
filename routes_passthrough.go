@@ -2225,8 +2225,15 @@ func (g *Gateway) proxyUpstream(w http.ResponseWriter, r *http.Request, upstream
 	upstreamReq.ContentLength = r.ContentLength
 	copyHeadersExcept(upstreamReq.Header, r.Header, hopByHopHeaders, gatewayCredentialHeaders, clientNegotiationHeaders, dangerousClientHeaders, extraStrip, connectionNamedHeaders(r.Header))
 	stripHeaderPrefixes(upstreamReq.Header, dangerousClientHeaderPrefixes)
+	var secrets []string
 	if injectAuth != nil {
+		before := upstreamReq.Header.Clone()
 		injectAuth(upstreamReq)
+		secrets = mcpSecrets(changedHeaders(before, upstreamReq.Header))
+	}
+	// A transport error can quote what the upstream echoed back.
+	scrub := func(err error) string {
+		return redactSecrets(sanitizeProviderErr(err.Error(), configuredURL), secrets)
 	}
 
 	// start: captured just before the request is actually sent, matching
@@ -2271,7 +2278,7 @@ func (g *Gateway) proxyUpstream(w http.ResponseWriter, r *http.Request, upstream
 	if err != nil {
 		cancel()
 		if errors.Is(err, context.Canceled) {
-			g.logf("%s: client canceled request: %v", logPrefix, sanitizeProviderErr(err.Error(), configuredURL))
+			g.logf("%s: client canceled request: %v", logPrefix, scrub(err))
 			return proxyResult{clientCanceled: true}, false
 		}
 		if bodyTooLarge {
@@ -2298,7 +2305,7 @@ func (g *Gateway) proxyUpstream(w http.ResponseWriter, r *http.Request, upstream
 		// the same way every other target/upstream-URL-bearing log line
 		// in this codebase is (sanitizeBaseURL/sanitizeProviderErr,
 		// admin.go).
-		g.errorf("%s: upstream connection error: %v", logPrefix, sanitizeProviderErr(err.Error(), configuredURL))
+		g.errorf("%s: upstream connection error: %v", logPrefix, scrub(err))
 		writeOAIError(w, http.StatusBadGateway, "server_error", "upstream connection error")
 		return proxyResult{}, false
 	}
@@ -2394,18 +2401,29 @@ func (g *Gateway) proxyUpstream(w http.ResponseWriter, r *http.Request, upstream
 		// disconnect from this gateway's own idle-progress watchdog firing
 		// — the latter falls through to the errorf below, unchanged.
 		if errors.Is(err, context.Canceled) {
-			g.logf("%s: client canceled request: %v", logPrefix, sanitizeProviderErr(err.Error(), configuredURL))
+			g.logf("%s: client canceled request: %v", logPrefix, scrub(err))
 			return proxyResult{isJSON: isJSON, isSSE: isSSE, tee: tee, sseTee: sseTee, status: resp.StatusCode, clientCanceled: true, requestBytes: requestBytes}, false
 		}
 		clientFault := fw.err != nil
 		if clientFault {
-			g.logf("%s: client went away during the response: %v", logPrefix, fw.err)
+			g.logf("%s: client went away during the response: %v", logPrefix, scrub(fw.err))
 		} else {
-			g.errorf("%s: stream response body: %v", logPrefix, sanitizeProviderErr(err.Error(), configuredURL))
+			g.errorf("%s: stream response body: %v", logPrefix, scrub(err))
 		}
 		return proxyResult{isJSON: isJSON, isSSE: isSSE, tee: tee, sseTee: sseTee, status: resp.StatusCode, requestBytes: requestBytes, clientFault: clientFault}, false
 	}
 	return proxyResult{isJSON: isJSON, isSSE: isSSE, tee: tee, sseTee: sseTee, status: resp.StatusCode, requestBytes: requestBytes}, true
+}
+
+// changedHeaders returns the headers that after sets and before does not.
+func changedHeaders(before, after http.Header) map[string]string {
+	out := make(map[string]string)
+	for name, values := range after {
+		if value := strings.Join(values, ", "); value != strings.Join(before[name], ", ") {
+			out[name] = value
+		}
+	}
+	return out
 }
 
 // proxyMethodAllowed rejects the methods a reverse proxy to a configured

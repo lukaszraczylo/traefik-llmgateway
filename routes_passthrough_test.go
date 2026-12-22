@@ -1,6 +1,7 @@
 package traefikllmgateway
 
 import (
+	"bufio"
 	"bytes"
 	"compress/gzip"
 	"context"
@@ -8,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -3444,4 +3446,44 @@ func TestProxyUpstream_CutOffUploadIsClientFault(t *testing.T) {
 	assert.True(t, result.clientFault)
 	assert.Equal(t, http.StatusBadRequest, w.Code)
 	assert.Zero(t, rec)
+}
+
+// echoingBrokenUpstream answers with a status line made of the Authorization
+// token, which net/http quotes in its transport error.
+func echoingBrokenUpstream(t *testing.T) string {
+	t.Helper()
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	require.NoError(t, err)
+	t.Cleanup(func() { _ = ln.Close() })
+	go func() {
+		for {
+			conn, err := ln.Accept()
+			if err != nil {
+				return
+			}
+			req, err := http.ReadRequest(bufio.NewReader(conn))
+			if err == nil {
+				_, _ = io.WriteString(conn, strings.TrimPrefix(req.Header.Get("Authorization"), "Bearer ")+"\r\n\r\n")
+			}
+			_ = conn.Close()
+		}
+	}()
+	return "http://" + ln.Addr().String()
+}
+
+func TestTargetProxy_TransportErrorRedactsTargetHeaders(t *testing.T) {
+	const token = "zz-target-header-value"
+	cfg := newFederationTestConfig(echoingBrokenUpstream(t), newEchoBackend(t).srv.URL, false)
+	cfg.MCPServers["alpha"].Headers = map[string]string{"Authorization": "Bearer " + token}
+	capture := captureStderrStart()
+	h := newToolGateway(t, cfg)
+	req := httptest.NewRequest(http.MethodPost, "/mcp/alpha", strings.NewReader("{}"))
+	req.Header.Set("Authorization", "Bearer sk-alice")
+	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, req)
+	logs := captureStderrStop(capture)
+
+	assert.Equal(t, http.StatusBadGateway, rec.Code)
+	assert.Contains(t, logs, "upstream connection error")
+	assert.NotContains(t, logs, token)
 }
