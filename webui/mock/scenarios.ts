@@ -172,6 +172,9 @@ function routerEscalations(path: string, body: Obj) {
     }
     r.shadowEnabled = true
     r.shadowClassifier = SHADOW_CLASSIFIER
+    r.askTextTail = true
+    r.pinIgnoresMargin = true
+    r.targetTopShare = 20
     r.fellBack = 7
   })
 }

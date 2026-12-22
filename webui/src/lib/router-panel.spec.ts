@@ -10,6 +10,7 @@ function view(over: Partial<AdminRouterView> = {}): AdminRouterView {
     shadowEnabled: false,
     classifier: 'v2',
     riskZ: 128,
+    askTextTail: true,
     firstByteTimeout: '40s',
     selection: 'ordered',
     calibration: { mode: 'off', delta: [], maxLower: 0, maxRaise: 0, freeze: false },
@@ -143,5 +144,18 @@ describe('calibration offsets and shadow shift', () => {
   it('counts the requests the shadow routes lower and higher', () => {
     const matrix = { rows: ['low', 'mid', 'top'], cols: ['low', 'mid', 'top'], values: [[9, 2, 1], [5, 0, 0], [4, 3, 0]] }
     expect(shadowShift(matrix)).toEqual({ lower: 12, higher: 3 })
+  })
+})
+
+describe('classifier and session settings', () => {
+  const rows = (over: Partial<AdminRouterView>) =>
+    Object.fromEntries(routerPanelModel(view(over)).settings.map((s) => [s.key, s.value]))
+
+  it('shows the set values', () => {
+    expect(rows({ askTextTail: false, pinIgnoresMargin: true, targetTopShare: 20 })).toMatchObject({ askTextTail: 'off', pinIgnoresMargin: 'on', targetTopShare: '20%' })
+  })
+
+  it('shows a dash without a session and off without a top share', () => {
+    expect(rows({ askTextTail: true })).toMatchObject({ askTextTail: 'on', pinIgnoresMargin: '—', targetTopShare: 'off' })
   })
 })

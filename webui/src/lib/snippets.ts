@@ -316,6 +316,7 @@ export function userJsonLine(user: UserSnippetInput): string {
 
 /** ROUTER_MAX_MIN_SCORE mirrors smart_router.go's maxSmartMinScore: tier scores are per-mille. */
 export const ROUTER_MAX_MIN_SCORE = 1000
+const ROUTER_MAX_TOP_SHARE = 99
 
 export interface RouterTierInput {
   name: string
@@ -356,6 +357,14 @@ export function validateRouter(router: RouterInput): string[] {
     if (router.selection === 'hash') errors.push('Selection "hash" needs tiers.')
   } else if (router.tiers.length === 0) errors.push('Add at least one tier.')
   if (router.tiers.some((t) => t.name === '')) errors.push('Every tier with a score or models needs a name.')
+  const topShare = router.base?.targetTopShare
+  if (topShare !== undefined && topShare !== 0) {
+    if (typeof topShare !== 'number' || !Number.isInteger(topShare) || topShare < 1 || topShare > ROUTER_MAX_TOP_SHARE) {
+      errors.push(`Target top share must be a whole number from 1 to ${ROUTER_MAX_TOP_SHARE}.`)
+    } else if (router.tiers.length < 2 || !['v2', 'v3'].includes(String(router.base?.classifier))) {
+      errors.push('Target top share needs at least two tiers and classifier v2 or v3.')
+    }
+  }
   const names = new Set<string>()
   const modelTier = new Map<string, string>()
   let prev = -1

@@ -26,6 +26,13 @@ export interface RouterFormState {
   selection: RouterSelection
   maxAttempts: string
   contextEscalation: boolean
+  askTextTail: boolean
+  /** Edited only when the router keeps a session. */
+  pinIgnoresMargin: boolean
+  /** Percent; blank means off. */
+  targetTopShare: string
+  /** Blank leaves the gateway default. */
+  shadowClassifier: string
 }
 
 const NEW_ROUTER_TIERS = 3
@@ -40,6 +47,10 @@ export function emptyRouterForm(): RouterFormState {
     selection: 'ordered',
     maxAttempts: '',
     contextEscalation: true,
+    askTextTail: true,
+    pinIgnoresMargin: true,
+    targetTopShare: '',
+    shadowClassifier: '',
   }
 }
 
@@ -76,7 +87,32 @@ export function routerFormFromConfig(config: unknown): RouterFormState {
     selection: (base.selection as RouterSelection | undefined) || (pool ? 'balanced' : 'ordered'),
     maxAttempts: base.maxAttempts ? String(base.maxAttempts) : '',
     contextEscalation: base.contextEscalation !== false,
+    askTextTail: base.askTextTail !== false,
+    pinIgnoresMargin: record(base.session).pinIgnoresMargin !== false,
+    targetTopShare: base.targetTopShare ? String(base.targetTopShare) : '',
+    shadowClassifier: String(base.shadowClassifier ?? ''),
   }
+}
+
+/** keepsSession reports whether the router pins a tier per conversation. */
+export function keepsSession(form: RouterFormState): boolean {
+  return record(form.base.session).enabled === true
+}
+
+// A flag is written only when it differs from what the config already means, so an absent key stays absent.
+function editedBase(form: RouterFormState): Record<string, unknown> {
+  if (form.pool) return form.base
+  const base = { ...form.base }
+  if (form.askTextTail !== (base.askTextTail !== false)) base.askTextTail = form.askTextTail
+  const session = record(base.session)
+  if (keepsSession(form) && form.pinIgnoresMargin !== (session.pinIgnoresMargin !== false)) {
+    base.session = { ...session, pinIgnoresMargin: form.pinIgnoresMargin }
+  }
+  if (form.targetTopShare.trim() === '') delete base.targetTopShare
+  else base.targetTopShare = Number(form.targetTopShare)
+  if (form.shadowClassifier === '') delete base.shadowClassifier
+  else base.shadowClassifier = form.shadowClassifier
+  return base
 }
 
 // An untouched field keeps its array, so a value that holds a comma is not split.
@@ -96,7 +132,7 @@ export function routerFormInput(form: RouterFormState): RouterInput {
           models: listValue(row.models, row.original),
         }))
   return {
-    base: form.base,
+    base: editedBase(form),
     models: form.pool ? listValue(form.poolModels, form.poolOriginal) : undefined,
     tiers,
     keywordRules: form.pool

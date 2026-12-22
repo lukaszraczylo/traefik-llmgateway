@@ -4015,6 +4015,9 @@ Page details:
   `env:NAME` or `file:/path` reference, and removes any other text. It
   refuses the name of a configured provider. The smart router form starts
   from the running settings when you type the name of a configured router.
+  For a tiered router, the form also edits `shadowClassifier`,
+  `targetTopShare`, `askTextTail` and, when sessions are on,
+  `session.pinIgnoresMargin`. The router panel shows these settings.
   Both forms build no snippet when the form cannot read the running config.
 - **Still true from the earlier dashboard**: usage-vs-limit bars (amber
   at 80% of a configured limit, red at 100%+), the cost forecast card

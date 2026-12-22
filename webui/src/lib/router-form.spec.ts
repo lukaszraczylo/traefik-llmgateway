@@ -127,3 +127,61 @@ describe('retargetRouterForm', () => {
     expect(retargetRouterForm(start, undefined)).toBe(start)
   })
 })
+
+describe('classifier and session keys', () => {
+  const emitted = (edit: (form: ReturnType<typeof routerFormFromConfig>) => void, base: Record<string, unknown> = config) => {
+    const form = routerFormFromConfig(base)
+    edit(form)
+    return emit(form)
+  }
+
+  it('prefills the defaults of absent keys', () => {
+    const form = routerFormFromConfig(config)
+    expect([form.askTextTail, form.pinIgnoresMargin, form.targetTopShare, form.shadowClassifier]).toEqual([true, true, '', ''])
+  })
+
+  it('keeps the set values', () => {
+    const base = { ...config, askTextTail: false, targetTopShare: 20, shadowClassifier: 'off', session: { enabled: true, pinIgnoresMargin: false } }
+    const out = emitted(() => {}, base)
+    for (const line of ['askTextTail: false', 'targetTopShare: 20', 'shadowClassifier: "off"', 'pinIgnoresMargin: false']) expect(out.replace(/: off\b/, ': "off"')).toContain(line)
+  })
+
+  it('adds no key for an untouched form', () => {
+    const out = emitted(() => {})
+    for (const key of ['askTextTail', 'pinIgnoresMargin', 'targetTopShare', 'shadowClassifier']) expect(out).not.toContain(key)
+  })
+
+  it('writes each edit and keeps the other session keys', () => {
+    const out = emitted((form) => {
+      form.askTextTail = false
+      form.pinIgnoresMargin = false
+      form.targetTopShare = '15'
+      form.shadowClassifier = 'v3'
+    })
+    for (const line of ['askTextTail: false', 'pinIgnoresMargin: false', 'targetTopShare: 15', 'shadowClassifier: v3', 'ttlSeconds: 900']) expect(out).toContain(line)
+  })
+
+  it('writes the default back and removes a cleared value', () => {
+    const base = { ...config, askTextTail: false, targetTopShare: 20, shadowClassifier: 'v2', session: { enabled: true, pinIgnoresMargin: false } }
+    const out = emitted((form) => {
+      form.askTextTail = true
+      form.pinIgnoresMargin = true
+      form.targetTopShare = ''
+      form.shadowClassifier = ''
+    }, base)
+    for (const line of ['askTextTail: true', 'pinIgnoresMargin: true']) expect(out).toContain(line)
+    for (const key of ['targetTopShare', 'shadowClassifier']) expect(out).not.toContain(key)
+  })
+
+  it('refuses a top share that the gateway refuses', () => {
+    const errors = (share: string, classifier = 'v2') => {
+      const form = routerFormFromConfig({ ...config, classifier })
+      form.targetTopShare = share
+      return validateRouter(routerFormInput(form))
+    }
+    expect(errors('99')).toEqual([])
+    expect(errors('100')).toHaveLength(1)
+    expect(errors('1.5')).toHaveLength(1)
+    expect(errors('10', 'v1')).toHaveLength(1)
+  })
+})

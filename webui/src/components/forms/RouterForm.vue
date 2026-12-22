@@ -5,7 +5,7 @@ import { computed, ref, watch } from 'vue'
 import NumberField from '@/components/NumberField.vue'
 import SnippetBlock from '@/components/SnippetBlock.vue'
 import { useRunningSection } from '@/composables/useRunningSection'
-import { emptyRouterForm, retargetRouterForm, routerFormInput } from '@/lib/router-form'
+import { emptyRouterForm, keepsSession, retargetRouterForm, routerFormInput } from '@/lib/router-form'
 import type { RouterTarget } from '@/lib/router-form'
 import { isValidName, routerSnippet, validateRouter } from '@/lib/snippets'
 
@@ -123,6 +123,32 @@ function addRule(): void {
       <div class="flex items-center gap-2">
         <input id="router-context-escalation" v-model="form.contextEscalation" type="checkbox" class="size-4 rounded border-input" />
         <label for="router-context-escalation" class="text-xs font-medium text-muted-foreground">Skip models with too small a context window</label>
+      </div>
+    </div>
+
+    <div v-if="!form.pool" class="grid grid-cols-1 gap-3 sm:grid-cols-3 sm:items-end">
+      <div class="flex flex-col gap-1">
+        <label for="router-shadow-classifier" class="text-xs font-medium text-muted-foreground">Shadow classifier</label>
+        <select id="router-shadow-classifier" v-model="form.shadowClassifier" class="h-9 rounded-md border border-input bg-transparent px-3 text-sm">
+          <option value="">default</option>
+          <option value="off">off</option>
+          <option value="v2">v2</option>
+          <option value="v3">v3</option>
+        </select>
+      </div>
+      <div class="flex flex-col gap-1">
+        <label for="router-top-share" class="text-xs font-medium text-muted-foreground">Target top share (%, blank = off)</label>
+        <NumberField id="router-top-share" v-model="form.targetTopShare" min="0" max="99" step="1" />
+      </div>
+      <div class="flex flex-col gap-2">
+        <div class="flex items-center gap-2">
+          <input id="router-ask-tail" v-model="form.askTextTail" type="checkbox" class="size-4 rounded border-input" />
+          <label for="router-ask-tail" class="text-xs font-medium text-muted-foreground">Score the end of a long ask</label>
+        </div>
+        <div v-if="keepsSession(form)" class="flex items-center gap-2">
+          <input id="router-pin-margin" v-model="form.pinIgnoresMargin" type="checkbox" class="size-4 rounded border-input" />
+          <label for="router-pin-margin" class="text-xs font-medium text-muted-foreground">Session pin ignores the risk margin</label>
+        </div>
       </div>
     </div>
 

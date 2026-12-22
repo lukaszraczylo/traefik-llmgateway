@@ -338,6 +338,12 @@ export interface AdminRouterView {
   classifier: string
   /** "v2" when the router scores each request with v2 beside a v1 live classifier; absent otherwise. */
   shadowClassifier?: string
+  /** True when v2 also scores the end of an ask longer than askTextCap. */
+  askTextTail: boolean
+  /** True when the session pin leaves out the risk margin; absent when the router keeps no session. */
+  pinIgnoresMargin?: boolean
+  /** Highest percent of asks that reach the top tier by score; absent when off. */
+  targetTopShare?: number
   /** v2 risk margin in hundredths of a sigma. */
   riskZ: number
   /** Go duration after which a slow upstream attempt escalates; absent when unset. */
