@@ -2940,6 +2940,10 @@ only once it has something to authorize:
   - For other providers, `deployments/{model}` and `engines/{model}` name
     the model in the segment that follows. `run/{model}` names it in the
     whole remainder of the path.
+  - A `baseUrl`, `pathBaseUrls` or `modelBaseUrls` value can end in `run`,
+    `deployments` or `engines`. The gateway then reads the model from the
+    start of the request path, because the upstream reads it there. The
+    model restriction, the cost budget and the exempt kinds use that model.
   - A path with two such markers is refused with 403. A path with a marker
     and an encoded slash, an empty segment or a `.` segment is also refused.
 

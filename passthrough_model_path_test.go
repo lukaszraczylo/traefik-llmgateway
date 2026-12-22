@@ -181,3 +181,99 @@ func TestPassthroughPathModel_ChoosesUpstreamBase(t *testing.T) {
 	assert.Equal(t, 1, own.count())
 	assert.Zero(t, def.count())
 }
+
+// A base that ends in a model marker makes the upstream read the model from
+// the request path, although the request path holds no marker.
+func TestPassthroughPathModel_MarkerInBase(t *testing.T) {
+	t.Parallel()
+	const body = `{"model":"allowed"}`
+	shapes := []struct{ name, suffix, tail string }{
+		{"run", "/ai/run", ""},
+		{"run trailing slash", "/ai/RUN/", ""},
+		{"deployments", "/openai/deployments", "/chat/completions"},
+		{"engines", "/v1/engines", "/completions"},
+	}
+	// "p" is restricted on "other" too, so the multi-grant branch is reached.
+	grants := map[string]map[string]*GroupConfig{
+		"single": {"g": {Models: []string{"allowed"}}},
+		"multi":  {"g": {Providers: []string{"p"}, Models: []string{"allowed"}}, "h": {Providers: []string{"other"}}},
+	}
+	for _, shape := range shapes {
+		for where, apply := range map[string]func(pc *ProviderConfig, plain, marked string){
+			"baseUrl": func(pc *ProviderConfig, _, marked string) { pc.BaseURL = marked },
+			"perPath": func(pc *ProviderConfig, plain, marked string) {
+				pc.BaseURL, pc.PathBaseURLs = plain, map[string]string{"/secret": marked, "/allowed": marked}
+			},
+			"perModel": func(pc *ProviderConfig, plain, marked string) {
+				pc.BaseURL, pc.ModelBaseURLs = plain, map[string]string{"allowed": marked}
+			},
+		} {
+			for kind, groups := range grants {
+				name := shape.name + " " + where + " " + kind
+				up := newPathModelUpstream(t, nil)
+				pc := &ProviderConfig{Type: "openai", APIKey: "k", Models: []string{"m"}}
+				apply(pc, up.srv.URL, strings.TrimSuffix(up.srv.URL+shape.suffix, "/"))
+				cfg := CreateConfig()
+				cfg.Providers = map[string]*ProviderConfig{"p": pc, "other": {Type: "openai", BaseURL: up.srv.URL, APIKey: "k", Models: []string{"m"}}}
+				cfg.Groups = groups
+				u := &UserConfig{Name: "u", APIKey: "key", Group: "g"}
+				if kind == "multi" {
+					u.Groups = []string{"h"}
+				}
+				cfg.Users = &UsersConfig{Inline: []*UserConfig{u}}
+				h, err := New(context.Background(), http.NotFoundHandler(), cfg, "x")
+				require.NoError(t, err)
+
+				w := pathModelDo(h, "/p/secret"+shape.tail, body, nil)
+				assert.Equal(t, http.StatusForbidden, w.Code, name)
+				assert.Zero(t, up.count(), name)
+				w = pathModelDo(h, "/p/allowed"+shape.tail, body, nil)
+				assert.Equal(t, http.StatusOK, w.Code, name+" "+w.Body.String())
+			}
+		}
+	}
+}
+
+func TestPassthroughPathModel_MarkerInBaseBillingAndUnrestricted(t *testing.T) {
+	t.Parallel()
+	up := newPathModelUpstream(t, nil)
+	cfg := CreateConfig()
+	cfg.Providers = map[string]*ProviderConfig{"o": {Type: "openai", BaseURL: up.srv.URL + "/ai/run", APIKey: "k", Models: []string{"m"}}}
+	cfg.Pricing = map[string]*ModelPricing{"priced": {InputPerM: 1, OutputPerM: 1}}
+	cfg.Groups = map[string]*GroupConfig{"capped": {Limits: &LimitsConfig{CostPerDayUSD: 100}}, "free": {}}
+	cfg.Users = &UsersConfig{Inline: []*UserConfig{
+		{Name: "u", APIKey: "key", Group: "capped"}, {Name: "f", APIKey: "free-key", Group: "free"},
+	}}
+	h, err := New(context.Background(), http.NotFoundHandler(), cfg, "x")
+	require.NoError(t, err)
+
+	w := pathModelDo(h, "/o/unpriced", `{"model":"priced"}`, nil)
+	assert.Equal(t, http.StatusPaymentRequired, w.Code, "the body model cannot price the path model")
+	w = pathModelDo(h, "/o/priced", `{}`, nil)
+	assert.Equal(t, http.StatusOK, w.Code, w.Body.String())
+	free := http.Header{"Authorization": {"Bearer free-key"}}
+	for _, path := range []string{"/o/unpriced", "/o/@cf/meta/llama", "/o/a%2Fb", "/o/"} {
+		w = pathModelDo(h, path, `{}`, free)
+		assert.Equal(t, http.StatusOK, w.Code, path)
+	}
+}
+
+func TestPassthroughKind_MarkerInBase(t *testing.T) {
+	t.Parallel()
+	up := newPathModelUpstream(t, nil)
+	cfg := CreateConfig()
+	cfg.LimitExemptKinds = []string{"local"}
+	cfg.Providers = map[string]*ProviderConfig{"o": {
+		Type: "openai", BaseURL: up.srv.URL + "/ai/run", APIKey: "k", Models: []string{"m"},
+		Kinds: map[string]string{"emb": "local"},
+	}}
+	cfg.Groups = map[string]*GroupConfig{"g": {Limits: &LimitsConfig{RequestsPerMinute: 1}}}
+	cfg.Users = &UsersConfig{Inline: []*UserConfig{{Name: "u", APIKey: "key", Group: "g"}}}
+	h, err := New(context.Background(), http.NotFoundHandler(), cfg, "x")
+	require.NoError(t, err)
+
+	require.Equal(t, http.StatusOK, pathModelDo(h, "/o/big", `{"model":"emb"}`, nil).Code)
+	assert.Equal(t, http.StatusTooManyRequests, pathModelDo(h, "/o/big", `{"model":"emb"}`, nil).Code,
+		"the body model must not exempt the path model")
+	assert.Equal(t, http.StatusOK, pathModelDo(h, "/o/emb", `{}`, nil).Code)
+}

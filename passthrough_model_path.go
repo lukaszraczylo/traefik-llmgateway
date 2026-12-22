@@ -1,6 +1,7 @@
 package traefikllmgateway
 
 import (
+	"net/http"
 	"net/url"
 	"path"
 	"strings"
@@ -58,6 +59,42 @@ func passthroughPathModel(providerType, rest string) (string, pathModelSource) {
 		return "", modelAmbiguous
 	}
 	return model, modelInPath
+}
+
+// passthroughUpstreamBase returns the base URL that rest is appended to: a
+// per-model or per-path upstream, else the provider's own.
+func passthroughUpstreamBase(r *http.Request, adapter providerAdapter, rest string) (string, error) {
+	oa, isOpenAI := adapter.(*openaiAdapter)
+	if !isOpenAI || !oa.hasUpstreamOverrides() {
+		return adapter.base(), nil
+	}
+	model, source := passthroughPathModel(oa.typeName(), rest)
+	if len(oa.modelBases) > 0 && source != modelInPath {
+		bodyModel, hasModel, truncated, err := peekPassthroughModel(r)
+		if err != nil {
+			return "", err
+		}
+		if hasModel && !truncated {
+			model = bodyModel
+		}
+	}
+	return oa.passthroughBase(model, "/"+rest), nil
+}
+
+// upstreamPathModel is passthroughPathModel on the path the upstream sees: a
+// base that ends in a model marker makes rest start with the model.
+func upstreamPathModel(providerType, base, rest string) (string, pathModelSource) {
+	if u, err := url.Parse(base); err == nil && providerType != providerTypeGemini {
+		p := strings.TrimRight(u.EscapedPath(), "/")
+		marker := p[strings.LastIndex(p, "/")+1:]
+		switch strings.ToLower(unescapeSegment(marker)) {
+		case "run", "deployments", "engines":
+			if rest != "" {
+				rest = marker + "/" + rest
+			}
+		}
+	}
+	return passthroughPathModel(providerType, rest)
 }
 
 // geminiPathModel accepts only the whole path "{version}/models/{id}:{verb}".

@@ -1465,7 +1465,13 @@ func (g *Gateway) peekAndValidateModel(w http.ResponseWriter, r *http.Request) (
 // grant: the path's when it names one, else the body's. ok is false after it
 // wrote the refusal.
 func (g *Gateway) passthroughGrantedModel(w http.ResponseWriter, r *http.Request, providerName, rest string) (string, bool) {
-	model, source := passthroughPathModel(g.adapters[providerName].typeName(), rest)
+	adapter := g.adapters[providerName]
+	base, err := passthroughUpstreamBase(r, adapter, rest)
+	if err != nil {
+		writeOAIError(w, http.StatusBadRequest, "invalid_request_error", "cannot read request body")
+		return "", false
+	}
+	model, source := upstreamPathModel(adapter.typeName(), base, rest)
 	switch source {
 	case modelInPath:
 		return model, true
@@ -1718,7 +1724,12 @@ func (g *Gateway) handlePassthrough(w http.ResponseWriter, r *http.Request, u *u
 	// ungated: Gemini passthrough (model in the URL), a binary content
 	// type, whose body is never read, and a body under 64KiB that is
 	// not a JSON object.
-	pathModel, pathSource := passthroughPathModel(adapter.typeName(), rest)
+	upstreamBase, baseErr := passthroughUpstreamBase(r, adapter, rest)
+	if baseErr != nil {
+		writeOAIError(w, http.StatusBadRequest, "invalid_request_error", "cannot read request body")
+		return
+	}
+	pathModel, pathSource := upstreamPathModel(adapter.typeName(), upstreamBase, rest)
 	var gatedModel string
 	if pathSource == modelInPath {
 		gatedModel = pathModel
@@ -1784,21 +1795,6 @@ func (g *Gateway) handlePassthrough(w http.ResponseWriter, r *http.Request, u *u
 		}
 	}
 
-	upstreamBase := adapter.base()
-	if oa, isOpenAI := adapter.(*openaiAdapter); isOpenAI && oa.hasUpstreamOverrides() {
-		model := pathModel
-		if len(oa.modelBases) > 0 && pathSource != modelInPath {
-			m, hasModel, truncated, peekErr := peekPassthroughModel(r)
-			if peekErr != nil {
-				writeOAIError(w, http.StatusBadRequest, "invalid_request_error", "cannot read request body")
-				return
-			}
-			if hasModel && !truncated {
-				model = m
-			}
-		}
-		upstreamBase = oa.passthroughBase(model, "/"+rest)
-	}
 	upstreamURL := upstreamBase + "/" + rest
 	if r.URL.RawQuery != "" {
 		upstreamURL += "?" + r.URL.RawQuery

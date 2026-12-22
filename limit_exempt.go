@@ -103,7 +103,15 @@ func (g *Gateway) passthroughKind(r *http.Request, providerName, rest string) st
 	if pc == nil || !g.hasExemptModelKind(pc.Kinds) {
 		return ""
 	}
-	model, source := passthroughPathModel(pc.Type, strings.TrimPrefix(rest, "/"))
+	tail := strings.TrimPrefix(rest, "/")
+	base := pc.BaseURL
+	if adapter, ok := g.adapters[providerName]; ok {
+		var err error
+		if base, err = passthroughUpstreamBase(r, adapter, tail); err != nil {
+			return ""
+		}
+	}
+	model, source := upstreamPathModel(pc.Type, base, tail)
 	switch source {
 	case modelAmbiguous:
 		return ""
