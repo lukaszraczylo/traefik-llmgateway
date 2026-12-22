@@ -47,7 +47,9 @@ type openaiAdapter struct {
 	metaLast map[string]map[string]int
 	// visionLast is the last good per-model vision flag per upstream base. Guarded by upstreamMu.
 	visionLast map[string]map[string]bool
-	metaErrs   []upstreamFailure
+	// refusedImages is the expiry per model that refused tool_result images. Guarded by upstreamMu.
+	refusedImages map[string]time.Time
+	metaErrs      []upstreamFailure
 	// timeout is this adapter's resolved per-request timeout
 	// (resolveProviderTimeout, timeout.go) — UNLIKE retry above, it is NOT
 	// left at its zero value by a bare newOpenAIAdapter call: a

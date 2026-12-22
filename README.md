@@ -1189,7 +1189,7 @@ changes what a request is billed.
 | `inputCostPerMTokMicroUsd` | `int64` | `0` (not overridden) | Input cost per 1,000,000 tokens, in micro-USD (1 USD = 1,000,000). `0` falls through to the next layer unless `free` is set. Must not be negative. |
 | `outputCostPerMTokMicroUsd` | `int64` | `0` (not overridden) | Output cost per 1,000,000 tokens, in micro-USD. Same fallthrough rule as `inputCostPerMTokMicroUsd`. |
 | `free` | `bool` | `false` | `true` sets both cost fields to an explicit, known zero — distinct from leaving them at `0`, which means "not overridden here, keep looking." Rejected at construction when combined with a non-zero cost field (contradictory). |
-| `vision` | `bool` | unset (discovery, then treated as capable) | Declares whether the model accepts image input. It wins over a flag that discovery captured. A [smart router](#smart-routers) skips a model with `vision: false` when the request carries an image. When neither `modelMeta` nor discovery sets it, the model counts as capable. `GET /v1/models` advertises a known value (see [extension fields](#get-v1models-extension-fields)). |
+| `vision` | `bool` | unset (discovery, then treated as capable) | Declares whether the model accepts image input. It wins over a flag that discovery captured. A [smart router](#smart-routers) skips a model with `vision: false` when the request carries an image. On a translated `/v1/messages` request, the value also controls [`tool_result` images](#translation-vs-passthrough). When neither `modelMeta` nor discovery sets it, the model counts as capable. `GET /v1/models` advertises a known value (see [extension fields](#get-v1models-extension-fields)). |
 
 ### `TargetConfig` (an `mcpServers` entry)
 
@@ -3021,7 +3021,20 @@ A few translation specifics worth knowing:
   Code and the SDKs can still opt into 1M context, token-efficient
   tools, computer use, and other beta features through this route.
 - **Images in a `tool_result`** follow all the tool messages, in one
-  `user` message.
+  `user` message. The model that serves each attempt decides what happens
+  to them. Images that a user sends directly in a message do not change.
+  - `modelMeta.<model>.vision: false`, or the same value from discovery:
+    the gateway does not send the images. A short text note tells the
+    model that an image was omitted. The gateway logs a warning.
+  - `modelMeta.<model>.vision: true`, or the same value from discovery:
+    the gateway sends the images and does not retry.
+  - Unknown, on an `openai`-type provider: the gateway sends the images.
+    If the upstream answers `400`, `415` or `422`, the gateway sends the
+    request once more without them. It does the same for a `500` whose
+    text names image or multimodal input. If the retry works, the gateway
+    remembers the provider and model for one hour and leaves the images
+    out at once. Each replica keeps this memory for at most 256 models
+    of each provider. A refused call does not count as a provider failure.
 - **Anthropic server tools** (a `type` other than `custom`) have no
   OpenAI equivalent. The gateway drops them and logs a warning.
 - **Stop reasons.** A `content_filter` finish gives `refusal`. A `length`

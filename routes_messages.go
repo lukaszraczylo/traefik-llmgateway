@@ -361,7 +361,7 @@ func rewriteModelField(raw []byte, newModel string) ([]byte, error) {
 	return out.Bytes(), nil
 }
 
-// callTranslatedMessages handles a /v1/messages request resolved to a
+// sendTranslatedMessages handles a /v1/messages request resolved to a
 // non-anthropic-type provider (openai, or gemini — both implement
 // providerAdapter.chatCompletion against the SAME OpenAI-shaped
 // contract, providers.go, regardless of what their own upstream wire
@@ -387,7 +387,7 @@ func rewriteModelField(raw []byte, newModel string) ([]byte, error) {
 // free tokens against any budget, and this route was strictly less
 // robust than /v1/chat/completions, which forwards that same malformed
 // response to the client successfully instead of erroring on it.
-func (g *Gateway) callTranslatedMessages(ctx context.Context, w http.ResponseWriter, adapter providerAdapter, req map[string]any, requestedModel string) (usage, error) {
+func (g *Gateway) sendTranslatedMessages(ctx context.Context, w http.ResponseWriter, adapter providerAdapter, req map[string]any, requestedModel string) (usage, error) {
 	openaiReq, dropped, err := openAIRequestFromAnthropic(req)
 	if err != nil {
 		return usage{}, err
