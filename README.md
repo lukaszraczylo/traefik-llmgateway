@@ -1256,6 +1256,16 @@ users file, and `key` accepts the [secret forms](#secret-forms).
 - A users file that the gateway cannot load or accept does not change any
   access. The admin warnings show this until a reload succeeds.
 
+### Reference warnings
+
+The gateway warns at startup, and in the admin warnings, about:
+
+- a group `providers` pattern that matches no configured provider. `-none-`
+  gives no warning.
+- a smart router tier model that no provider serves after startup discovery.
+
+A warning does not stop startup.
+
 ### Gemini clients
 
 Gemini SDKs send the key in `x-goog-api-key` or in `?key=`. With
