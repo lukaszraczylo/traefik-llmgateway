@@ -60,7 +60,7 @@ func (g *Gateway) decodeMediaJSONRequest(sw *statusTrackingWriter, r *http.Reque
 		writeOAIError(sw, http.StatusRequestEntityTooLarge, "invalid_request_error", "request body too large")
 		return nil, "", false
 	}
-	if err = json.Unmarshal(body, &req); err != nil {
+	if err = decodeJSONKeepNumbers(body, &req); err != nil {
 		writeOAIError(sw, http.StatusBadRequest, "invalid_request_error", "invalid JSON body")
 		return nil, "", false
 	}
