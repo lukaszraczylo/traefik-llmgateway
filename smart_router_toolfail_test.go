@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"os"
 	"strconv"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -109,6 +110,44 @@ func TestToolFailAnchoredForms(t *testing.T) {
 	for _, tt := range tests {
 		assert.Equal(t, tt.want, smartToolResultFailedAnchored(tt.text), tt.name)
 	}
+}
+
+// The substring prefilter must give the verdict that a read of every line gives.
+func TestToolFailPrefilterMatchesEveryLine(t *testing.T) {
+	t.Parallel()
+	everyLine := func(s string) bool {
+		if len(s) > 2*smartToolResultEdge {
+			s = s[:smartToolResultEdge] + "\n" + s[len(s)-smartToolResultEdge:]
+		}
+		for _, line := range strings.Split(s, "\n") {
+			if smartFailureLine(strings.TrimSuffix(line, "\r")) {
+				return true
+			}
+		}
+		return false
+	}
+	lines := []string{"", "ok", "a error: b", "FAIL", "FAIL count: 0", "  --- FAIL: x", "\tat x.Y(z)", "Exit code 0", "Exit code 2",
+		"goroutine 1 [running]:", "x goroutine 1 [", "grep: warning: y", "bash: warning: z", "Tests: 1 failed, 2 passed", "3 errors in 1s",
+		"a.go:1:2: undefined: x", "vet: a.go:1:2: missing return", "a.c:1:2: fatal error: x", "a - error TS1: x", "pkg.BadException: y", "fatal: z\r"}
+	for _, r := range toolOutputs(t) {
+		lines = append(lines, strings.Split(r.Output, "\n")...)
+	}
+	for _, list := range [][]string{toolFailStarts, toolFailShells, toolFailEnds, toolFailCompiler} {
+		for _, form := range list {
+			lines = append(lines, form, form+" x", "p: q"+form, "a.go:1:2: "+form, "x "+form)
+		}
+	}
+	marked := 0
+	for i, line := range lines {
+		for _, text := range []string{line, "ok\n" + line + "\nok", "ok\n" + line, lines[(i*7)%len(lines)] + "\n" + line} {
+			want := everyLine(text)
+			require.Equal(t, want, smartEdgeHasFailure(text), "%q", text)
+			if want {
+				marked++
+			}
+		}
+	}
+	assert.Positive(t, marked)
 }
 
 func TestToolFailIsError(t *testing.T) {

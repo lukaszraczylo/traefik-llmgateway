@@ -17,6 +17,10 @@ var (
 		// Lines that Go tools and contexts print bare.
 		"undefined: ", "cannot use ", "context deadline exceeded", "test timed out after ",
 	}
+	// toolFailMarks begin the other lines that smartFailureLine reads by their start.
+	toolFailMarks = []string{"FAIL", "\tat ", "Exit code ", "exit code: ", "goroutine "}
+	// toolFailParts occur inside every other failure line, with toolFailEnds and toolFailCompiler.
+	toolFailParts = []string{"--- FAIL", "Error: ", "Exception: ", ": error: ", ": fatal error: ", "error TS", " failed", " error"}
 	// toolFailShells prefix a shell's own diagnostics.
 	toolFailShells = []string{"bash: ", "sh: ", "zsh: ", "/bin/sh: "}
 	// toolFailEnds close a "program: what: reason" line.
@@ -60,15 +64,40 @@ func smartToolPartFailed(v any) bool {
 	return smartToolResultFailedAnchored(part["content"])
 }
 
-// smartEdgeHasFailure reads the lines of the head and the tail that smartEdgeHasLog reads.
+// smartEdgeHasFailure reads the head and the tail that smartEdgeHasLog reads. Only a line that holds a
+// trigger is examined: the substring search is native, a walk over every line is slow under Yaegi.
 func smartEdgeHasFailure(s string) bool {
 	if len(s) > 2*smartToolResultEdge {
 		s = s[:smartToolResultEdge] + "\n" + s[len(s)-smartToolResultEdge:]
 	}
-	lines := strings.Split(s, "\n")
-	for i := 0; i < len(lines); i++ {
-		if smartFailureLine(strings.TrimSuffix(lines[i], "\r")) {
-			return true
+	s = "\n" + s
+	return smartAnyLineFails(s, "\n", toolFailStarts) || smartAnyLineFails(s, "\n", toolFailMarks) ||
+		smartAnyLineFails(s, "\n", toolFailShells) || smartAnyLineFails(s, "", toolFailParts) ||
+		smartAnyLineFails(s, "", toolFailEnds) || smartAnyLineFails(s, "", toolFailCompiler)
+}
+
+// smartAnyLineFails examines each line that holds lead plus one of the triggers.
+func smartAnyLineFails(s, lead string, triggers []string) bool {
+	for i := 0; i < len(triggers); i++ {
+		trigger := lead + triggers[i]
+		from := 0
+		for {
+			at := strings.Index(s[from:], trigger)
+			if at < 0 {
+				break
+			}
+			at += from + len(lead)
+			start := strings.LastIndexByte(s[:at], '\n') + 1
+			end := strings.IndexByte(s[at:], '\n')
+			if end < 0 {
+				end = len(s)
+			} else {
+				end += at
+			}
+			if smartFailureLine(strings.TrimSuffix(s[start:end], "\r")) {
+				return true
+			}
+			from = end
 		}
 	}
 	return false
