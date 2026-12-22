@@ -2101,3 +2101,25 @@ func captureStderrStop(c capturedStderr) string {
 	out, _ := io.ReadAll(c.pr)
 	return string(out)
 }
+
+func TestIsContextOverflowBody_LlamaCpp(t *testing.T) {
+	t.Parallel()
+	// Messages and type string from llama.cpp tools/server.
+	tests := []struct {
+		name string
+		body string
+		want bool
+	}{
+		{"request over the context", `{"error":{"code":400,"message":"request (9000 tokens) exceeds the available context size (8192 tokens), try increasing it","type":"exceed_context_size_error"}}`, true},
+		{"input over the context", `{"error":{"code":400,"message":"input (9000 tokens) is larger than the max context size (8192 tokens). skipping","type":"exceed_context_size_error"}}`, true},
+		{"input over the batch", `{"error":{"code":400,"message":"input (9000 tokens) is too large to process. increase the physical batch size (current batch size: 512)","type":"invalid_request_error"}}`, false},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			t.Parallel()
+			if got := isContextOverflowBody([]byte(tc.body)); got != tc.want {
+				t.Fatalf("got %v, want %v", got, tc.want)
+			}
+		})
+	}
+}

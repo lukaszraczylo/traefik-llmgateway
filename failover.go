@@ -818,6 +818,7 @@ var contextOverflowSignatures = []string{
 	"context window",
 	"is longer than the model's",
 	"too many tokens",
+	"exceed_context_size",
 }
 
 // isContextOverflowBody reports whether an upstream error body names a
