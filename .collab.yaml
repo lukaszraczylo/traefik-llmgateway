@@ -1,4 +1,4 @@
-base: fix/gateway-hardening
+base: main
 gates:
   - "go vet ./..."
   - "golangci-lint run"
