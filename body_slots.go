@@ -1,6 +1,7 @@
 package traefikllmgateway
 
 import (
+	"context"
 	"errors"
 	"io"
 	"net/http"
@@ -64,6 +65,8 @@ type bodyRead struct {
 type slotBody struct {
 	start time.Time
 	io.ReadCloser
+	// ctx ends when maxTotalDuration fires or the client leaves.
+	ctx       context.Context
 	slots     *userSlots
 	rec       *requestRecord
 	gate      func()
@@ -84,7 +87,7 @@ func (g *Gateway) guardBody(r *http.Request, userName string) *slotBody {
 		return nil
 	}
 	b := &slotBody{
-		ReadCloser: r.Body, slots: g.userSlots, rec: rec, user: userName,
+		ReadCloser: r.Body, ctx: r.Context(), slots: g.userSlots, rec: rec, user: userName,
 		timeout: g.bodyReadTimeout, anthropic: anthropicRoute(rec.route),
 	}
 	b.gate = func() { g.recordUserSlotsFull(rec) }
@@ -133,13 +136,21 @@ func (b *slotBody) Read(p []byte) (int, error) {
 }
 
 func (b *slotBody) timedRead(p []byte) (int, error) {
-	if b.timeout <= 0 {
+	guard := b.rec.writer.guard
+	if b.timeout <= 0 && guard == nil {
 		return b.ReadCloser.Read(p)
 	}
-	allowed := b.timeout + time.Duration(float64(b.read)/bodyReadFloorRate*float64(time.Second))
-	wait := allowed - time.Since(b.start)
-	if wait <= 0 {
-		return b.timeOut()
+	// Stays nil with bodyReadTimeout off: only the context can end the wait then.
+	var expired <-chan time.Time
+	if b.timeout > 0 {
+		allowed := b.timeout + time.Duration(float64(b.read)/bodyReadFloorRate*float64(time.Second))
+		wait := allowed - time.Since(b.start)
+		if wait <= 0 {
+			return b.timeOut()
+		}
+		t := time.NewTimer(wait)
+		defer t.Stop()
+		expired = t.C
 	}
 	size := len(p)
 	if size > bodyReadChunk {
@@ -149,8 +160,6 @@ func (b *slotBody) timedRead(p []byte) (int, error) {
 	buf := make([]byte, size)
 	ch := make(chan bodyRead, 1)
 	go readBodyChunk(b.ReadCloser, buf, ch)
-	t := time.NewTimer(wait)
-	defer t.Stop()
 	select {
 	case res := <-ch:
 		// Raised again here, where recoverPanic can reach it.
@@ -158,9 +167,22 @@ func (b *slotBody) timedRead(p []byte) (int, error) {
 			panic(res.panicked)
 		}
 		return copy(p, buf[:res.n]), res.err
-	case <-t.C:
+	case <-expired:
 		return b.timeOut()
+	case <-b.ctx.Done():
+		b.abandon()
+		return 0, b.err
 	}
+}
+
+// abandon gives up a read that still waits. The caller answers, or answerDeadline does.
+func (b *slotBody) abandon() {
+	b.err = errBodyRefused
+	b.finish()
+	// Without this the server waits for the rest of the body before it sends the answer.
+	b.rec.writer.Header().Set("Connection", "close")
+	// Behind a wrapper that does not allow it, the read ends when the connection closes.
+	_ = http.NewResponseController(b.rec.raw).SetReadDeadline(time.Now())
 }
 
 // readBodyChunk recovers: a panic on this goroutine would end the process.
@@ -174,12 +196,10 @@ func readBodyChunk(r io.Reader, buf []byte, ch chan bodyRead) {
 }
 
 func (b *slotBody) timeOut() (int, error) {
-	// Without this the server waits for the rest of the body before it sends the answer.
-	b.rec.writer.Header().Set("Connection", "close")
+	// The server cancels the context of a request whose read it cuts. That is not the client.
+	b.rec.readCut = true
+	b.abandon()
 	b.refuse(http.StatusRequestTimeout, "invalid_request_error", "the request body arrived too slowly")
-	// Ends the abandoned read where the server allows it. Behind a wrapper that does not, the
-	// read ends when the connection closes.
-	_ = http.NewResponseController(b.rec.raw).SetReadDeadline(time.Now())
 	return 0, b.err
 }
 
@@ -194,7 +214,8 @@ func (b *slotBody) refuse(status int, errType, msg string) {
 		writeOAIError(w, status, errType, msg)
 	}
 	w.Flush()
-	w.sealed = true
+	// An answer that lost against maxTotalDuration leaves the writer open for the 504.
+	w.sealed = w.status != 0
 }
 
 func (g *Gateway) recordUserSlotsFull(rec *requestRecord) {

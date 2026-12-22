@@ -70,7 +70,8 @@ func TestBodyReadTimeout(t *testing.T) {
 	for deadline := time.Now().Add(3 * time.Second); sink.String() == "" && time.Now().Before(deadline); {
 		time.Sleep(5 * time.Millisecond)
 	}
-	if line := sink.one(t); line["status"] != 408.0 {
+	// The gateway ended this read, so the line must not blame the client.
+	if line := sink.one(t); line["status"] != 408.0 || line["outcome"] != "error" || line["clientCanceled"] != false {
 		t.Errorf("line = %v", line)
 	}
 }
@@ -253,5 +254,34 @@ func TestBodyRefusal_PassthroughPeekNeverReachesTheUpstream(t *testing.T) {
 				t.Errorf("upstream calls = %d, want 0", n)
 			}
 		})
+	}
+}
+
+// maxTotalDuration must end a body read that is still waiting, with and without bodyReadTimeout.
+func TestBodyRead_TotalDeadline(t *testing.T) {
+	for _, timeout := range []string{"1m", "0"} {
+		t.Run(timeout, func(t *testing.T) {
+			gw, _ := newLogGateway(t, nil, func(c *Config) { c.BodyReadTimeout, c.MaxTotalDuration = timeout, "200ms" })
+			srv := httptest.NewServer(gw)
+			t.Cleanup(srv.Close)
+			conn := openUpload(t, srv.Listener.Addr().String(), "sk-alice-secret", `{"model":`, 100)
+			if got := readStatus(t, conn); got != http.StatusGatewayTimeout {
+				t.Fatalf("status = %d, want 504", got)
+			}
+			waitHeld(t, gw, "alice", 0)
+		})
+	}
+}
+
+// A 408 that loses against the total deadline must not leave the request without an answer.
+func TestSlotBody_RefusalAfterTheDeadlineStaysOpen(t *testing.T) {
+	gw, _ := newLogGateway(t, nil, nil)
+	raw := httptest.NewRecorder()
+	guard := &deadlineGuard{state: deadlineFired}
+	rec := &requestRecord{writer: &responseRecorder{ResponseWriter: raw, guard: guard}, raw: raw}
+	b := &slotBody{rec: rec, slots: gw.userSlots}
+	b.refuse(http.StatusRequestTimeout, "invalid_request_error", "slow")
+	if rec.writer.sealed {
+		t.Error("sealed without an answer: answerDeadline cannot write the 504")
 	}
 }

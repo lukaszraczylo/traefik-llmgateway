@@ -34,7 +34,8 @@ const (
 	routeUnknown     = "unknown"
 )
 
-type requestRecordKey struct{}
+// Sized on purpose: Yaegi treats distinct empty struct types as one context key.
+type requestRecordKey struct{ _ [7]byte }
 
 // requestRecord collects what one request log line says. Only the request's own goroutine writes
 // it, so it has no lock. Every method accepts a nil record.
@@ -69,6 +70,8 @@ type requestRecord struct {
 	// returned stays false when a panic unwinds the router.
 	returned bool
 	notOurs  bool
+	// readCut is set when the gateway ended a body read that was too slow.
+	readCut bool
 }
 
 // recordOf returns the record of ctx's request, or nil.
@@ -305,7 +308,7 @@ func (g *Gateway) finishRequest(rec *requestRecord, client context.Context) {
 	if fired && !rw.sealed {
 		g.answerDeadline(rec, rw)
 	}
-	canceled := !fired && (client.Err() != nil || rw.failed)
+	canceled := !fired && (rw.failed || (client.Err() != nil && !rec.readCut))
 	status := rw.status
 	// net/http sends 200 for a handler that wrote nothing.
 	if status == 0 && !canceled {

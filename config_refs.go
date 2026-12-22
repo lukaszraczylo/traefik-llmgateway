@@ -9,7 +9,8 @@ import (
 // denyAllPattern is the documented pattern that matches no name on purpose.
 const denyAllPattern = "-none-"
 
-type checkContextKey struct{}
+// Sized on purpose: Yaegi treats distinct empty struct types as one context key.
+type checkContextKey struct{ _ [9]byte }
 
 // CheckContext marks a construction that contacts no upstream, so no model is discovered.
 func CheckContext(ctx context.Context) context.Context {
