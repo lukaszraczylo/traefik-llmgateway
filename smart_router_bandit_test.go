@@ -202,10 +202,10 @@ func TestBanditLearnsFromCounters(t *testing.T) {
 	now := gw.limiter.now()
 	bucket := bucketFor(now, windowHour)
 	_, ok := gw.limiter.storeIncrMulti([]counterIncr{
-		{key: routerBanditKeyFor(routerName, "t0", smartArmHash(good), "a", bucket), delta: 480000, ttl: banditCounterTTL},
-		{key: routerBanditKeyFor(routerName, "t0", smartArmHash(good), "n", bucket), delta: 500000, ttl: banditCounterTTL},
-		{key: routerBanditKeyFor(routerName, "t0", smartArmHash(bad), "a", bucket), delta: 50000, ttl: banditCounterTTL},
-		{key: routerBanditKeyFor(routerName, "t0", smartArmHash(bad), "n", bucket), delta: 500000, ttl: banditCounterTTL},
+		{key: routerBanditKeyFor(routerName, "t0", smartArmHash(good), "a2", bucket), delta: 480000, ttl: banditCounterTTL},
+		{key: routerBanditKeyFor(routerName, "t0", smartArmHash(good), "n2", bucket), delta: 500000, ttl: banditCounterTTL},
+		{key: routerBanditKeyFor(routerName, "t0", smartArmHash(bad), "a2", bucket), delta: 50000, ttl: banditCounterTTL},
+		{key: routerBanditKeyFor(routerName, "t0", smartArmHash(bad), "n2", bucket), delta: 500000, ttl: banditCounterTTL},
 	})
 	require.True(t, ok)
 	gw.refreshRouterLearning(now)
@@ -220,7 +220,7 @@ func TestBanditLearnsFromCounters(t *testing.T) {
 	assert.NotEqual(t, routerCandidateKey(bad), routerCandidateKey(gw.banditOrder(rt, "t0", cands)[0]))
 
 	old := now.Add(-time.Duration(rt.bandit.cfg.windowHours+1) * time.Hour)
-	_, ok = gw.limiter.storeIncrMulti([]counterIncr{{key: routerBanditKeyFor(routerName, "t0", smartArmHash(bad), "n", bucketFor(old, windowHour)), delta: 777000, ttl: banditCounterTTL}})
+	_, ok = gw.limiter.storeIncrMulti([]counterIncr{{key: routerBanditKeyFor(routerName, "t0", smartArmHash(bad), "n2", bucketFor(old, windowHour)), delta: 777000, ttl: banditCounterTTL}})
 	require.True(t, ok)
 	gw.refreshRouterLearning(now)
 	assert.Equal(t, int64(500000), armOf(rt, "t0", bad).nMilli, "a bucket outside the window does not count")
@@ -235,8 +235,8 @@ func TestBanditObserveCountsReward(t *testing.T) {
 		e := plan.entries[i]
 		bucket := bucketFor(gw.limiter.now(), windowHour)
 		v, ok := gw.limiter.storeGetMulti([]string{
-			routerBanditKeyFor(routerName, e.tier, smartArmHash(e.cand), "a", bucket),
-			routerBanditKeyFor(routerName, e.tier, smartArmHash(e.cand), "n", bucket),
+			routerBanditKeyFor(routerName, e.tier, smartArmHash(e.cand), "a2", bucket),
+			routerBanditKeyFor(routerName, e.tier, smartArmHash(e.cand), "n2", bucket),
 		})
 		require.True(t, ok)
 		return v[0], v[1]
@@ -409,8 +409,8 @@ func TestBanditCountsServedRequest(t *testing.T) {
 	require.NotNil(t, arm)
 	bucket := bucketFor(gw.limiter.now(), windowHour)
 	v, ok := gw.limiter.storeGetMulti([]string{
-		routerBanditKeyFor(routerName, "t0", smartArmHash(resolveCandidate{providerName: "alpha", upstreamModel: "a1"}), "a", bucket),
-		routerBanditKeyFor(routerName, "t0", smartArmHash(resolveCandidate{providerName: "alpha", upstreamModel: "a1"}), "n", bucket),
+		routerBanditKeyFor(routerName, "t0", smartArmHash(resolveCandidate{providerName: "alpha", upstreamModel: "a1"}), "a2", bucket),
+		routerBanditKeyFor(routerName, "t0", smartArmHash(resolveCandidate{providerName: "alpha", upstreamModel: "a1"}), "n2", bucket),
 	})
 	require.True(t, ok)
 	assert.Equal(t, []int64{1000, 1000}, v, "one served request adds one full-reward sample to its arm")
@@ -427,9 +427,9 @@ func TestBanditFirstByteAverageTakesStreamingSamplesOnly(t *testing.T) {
 		return rt.bandit.armLocked(e.tier, e.cand).ttfbEWMA
 	}
 
-	gw.observeBandit(plan, 0, nil, false, latencySample{ttfb: 20 * time.Second, hasTTFB: true}, true)
+	gw.observeBandit(plan, 0, nil, false, latencySample{ttfb: 20 * time.Second, hasTTFB: true, firstOutput: 20 * time.Second, hasFirstOutput: true}, true)
 	assert.Zero(t, average(), "a buffered answer's first byte measures the whole generation")
 
-	gw.observeBandit(plan, 0, nil, false, latencySample{ttfb: time.Second, hasTTFB: true, streaming: true}, true)
+	gw.observeBandit(plan, 0, nil, false, latencySample{ttfb: time.Millisecond, hasTTFB: true, firstOutput: time.Second, hasFirstOutput: true, streaming: true}, true)
 	assert.InDelta(t, 1.0, average(), 1e-9)
 }

@@ -444,6 +444,7 @@ func upstreamBytes(ctx context.Context, client *http.Client, method, url string,
 	// itself is rebuilt fresh per attempt.
 	latRec := latencyRecorderFromContext(ctx)
 	fb := firstByteGuardFromContext(ctx)
+	probe := outputProbeFromContext(ctx)
 
 	call := func() (*http.Response, error) {
 		var r io.Reader
@@ -502,6 +503,12 @@ func upstreamBytes(ctx context.Context, client *http.Client, method, url string,
 		if fb != nil && resp.StatusCode >= http.StatusOK && resp.StatusCode < http.StatusMultipleChoices {
 			wb.fb = fb
 			wb.streaming = isEventStreamResponse(resp)
+		}
+		// A stream satisfies the deadline by its first output, not by its first data event.
+		if probe != nil && resp.StatusCode >= http.StatusOK && resp.StatusCode < http.StatusMultipleChoices && isEventStreamResponse(resp) {
+			probe.begin(start)
+			wb.probe = probe
+			wb.fb = nil
 		}
 		if latRec != nil {
 			// streaming: derived from resp's own Content-Type, the SAME

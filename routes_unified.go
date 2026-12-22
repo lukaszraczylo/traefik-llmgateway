@@ -399,6 +399,8 @@ func (g *Gateway) runMeteredCall(sw *statusTrackingWriter, r *http.Request, scop
 	preFailoverHeaders := sw.Header().Clone()
 
 	var lastErr error
+	// One budget for the whole request: a proxy in front counts the wait from its start.
+	holdUntil := time.Now().Add(g.holdMax)
 	var lastProviderName string
 	for i := 0; i < len(candidates); i++ {
 		cand := candidates[i]
@@ -695,6 +697,15 @@ func (g *Gateway) runMeteredCall(sw *statusTrackingWriter, r *http.Request, scop
 			fbGuard = newFirstByteGuard(fbCancel, plan.firstByte)
 			ctx = withFirstByteGuard(ctx, fbGuard)
 		}
+		var probe *outputProbe
+		if streaming && (plan == nil || plan.firstOutput) {
+			probe = &outputProbe{fb: fbGuard}
+			if budget := time.Until(holdUntil); fbGuard != nil && budget > 0 {
+				probe.hold = newHoldWriter(respWriter, budget, func(rec any) { g.errorf("%s: held response write panicked: %v", logPrefix, rec) })
+				respWriter = probe.hold
+			}
+			ctx = withOutputProbe(ctx, probe)
+		}
 		// Claimed here, not when the candidates are ordered: only this attempt is certain to reach the provider.
 		var lease time.Time
 		if g.failover.enabled {
@@ -703,8 +714,21 @@ func (g *Gateway) runMeteredCall(sw *statusTrackingWriter, r *http.Request, scop
 		rec.setAttempt(providerName, upstreamModel)
 		result, callErr := call(cand.adapter, ctx, respWriter, attemptReq)
 		endUpstream()
+		if probe != nil && probe.hold != nil {
+			probe.hold.stopTimer()
+		}
 		if fbGuard != nil {
-			callErr = g.finishFirstByteAttempt(fbGuard, fbCancel, ctx, r, sw, plan, i, endpoint, scopes, cand, callErr)
+			callErr = g.finishFirstByteAttempt(fbGuard, probe != nil, fbCancel, ctx, r, sw, plan, i, endpoint, scopes, cand, callErr)
+		}
+		if probe != nil && probe.hold != nil {
+			probe.hold.finish(isFirstByteTimeout(callErr) && !sw.wroteHeader)
+		}
+		if probe != nil && probe.seen {
+			latSample.firstOutput, latSample.hasFirstOutput = probe.after, true
+			rec.setFirstOutput(probe.at)
+			if metricsEnabled(g.cfg) {
+				g.recordFirstOutput(providerName, upstreamModel, probe.after)
+			}
 		}
 		callErr = sw.clientError(callErr)
 		bad := plan != nil && plan.badResult(result, callErr, sw.wroteHeader)
@@ -890,6 +914,7 @@ func (g *Gateway) runMeteredCall(sw *statusTrackingWriter, r *http.Request, scop
 			g.tokenCalib.observe(providerName, cand.upstreamModel, plan.promptBytes, result.prompt)
 		}
 		if plan != nil && plan.bandit != nil {
+			latSample.tokens = result.completion
 			g.observeBandit(plan, i, callErr, bad, latSample, hasLat)
 		}
 
@@ -1426,6 +1451,9 @@ func midStreamErrorMessage(err error, providerName string) (msg, errType string,
 	}
 	if _, isRTerr := err.(*responseTranslationError); isRTerr {
 		return "failed to translate provider response", "server_error", true
+	}
+	if isFirstByteTimeout(err) {
+		return routerSlowMessage, "timeout_error", true
 	}
 	if errors.Is(err, errStreamTruncated) {
 		return "upstream stream ended before the response finished", "server_error", true

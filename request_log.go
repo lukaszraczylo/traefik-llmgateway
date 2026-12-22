@@ -42,6 +42,7 @@ type requestRecordKey struct{ _ [7]byte }
 // it, so it has no lock. Every method accepts a nil record.
 type requestRecord struct {
 	start        time.Time
+	firstOutput  time.Time
 	writer       *responseRecorder
 	raw          http.ResponseWriter
 	headers      map[string]string
@@ -104,6 +105,13 @@ func (rec *requestRecord) setModel(model string, stream bool) {
 }
 
 // setAttempt names the provider and model of one upstream attempt.
+// setFirstOutput records when the first event with output arrived from the upstream.
+func (rec *requestRecord) setFirstOutput(at time.Time) {
+	if rec != nil {
+		rec.firstOutput = at
+	}
+}
+
 func (rec *requestRecord) setAttempt(provider, model string) {
 	if rec == nil {
 		return
@@ -302,6 +310,7 @@ type requestLogLine struct {
 	OutputTokens   int64             `json:"completionTokens"`
 	CostMicroUSD   int64             `json:"costMicroUsd"`
 	FirstByteMs    int64             `json:"firstByteMs"`
+	FirstOutputMs  int64             `json:"firstOutputMs,omitempty"`
 	DurationMs     int64             `json:"durationMs"`
 	Stream         bool              `json:"stream"`
 	StreamCut      bool              `json:"streamCut,omitempty"`
@@ -373,6 +382,9 @@ func (g *Gateway) finishRequest(rec *requestRecord, client context.Context) {
 		PromptTokens: rec.promptTokens, OutputTokens: rec.outputTokens, CostMicroUSD: rec.costMicroUSD,
 		DurationMs: elapsed.Milliseconds(), Stream: stream, StreamCut: cut, CacheHit: rec.cacheHit,
 		ClientCanceled: canceled,
+	}
+	if !rec.firstOutput.IsZero() {
+		line.FirstOutputMs = rec.firstOutput.Sub(rec.start).Milliseconds()
 	}
 	if !rw.firstByte.IsZero() {
 		line.FirstByteMs = rw.firstByte.Sub(rec.start).Milliseconds()

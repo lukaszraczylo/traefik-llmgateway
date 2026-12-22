@@ -135,6 +135,7 @@ type adminRouterView struct {
 	AskTextTail         bool  `json:"askTextTail"`
 	ToolFailAnchored    bool  `json:"toolFailAnchored"`
 	CapCutNeutral       bool  `json:"capCutNeutral"`
+	FirstOutputSignal   bool  `json:"firstOutputSignal"`
 	MathStrict          bool  `json:"mathStrict,omitempty"`
 	SaturationDowngrade bool  `json:"saturationDowngrade"`
 	TimeoutFallback     bool  `json:"timeoutFallback"`
@@ -159,6 +160,7 @@ func (g *Gateway) buildAdminRouterViews() []adminRouterView {
 			AskTextTail:         rt.askTextTail,
 			ToolFailAnchored:    rt.toolFailAnchored,
 			CapCutNeutral:       rt.capCutNeutral,
+			FirstOutputSignal:   rt.firstOutput,
 			MathStrict:          rt.mathStrict,
 			RelaxMarkerFloor:    rt.relaxMarkerFloor,
 			AskStripTags:        rt.askStrip,

@@ -907,26 +907,29 @@ const maxExplicitBodyAdmissionCap = 10_000
 //
 //nolint:govet
 type Gateway struct {
-	next                          http.Handler
-	events                        *eventLog
-	idleStreams                   *idleStreamSet
-	bodyAdmission                 chan struct{}
-	bodyWaiting                   chan struct{}
-	unifiedRequestBytes           int64
-	teeBudget                     *teeBudget
-	fanoutGate                    chan struct{}
-	failoverHealth                *requestHealthTracker
-	concurrency                   *concurrencyLearner
-	inflight                      *inflightTracker
-	targetHealth                  *targetHealthTracker
-	limiter                       *limiter
-	registry                      *modelRegistry
-	adapters                      map[string]providerAdapter
-	cfg                           *Config
-	auth                          *authStore
-	cache                         *responseCache
-	redisClient                   *respClient
-	latency                       *latencyStore
+	next                http.Handler
+	events              *eventLog
+	idleStreams         *idleStreamSet
+	bodyAdmission       chan struct{}
+	bodyWaiting         chan struct{}
+	unifiedRequestBytes int64
+	teeBudget           *teeBudget
+	fanoutGate          chan struct{}
+	failoverHealth      *requestHealthTracker
+	concurrency         *concurrencyLearner
+	inflight            *inflightTracker
+	targetHealth        *targetHealthTracker
+	limiter             *limiter
+	registry            *modelRegistry
+	adapters            map[string]providerAdapter
+	cfg                 *Config
+	auth                *authStore
+	cache               *responseCache
+	redisClient         *respClient
+	latency             *latencyStore
+	firstOutput         *latencyStore
+	// holdMax bounds how long a response is held back for its first output.
+	holdMax                       time.Duration
 	targetClient                  *http.Client
 	provenance                    *provenanceStore
 	routerStats                   *routerStats
@@ -1173,6 +1176,8 @@ func newGateway(ctx context.Context, next http.Handler, config *Config, name str
 	// comment above for why an always-present, usually-empty store is the
 	// right default rather than a conditional nil.
 	g.latency = newLatencyStore()
+	g.firstOutput = newLatencyStore()
+	g.holdMax = defaultHoldMax
 	// feat: expose token-accounting provenance — always constructed, here,
 	// regardless of whether Config.Metrics is nil/disabled, mirroring
 	// g.latency's own identical "always-present" ruling immediately above.

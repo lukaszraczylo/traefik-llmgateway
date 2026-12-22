@@ -205,10 +205,11 @@ const routerSlowMessage = "the router's models did not start responding in time"
 
 // finishFirstByteAttempt ends the guard for one attempt. When the deadline fired before any byte reached the
 // client, it returns a *firstByteTimeoutError so the attempt escalates; otherwise it returns callErr as given.
-func (g *Gateway) finishFirstByteAttempt(guard *firstByteGuard, cancel context.CancelFunc, ctx context.Context, r *http.Request, sw *statusTrackingWriter, plan *routerPlan, i int, endpoint string, scopes []limitScope, cand resolveCandidate, callErr error) error {
+// A probed attempt gets that error after bytes went out too, so a committed stream ends as a timeout.
+func (g *Gateway) finishFirstByteAttempt(guard *firstByteGuard, probed bool, cancel context.CancelFunc, ctx context.Context, r *http.Request, sw *statusTrackingWriter, plan *routerPlan, i int, endpoint string, scopes []limitScope, cand resolveCandidate, callErr error) error {
 	guard.stop()
 	cancel()
-	if !guard.timedOut() || callErr == nil || sw.wroteHeader || r.Context().Err() != nil {
+	if !guard.timedOut() || callErr == nil || (sw.wroteHeader && !probed) || r.Context().Err() != nil {
 		return callErr
 	}
 	slow := &firstByteTimeoutError{provider: cand.providerName, timeout: plan.firstByte}

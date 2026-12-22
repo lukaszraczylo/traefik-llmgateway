@@ -91,6 +91,7 @@ function settings(v: AdminRouterView): RouterSetting[] {
     s('askTextTail', 'Score the end of a long ask', onOff(v.askTextTail)),
     s('toolFailAnchored', 'Anchored tool failure rule', onOff(v.toolFailAnchored)),
     s('capCutNeutral', 'Ignore cuts at the client cap', onOff(v.capCutNeutral)),
+    s('firstOutputSignal', 'Time streams to first output', onOff(v.firstOutputSignal)),
     s('pinIgnoresMargin', 'Pin ignores risk margin', v.pinIgnoresMargin === undefined ? undefined : onOff(v.pinIgnoresMargin)),
     s('targetTopShare', 'Target top share', v.targetTopShare ? `${v.targetTopShare}%` : 'off'),
     s('selection', 'Selection', v.selection),

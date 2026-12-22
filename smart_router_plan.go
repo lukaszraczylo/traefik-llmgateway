@@ -92,6 +92,8 @@ type routerPlan struct {
 	clientEnded bool
 	// capCut is set when the client's own cap cut the last answer.
 	capCut bool
+	// firstOutput times each attempt to its first output instead of its first byte.
+	firstOutput bool
 	// cacheHit is set when the response cache answered, so no model gave a sample.
 	cacheHit bool
 	hasImage bool
@@ -176,6 +178,7 @@ func (g *Gateway) planSmartRouter(ctx context.Context, rt *smartRouter, req map[
 		costBudget:   !g.cfg.AllowUnpricedWithCostBudget && scopesHaveCostBudget(scopes),
 	}
 	plan := &routerPlan{router: rt.name, reason: reason, floorCause: cls.floorCause, scoreBand: smartScoreBand(cls.score), startTier: rt.tiers[start].name, promptBytes: promptBytes, hasImage: hasImage, maxTokensSet: facts.outputTokens > 0, sess: sess, calibrate: rt.calibState != nil, bandit: rt.bandit, firstByte: rt.firstByte}
+	plan.firstOutput = rt.firstOutput
 	if rt.capCutNeutral {
 		plan.clientCap = clientOutputCap(req, endpoint, facts.outputTokens)
 	}

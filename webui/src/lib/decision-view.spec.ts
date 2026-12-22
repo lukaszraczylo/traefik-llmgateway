@@ -13,6 +13,7 @@ function view(over: Partial<AdminRouterView> = {}): AdminRouterView {
     askTextTail: true,
     toolFailAnchored: true,
     capCutNeutral: true,
+    firstOutputSignal: true,
     selection: 'ordered',
     calibration: { mode: 'off', delta: [], maxLower: 0, maxRaise: 0, freeze: false },
     saturationDowngrade: false,

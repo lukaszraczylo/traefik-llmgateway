@@ -51,7 +51,7 @@ func TestClientWriteFailure_CountsNothingAgainstTheProvider(t *testing.T) {
 			bucket := bucketFor(gw.limiter.now(), windowHour)
 			hash := smartArmHash(resolveCandidate{providerName: "alpha", upstreamModel: "a1"})
 			v, ok := gw.limiter.storeGetMulti([]string{
-				routerBanditKeyFor(routerName, "t0", hash, "n", bucket),
+				routerBanditKeyFor(routerName, "t0", hash, "n2", bucket),
 				routerCalibKeyFor(routerName, "t0", "n", bucket),
 				routerCalibKeyFor(routerName, "t0", "bad", bucket),
 			})

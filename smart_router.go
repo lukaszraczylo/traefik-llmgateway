@@ -54,6 +54,8 @@ type SmartRouterConfig struct {
 	ToolFailAnchored *bool `json:"toolFailAnchored,omitempty"`
 	// CapCutNeutral reads a length cut at the client's own cap as no evidence about the model; nil means on.
 	CapCutNeutral *bool `json:"capCutNeutral,omitempty"`
+	// FirstOutputSignal times a stream to its first output, not its first byte; nil means on.
+	FirstOutputSignal *bool `json:"firstOutputSignal,omitempty"`
 	// AskTextTail makes v2 score the head and the end of an ask longer than askTextCap; nil means on, false the head alone.
 	AskTextTail *bool               `json:"askTextTail,omitempty"`
 	Weights     *SmartRouterWeights `json:"weights,omitempty"`
@@ -188,6 +190,7 @@ type smartRouter struct {
 	askTextTail       bool
 	toolFailAnchored  bool
 	capCutNeutral     bool
+	firstOutput       bool
 	tierless          bool
 }
 
@@ -465,6 +468,7 @@ func compileSmartRouter(name string, cfg *SmartRouterConfig, routers map[string]
 	var bandit *smartBandit
 	if selection == smartSelectionAdaptive {
 		bandit = newSmartBandit(adaptive)
+		bandit.firstOutput = cfg.FirstOutputSignal == nil || *cfg.FirstOutputSignal
 	}
 	var balancer *smartBalancer
 	if selection == smartSelectionBalanced {
@@ -507,6 +511,7 @@ func compileSmartRouter(name string, cfg *SmartRouterConfig, routers map[string]
 		askTextTail:       cfg.AskTextTail == nil || *cfg.AskTextTail,
 		toolFailAnchored:  cfg.ToolFailAnchored == nil || *cfg.ToolFailAnchored,
 		capCutNeutral:     cfg.CapCutNeutral == nil || *cfg.CapCutNeutral,
+		firstOutput:       cfg.FirstOutputSignal == nil || *cfg.FirstOutputSignal,
 		mathStrict:        cfg.MathStrict,
 		relaxMarkerFloor:  cfg.RelaxMarkerFloor,
 		askStrip:          askStrip,

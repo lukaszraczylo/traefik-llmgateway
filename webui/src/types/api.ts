@@ -345,6 +345,8 @@ export interface AdminRouterView {
   toolFailAnchored: boolean
   /** True when a length cut at the client's own cap is no evidence about the model. */
   capCutNeutral: boolean
+  /** True when a stream is timed to its first output, not its first byte. */
+  firstOutputSignal: boolean
   /** True when the session pin leaves out the risk margin; absent when the router keeps no session. */
   pinIgnoresMargin?: boolean
   /** Highest percent of asks that reach the top tier by score; absent when off. */

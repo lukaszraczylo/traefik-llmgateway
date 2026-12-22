@@ -154,6 +154,10 @@ function addRule(): void {
           <input id="router-cap-cut" v-model="form.capCutNeutral" type="checkbox" class="size-4 rounded border-input" />
           <label for="router-cap-cut" class="text-xs font-medium text-muted-foreground">Ignore cuts at the client's own output cap</label>
         </div>
+        <div class="flex items-center gap-2">
+          <input id="router-first-output" v-model="form.firstOutputSignal" type="checkbox" class="size-4 rounded border-input" />
+          <label for="router-first-output" class="text-xs font-medium text-muted-foreground">Time streams to their first output</label>
+        </div>
         <div v-if="keepsSession(form)" class="flex items-center gap-2">
           <input id="router-pin-margin" v-model="form.pinIgnoresMargin" type="checkbox" class="size-4 rounded border-input" />
           <label for="router-pin-margin" class="text-xs font-medium text-muted-foreground">Session pin ignores the risk margin</label>

@@ -58,7 +58,10 @@ func (g *Gateway) affinityOrder(rt *smartRouter, tier string, cands []resolveCan
 	if sc == nil || !rt.loopAffinity() {
 		return cands
 	}
-	return smartAffinityOrder(sc.sess.cand, tier, cands, g.affinityEligible)
+	eligible := func(cand resolveCandidate) bool {
+		return g.affinityEligible(cand) && !rt.bandit.tooSlow(tier, cand, cands, g.affinityEligible)
+	}
+	return smartAffinityOrder(sc.sess.cand, tier, cands, eligible)
 }
 
 // affinityEligible refuses a saturated provider and one whose breaker is open or half-open.

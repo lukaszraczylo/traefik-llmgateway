@@ -171,6 +171,7 @@ type watchdogBody struct {
 	latencyStart    time.Time
 	rc              io.ReadCloser
 	fb              *firstByteGuard
+	probe           *outputProbe
 	cancel          context.CancelFunc
 	timer           *time.Timer
 	onTimeout       attemptRecorder
@@ -365,6 +366,9 @@ func (wb *watchdogBody) Read(p []byte) (int, error) {
 		if !wb.fb.satisfy() {
 			return 0, errFirstByteTimeout
 		}
+	}
+	if wb.probe != nil && n > 0 && !wb.probe.read(p[:n]) {
+		return 0, errFirstByteTimeout
 	}
 	if n > 0 && wb.onLatency != nil && atomic.LoadInt32(&wb.ttfbRecorded) == 0 {
 		wb.ttfb = time.Since(wb.latencyStart)

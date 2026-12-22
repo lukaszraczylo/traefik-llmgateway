@@ -416,6 +416,9 @@ func (g *Gateway) sendTranslatedMessages(ctx context.Context, w http.ResponseWri
 		aw.pingEvery, _ = g.cfg.Messages.pingInterval() // New already validated the value
 		aw.onPingPanic = func(rec any) { g.errorf("messages route: ping write panicked, pings stopped: %v", rec) }
 		defer aw.stopPings()
+		if probe := outputProbeFromContext(ctx); probe != nil && probe.hold != nil {
+			aw.muted = probe.hold.holding
+		}
 		streamed, serr := adapter.chatCompletion(ctx, aw, openaiReq)
 		if serr != nil {
 			return streamed, serr
