@@ -1079,6 +1079,19 @@ byte-identically to before multi-group support existed.
 | `tls` | `bool` | `false` | Dial Redis over TLS instead of plaintext, verifying the server certificate against `address`'s host. `false` preserves a plaintext connection exactly as before this field existed; enable it unless the path to Redis is already encrypted some other way (service-mesh mTLS, an stunnel/TLS sidecar, a private link). |
 | `sharedState` | `*bool` | `false` | Share breaker, in-flight, token-size and failed-auth state across replicas. Needs `address`; `true` without it is a construction error. See [Shared state across replicas](#shared-state-across-replicas). |
 
+#### A slow Redis
+
+A Redis that answers slowly, but answers, adds its delay to each request. The gateway bounds this delay for the limit counters. This bound is on by default and has no configuration key in this release.
+
+- An answer later than 500 ms is slow.
+- With `failOpen: true`, a request waits 500 ms at most for each limit write. Then it uses the in-process counters. The Redis write continues, so the shared counters keep the count.
+- With `failOpen: false`, a request always waits for the answer. A slow answer does not refuse that request.
+- Three slow answers one after another, with no fast answer between them, count as a store failure. Calls that wait on the same stall count as one slow answer.
+- After this failure, `failOpen` decides for 5 seconds: the in-process counters with `true`, or `503` with `false`. A Redis that stays slower than 500 ms therefore refuses most requests with `failOpen: false`.
+- With `failOpen: true`, one call at a time then tests Redis, until one answer is fast.
+
+The bound does not apply to the response cache, the shared state or the admin reads.
+
 ### Shared state across replicas
 
 Traefik calls `New()` once per route and runs several pods. Without `redis.sharedState`, each pod and each route instance keeps its own breaker and in-flight state. A dead provider then needs 3 failures on every pod before every pod skips it. Each pod also sees only a part of the real in-flight count.

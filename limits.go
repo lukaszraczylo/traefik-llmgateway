@@ -31,6 +31,13 @@ const storeErrorLogEvery = 30 * time.Second
 // separate recovery state needed.
 const storeDownLatchFor = 5 * time.Second
 
+// A store answer later than defaultStoreSlowAfter is slow. storeSlowStreak slow answers one after another,
+// with no fast answer between them, open the store-down latch.
+const (
+	defaultStoreSlowAfter = 500 * time.Millisecond
+	storeSlowStreak       = 3
+)
+
 // Window identifiers used throughout windowKey, counter metrics, and
 // retry-after calculation. windowHour is stats-only (v0.2 data-layer
 // task, see hourWindowTTL): checkAndCount/account both write it, but no
@@ -888,6 +895,7 @@ type limiter struct {
 	// admin.go).
 	lastStoreFailure time.Time    // guarded by logMu; zero means the store-down latch is not open (see storeLatched)
 	lastLogAt        time.Time    // guarded by logMu; last time a store error was logged
+	lastSlowAt       time.Time    // guarded by logMu; real time of the last counted slow answer
 	store            counterStore // configured backend; nil means always use fallback (see newLimiter)
 	// lastSeen throttles checkAndCount's own last-seen SET writes (Q6,
 	// DECISIONS) — always constructed by newLimiter (never nil), so every
@@ -978,6 +986,11 @@ type limiter struct {
 	// not "is the store currently failing" (storeLatched already answers
 	// that question for the enforcement path).
 	lastErrMsg string
+	// slowAfter bounds the wait for one limit store call; 0 waits for the client's own deadline and
+	// never counts a slow answer.
+	slowAfter time.Duration
+	// slowStreak is guarded by logMu.
+	slowStreak int
 	// failures is guarded by logMu.
 	failures storeFailureCounts
 	logMu    sync.Mutex
@@ -1002,6 +1015,8 @@ type limiter struct {
 	statsAdmin     bool
 	statsUserModel bool
 	statsLatency   bool
+	// slowProbing marks the one call that tests a slow store; guarded by logMu.
+	slowProbing bool
 }
 
 // rejectionScope is the (kind, id) key rejectionCounter accumulates
@@ -1198,6 +1213,7 @@ func newLimiter(store counterStore, failOpen bool) *limiter {
 		nowFn:       time.Now,
 		logf:        func(string, ...any) {},
 		failOpen:    failOpen,
+		slowAfter:   defaultStoreSlowAfter,
 		spawnTokens: make(chan struct{}, providerAttemptSpawnCap),
 		lastSeen:    &lastSeenGate{},
 		pacedSlots:  &pacedSlotGate{},
@@ -1425,13 +1441,122 @@ func (l *limiter) storeIncrMulti(entries []counterIncr) (v []int64, ok bool) {
 	if l.storeLatched() {
 		return l.failPolicyIncrMulti(entries)
 	}
-	v, err := l.store.incrMulti(entries)
-	if err == nil {
-		return v, true
+	r := l.callStore(storeOpIncr, func() *storeReply {
+		got, err := l.store.incrMulti(entries)
+		return &storeReply{incr: got, err: err}
+	})
+	if r != nil {
+		return r.incr, true
 	}
-	l.countStoreError(storeOpIncr)
-	l.recordStoreFailure(err)
 	return l.failPolicyIncrMulti(entries)
+}
+
+// storeReply is the outcome of one limit store call.
+type storeReply struct {
+	err        error
+	incr, read []int64
+}
+
+var errStoreSlow = errors.New("limit store answers too slowly")
+
+// callStore runs one write against the configured store and returns nil when the fail policy must decide instead.
+// With failOpen it waits slowAfter at most: the call still completes, so the store keeps its counts.
+// With failOpen false it always waits, because giving up would refuse a request the store can still admit.
+func (l *limiter) callStore(op string, call func() *storeReply) *storeReply {
+	if l.slowAfter <= 0 || !l.failOpen {
+		started := time.Now()
+		r := call()
+		if r.err != nil {
+			l.countStoreError(op)
+			l.recordStoreFailure(r.err)
+			return nil
+		}
+		if l.slowAfter > 0 {
+			l.judgeStoreAnswer(started, time.Since(started) >= l.slowAfter)
+		}
+		return r
+	}
+
+	probe, ok := l.claimStoreCall()
+	if !ok {
+		return nil
+	}
+	started := time.Now()
+	done := make(chan *storeReply, 1)
+	go func() {
+		r := &storeReply{err: errStoreSlow}
+		defer func() {
+			if rec := recover(); rec != nil {
+				l.logf("limit store call panicked: %v", rec)
+			}
+			if r.err != nil {
+				l.countStoreError(op)
+				l.recordStoreFailure(r.err)
+			}
+			// The client's own call deadline bounds how long a probe holds the slot.
+			if probe {
+				l.releaseStoreProbe()
+			}
+			done <- r
+		}()
+		r = call()
+	}()
+
+	t := time.NewTimer(l.slowAfter)
+	defer t.Stop()
+	select {
+	case r := <-done:
+		if r.err != nil {
+			return nil
+		}
+		l.judgeStoreAnswer(started, false)
+		return r
+	case <-t.C:
+		l.judgeStoreAnswer(started, true)
+		return nil
+	}
+}
+
+// claimStoreCall lets one call at a time test a store that has been answering slowly.
+func (l *limiter) claimStoreCall() (probe, ok bool) {
+	l.logMu.Lock()
+	defer l.logMu.Unlock()
+	if l.slowStreak < storeSlowStreak {
+		return false, true
+	}
+	if l.slowProbing {
+		return false, false
+	}
+	l.slowProbing = true
+	return true, true
+}
+
+func (l *limiter) releaseStoreProbe() {
+	l.logMu.Lock()
+	defer l.logMu.Unlock()
+	l.slowProbing = false
+}
+
+// judgeStoreAnswer counts slow answers in a row. A call that started before the last counted one shares
+// its stall, so one stall under load counts once.
+func (l *limiter) judgeStoreAnswer(started time.Time, slow bool) {
+	l.logMu.Lock()
+	if !slow {
+		l.slowStreak = 0
+		l.logMu.Unlock()
+		return
+	}
+	if !started.After(l.lastSlowAt) {
+		l.logMu.Unlock()
+		return
+	}
+	l.lastSlowAt = time.Now()
+	l.slowStreak++
+	trip := l.slowStreak >= storeSlowStreak
+	l.logMu.Unlock()
+	if trip {
+		l.recordStoreFailure(errStoreSlow)
+	}
 }
 
 // failPolicyIncrMulti mirrors failPolicyGetMulti for a batch increment.
@@ -1458,13 +1583,13 @@ func (l *limiter) storeIncrAndGetMulti(entries []counterIncr, reads []string) (i
 		return incrVals, readVals, true, false
 	}
 	if !l.storeLatched() {
-		var err error
-		incrVals, readVals, err = l.store.incrAndGetMulti(entries, reads)
-		if err == nil {
-			return incrVals, readVals, true, false
+		r := l.callStore(storeOpIncrGet, func() *storeReply {
+			incr, read, err := l.store.incrAndGetMulti(entries, reads)
+			return &storeReply{incr: incr, read: read, err: err}
+		})
+		if r != nil {
+			return r.incr, r.read, true, false
 		}
-		l.countStoreError(storeOpIncrGet)
-		l.recordStoreFailure(err)
 	}
 	incrVals, readVals, ok = l.failPolicyIncrAndGetMulti(entries, reads)
 	return incrVals, readVals, ok, ok
