@@ -1,3 +1,5 @@
+import { kindLabel } from '@/lib/events-filter'
+import { formatTimestamp } from '@/lib/format'
 import type { AdminEventView } from '@/types/api'
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
@@ -40,4 +42,18 @@ export function collapseEvents(events: readonly AdminEventView[]): EventGroup[] 
     out.push({ event: e, count: 1, key: `${base}|${n}` })
   }
   return out
+}
+
+/** eventDetails lists what an opened event row shows; a field the event lacks reads as a dash. */
+export function eventDetails(e: AdminEventView): Array<{ label: string; value: string }> {
+  const fields: Array<[string, string | undefined]> = [
+    ['Time', formatTimestamp(e.time)],
+    ['Kind', kindLabel(e.kind)],
+    ['User', e.user],
+    ['Group', e.group],
+    ['Provider', e.provider],
+    ['Model', e.model],
+    ['Message', e.message],
+  ]
+  return fields.map(([label, value]) => ({ label, value: value || '—' }))
 }
