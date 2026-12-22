@@ -4,11 +4,13 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -292,5 +294,39 @@ func TestDenialEvents_UnknownModel(t *testing.T) {
 	events := gw.events.ring.snapshot(1)
 	if len(events) != 1 || events[0].Model != "nope" || events[0].Status != 404 {
 		t.Errorf("events = %+v", events)
+	}
+}
+
+func TestRequestLog_NotOursKeepsAnOuterRequestIDHeader(t *testing.T) {
+	gw, _ := newLogGateway(t, nil, func(c *Config) { c.PassthroughUnknown = true })
+	rec := httptest.NewRecorder()
+	rec.Header().Set("X-Request-Id", "outer-7")
+	gw.ServeHTTP(rec, logRequest("GET", "/app", "", ""))
+	if got := rec.Header().Get("X-Request-Id"); got != "outer-7" {
+		t.Errorf("header = %q, want the outer middleware's value", got)
+	}
+}
+
+// Run with -race: a ping writes through the recorder from a timer goroutine.
+func TestRequestLog_ClientLeavesDuringPings(t *testing.T) {
+	srv := silentUpstream(t, time.Minute, testFirstChunk, testLastChunks)
+	gw := newPingGateway(t, "1ms", srv.URL)
+	sink := &logSink{}
+	gw.requestOut = sink
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	var pings int32
+	w := &hookWriter{recordingWriter: newRecordingWriter()}
+	w.onWrite = func(frame string) error {
+		if frame == testPingFrame && atomic.AddInt32(&pings, 1) >= 3 {
+			cancel()
+			return errors.New("client gone")
+		}
+		return nil
+	}
+	gw.ServeHTTP(w, newMessagesRequest(t, streamMessagesBody("gpt-test"), "x-api-key", "sk-alice").WithContext(ctx))
+	line := sink.one(t)
+	if line["clientCanceled"] != true || line["status"] != 200.0 || line["streamCut"] == true {
+		t.Errorf("line = %v, want a client cancel of a started stream", line)
 	}
 }

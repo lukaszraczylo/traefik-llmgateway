@@ -31,7 +31,7 @@ func TestWave2_Defaults(t *testing.T) {
 	if d, err := cfg.bodyReadTimeout(); err != nil || d != 5*time.Minute {
 		t.Errorf("bodyReadTimeout = %v, %v", d, err)
 	}
-	for global, want := range map[int]int{1: 1, 2: 1, 8: 4, 9: 4} {
+	for global, want := range map[int]int{1: 1, 3: 3, 7: 7, 8: 4, 9: 4, 24: 12} {
 		if got := cfg.bodySlotsPerUser(global); got != want {
 			t.Errorf("bodySlotsPerUser(%d) = %d, want %d", global, got, want)
 		}
@@ -88,6 +88,9 @@ func TestWave2_ExplicitValues(t *testing.T) {
 	}
 	if got := cfg.bodySlotsPerUser(8); got != 3 {
 		t.Errorf("bodySlotsPerUser = %d", got)
+	}
+	if got := (&Config{MaxBodySlotsPerUser: 1}).bodySlotsPerUser(3); got != 1 {
+		t.Errorf("explicit 1 of 3 = %d", got)
 	}
 	if got := cfg.bodySlotsPerUser(2); got != 2 {
 		t.Errorf("bodySlotsPerUser above global = %d", got)

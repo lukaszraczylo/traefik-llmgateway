@@ -942,6 +942,7 @@ type Gateway struct {
 	unauthorizedGate              logGate
 	forbiddenGate                 logGate
 	unknownModelGate              logGate
+	userSlotsGate                 logGate
 	maxTotalDuration              time.Duration
 	bodyReadTimeout               time.Duration
 	name                          string
@@ -1802,9 +1803,7 @@ func (g *Gateway) route(sw *statusTrackingWriter, r *http.Request, rec *requestR
 		restoreRelayHardeningHeaders(sw.Header(), outerHardening)
 		// Not this gateway's request: no log line, no id, no deadline.
 		rec.notOurs = true
-		if rec.idHeader != "" {
-			sw.Header().Del(rec.idHeader)
-		}
+		rec.releaseResponseID(sw.Header())
 		rec.writer.guard.commit()
 		g.next.ServeHTTP(sw, r)
 		return

@@ -56,6 +56,7 @@ type requestRecord struct {
 	tier         string
 	routerReason string
 	denyReason   string
+	priorID      []string
 	attempts     int
 	promptTokens int64
 	outputTokens int64
@@ -212,6 +213,7 @@ func (g *Gateway) beginRequest(w http.ResponseWriter, r *http.Request) (*request
 		rec.id = newRequestID()
 	} else {
 		rec.id = requestIDFor(r, rec.idHeader)
+		rec.priorID = w.Header().Values(rec.idHeader)
 		w.Header().Set(rec.idHeader, rec.id)
 	}
 	for _, name := range g.cfg.RequestLog.headers() {
@@ -242,6 +244,7 @@ type requestLogLine struct {
 	Tier           string            `json:"tier,omitempty"`
 	RouterReason   string            `json:"routerReason,omitempty"`
 	Outcome        string            `json:"outcome"`
+	Reason         string            `json:"reason,omitempty"`
 	Attempts       int               `json:"attempts"`
 	Status         int               `json:"status"`
 	PromptTokens   int64             `json:"promptTokens"`
@@ -253,6 +256,18 @@ type requestLogLine struct {
 	StreamCut      bool              `json:"streamCut,omitempty"`
 	CacheHit       bool              `json:"cacheHit,omitempty"`
 	ClientCanceled bool              `json:"clientCanceled"`
+}
+
+// releaseResponseID puts back what the response held before beginRequest, for a request that is
+// not this gateway's.
+func (rec *requestRecord) releaseResponseID(h http.Header) {
+	if rec.idHeader == "" {
+		return
+	}
+	h.Del(rec.idHeader)
+	for _, v := range rec.priorID {
+		h.Add(rec.idHeader, v)
+	}
 }
 
 // finishRequest runs after recoverPanic, on every exit of ServeHTTP. client is the context of the
@@ -302,7 +317,7 @@ func (g *Gateway) finishRequest(rec *requestRecord, client context.Context) {
 		Time: rec.start.UTC().Format(time.RFC3339Nano), Log: "request", Gateway: g.name,
 		RequestID: rec.id, Method: bounded(rec.method), Path: rec.path, Route: rec.route,
 		User: rec.user, Group: rec.group, Model: rec.model, ServedModel: rec.servedModel,
-		Provider: rec.provider, Tier: rec.tier, RouterReason: rec.routerReason, Outcome: outcome,
+		Provider: rec.provider, Tier: rec.tier, RouterReason: rec.routerReason, Outcome: outcome, Reason: rec.denyReason,
 		Headers: rec.headers, Attempts: rec.attempts, Status: status,
 		PromptTokens: rec.promptTokens, OutputTokens: rec.outputTokens, CostMicroUSD: rec.costMicroUSD,
 		DurationMs: elapsed.Milliseconds(), Stream: stream, StreamCut: cut, CacheHit: rec.cacheHit,

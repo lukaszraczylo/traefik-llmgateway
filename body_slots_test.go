@@ -7,6 +7,8 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"strings"
+	"sync/atomic"
 	"testing"
 	"time"
 )
@@ -130,21 +132,22 @@ func TestMaxBodySlotsPerUser(t *testing.T) {
 		name  string
 		limit int
 		want  int
-	}{{"default is half", 0, 503}, {"global count restores", 4, 200}} {
+	}{{"default is half", 0, 503}, {"global count restores", 8, 200}} {
 		t.Run(tc.name, func(t *testing.T) {
 			gw, _ := newLogGateway(t, nil, func(c *Config) {
-				c.MaxInFlightBodyRequests = 4
+				c.MaxInFlightBodyRequests = 8
 				c.MaxBodySlotsPerUser = tc.limit
 			})
 			srv := httptest.NewServer(gw)
 			t.Cleanup(srv.Close)
 			addr := srv.Listener.Addr().String()
-			openUpload(t, addr, "sk-alice-secret", "{", 100)
-			openUpload(t, addr, "sk-alice-secret", "{", 100)
-			waitHeld(t, gw, "alice", 2)
+			for i := 0; i < 4; i++ {
+				openUpload(t, addr, "sk-alice-secret", "{", 100)
+			}
+			waitHeld(t, gw, "alice", 4)
 			conn := openUpload(t, addr, "sk-alice-secret", deadlineBody, len(deadlineBody))
 			if got := readStatus(t, conn); got != tc.want {
-				t.Fatalf("third request of alice = %d, want %d", got, tc.want)
+				t.Fatalf("fifth request of alice = %d, want %d", got, tc.want)
 			}
 			// Another user still has room.
 			other := openUpload(t, addr, "sk-bob-secret", deadlineBody, len(deadlineBody))
@@ -160,5 +163,95 @@ func TestMaxBodySlotsPerUser_Default(t *testing.T) {
 	want := cap(gw.bodyAdmission) / 2
 	if gw.userSlots.limit != want {
 		t.Errorf("limit = %d, want %d", gw.userSlots.limit, want)
+	}
+}
+
+// Three global slots are below the share rule: one user can use all of them, as before.
+func TestMaxBodySlotsPerUser_SmallPoolHasNoShare(t *testing.T) {
+	gw, _ := newLogGateway(t, nil, func(c *Config) { c.MaxInFlightBodyRequests = 3 })
+	srv := httptest.NewServer(gw)
+	t.Cleanup(srv.Close)
+	var conns []net.Conn
+	for i := 0; i < 3; i++ {
+		conns = append(conns, openUpload(t, srv.Listener.Addr().String(), "sk-alice-secret", deadlineBody[:10], len(deadlineBody)))
+	}
+	waitHeld(t, gw, "alice", 3)
+	for i, conn := range conns {
+		_, _ = io.WriteString(conn, deadlineBody[10:])
+		if got := readStatus(t, conn); got != http.StatusOK {
+			t.Errorf("upload %d = %d, want 200", i, got)
+		}
+	}
+}
+
+func TestMaxBodySlotsPerUser_RefusalNamesTheUser(t *testing.T) {
+	gw, sink := newLogGateway(t, nil, func(c *Config) {
+		c.MaxInFlightBodyRequests = 3
+		c.MaxBodySlotsPerUser = 1
+	})
+	srv := httptest.NewServer(gw)
+	t.Cleanup(srv.Close)
+	addr := srv.Listener.Addr().String()
+	openUpload(t, addr, "sk-alice-secret", "{", 100)
+	waitHeld(t, gw, "alice", 1)
+	for i := 0; i < 3; i++ {
+		if got := readStatus(t, openUpload(t, addr, "sk-alice-secret", deadlineBody, len(deadlineBody))); got != http.StatusServiceUnavailable {
+			t.Fatalf("status = %d, want 503", got)
+		}
+	}
+	events := gw.events.ring.snapshot(eventRingCap)
+	if len(events) != 1 || events[0].Kind != eventKindCapacity || events[0].User != "alice" || events[0].Message != userSlotsFullReason {
+		t.Errorf("events = %+v, want one capacity event for alice", events)
+	}
+	for deadline := time.Now().Add(3 * time.Second); len(sink.lines(t)) < 3 && time.Now().Before(deadline); {
+		time.Sleep(5 * time.Millisecond)
+	}
+	for _, line := range sink.lines(t) {
+		if line["reason"] != userSlotsFullReason {
+			t.Errorf("line = %v, want the reason", line)
+		}
+	}
+}
+
+func TestBodyRefusal_PassthroughPeekNeverReachesTheUpstream(t *testing.T) {
+	big := `{"pad":"` + strings.Repeat("a", maxModelPeekBytes) + `","model":"m1"}`
+	for _, tc := range []struct {
+		name   string
+		status int
+		hold   bool
+	}{{"no slot", http.StatusServiceUnavailable, true}, {"too slow", http.StatusRequestTimeout, false}} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls int32
+			gw, _ := newLogGateway(t, func(http.ResponseWriter, *http.Request) { atomic.AddInt32(&calls, 1) }, func(c *Config) {
+				c.BodyReadTimeout = "200ms"
+				c.MaxBodySlotsPerUser = 1
+				c.Users.Inline[0].Limits = &LimitsConfig{CostPerDayUSD: 5}
+				c.Pricing = map[string]*ModelPricing{"m1": {InputPerM: 1, OutputPerM: 1}}
+			})
+			srv := httptest.NewServer(gw)
+			t.Cleanup(srv.Close)
+			if tc.hold && !gw.userSlots.acquire("alice") {
+				t.Fatal("cannot hold the slot")
+			}
+			conn, err := net.Dial("tcp", srv.Listener.Addr().String())
+			if err != nil {
+				t.Fatalf("dial: %v", err)
+			}
+			t.Cleanup(func() { _ = conn.Close() })
+			sent := big
+			if !tc.hold {
+				sent = big[:maxModelPeekBytes+10]
+			}
+			go func() {
+				_, _ = fmt.Fprintf(conn, "POST /openai/v1/chat/completions HTTP/1.1\r\nHost: x\r\nAuthorization: Bearer sk-alice-secret\r\nContent-Type: application/json\r\nContent-Length: %d\r\n\r\n%s", len(big), sent)
+			}()
+			if got := readStatus(t, conn); got != tc.status {
+				t.Fatalf("status = %d, want %d", got, tc.status)
+			}
+			time.Sleep(50 * time.Millisecond)
+			if n := atomic.LoadInt32(&calls); n != 0 {
+				t.Errorf("upstream calls = %d, want 0", n)
+			}
+		})
 	}
 }

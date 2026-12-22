@@ -95,14 +95,16 @@ func (c *Config) bodyReadTimeout() (time.Duration, error) {
 	return optionalDuration("bodyReadTimeout", c.BodyReadTimeout, defaultBodyReadTimeout)
 }
 
-// bodySlotsPerUser returns one user's share of globalSlots body-admission slots.
+// bodySlotsPerUser returns one user's share of globalSlots body-admission slots. Unset, a pool
+// below minBodyAdmissionCap has no share: half of a few slots would refuse parallel uploads that
+// one busy user sends today.
 func (c *Config) bodySlotsPerUser(globalSlots int) int {
 	// Yaegi v0.16.1 has no min or max builtin.
 	slots := c.MaxBodySlotsPerUser
 	if slots <= 0 {
-		slots = globalSlots / 2
-		if slots < 1 {
-			slots = 1
+		slots = globalSlots
+		if globalSlots >= minBodyAdmissionCap {
+			slots = globalSlots / 2
 		}
 	}
 	if slots > globalSlots {

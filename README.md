@@ -509,7 +509,7 @@ config accepts them as YAML, which decodes to the same JSON shape.
 | `requestIdHeader` | `string` | `X-Request-Id` | Header of the request ID, or `off` — see [Request ID](#request-id). |
 | `maxTotalDuration` | `string` (Go duration) | empty | Limit for one request before its first response byte — see [Total request duration](#total-request-duration). |
 | `bodyReadTimeout` | `string` (Go duration) | `5m` | Limit for a slow request body — see [Body-admission limit](#body-admission-limit). `0` turns it off. |
-| `maxBodySlotsPerUser` | `int` | `0` (half) | Body-admission slots of one user — see [Body-admission limit](#body-admission-limit). |
+| `maxBodySlotsPerUser` | `int` | `0` (half from 8 slots up, else no cap) | Body-admission slots of one user — see [Body-admission limit](#body-admission-limit). |
 | `maxInFlightBodyRequests` | `int` | `0` (self-tuned) | Caps how many unified/media requests may concurrently be inside their own request-body read+decode step — see [Body-admission limit](#body-admission-limit). `0` self-tunes from the host's own `GOMAXPROCS`; a positive value pins an exact cap instead, clamped to a maximum of 10,000. |
 
 > **Upgrading from v0.1**: `POST /v1/images/generations`, `POST
@@ -2420,10 +2420,15 @@ released, so this never becomes a ceiling on total concurrent requests.
   stay open until the client disconnects, or until the entrypoint read
   timeout of Traefik ends it.
 - `maxBodySlotsPerUser` caps the slots that one user holds. `0` (the default)
-  means half of the slots of one replica, and at least 1. A user over the cap
-  gets `503` with `Retry-After`. Each replica counts its own slots. Set the
-  value to the global slot count to remove the cap. All anonymous callers count
-  as one user.
+  means half of the slots of one replica when it has 8 slots or more. With
+  fewer than 8 slots there is no cap: half of a few slots refuses parallel
+  uploads that one busy user can send without the cap. An explicit value
+  always applies, up to the slot count. Each replica counts its own slots.
+- A user over the cap gets `503` with `Retry-After`. The log line and a
+  `capacity` event give the reason `one user holds too many request body
+  slots`. A full server gives `server is at capacity`.
+- All anonymous callers count as one user. Thus one anonymous caller can fill
+  the anonymous share, and other anonymous callers then get `503`.
 - On exhaustion (every slot in use at that instant), the request gets an
   immediate **503** with a `Retry-After` header — never queued, never
   blocked.
@@ -2667,6 +2672,7 @@ The gateway writes one JSON line to stderr for each request that it answers. It 
 | `stream`, `streamCut`, `cacheHit` | A stream, a stream that failed after it started, a response cache hit |
 | `promptTokens`, `completionTokens`, `costMicroUsd` | Usage that the gateway accounted |
 | `firstByteMs`, `durationMs` | Time to the first response byte, and total time |
+| `reason` | Why the gateway refused the request, when it has one |
 | `headers` | The request headers that `requestLog.headers` names |
 
 The line never holds a prompt, an answer, a key, an `Authorization` value or a query string. The gateway cuts each value that a client controls to 256 bytes and JSON escapes it. `requestLog.enabled: false` turns the log off. `requestLog.headers` is empty by default. The gateway refuses a credential header in that list at start.

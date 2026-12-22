@@ -17,6 +17,9 @@ const (
 	bodyReadChunk = 64 << 10
 )
 
+// userSlotsFullReason tells a full user share apart from a full server.
+const userSlotsFullReason = "one user holds too many request body slots"
+
 var errBodyRefused = errors.New("llmgateway: the gateway stopped reading the request body")
 
 // userSlots caps how many body-admission slots one user holds, so that one user's slow uploads
@@ -63,6 +66,7 @@ type slotBody struct {
 	io.ReadCloser
 	slots     *userSlots
 	rec       *requestRecord
+	gate      func()
 	err       error
 	user      string
 	timeout   time.Duration
@@ -83,6 +87,7 @@ func (g *Gateway) guardBody(r *http.Request, userName string) *slotBody {
 		ReadCloser: r.Body, slots: g.userSlots, rec: rec, user: userName,
 		timeout: g.bodyReadTimeout, anthropic: anthropicRoute(rec.route),
 	}
+	b.gate = func() { g.recordUserSlotsFull(rec) }
 	r.Body = b
 	return b
 }
@@ -109,6 +114,10 @@ func (b *slotBody) Read(p []byte) (int, error) {
 	if !b.held {
 		if !b.slots.acquire(b.user) {
 			b.rec.writer.Header().Set("Retry-After", strconv.Itoa(bodyAdmissionRetryAfterSeconds))
+			b.rec.deny(userSlotsFullReason)
+			if b.gate != nil {
+				b.gate()
+			}
 			b.refuse(http.StatusServiceUnavailable, "server_error", "you have too many request bodies in progress; try again shortly")
 			return 0, b.err
 		}
@@ -186,4 +195,16 @@ func (b *slotBody) refuse(status int, errType, msg string) {
 	}
 	w.Flush()
 	w.sealed = true
+}
+
+func (g *Gateway) recordUserSlotsFull(rec *requestRecord) {
+	log, suppressed := g.userSlotsGate.shouldLog(time.Now())
+	if !log {
+		return
+	}
+	g.logf("request body refused: %s (user %q)%s", userSlotsFullReason, rec.user, suppressedSuffix(suppressed))
+	g.recordEvent(gatewayEvent{
+		RequestID: rec.id, User: rec.user, Group: rec.group, Route: rec.route, Kind: eventKindCapacity,
+		Status: http.StatusServiceUnavailable, Message: userSlotsFullReason,
+	})
 }
