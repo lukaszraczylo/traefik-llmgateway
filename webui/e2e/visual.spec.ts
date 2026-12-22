@@ -292,7 +292,7 @@ test('config clears an unknown helper sel with replace', async ({ page }) => {
 })
 
 // Smoke check only: the page never renders secret-shaped strings. The real redaction guard is the Go side
-// (admin_config_guard_test.go, nonSecretConfigKeys); a fixture that redacts would test the mock, not the product.
+// (admin_config_test.go, nonSecretConfigKeys); a fixture that redacts would test the mock, not the product.
 test('config sections fold and filter, and the page shows no secret-shaped strings', async ({ page }) => {
   await page.setViewportSize(VIEWPORTS.desktop)
   await visit(page, '#config', 'live', 'light')

@@ -41,7 +41,7 @@ func newRedisStore(client *respClient) *redisStore {
 // hot counters.
 const expireOnceCacheMax = 4096
 
-// needsExpireBatch is needsExpire (redis_store_helpers_test.go's
+// needsExpireBatch is needsExpire (helpers_test.go's
 // test-only single-key wrapper — every production call site now goes
 // through this batched form) extended to a whole incrMulti/
 // incrAndGetMulti batch: it takes expireMu ONCE for the whole slice

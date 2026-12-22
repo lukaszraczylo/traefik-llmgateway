@@ -4063,7 +4063,7 @@ chooses explicitly).
   histograms) — see [`AdminStatsConfig`](#adminstatsconfig-adminstats)
   above.
 
-**Redis cost — measured, not estimated** (`stats_write_test.go`, a real
+**Redis cost — measured, not estimated** (`stats_read_test.go`, a real
 `Gateway` driven through one single-group chat request, counting calls to
 its `counterStore`; a `redisStore` call always pipelines its whole batch
 into ONE network round trip regardless of how many entries it carries, so
@@ -4071,9 +4071,9 @@ counting calls is exactly counting round trips):
 
 | Configuration | `counterStore` round trips per request |
 |---|---|
-| `admin.enabled: false` | 3 (2 sync — `checkAndCount`, `accountWith` — + 1 async — `recordProviderAttempt`) — `l.statsAdmin` (`adminEnabled(cfg)`, `newConfiguredLimiter`) is false, so no "always-on-with-admin" family, last-seen included, ever writes (`TestRoundTrips_SingleGroupChat_Defaults_TwoSyncOneAsync`, `stats_write_test.go`) |
+| `admin.enabled: false` | 3 (2 sync — `checkAndCount`, `accountWith` — + 1 async — `recordProviderAttempt`) — `l.statsAdmin` (`adminEnabled(cfg)`, `newConfiguredLimiter`) is false, so no "always-on-with-admin" family, last-seen included, ever writes (`TestRoundTrips_SingleGroupChat_Defaults_TwoSyncOneAsync`, `stats_read_test.go`) |
 | `admin.enabled: true` (`admin.stats.userModel`/`latency` on or off — **both default off, and neither changes this row**: `l.statsAdmin` is `adminEnabled(cfg)` alone, so last-seen and the rest of the always-on family are gated on `admin.enabled` by itself), cache miss or no cache, this scope's last-seen already written within `lastSeenGateThrottle` by this replica | 3 — every new counter family except last-seen rides one of the two existing sync batches above, never a new round trip; `userModel`/`latency`, when on, add entries to those SAME batches, never a new call |
-| Same as above, but this scope's last-seen is DUE (its first admitted request ever, or `lastSeenGateThrottle` — 60s — has elapsed since this replica's last write for it) | 4 — adds `recordLastSeen`'s own async write (P9 fix, moved off `checkAndCount`'s own batch — see [Limits and accounting](#limits-and-accounting)). This is the common case for a request from a SCOPE'S FIRST admitted request under a fresh limiter, `admin.enabled: true` regardless of the opt-in stats (`TestRoundTrips_SingleGroupChat_AdminEnabledStatsOff_FourRoundTripsWhenLastSeenDue`, `TestRoundTrips_SingleGroupChat_AllStatsOn_NoNewSyncRoundTrips`, `stats_write_test.go`) |
+| Same as above, but this scope's last-seen is DUE (its first admitted request ever, or `lastSeenGateThrottle` — 60s — has elapsed since this replica's last write for it) | 4 — adds `recordLastSeen`'s own async write (P9 fix, moved off `checkAndCount`'s own batch — see [Limits and accounting](#limits-and-accounting)). This is the common case for a request from a SCOPE'S FIRST admitted request under a fresh limiter, `admin.enabled: true` regardless of the opt-in stats (`TestRoundTrips_SingleGroupChat_AdminEnabledStatsOff_FourRoundTripsWhenLastSeenDue`, `TestRoundTrips_SingleGroupChat_AllStatsOn_NoNewSyncRoundTrips`, `stats_read_test.go`) |
 | Cache hit (`cache.enabled: true`, `admin.enabled: true`), last-seen already throttled | 2 (`checkAndCount` + `recordCacheHit`'s async write) — `accountWith`/`recordProviderAttempt` never run at all, since the hit branch returns before either is reached |
 | Cache hit, last-seen due | 3 — adds `recordLastSeen`'s own async write, same condition as the row above |
 
@@ -5075,6 +5075,12 @@ make build-binary     # builds the standalone binary (form B) to bin/llmgateway
 make docker-build     # multi-arch image via buildx; override IMAGE/PLATFORMS/DOCKER_OUTPUT
 make run-local        # builds, then runs the binary against LLMGW_CONFIG
 ```
+
+The tests stay beside the code, because they use private code of the package.
+Name a test file after the source file that it tests: `limits.go` has
+`limits_test.go`. If that file is too long, add a topic: `limits_store_test.go`.
+Put shared test helpers in `helpers_test.go`. The repository checks are in
+`repository_test.go`, and the security regressions are in `security_test.go`.
 
 `make admin-ui` needs Node (developed against v22 / npm 11) but nothing
 else does: `admin_assets_gen.go` is committed, so `make test`/`make

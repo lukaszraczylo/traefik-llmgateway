@@ -386,7 +386,7 @@ func exerciseAdminRedesignStats(i *interp.Interpreter, pkgName string) error {
 	// request: the SAME body again, a cache HIT (recordCacheHit's own
 	// async chit/csave write) — exactly the shape
 	// TestRoundTrips_SingleGroupChat_CacheHit_AddsExactlyOneAsyncRoundTrip
-	// (stats_write_test.go) drives compiled, now proven under Yaegi too.
+	// (stats_read_test.go) drives compiled, now proven under Yaegi too.
 	missRec, missErr := chat()
 	if missErr != nil {
 		return missErr

@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"math"
 	"net/http"
 	"net/http/httptest"
@@ -17,6 +18,7 @@ import (
 	"unicode/utf8"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // goldenTestdataDir is where every fixture this file walks lives.
@@ -1238,4 +1240,519 @@ func TestAnthropicResponseFormatWithoutATypeIsDropped(t *testing.T) {
 			t.Errorf("response_format %v: dropped = %v", v, got)
 		}
 	}
+}
+
+func TestTranslateSystemKeepsCacheControl(t *testing.T) {
+	cc := map[string]any{"type": "ephemeral"}
+	req := map[string]any{
+		"model": "claude-x",
+		"messages": []any{
+			map[string]any{"role": "system", "content": []any{
+				map[string]any{"type": "text", "text": "A"},
+				map[string]any{"type": "text", "text": "B", "cache_control": cc},
+			}},
+			map[string]any{"role": "user", "content": "hi"},
+		},
+	}
+	out, err := anthropicRequestFromOpenAI(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := []any{
+		map[string]any{"type": "text", "text": "A"},
+		map[string]any{"type": "text", "text": "B", "cache_control": map[string]any{"type": "ephemeral"}},
+	}
+	if !reflect.DeepEqual(out["system"], want) {
+		t.Fatalf("system = %#v, want %#v", out["system"], want)
+	}
+	if _, ok := req["messages"].([]any)[0].(map[string]any)["content"].([]any)[1].(map[string]any)["cache_control"]; !ok {
+		t.Fatal("input mutated")
+	}
+}
+
+func TestTranslateSystemNoMarkersUnchanged(t *testing.T) {
+	req := map[string]any{
+		"model": "claude-x",
+		"messages": []any{
+			map[string]any{"role": "system", "content": "A"},
+			map[string]any{"role": "developer", "content": "B"},
+			map[string]any{"role": "user", "content": "hi"},
+		},
+	}
+	out, err := anthropicRequestFromOpenAI(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out["system"] != "A\n\nB" {
+		t.Fatalf("system = %#v", out["system"])
+	}
+}
+
+func systemReq(parts ...any) map[string]any {
+	return map[string]any{
+		"model": "claude-x",
+		"messages": []any{
+			map[string]any{"role": "system", "content": parts},
+			map[string]any{"role": "user", "content": "hi"},
+		},
+	}
+}
+
+func TestTranslateSystemEmptyMarkedPartKeepsString(t *testing.T) {
+	cc := map[string]any{"type": "ephemeral"}
+	out, err := anthropicRequestFromOpenAI(systemReq(
+		map[string]any{"type": "text", "text": "", "cache_control": cc}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out["system"] != "" {
+		t.Fatalf("system = %#v, want empty string", out["system"])
+	}
+}
+
+func TestTranslateSystemEmptyMarkedPartWithOthers(t *testing.T) {
+	cc := map[string]any{"type": "ephemeral"}
+	out, err := anthropicRequestFromOpenAI(systemReq(
+		map[string]any{"type": "text", "text": "A"},
+		map[string]any{"type": "text", "text": "", "cache_control": cc},
+		map[string]any{"type": "text", "text": "B"}))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if out["system"] != "A\n\nB" {
+		t.Fatalf("system = %#v", out["system"])
+	}
+}
+
+func TestAnthropicTemperatureClamp(t *testing.T) {
+	tests := []struct {
+		name    string
+		in      any
+		want    any
+		dropped []string
+	}{
+		{"above one", 1.5, anthropicMaxTemperature, []string{droppedTemperature}},
+		{"above one as json.Number", json.Number("2"), anthropicMaxTemperature, []string{droppedTemperature}},
+		{"exactly one", json.Number("1"), json.Number("1"), nil},
+		{"below one", 0.3, 0.3, nil},
+		{"not a number", "hot", "hot", nil},
+		{"null", nil, nil, nil},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			req := withField("temperature", tt.in)
+			out, err := anthropicRequestFromOpenAI(req)
+			require.NoError(t, err)
+			assert.Equal(t, tt.want, out["temperature"])
+			assert.Equal(t, tt.dropped, anthropicDroppedFields(req))
+		})
+	}
+}
+
+func TestOpenAITemperatureUntouched(t *testing.T) {
+	out, _, err := openAIRequestFromAnthropic(map[string]any{"model": "m", "messages": []any{}, "temperature": 1.5})
+	require.NoError(t, err)
+	assert.Equal(t, 1.5, out["temperature"])
+}
+
+// dropGateway fronts an upstream that records each body and refuses one with output_config when strict.
+func dropGateway(t *testing.T, providerType, model, reply string, strict bool) (*Gateway, *[]string) {
+	t.Helper()
+	var bodies []string
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		bodies = append(bodies, string(b))
+		w.Header().Set("Content-Type", "application/json")
+		if strict && strings.Contains(string(b), "output_config") {
+			w.WriteHeader(http.StatusBadRequest)
+			_, _ = io.WriteString(w, `{"error":{"message":"output_config.format.schema: unsupported"}}`)
+			return
+		}
+		_, _ = io.WriteString(w, reply)
+	}))
+	t.Cleanup(srv.Close)
+	return newStreamBillingGateway(t, providerType, srv.URL, model), &bodies
+}
+
+const (
+	anthropicOKReply = `{"id":"m1","type":"message","role":"assistant","content":[{"type":"text","text":"ok"}],"stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":1}}`
+	geminiOKReply    = `{"candidates":[{"content":{"parts":[{"text":"ok"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":1,"candidatesTokenCount":1}}`
+)
+
+func postJSON(t *testing.T, gw *Gateway, path string, body map[string]any) (*httptest.ResponseRecorder, string) {
+	t.Helper()
+	rec := httptest.NewRecorder()
+	log := captureStderr(t, func() { gw.ServeHTTP(rec, newUnifiedRequest(t, http.MethodPost, path, "sk-alice", body)) })
+	return rec, log
+}
+
+func TestUnsupportedFieldsAreDroppedWithAWarning(t *testing.T) {
+	chat := func(extra string, v any) map[string]any {
+		return map[string]any{"model": "claude-x", "messages": []any{map[string]any{"role": "user", "content": "hi"}},
+			"tools": []any{map[string]any{"type": "function", "function": map[string]any{"name": "f"}}}, extra: v}
+	}
+	t.Run("anthropic json_object", func(t *testing.T) {
+		gw, bodies := dropGateway(t, providerTypeAnthropic, "claude-x", anthropicOKReply, false)
+		rec, log := postJSON(t, gw, "/v1/chat/completions", chat("response_format", map[string]any{"type": "json_object"}))
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		assert.NotContains(t, (*bodies)[0], "output_config")
+		assert.Contains(t, log, `"response_format"`)
+	})
+	t.Run("anthropic refuses the schema", func(t *testing.T) {
+		gw, bodies := dropGateway(t, providerTypeAnthropic, "claude-x", anthropicOKReply, true)
+		rec, log := postJSON(t, gw, "/v1/chat/completions", chat("response_format", testJSONSchemaFormat))
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		require.Len(t, *bodies, 2)
+		assert.Contains(t, (*bodies)[0], "output_config")
+		assert.NotContains(t, (*bodies)[1], "output_config")
+		assert.Contains(t, log, `"response_format"`)
+	})
+	t.Run("gemini parallel_tool_calls", func(t *testing.T) {
+		gw, _ := dropGateway(t, providerTypeGemini, "gemini-x", geminiOKReply, false)
+		body := chat("parallel_tool_calls", false)
+		body["model"] = "gemini-x"
+		rec, log := postJSON(t, gw, "/v1/chat/completions", body)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		assert.Contains(t, log, `"parallel_tool_calls"`)
+	})
+	messages := func(model string) map[string]any {
+		return map[string]any{"model": model, "max_tokens": 5, "messages": []any{map[string]any{"role": "user", "content": "hi"}},
+			"tools":       []any{map[string]any{"name": "f", "input_schema": testSchema}},
+			"tool_choice": map[string]any{"type": "auto", "disable_parallel_tool_use": true}}
+	}
+	t.Run("messages to gemini", func(t *testing.T) {
+		gw, _ := dropGateway(t, providerTypeGemini, "gemini-x", geminiOKReply, false)
+		rec, log := postJSON(t, gw, "/v1/messages", messages("gemini-x"))
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		assert.Contains(t, log, `"parallel_tool_calls"`)
+	})
+	t.Run("messages to openai honours it", func(t *testing.T) {
+		gw, bodies := dropGateway(t, providerTypeOpenAI, "gpt-x", `{"choices":[{"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}]}`, false)
+		rec, _ := postJSON(t, gw, "/v1/messages", messages("gpt-x"))
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		assert.Contains(t, (*bodies)[0], `"parallel_tool_calls":false`)
+	})
+}
+
+func TestGeminiFailureFinishReasons(t *testing.T) {
+	for _, reason := range []string{"MALFORMED_FUNCTION_CALL", "UNEXPECTED_TOOL_CALL", "TOO_MANY_TOOL_CALLS", "MISSING_THOUGHT_SIGNATURE",
+		"MALFORMED_RESPONSE", "OTHER", "IMAGE_OTHER", "NO_IMAGE", "PUP_LIMITED_DISABLED"} {
+		t.Run(reason, func(t *testing.T) {
+			gw, _ := dropGateway(t, providerTypeGemini, "gemini-x", strings.Replace(geminiOKReply, "STOP", reason, 1), false)
+			rec, _ := postJSON(t, gw, "/v1/chat/completions", map[string]any{"model": "gemini-x", "messages": []any{map[string]any{"role": "user", "content": "hi"}}})
+			assert.Equal(t, http.StatusBadGateway, rec.Code, rec.Body.String())
+		})
+	}
+	for reason, want := range map[string]string{
+		"CONTINUATION": "length", "LANGUAGE": "content_filter", "IMAGE_SAFETY": "content_filter",
+		"IMAGE_PROHIBITED_CONTENT": "content_filter", "IMAGE_RECITATION": "content_filter", "ESCALATION": "content_filter",
+		"A_FUTURE_VALUE": "stop",
+	} {
+		assert.Equal(t, want, geminiFinishReason(reason, false), reason)
+	}
+}
+
+func TestMediaJSONKeepsLargeIntegers(t *testing.T) {
+	gw, bodies := dropGateway(t, providerTypeOpenAI, "img", `{"data":[]}`, false)
+	req := httptest.NewRequest(http.MethodPost, "/v1/images/generations", strings.NewReader(`{"model":"img","prompt":"p","seed":9007199254740993}`))
+	req.Header.Set("Authorization", "Bearer sk-alice")
+	rec := httptest.NewRecorder()
+	gw.ServeHTTP(rec, req)
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Contains(t, (*bodies)[0], "9007199254740993")
+}
+
+func toJSON(t *testing.T, v any) string {
+	t.Helper()
+	b, err := json.Marshal(v)
+	require.NoError(t, err)
+	return string(b)
+}
+
+const emptyObjectSchema = `{"properties":{},"type":"object"}`
+
+func TestToolWithoutParametersGetsObjectSchema(t *testing.T) {
+	for _, fn := range []map[string]any{{"name": "f"}, {"name": "f", "parameters": nil}} {
+		tools := []any{map[string]any{"type": "function", "function": fn}}
+		assert.Contains(t, toJSON(t, anthropicToolsFromOpenAI(tools)), `"input_schema":`+emptyObjectSchema)
+		assert.NotContains(t, toJSON(t, geminiToolsFromOpenAI(tools)), "parameters")
+	}
+	out, dropped := openAIToolsFromAnthropic([]any{map[string]any{"name": "f"}})
+	assert.Empty(t, dropped)
+	assert.Contains(t, toJSON(t, out), `"parameters":`+emptyObjectSchema)
+}
+
+func TestGeminiSendsParametersJSONSchema(t *testing.T) {
+	out := toJSON(t, geminiToolsFromOpenAI([]any{map[string]any{"function": map[string]any{
+		"name": "f", "parameters": map[string]any{"type": "object", "additionalProperties": false},
+	}}}))
+	assert.Contains(t, out, `"parametersJsonSchema":{"additionalProperties":false,"type":"object"}`)
+	assert.NotContains(t, out, `"parameters":`)
+}
+
+func TestAnthropicServerToolsDropped(t *testing.T) {
+	req := map[string]any{
+		"model": "gpt-test", "messages": []any{},
+		"tools": []any{
+			map[string]any{"type": "web_search_20250305", "name": "web_search"},
+			map[string]any{"type": "custom", "name": "a"},
+			map[string]any{"name": "b"},
+		},
+		"tool_choice": map[string]any{"type": "tool", "name": "web_search"},
+	}
+	out, dropped, err := openAIRequestFromAnthropic(req)
+	require.NoError(t, err)
+	assert.Len(t, out["tools"], 2)
+	assert.NotContains(t, out, "tool_choice")
+	assert.ElementsMatch(t, []string{"tool type web_search_20250305", "tool_choice:web_search"}, dropped)
+
+	req["tools"] = []any{map[string]any{"type": "code_execution_20250825", "name": "code_execution"}}
+	req["tool_choice"] = map[string]any{"type": "any"}
+	out, dropped, err = openAIRequestFromAnthropic(req)
+	require.NoError(t, err)
+	assert.NotContains(t, out, "tools")
+	assert.NotContains(t, out, "tool_choice")
+	assert.Contains(t, dropped, "tool type code_execution_20250825")
+}
+
+func TestToolsThatRunOnTheClientAreForwardedByName(t *testing.T) {
+	object := map[string]any{"type": "object", "properties": map[string]any{}}
+	for _, kind := range []string{"bash_20250124", "text_editor_20250728", "computer_20251124", "memory_20250818", "future_tool_20300101"} {
+		out, dropped := openAIToolsFromAnthropic([]any{map[string]any{"type": kind, "name": "n"}})
+		assert.Equal(t, []any{map[string]any{"type": "function", "function": map[string]any{"name": "n", "parameters": object}}}, out, kind)
+		assert.Empty(t, dropped, kind)
+	}
+	for _, kind := range []string{"web_search_20250305", "web_fetch_20250910", "code_execution_20250825", "advisor_20260301", "tool_search_tool_regex_20251119", "mcp_toolset", "computer_toolset_20260801"} {
+		tool := map[string]any{"type": kind, "name": "n"}
+		if kind == "computer_toolset_20260801" {
+			delete(tool, "name")
+		}
+		out, dropped := openAIToolsFromAnthropic([]any{tool})
+		assert.Empty(t, out, kind)
+		assert.Equal(t, []string{"tool type " + kind}, dropped, kind)
+	}
+}
+
+func TestToolResultImagesFollowAllToolMessages(t *testing.T) {
+	image := map[string]any{"type": "image", "source": map[string]any{"type": "base64", "media_type": "image/png", "data": "AA"}}
+	result := func(id string) map[string]any {
+		return map[string]any{"type": "tool_result", "tool_use_id": id, "content": []any{map[string]any{"type": "text", "text": id}, image}}
+	}
+	part := `{"image_url":{"url":"data:image/png;base64,AA"},"type":"image_url"}`
+	tools := `{"content":"a","role":"tool","tool_call_id":"a"},{"content":"b","role":"tool","tool_call_id":"b"}`
+
+	out, _, err := openAIMessagesFromAnthropic("user", []any{result("a"), result("b")})
+	require.NoError(t, err)
+	assert.Equal(t, `[`+tools+`,{"content":[`+part+`,`+part+`],"role":"user"}]`, toJSON(t, out))
+
+	out, _, err = openAIMessagesFromAnthropic("user", []any{result("a"), result("b"), map[string]any{"type": "text", "text": "look"}})
+	require.NoError(t, err)
+	assert.Equal(t, `[`+tools+`,{"content":[`+part+`,`+part+`,{"text":"look","type":"text"}],"role":"user"}]`, toJSON(t, out))
+}
+
+func TestLengthWithPartialArgumentsIsMaxTokens(t *testing.T) {
+	body := `{"choices":[{"finish_reason":"length","message":{"content":"x","tool_calls":[{"id":"a","function":{"name":"f","arguments":"{\"a\":"}}]}}]}`
+	out, err := anthropicResponseFromOpenAI([]byte(body), "m")
+	require.NoError(t, err)
+	assert.Equal(t, "max_tokens", out["stop_reason"])
+	assert.Equal(t, `[{"text":"x","type":"text"}]`, toJSON(t, out["content"]))
+
+	_, err = anthropicResponseFromOpenAI([]byte(strings.Replace(body, "length", "tool_calls", 1)), "m")
+	assert.Error(t, err, "partial arguments are only expected on a length stop")
+}
+
+func TestStopReasonMaps(t *testing.T) {
+	assert.Equal(t, "length", anthropicFinishReason("model_context_window_exceeded"))
+	assert.Equal(t, "refusal", anthropicStopReasonFromOpenAI("content_filter"))
+}
+
+func TestGeminiMalformedFunctionCallFails(t *testing.T) {
+	body := `{"candidates":[{"finishReason":"MALFORMED_FUNCTION_CALL"}],"usageMetadata":{"promptTokenCount":7}}`
+	_, u, err := openAIResponseFromGemini([]byte(body), "m", 1)
+	assert.True(t, errors.Is(err, errUpstream), "%v", err)
+	assert.Equal(t, int64(7), u.prompt, "the provider billed the tokens")
+
+	rec := httptest.NewRecorder()
+	u, err = (&geminiAdapter{}).forwardStream(rec, strings.NewReader("data: "+body+"\n\n"), "m", false)
+	assert.True(t, errors.Is(err, errUpstream), "%v", err)
+	assert.Equal(t, int64(7), u.prompt)
+	assert.NotContains(t, rec.Body.String(), `"stop"`)
+}
+
+func TestAssistantTurnWithoutContent(t *testing.T) {
+	req := func(assistant map[string]any) map[string]any {
+		assistant["role"] = "assistant"
+		return map[string]any{"messages": []any{map[string]any{"role": "user", "content": "q"}, assistant}}
+	}
+	for _, refused := range []map[string]any{
+		{"content": nil, "refusal": "no"},
+		{"content": "", "refusal": "no"},
+		{"content": []any{map[string]any{"type": "refusal", "refusal": "no"}}},
+	} {
+		a, err := anthropicRequestFromOpenAI(req(refused))
+		require.NoError(t, err)
+		assert.Contains(t, toJSON(t, a), `{"content":[{"text":"no","type":"text"}],"role":"assistant"}`)
+		g, err := geminiRequestFromOpenAI(req(refused))
+		require.NoError(t, err)
+		assert.Contains(t, toJSON(t, g), `{"parts":[{"text":"no"}],"role":"model"}`)
+	}
+
+	a, err := anthropicRequestFromOpenAI(req(map[string]any{"content": nil}))
+	require.NoError(t, err)
+	assert.Len(t, a["messages"], 1)
+	g, err := geminiRequestFromOpenAI(req(map[string]any{"content": nil}))
+	require.NoError(t, err)
+	assert.Len(t, g["contents"], 1)
+}
+
+func withField(k string, v any) map[string]any {
+	return map[string]any{"model": "m", "messages": []any{}, "tools": []any{map[string]any{"function": map[string]any{"name": "f"}}}, k: v}
+}
+
+var testSchema = map[string]any{"type": "object"}
+
+var testJSONSchemaFormat = map[string]any{"type": "json_schema", "json_schema": map[string]any{"name": "x", "schema": testSchema}}
+
+func TestGeminiResponseFormat(t *testing.T) {
+	out, err := geminiRequestFromOpenAI(withField("response_format", testJSONSchemaFormat))
+	require.NoError(t, err)
+	assert.Equal(t, map[string]any{"responseMimeType": "application/json", "responseJsonSchema": testSchema}, out["generationConfig"])
+
+	out, err = geminiRequestFromOpenAI(withField("response_format", map[string]any{"type": "json_object"}))
+	require.NoError(t, err)
+	assert.Equal(t, map[string]any{"responseMimeType": "application/json"}, out["generationConfig"])
+}
+
+func TestAnthropicResponseFormat(t *testing.T) {
+	out, err := anthropicRequestFromOpenAI(withField("response_format", testJSONSchemaFormat))
+	require.NoError(t, err)
+	assert.Equal(t, map[string]any{"format": map[string]any{"type": "json_schema", "schema": testSchema}}, out["output_config"])
+
+	object := withField("response_format", map[string]any{"type": "json_object"})
+	out, err = anthropicRequestFromOpenAI(object)
+	require.NoError(t, err)
+	assert.NotContains(t, out, "output_config")
+	assert.Equal(t, []string{"response_format"}, anthropicDroppedFields(object))
+}
+
+func TestDefaultAndUnknownResponseFormat(t *testing.T) {
+	for _, v := range []any{nil, map[string]any{"type": "text"}} {
+		a, err := anthropicRequestFromOpenAI(withField("response_format", v))
+		require.NoError(t, err)
+		assert.NotContains(t, a, "output_config")
+		g, err := geminiRequestFromOpenAI(withField("response_format", v))
+		require.NoError(t, err)
+		assert.NotContains(t, g, "generationConfig")
+	}
+	bad := withField("response_format", map[string]any{"type": "xml"})
+	a, err := anthropicRequestFromOpenAI(bad)
+	require.NoError(t, err)
+	assert.NotContains(t, a, "output_config")
+	assert.Equal(t, []string{"response_format"}, anthropicDroppedFields(bad))
+	_, err = geminiRequestFromOpenAI(bad)
+	assert.IsType(t, &translateError{}, err)
+}
+
+func TestParallelToolCalls(t *testing.T) {
+	out, err := anthropicRequestFromOpenAI(withField("parallel_tool_calls", false))
+	require.NoError(t, err)
+	assert.Equal(t, map[string]any{"type": "auto", "disable_parallel_tool_use": true}, out["tool_choice"])
+
+	req := withField("parallel_tool_calls", false)
+	req["tool_choice"] = "required"
+	out, err = anthropicRequestFromOpenAI(req)
+	require.NoError(t, err)
+	assert.Equal(t, map[string]any{"type": "any", "disable_parallel_tool_use": true}, out["tool_choice"])
+
+	_, err = geminiRequestFromOpenAI(withField("parallel_tool_calls", false))
+	require.NoError(t, err)
+	assert.Equal(t, []string{"parallel_tool_calls"}, geminiDroppedFields(withField("parallel_tool_calls", false)))
+
+	for _, v := range []any{true, nil} {
+		out, err = anthropicRequestFromOpenAI(withField("parallel_tool_calls", v))
+		require.NoError(t, err)
+		assert.NotContains(t, out, "tool_choice")
+		_, err = geminiRequestFromOpenAI(withField("parallel_tool_calls", v))
+		require.NoError(t, err)
+	}
+	noTools := map[string]any{"messages": []any{}, "parallel_tool_calls": false}
+	_, err = geminiRequestFromOpenAI(noTools)
+	require.NoError(t, err)
+	out, err = anthropicRequestFromOpenAI(noTools)
+	require.NoError(t, err)
+	assert.NotContains(t, out, "tool_choice")
+}
+
+func TestNullMaxCompletionTokensFallsBack(t *testing.T) {
+	req := map[string]any{"messages": []any{}, "max_completion_tokens": nil, "max_tokens": 100.0}
+	a, err := anthropicRequestFromOpenAI(req)
+	require.NoError(t, err)
+	assert.Equal(t, int64(100), a["max_tokens"])
+	g, err := geminiRequestFromOpenAI(req)
+	require.NoError(t, err)
+	assert.Equal(t, map[string]any{"maxOutputTokens": int64(100)}, g["generationConfig"])
+	assert.Equal(t, int64(100), requestedOutputTokens(req, cacheEndpointChat))
+}
+
+// 2^53+1 is the first integer a float64 cannot hold.
+const bigIntLiteral = "9007199254740993"
+
+func TestLargeIntegersSurviveRoutes(t *testing.T) {
+	var got string
+	srv := captureBody(t, &got)
+	gw := newMessagesTestGateway(t, srv.URL, srv.URL)
+
+	send := func(path, body string) string {
+		got = ""
+		req := httptest.NewRequest(http.MethodPost, path, bytes.NewReader([]byte(body)))
+		req.Header.Set("Authorization", "Bearer sk-alice")
+		gw.ServeHTTP(httptest.NewRecorder(), req)
+		return got
+	}
+	toolUse := `{"role":"assistant","content":[{"type":"tool_use","id":"t1","name":"f","input":{"n":` + bigIntLiteral + `}}]}`
+	toolCall := `{"role":"assistant","tool_calls":[{"id":"t1","type":"function","function":{"name":"f","arguments":"{\"n\":` + bigIntLiteral + `}"}}]}`
+
+	assert.Contains(t, send("/v1/messages", `{"model":"claude-test","max_tokens":5,"messages":[`+toolUse+`]}`), `"n":`+bigIntLiteral)
+	assert.Contains(t, send("/v1/messages", `{"model":"gpt-test","max_tokens":5,"messages":[`+toolUse+`]}`), `\"n\":`+bigIntLiteral)
+	assert.Contains(t, send("/v1/chat/completions", `{"model":"claude-test","messages":[`+toolCall+`]}`), `"n":`+bigIntLiteral)
+	assert.Contains(t, send("/v1/chat/completions", `{"model":"gpt-test","seed":`+bigIntLiteral+`,"messages":[]}`), `"seed":`+bigIntLiteral)
+	assert.Empty(t, send("/v1/chat/completions", `{"model":"gpt-test","messages":[]} x`), "trailing data is still invalid")
+}
+
+func TestLargeIntegersSurviveTranslators(t *testing.T) {
+	args := `{"n":` + bigIntLiteral + `}`
+
+	out, err := reMarshalToolInput(json.RawMessage(args))
+	require.NoError(t, err)
+	assert.Equal(t, args, out)
+
+	input, err := anthropicToolInputFromOpenAI(args)
+	require.NoError(t, err)
+	b, err := json.Marshal(input)
+	require.NoError(t, err)
+	assert.Equal(t, args, string(b))
+
+	part, _, _, err := geminiFunctionCallPartFromOpenAI(map[string]any{"id": "a", "function": map[string]any{"name": "f", "arguments": args}})
+	require.NoError(t, err)
+	b, err = json.Marshal(part)
+	require.NoError(t, err)
+	assert.Contains(t, string(b), args)
+}
+
+func TestNumericHelpersReadJSONNumber(t *testing.T) {
+	n, ok := toInt64(json.Number(bigIntLiteral))
+	assert.True(t, ok)
+	assert.Equal(t, int64(9007199254740993), n)
+	n, ok = toInt64(json.Number("1.5e1"))
+	assert.True(t, ok)
+	assert.Equal(t, int64(15), n)
+	n, ok = toInt64(json.Number("99999999999999999999"))
+	assert.True(t, ok)
+	assert.Equal(t, int64(math.MaxInt64), n)
+	f, ok := toFloat64(json.Number("2"))
+	assert.True(t, ok)
+	assert.Equal(t, 2.0, f)
+	assert.False(t, isTruthy(json.Number("0")))
+	assert.False(t, isTruthy(json.Number("0.0")))
+	assert.True(t, isTruthy(json.Number("1")))
 }

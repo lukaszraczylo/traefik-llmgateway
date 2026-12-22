@@ -307,7 +307,7 @@ type counterIncr struct {
 // site was a test exercising a store implementation directly. They were
 // removed from the interface and from memoryStore/redisStore; the tests
 // that needed a single-key call now build a one-entry incrMulti batch or a
-// one-key getMulti read instead (see limits_helpers_test.go and
+// one-key getMulti read instead (see helpers_test.go and
 // redis_store_test.go's incrOne/getOne).
 type counterStore interface {
 	// getMulti reads every key in keys in one round trip where the
@@ -451,7 +451,7 @@ func (m *memoryStore) now() time.Time {
 // now+ttl, if absent or already expired — and returns its new value. ttl
 // must already be clamped by the caller: incrMulti clamps per entry with
 // that entry's own enforceTTL floor (see clampTTL); the test-only incrBy
-// helper (limits_helpers_test.go, restoring the single-key API removed
+// helper (helpers_test.go, restoring the single-key API removed
 // from production in the 2026-09 deadcode audit — checkAndCount/account
 // moved onto the batched incrMulti below in the 2026-08-21 perf review,
 // leaving incrBy with no production caller) clamps with no enforcement
@@ -2338,7 +2338,7 @@ func requestLimitViolation(sc limitScope, name string, limit, count int64, windo
 // accountExtras carries the per-call, non-scope facts accountWith's own
 // extra counter families need — never a limitScope, since none of these
 // are things a request is admitted or budgeted against, only recorded
-// alongside its usage. account (limits_helpers_test.go, admin-redesign
+// alongside its usage. account (helpers_test.go, admin-redesign
 // WP-G cleanup: every production call site now calls accountWith
 // directly, so account itself is test-only) is accountWith with a
 // zero-value accountExtras, so every pre-existing caller's behavior is
@@ -2758,7 +2758,7 @@ func (l *limiter) recordUnpriced402(canonical string) {
 // family): when caller is non-empty and admin stats are on, ALSO appends
 // kindTargetCaller req entries at day+month for every scope, in the SAME
 // batch below already builds — never a second round trip. caller == ""
-// (countTargetRequests/countTargetRequest, limits_helpers_test.go's
+// (countTargetRequests/countTargetRequest, helpers_test.go's
 // test-only wrappers — every production call site now names a caller)
 // skips this addition entirely.
 //
@@ -2795,7 +2795,7 @@ func (l *limiter) countTargetRequestsBy(caller string, scopes []limitScope) {
 	l.storeIncrMulti(entries)
 }
 
-// countTargetRequestBy is countTargetRequest (limits_helpers_test.go's
+// countTargetRequestBy is countTargetRequest (helpers_test.go's
 // test-only wrapper) with a caller identity attached —
 // countTargetRequestsBy's own single-target shape.
 func (l *limiter) countTargetRequestBy(caller, kind, id string) {
@@ -3532,7 +3532,7 @@ type historyPoint struct {
 	value  int64
 }
 
-// modelSpanTotals/modelTotals/modelSpanTotalsMulti (limits_helpers_test.go,
+// modelSpanTotals/modelTotals/modelSpanTotalsMulti (helpers_test.go,
 // admin-redesign WP-G cleanup) read span counter buckets per id — via
 // historyBucketKeys/historyBucketKeysAt, the identical per-id bucket walk
 // history (below) uses for one scope — flattening every id's span keys
@@ -3671,7 +3671,7 @@ func (l *limiter) chunkedGetMulti(keys []string, chunkSize int) ([]int64, bool) 
 // to exist three times over — stats_read.go's own readSpanTotals, admin.go's
 // chunkedModelSpanTotals/chunkedModelSpanTotalsMulti hardcoded to
 // kind=kindModel, and this file's own modelSpanTotalsMulti, which drifted
-// to a test-only helper (limits_helpers_test.go) once WP-B's rewrite
+// to a test-only helper (helpers_test.go) once WP-B's rewrite
 // stopped calling it from production, so limits_test.go's own coverage of
 // the offset/chunking semantics no longer exercised what actually ran in
 // production). ids may name any kind's scopes; kind is fixed per call the
