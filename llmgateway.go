@@ -911,6 +911,7 @@ type Gateway struct {
 	events                        *eventLog
 	idleStreams                   *idleStreamSet
 	bodyAdmission                 chan struct{}
+	bodyWaiting                   chan struct{}
 	unifiedRequestBytes           int64
 	teeBudget                     *teeBudget
 	fanoutGate                    chan struct{}
@@ -1244,6 +1245,7 @@ func newGateway(ctx context.Context, next http.Handler, config *Config, name str
 		}
 	}
 	g.bodyAdmission = make(chan struct{}, bodyAdmissionCap)
+	g.bodyWaiting = make(chan struct{}, maxBodyWaiters)
 	g.userSlots = newUserSlots(config.bodySlotsPerUser(bodyAdmissionCap))
 	// Both parse: validateWave2Config checked them.
 	g.maxTotalDuration, _ = config.maxTotalDuration()

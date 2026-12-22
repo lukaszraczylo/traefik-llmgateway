@@ -1770,7 +1770,7 @@ func (g *Gateway) handlePassthrough(w http.ResponseWriter, r *http.Request, u *u
 			}
 			// The scan allocates a few times the body, so it runs inside a
 			// body-admission slot like the unified routes' decode.
-			release, admitted := g.acquireBodyAdmission(&statusTrackingWriter{ResponseWriter: w}, writeOAIError)
+			release, admitted := g.acquireBodyAdmission(r.Context(), &statusTrackingWriter{ResponseWriter: w}, writeOAIError)
 			if !admitted {
 				return
 			}

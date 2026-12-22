@@ -2661,8 +2661,8 @@ func TestHandleImagesGenerations_RequestLimitExceeded_BodyNeverRead(t *testing.T
 
 // TestAcquireBodyAdmission_ExhaustionReturns503WithRetryAfter is the
 // GATE's own explicit requirement: on semaphore exhaustion,
-// acquireBodyAdmission must refuse immediately with 503 and a
-// Retry-After header, never block. gw.bodyAdmission is filled directly
+// acquireBodyAdmission must refuse after its bounded wait with 503 and a
+// Retry-After header. gw.bodyAdmission is filled directly
 // (same package — this test manipulates the exact channel newGateway
 // constructed) to make exhaustion deterministic without needing real
 // concurrent goroutines.
@@ -2849,9 +2849,8 @@ func TestHandleChat_ZeroConfig_ConcurrentAboveDefaultCap_NoThrottling_SlotsRelea
 	// AFTER that request's admission slot has already been released.
 	// Bounded by a timeout, not a bare Wait(): if the regression this
 	// test guards against reappeared, fewer than n requests would ever
-	// reach the upstream at all (the rest would be refused with an
-	// immediate 503 — acquireBodyAdmission never blocks, see its own doc
-	// comment — and never call arrived.Done()), which would hang a bare
+	// reach the upstream at all (the rest would be refused with a
+	// 503 after the bounded wait of acquireBodyAdmission and never call arrived.Done()), which would hang a bare
 	// Wait() forever instead of failing the test.
 	arrivedCh := make(chan struct{})
 	go func() {

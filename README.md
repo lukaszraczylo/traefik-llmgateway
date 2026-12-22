@@ -2429,9 +2429,9 @@ released, so this never becomes a ceiling on total concurrent requests.
   slots`. A full server gives `server is at capacity`.
 - All anonymous callers count as one user. Thus one anonymous caller can fill
   the anonymous share, and other anonymous callers then get `503`.
-- On exhaustion (every slot in use at that instant), the request gets an
-  immediate **503** with a `Retry-After` header — never queued, never
-  blocked.
+- When every slot is in use, a request waits for a free one for at most
+  one second. At most 256 requests wait on one replica. After that the
+  request gets a **503** with a `Retry-After` header.
 - The slot count self-tunes from the host's own `GOMAXPROCS` by default;
   `maxInFlightBodyRequests` (see the `Config` table above) pins an exact
   value instead when set.

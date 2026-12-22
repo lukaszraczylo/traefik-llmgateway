@@ -1121,10 +1121,18 @@ func (g *Gateway) admitRequestForRoute(ctx context.Context, sw *statusTrackingWr
 // cmd/gateway/main.go says why the binary sets no read timeout.
 const bodyAdmissionRetryAfterSeconds = 2
 
+const (
+	// bodyAdmissionWait bounds how long a request waits for a slot. A slot is normally held for
+	// milliseconds, so a burst passes and only stalled uploads make a request wait this long.
+	bodyAdmissionWait = time.Second
+	// maxBodyWaiters bounds the goroutines that wait. A waiting request has read no body yet.
+	maxBodyWaiters = 256
+)
+
 // serverFullReason is the answer and the log reason when no body-admission slot is free.
 const serverFullReason = "server is at capacity"
 
-// acquireBodyAdmission non-blockingly claims one of g.bodyAdmission's
+// acquireBodyAdmission claims one of g.bodyAdmission's
 // slots (security review finding 1b, 2026-08-22) — bounding how many
 // unified/media requests may concurrently be INSIDE the read+json-decode
 // step (readAndDecodeUnifiedBody, decodeMediaJSONRequest, the readCapped
@@ -1162,15 +1170,12 @@ const serverFullReason = "server is at capacity"
 // much higher than round 2's — see defaultBodyAdmissionCap's own doc
 // comment for the reasoning and the resulting worst-case bound.
 //
-// Mirrors limiter.spawnTokens' own non-blocking acquire shape
-// (limits.go): on exhaustion this NEVER queues or blocks waiting for a
-// slot — a blocking acquire would just replace one unbounded-growth
-// vector (unbounded concurrent decodes) with another (an unbounded pile
-// of goroutines blocked on a channel receive) — it fails immediately
-// instead, writing a 503 with a Retry-After header to sw and returning a
-// no-op release so the caller's own `defer release()` stays valid
-// either way. envelope (item 7 fix, 2026-08-22 review) picks the JSON
-// shape that 503 gets written in.
+// When every slot is in use, the request waits for at most
+// bodyAdmissionWait, and at most maxBodyWaiters requests wait, so neither
+// the decodes nor the goroutines can pile up. After that it writes a 503
+// with a Retry-After header to sw and returns a no-op release, so the
+// caller's own `defer release()` stays valid either way. envelope picks
+// the JSON shape of that 503.
 //
 // release must be deferred by the caller IMMEDIATELY after this
 // returns, BEFORE checking ok, and that defer must be scoped narrowly
@@ -1190,13 +1195,14 @@ const serverFullReason = "server is at capacity"
 // this semaphore to bound — the only body-inspection it ever does is
 // peekPassthroughModel's own bounded 64KiB read, an intentional
 // omission, not an oversight.
-func (g *Gateway) acquireBodyAdmission(sw *statusTrackingWriter, envelope envelopeWriter) (release func(), ok bool) {
-	select {
-	case g.bodyAdmission <- struct{}{}:
+func (g *Gateway) acquireBodyAdmission(ctx context.Context, sw *statusTrackingWriter, envelope envelopeWriter) (release func(), ok bool) {
+	if g.claimBodySlot(ctx) {
 		return func() { <-g.bodyAdmission }, true
-	default:
-		sw.Header().Set("Retry-After", strconv.Itoa(bodyAdmissionRetryAfterSeconds))
-		envelope(sw, http.StatusServiceUnavailable, "server_error", "server is at capacity; try again shortly")
+	}
+	sw.Header().Set("Retry-After", strconv.Itoa(bodyAdmissionRetryAfterSeconds))
+	envelope(sw, http.StatusServiceUnavailable, "server_error", "server is at capacity; try again shortly")
+	// A client that left during the wait says nothing about capacity.
+	if ctx.Err() == nil {
 		// F3 hook 5 (v0.3 dashboard task, Q4: "capacity 503 without user:
 		// record user-less"): this semaphore is shared across every
 		// unified/media/messages caller (readAndDecodeUnifiedBody/
@@ -1205,7 +1211,32 @@ func (g *Gateway) acquireBodyAdmission(sw *statusTrackingWriter, envelope envelo
 		// carries no User/Group/route attribution — routeCapacity is a
 		// fixed, documented simplification (events.go's own doc comment).
 		g.recordEvent(gatewayEvent{Route: routeCapacity, Kind: eventKindCapacity, Message: "server is at capacity; try again shortly", Status: http.StatusServiceUnavailable})
-		return func() {}, false
+	}
+	return func() {}, false
+}
+
+// claimBodySlot takes a body-admission slot, after a bounded wait if none is free.
+func (g *Gateway) claimBodySlot(ctx context.Context) bool {
+	select {
+	case g.bodyAdmission <- struct{}{}:
+		return true
+	default:
+	}
+	select {
+	case g.bodyWaiting <- struct{}{}:
+	default:
+		return false
+	}
+	defer func() { <-g.bodyWaiting }()
+	t := time.NewTimer(bodyAdmissionWait)
+	defer t.Stop()
+	select {
+	case g.bodyAdmission <- struct{}{}:
+		return true
+	case <-t.C:
+		return false
+	case <-ctx.Done():
+		return false
 	}
 }
 
@@ -1235,7 +1266,7 @@ func (g *Gateway) acquireBodyAdmission(sw *statusTrackingWriter, envelope envelo
 // "invalid JSON body" 400 instead of 413, giving the caller no way to
 // tell "your body is too large" apart from "your JSON is malformed".
 func (g *Gateway) readAndDecodeUnifiedBody(sw *statusTrackingWriter, r *http.Request, envelope envelopeWriter) (body []byte, req map[string]any, ok bool) {
-	release, admitted := g.acquireBodyAdmission(sw, envelope)
+	release, admitted := g.acquireBodyAdmission(r.Context(), sw, envelope)
 	defer release()
 	if !admitted {
 		recordOf(r.Context()).deny(serverFullReason)
