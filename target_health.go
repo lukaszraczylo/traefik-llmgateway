@@ -587,9 +587,10 @@ func (g *Gateway) probeAgentTarget(name, baseURL, cardPath string, timeout time.
 // success — any status under 500 counts as reachable, 4xx included,
 // since a 4xx still proves the target itself answered. A client cancel
 // (result.clientCanceled) records nothing at all: a caller hanging up
-// says nothing about the target's own health.
+// says nothing about the target's own health. A result.clientFault (body
+// over the cap, failed client write) records nothing for the same reason.
 func (g *Gateway) recordTargetProxyHealth(kind, name, rawURL string, result proxyResult, ok bool, latency time.Duration) {
-	if result.clientCanceled {
+	if result.clientCanceled || result.clientFault {
 		return
 	}
 	failed := !ok || result.status >= http.StatusInternalServerError

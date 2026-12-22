@@ -481,7 +481,8 @@ func (g *Gateway) recordUnpricedRefusal(scopes []limitScope, counterModel, shown
 // client-canceled result records nothing, matching hook 2's identical
 // context.Canceled exclusion.
 func (g *Gateway) recordProxyEvent(scopes []limitScope, provider, route string, result proxyResult) {
-	if result.clientCanceled {
+	// status 0 with a client fault: the gateway refused the client's body.
+	if result.clientCanceled || (result.clientFault && result.status == 0) {
 		return
 	}
 	if result.status != 0 && result.status != http.StatusTooManyRequests && result.status < http.StatusInternalServerError {

@@ -2002,6 +2002,9 @@ type proxyResult struct {
 	// this case (handleTargetProxy's own doc comment, mcp_a2a.go): a
 	// client hanging up says nothing about the target's own health.
 	clientCanceled bool
+	// clientFault is true when the client's own request or connection ended
+	// the attempt, so it says nothing about the upstream's health.
+	clientFault bool
 }
 
 // errPassthroughBodyTooLarge is cappedBodyReader's (below) terminal
@@ -2149,7 +2152,7 @@ func (c *cappedBodyReader) bytesRead() int64 {
 func (g *Gateway) proxyUpstream(w http.ResponseWriter, r *http.Request, upstreamURL string, client *http.Client, injectAuth func(*http.Request), extraStrip map[string]bool, accountJSON bool, logPrefix string, timeout time.Duration, idleEventStreams bool) (result proxyResult, ok bool) {
 	if r.ContentLength > maxPassthroughBytes {
 		writeOAIError(w, http.StatusRequestEntityTooLarge, "invalid_request_error", "request body exceeds the maximum allowed size")
-		return proxyResult{}, false
+		return proxyResult{clientFault: true}, false
 	}
 	configuredURL := configuredURLOf(r)
 	body := &cappedBodyReader{r: r.Body, limit: maxPassthroughBytes}
@@ -2220,7 +2223,8 @@ func (g *Gateway) proxyUpstream(w http.ResponseWriter, r *http.Request, upstream
 	// enabled (handlePassthrough's own withLatencyRecorder wiring, above
 	// in this file).
 	latRec := latencyRecorderFromContext(r.Context())
-	if rec != nil {
+	bodyTooLarge := errors.Is(err, errPassthroughBodyTooLarge)
+	if rec != nil && !bodyTooLarge {
 		rec(resp, err)
 	}
 	// requestBytes is captured now, regardless of how this call resolves:
@@ -2237,7 +2241,7 @@ func (g *Gateway) proxyUpstream(w http.ResponseWriter, r *http.Request, upstream
 			g.logf("%s: client canceled request: %v", logPrefix, sanitizeProviderErr(err.Error(), configuredURL))
 			return proxyResult{clientCanceled: true}, false
 		}
-		if errors.Is(err, errPassthroughBodyTooLarge) {
+		if bodyTooLarge {
 			// Finding 8 fix (review-routes.md): the client's body exceeded
 			// maxPassthroughBytes with an unknown (chunked)
 			// Content-Length — cappedBodyReader's own error aborted the
@@ -2246,7 +2250,7 @@ func (g *Gateway) proxyUpstream(w http.ResponseWriter, r *http.Request, upstream
 			// branch below would otherwise answer with.
 			g.logf("%s: request body exceeded %d bytes; rejecting", logPrefix, maxPassthroughBytes)
 			writeOAIError(w, http.StatusRequestEntityTooLarge, "invalid_request_error", "request body exceeds the maximum allowed size")
-			return proxyResult{}, false
+			return proxyResult{clientFault: true}, false
 		}
 		// P4 (review round 4): upstreamURL carries the merged target
 		// query string — this gateway's own credential channel for an
@@ -2355,8 +2359,13 @@ func (g *Gateway) proxyUpstream(w http.ResponseWriter, r *http.Request, upstream
 			g.logf("%s: client canceled request: %v", logPrefix, sanitizeProviderErr(err.Error(), configuredURL))
 			return proxyResult{isJSON: isJSON, isSSE: isSSE, tee: tee, sseTee: sseTee, status: resp.StatusCode, clientCanceled: true, requestBytes: requestBytes}, false
 		}
-		g.errorf("%s: stream response body: %v", logPrefix, sanitizeProviderErr(err.Error(), configuredURL))
-		return proxyResult{isJSON: isJSON, isSSE: isSSE, tee: tee, sseTee: sseTee, status: resp.StatusCode, requestBytes: requestBytes}, false
+		clientFault := fw.err != nil
+		if clientFault {
+			g.logf("%s: client went away during the response: %v", logPrefix, fw.err)
+		} else {
+			g.errorf("%s: stream response body: %v", logPrefix, sanitizeProviderErr(err.Error(), configuredURL))
+		}
+		return proxyResult{isJSON: isJSON, isSSE: isSSE, tee: tee, sseTee: sseTee, status: resp.StatusCode, requestBytes: requestBytes, clientFault: clientFault}, false
 	}
 	return proxyResult{isJSON: isJSON, isSSE: isSSE, tee: tee, sseTee: sseTee, status: resp.StatusCode, requestBytes: requestBytes}, true
 }
