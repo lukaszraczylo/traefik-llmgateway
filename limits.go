@@ -367,6 +367,9 @@ type memoryEntry struct {
 // every 30s.
 const sweepEvery = 30 * time.Second
 
+// sweepSlice is how many entries one write examines, so a sweep never holds the lock for the whole map.
+const sweepSlice = 1024
+
 // memoryStoreMaxTTL caps how long memoryStore keeps a counter alive
 // purely for HISTORY-chart purposes, when that is safe to shorten.
 // Ruling (perf review round 1, 2026-08-21): the in-process fallback's
@@ -419,7 +422,11 @@ type memoryStore struct {
 	data      map[string]*memoryEntry
 	nowFn     func() time.Time // injected for tests; defaults to time.Now
 	lastSweep time.Time        // guarded by mu; zero value sweeps on the first applyIncr
-	mu        sync.Mutex
+	// keys holds every key of data once, so a sweep pass can resume at cursor.
+	keys     []string
+	cursor   int
+	mu       sync.Mutex
+	sweeping bool
 }
 
 // newMemoryStore returns an empty memoryStore.
@@ -450,12 +457,12 @@ func (m *memoryStore) applyIncr(key string, n int64, ttl time.Duration) int64 {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	if now.Sub(m.lastSweep) >= sweepEvery {
-		m.sweepLocked(now)
-		m.lastSweep = now
-	}
+	m.sweepLocked(now)
 
 	e, ok := m.data[key]
+	if !ok {
+		m.keys = append(m.keys, key)
+	}
 	if !ok || !now.Before(e.expiry) {
 		e = &memoryEntry{expiry: now.Add(ttl)}
 		m.data[key] = e
@@ -475,11 +482,11 @@ func (m *memoryStore) applySet(key string, v int64, ttl time.Duration) int64 {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	if now.Sub(m.lastSweep) >= sweepEvery {
-		m.sweepLocked(now)
-		m.lastSweep = now
-	}
+	m.sweepLocked(now)
 
+	if _, ok := m.data[key]; !ok {
+		m.keys = append(m.keys, key)
+	}
 	m.data[key] = &memoryEntry{expiry: now.Add(ttl), value: v}
 	return v
 }
@@ -522,13 +529,13 @@ func (m *memoryStore) incrMulti(entries []counterIncr) ([]int64, error) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
-	if now.Sub(m.lastSweep) >= sweepEvery {
-		m.sweepLocked(now)
-		m.lastSweep = now
-	}
+	m.sweepLocked(now)
 	for i := range entries {
 		e := &entries[i]
 		cur, ok := m.data[e.key]
+		if !ok {
+			m.keys = append(m.keys, e.key)
+		}
 		if !ok || e.absolute || !now.Before(cur.expiry) {
 			cur = &memoryEntry{expiry: now.Add(clampTTL(e.ttl, e.enforceTTL))}
 			m.data[e.key] = cur
@@ -556,13 +563,27 @@ func (m *memoryStore) incrAndGetMulti(entries []counterIncr, reads []string) ([]
 	return incrVals, readVals, nil
 }
 
-// sweepLocked deletes every expired entry. Callers must hold m.mu.
+// sweepLocked starts a pass every sweepEvery and deletes the expired entries of its next sweepSlice keys.
+// Callers must hold m.mu.
 func (m *memoryStore) sweepLocked(now time.Time) {
-	for k, e := range m.data {
-		if !now.Before(e.expiry) {
-			delete(m.data, k)
+	if !m.sweeping {
+		if now.Sub(m.lastSweep) < sweepEvery {
+			return
 		}
+		m.sweeping, m.cursor, m.lastSweep = true, 0, now
 	}
+	for n := 0; n < sweepSlice && m.cursor < len(m.keys); n++ {
+		k := m.keys[m.cursor]
+		if now.Before(m.data[k].expiry) {
+			m.cursor++
+			continue
+		}
+		delete(m.data, k)
+		last := len(m.keys) - 1
+		m.keys[m.cursor], m.keys[last] = m.keys[last], ""
+		m.keys = m.keys[:last]
+	}
+	m.sweeping = m.cursor < len(m.keys)
 }
 
 // usage holds one request's token counts. estimated marks counts derived

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"math"
 	"net/http"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -3645,4 +3646,31 @@ func TestMemoryStore_IncrMultiReadsTheClockOncePerBatch(t *testing.T) {
 	got, err = m.incrMulti(entries[:1])
 	require.NoError(t, err)
 	require.Equal(t, []int64{1}, got, "an expired key starts again")
+}
+
+func TestMemoryStore_SweepWorksInBoundedSlices(t *testing.T) {
+	t.Parallel()
+	m := newMemoryStore()
+	now := time.Unix(1_800_000_000, 0)
+	m.nowFn = func() time.Time { return now }
+	const stale = 3 * sweepSlice
+	for i := 0; i < stale; i++ {
+		m.applyIncr(strconv.Itoa(i), 1, time.Minute)
+	}
+	m.applySet("live", 1, time.Hour)
+
+	now = now.Add(2 * time.Minute)
+	m.applyIncr("live", 1, time.Hour)
+	if got := len(m.data); got < stale+1-sweepSlice {
+		t.Fatalf("one write swept %d entries, want at most %d", stale+1-got, sweepSlice)
+	}
+	for i := 0; i < 3; i++ {
+		m.applyIncr("live", 1, time.Hour)
+	}
+	if len(m.data) != 1 || len(m.keys) != 1 {
+		t.Fatalf("after the pass: %d entries, %d keys, want 1 and 1", len(m.data), len(m.keys))
+	}
+	if v, _ := m.get("live"); v != 5 {
+		t.Fatalf("live = %d, want 5", v)
+	}
 }
