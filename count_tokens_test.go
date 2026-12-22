@@ -2,6 +2,7 @@ package traefikllmgateway
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"io"
 	"net/http"
@@ -204,5 +205,23 @@ func TestCountTokens_OverAllowanceAnswers429(t *testing.T) {
 
 	if rec.Code != http.StatusTooManyRequests || rec.Header().Get("Retry-After") != "30" || !strings.Contains(rec.Body.String(), `"type":"error"`) {
 		t.Fatalf("got %d %q %s", rec.Code, rec.Header().Get("Retry-After"), rec.Body.String())
+	}
+}
+
+func TestCountTokens_ClientCancelIsNotAnError(t *testing.T) {
+	ctx, cancel := context.WithCancel(context.Background())
+	srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body) // the server sees a disconnect only after the body is read
+		cancel()
+		<-r.Context().Done()
+	}))
+	t.Cleanup(srv.Close)
+	capture := captureStderrStart()
+	gw := newMessagesTestGateway(t, srv.URL, "")
+	serveCount(gw, countTokensRequest(t, countBody("claude-test"), "sk-alice").WithContext(ctx))
+	logs := captureStderrStop(capture)
+
+	if strings.Contains(logs, "ERROR") || !strings.Contains(logs, "client canceled request") {
+		t.Errorf("logs = %q", logs)
 	}
 }

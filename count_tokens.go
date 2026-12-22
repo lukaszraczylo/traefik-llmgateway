@@ -1,7 +1,9 @@
 package traefikllmgateway
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
 	"net/http"
@@ -77,7 +79,7 @@ func (g *Gateway) forwardCountTokens(w http.ResponseWriter, r *http.Request, ada
 	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
 	if err != nil || len(raw) > maxResponseBytes {
-		g.countTokensFailed(w, adapter, fmt.Errorf("read response body: %v", err))
+		g.countTokensFailed(w, adapter, fmt.Errorf("read response body: %w", err))
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")
@@ -86,7 +88,12 @@ func (g *Gateway) forwardCountTokens(w http.ResponseWriter, r *http.Request, ada
 }
 
 func (g *Gateway) countTokensFailed(w http.ResponseWriter, adapter providerAdapter, err error) {
-	g.errorf("count_tokens: provider %q: %v", adapter.name(), sanitizeProviderErr(err.Error(), adapter.base()))
+	msg := sanitizeProviderErr(err.Error(), adapter.base())
+	if errors.Is(err, context.Canceled) {
+		g.logf("count_tokens: provider %q: client canceled request: %v", adapter.name(), msg)
+		return
+	}
+	g.errorf("count_tokens: provider %q: %v", adapter.name(), msg)
 	writeAnthropicError(w, http.StatusBadGateway, "api_error", "upstream connection error")
 }
 
