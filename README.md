@@ -479,7 +479,7 @@ config accepts them as YAML, which decodes to the same JSON shape.
 | `providers` | `map[string]ProviderConfig` | — | Required, at least one entry, or the plugin refuses to construct. |
 | `groups` | `map[string]GroupConfig` | `{}` | Optional. A user references one or more of these groups by name (`UserConfig.group`/`groups`); an unknown reference is a construction error. |
 | `pricing` | `map[string]ModelPricing` | `{}` | Per-model USD/1M-token overrides, keyed by model id (bare or `provider/model`). Merged over, not replacing, the built-in table (`pricing.go`). Every entry is validated at construction — see [Limits and accounting](#limits-and-accounting). |
-| `allowUnpricedWithCostBudget` | `bool` | `false` | `false`: a request for a model with no known price — no `pricing` override, no built-in table entry, and no `modelMeta` entry marking it `free: true` — is refused with **402** whenever the caller's user or group has `costPerDayUSD`/`costPerMonthUSD` configured, since that budget could not otherwise be enforced. Applies to the unified routes and to native passthrough when the model is identifiable from the request body. Passthrough also refuses with **402** a JSON object body whose top-level `model` is repeated, or is missing at any size (Gemini is exempt, since its model is in the URL). For a body over 64KiB the gateway first reads the body up to the smaller of `maxRequestBytes` and the 32MiB passthrough cap (a body whose JSON object does not close within that bound gets **413**) because the first 64KiB did not settle it. A priced `model` placed after 64KiB is served. A top-level key that equals `model` only without regard to case (`Model`, `MODEL`) is refused, alone or beside `model`, like a repeated `model`. A leading UTF-8 BOM is skipped. Three shapes are still not gated: a JSON body sent with a binary `Content-Type`, Gemini passthrough, whose model is in the URL, and a body under 64KiB that is not a UTF-8 JSON object (an array, a scalar, UTF-16 or UTF-32 JSON); all can reach an unpriced model at recorded cost `0`. A native endpoint whose JSON object has no `model`, such as batches, threads or vector stores, gets **402** for a caller with a cost budget. `true` serves the request anyway, billing it as unpriced (cost `0`) — prefer adding the missing `pricing` entry instead. A caller with no cost budget configured is unaffected either way. |
+| `allowUnpricedWithCostBudget` | `bool` | `false` | `false`: a request for a model with no known price — no `pricing` override, no built-in table entry, and no `modelMeta` entry marking it `free: true` — is refused with **402** whenever the caller's user or group has `costPerDayUSD`/`costPerMonthUSD` configured, since that budget could not otherwise be enforced. Applies to the unified routes and to native passthrough when the model is identifiable from the request body or from a `deployments`, `engines` or `run` path segment. A path model is priced instead of the body model, so a deployment name needs its own `pricing` entry. Passthrough also refuses with **402** a JSON object body whose top-level `model` is repeated, or is missing at any size (Gemini is exempt, since its model is in the URL). For a body over 64KiB the gateway first reads the body up to the smaller of `maxRequestBytes` and the 32MiB passthrough cap (a body whose JSON object does not close within that bound gets **413**) because the first 64KiB did not settle it. A priced `model` placed after 64KiB is served. A top-level key that equals `model` only without regard to case (`Model`, `MODEL`) is refused, alone or beside `model`, like a repeated `model`. A leading UTF-8 BOM is skipped. Three shapes are still not gated: a JSON body sent with a binary `Content-Type`, Gemini passthrough, whose model is in the URL, and a body under 64KiB that is not a UTF-8 JSON object (an array, a scalar, UTF-16 or UTF-32 JSON); all can reach an unpriced model at recorded cost `0`. A native endpoint whose JSON object has no `model`, such as batches, threads or vector stores, gets **402** for a caller with a cost budget. `true` serves the request anyway, billing it as unpriced (cost `0`) — prefer adding the missing `pricing` entry instead. A caller with no cost budget configured is unaffected either way. |
 | `mcpServers` | `map[string]TargetConfig` | `{}` | MCP server registry; see [MCP/A2A](#mcp-and-a2a). |
 | `agents` | `map[string]AgentConfig` | `{}` | A2A agent registry; see [MCP/A2A](#mcp-and-a2a). |
 | `users` | `UsersConfig` | — | Inline and/or file-backed API-key holders. With none configured, every request is unauthenticated and gets 401. |
@@ -785,8 +785,14 @@ The gateway classifies the kind before admission:
 3. Otherwise a passthrough path ending in `/rerank` or `/reranking` is
    `reranking`, and one ending in `/embeddings` is `embedding`.
 4. Otherwise, when the provider's `kinds` map names an exempt kind for some
-   model id, the gateway reads the model from the body, in a bounded peek that
-   restores the body, and uses `kinds[model]`.
+   model id, the gateway uses `kinds[model]`. The model is the one the path
+   names (see [Native passthrough model
+   authorization](#native-passthrough-model-authorization)). When the path
+   names none, the gateway reads it from the body, in a bounded peek that
+   restores the body. A body model never exempts a known generation path: a
+   last segment of `completions` (which includes `chat/completions`),
+   `responses` or `messages`, or a `:generateContent` or
+   `:streamGenerateContent` verb.
 
 With `limitExemptKinds` empty, steps 2 to 4 do not run and the body is not
 peeked. The `/v1/chat/completions` and `/v1/messages` routes do not look up a
@@ -2235,7 +2241,7 @@ model id) and per alias (`aliases[].modelMeta`) — see
   When a caller's user or group has a cost budget configured and the
   model — read the same way [Native passthrough model
   authorization](#native-passthrough-model-authorization) reads it, from
-  the request body — has no known price, the request is refused with
+  the path or the request body — has no known price, the request is refused with
   **402** exactly like the unified routes, unless
   `allowUnpricedWithCostBudget` is set.
 
@@ -2837,19 +2843,34 @@ only once it has something to authorize:
   reject, so the request body is never even read for this purpose. Every
   request reaches the provider exactly as it did before this feature
   existed.
-- **`models` non-empty** — the gateway reads up to 64KiB of a JSON request
-  body looking for a top-level `model` field (a genuinely binary body —
-  multipart, `audio/*`, `image/*`, `video/*`, `application/octet-stream`
-  — is never read at all, since it cannot carry one). The field, when
-  found, is checked against `models` in both its bare and
-  `provider/model` forms. A key that equals `model` only without regard
-  to case is refused (403, model could not be determined), alone or beside
-  `model`, and a leading UTF-8 BOM is skipped. **A `model` field not found within that 64KiB
-  window is DENIED (403)** — fail closed, not fail open. This includes a
-  **Gemini** passthrough request: Gemini's model id lives in the URL
-  path, never the JSON body, so a group with a restricted `models` list
-  will see every Gemini passthrough request denied. Route Gemini traffic
-  for a model-restricted group through the unified `/v1/*` API instead.
+- **`models` non-empty** — the gateway authorises the model that the
+  upstream will use. Some paths name that model, and then the gateway
+  ignores the body:
+  - For a `gemini` provider, only the whole path
+    `{version}/models/{id}:{verb}` names a model. Every other Gemini path is
+    refused with 403, which includes model listing and the
+    OpenAI-compatible Gemini paths.
+  - For other providers, `deployments/{model}` and `engines/{model}` name
+    the model in the segment that follows. `run/{model}` names it in the
+    whole remainder of the path.
+  - A path with two such markers is refused with 403. A path with a marker
+    and an encoded slash, an empty segment or a `.` segment is also refused.
+
+  For every other path, the gateway reads up to 64KiB of a JSON request
+  body and looks for a top-level `model` field. It never reads a binary
+  body (multipart, `audio/*`, `image/*`, `video/*`,
+  `application/octet-stream`). It checks the model against `models` as sent,
+  without the prefix of the addressed provider, and in `provider/model`
+  form. It does not remove the prefix of a different provider. A key that
+  equals `model` only without regard to case is refused (403, model could
+  not be determined), alone or beside `model`, and the gateway skips a
+  leading UTF-8 BOM. **A `model` field that is not found within that 64KiB
+  window is DENIED (403)**, so the gateway fails closed.
+
+The same path model selects the `modelBaseUrls` upstream, prices the request
+for a cost budget, supplies the billing model when the response names none,
+and decides a kind exemption. Gemini passthrough stays outside the
+unpriced-model refusal.
 
 ### Several upstreams per provider
 

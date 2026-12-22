@@ -65,18 +65,9 @@ var utf8BOM = []byte{0xEF, 0xBB, 0xBF}
 // own doc comment for the io.MultiReader restoration that lets the
 // remainder stream straight to the upstream, unread by this gateway.
 //
-// OPERATOR CONTRACT: a group with a non-empty Models list (GroupConfig,
-// llmgateway.go) enforces model authorization on every native passthrough
-// request whose body is inspected (see peekPassthroughModel's own gating)
-// — and a request whose "model" field does not appear within this 64KiB
-// window is DENIED (403), fail-closed, even if it would otherwise have
-// been allowed. This includes a Gemini passthrough request: Gemini's
-// model id lives in the URL path, never the JSON body, so a group with a
-// restricted Models list and Gemini passthrough traffic will see every
-// such request denied under this rule — route Gemini traffic for a
-// model-restricted group through the unified /v1/* API instead, where
-// modelRegistry.resolve enforces the same authorization against the
-// URL-independent "model" field those routes already require.
+// OPERATOR CONTRACT: for a group with a non-empty Models list, a request
+// whose path names no model (passthroughPathModel) and whose "model" field
+// does not appear within this window is DENIED (403), fail-closed.
 const maxModelPeekBytes = 64 << 10
 
 // maxRefusedModelChars bounds caller-supplied model text in a refusal's
@@ -1391,27 +1382,13 @@ func scanTopLevelModel(head []byte) (string, bool, bool, bool) {
 // round-1 version's approach, produces "openai/openai/x" and false-403s a
 // legitimate client whose body already carries the prefixed form).
 //
-// This reuses modelRegistry.splitConfiguredProvider — the SAME rule
-// resolve/resolveAgainst apply to a client-given model id (registry.go):
-// a leading segment is stripped as a provider prefix ONLY when it names
-// an ACTUALLY CONFIGURED provider, never blindly assumed. Three
-// candidates are checked, covering this package's two established
-// conventions for turning one model reference into every glob form an
-// operator might reasonably write:
-//   - model, exactly as the client's body sent it (resolveAgainst's own
-//     "requestedID" candidate)
-//   - bareModel, model's own suffix once any genuinely-configured
-//     provider prefix is stripped — equal to model when it carried none
-//     (resolveAgainst's own "upstreamModel" candidate)
-//   - providerName+"/"+bareModel, the canonical id for the provider THIS
-//     route is actually pinned to (listFor's own p+"/"+id synthesis) —
-//     lets an operator write their glob against the addressed provider
-//     even when the client sends a bare model id
+// Three candidates are checked, covering this package's two conventions for
+// writing one model as a glob:
+//   - model, exactly as the client sent it
+//   - bareModel, model without the addressed provider's own prefix
+//   - providerName+"/"+bareModel, the canonical id on this route
 func (g *Gateway) allowsPassthroughModel(grp *group, providerName, model string) bool {
-	bareModel := model
-	if _, rest, ok := g.registry.splitConfiguredProvider(model); ok {
-		bareModel = rest
-	}
+	bareModel := ownBareModel(providerName, model)
 	// allowsProviderModel (multi-group/personal-grant feature, auth.go)
 	// requires providerName AND one of the three model candidates to come
 	// from the SAME grant — the no-cross-grant-leak rule. For an ordinary
@@ -1431,10 +1408,7 @@ func (g *Gateway) allowsPassthroughModel(grp *group, providerName, model string)
 // (handlePassthrough, below); a single-grant principal keeps calling
 // allowsPassthroughModel, unchanged.
 func (g *Gateway) allowsPassthroughModelForPath(grp *group, providerName, path, model string) bool {
-	bareModel := model
-	if _, rest, ok := g.registry.splitConfiguredProvider(model); ok {
-		bareModel = rest
-	}
+	bareModel := ownBareModel(providerName, model)
 	return grp.allowsPassthroughModelForPath(providerName, path, model, bareModel, providerName+"/"+bareModel)
 }
 
@@ -1467,6 +1441,41 @@ func (g *Gateway) peekAndValidateModel(w http.ResponseWriter, r *http.Request) (
 		return "", false
 	}
 	return model, true
+}
+
+// passthroughGrantedModel returns the model to authorise for a restricted
+// grant: the path's when it names one, else the body's. ok is false after it
+// wrote the refusal.
+func (g *Gateway) passthroughGrantedModel(w http.ResponseWriter, r *http.Request, providerName, rest string) (string, bool) {
+	model, source := passthroughPathModel(g.adapters[providerName].typeName(), rest)
+	switch source {
+	case modelInPath:
+		return model, true
+	case modelAmbiguous:
+		writeOAIError(w, http.StatusForbidden, "invalid_request_error", "model could not be determined")
+		return "", false
+	}
+	return g.peekAndValidateModel(w, r)
+}
+
+// refuseUnpriced writes the 402 for a model with no price under a cost budget,
+// and reports whether it did.
+func (g *Gateway) refuseUnpriced(w http.ResponseWriter, scopes []limitScope, providerName, model string) bool {
+	canonical := providerName + "/" + model
+	if priceKnown(canonical, model, g.cfg.Pricing, g.cfg.ModelMeta) {
+		return false
+	}
+	shown := shortenRefusedText(model)
+	// Only ids the provider is known to serve may name a counter key.
+	counterModel := ""
+	if g.registry.providerHasModel(providerName, model) {
+		counterModel = canonical
+	}
+	g.logf("passthrough: refusing model %q: it has no configured price, and a cost budget applies to this caller that cannot be enforced without one", shown)
+	g.recordUnpricedRefusal(scopes, counterModel, shortenRefusedText(canonical), providerName, routePassthrough) // F3 hook 5 (item 5, this round)
+	writeOAIError(w, http.StatusPaymentRequired, "invalid_request_error",
+		fmt.Sprintf("model %q has no configured price, so the cost budget that applies to this request cannot be enforced; add a \"pricing\" entry for it, or set allowUnpricedWithCostBudget to serve it unbounded", shown))
+	return true
 }
 
 // handlePassthrough implements the native provider passthrough route:
@@ -1530,9 +1539,8 @@ func (g *Gateway) peekAndValidateModel(w http.ResponseWriter, r *http.Request) (
 // from a body with no inspectable model under round 1. This is
 // deliberate: it only affects a group that already opted into model
 // restriction, and a legitimate LLM request always carries "model" well
-// within maxModelPeekBytes. See maxModelPeekBytes' own doc comment for
-// the Gemini-passthrough interaction this creates (its model id lives in
-// the URL, never the body) and the operator-facing contract.
+// within maxModelPeekBytes. A path that names the model
+// (passthroughPathModel) overrides the body.
 //
 // PADDED-DUPLICATE MODEL (round 3, 2026-08-22, coordinator ruling — closes
 // the round-2 fix's own residual gap): round 2 made a duplicate top-level
@@ -1591,7 +1599,7 @@ func (g *Gateway) peekAndValidateModel(w http.ResponseWriter, r *http.Request) (
 // what, so there is nothing to couple.
 //
 // For a Gemini provider, rest is appended to base() exactly as the client
-// sent it: there is no model extraction or URL rewriting here, so a
+// sent it: there is no URL rewriting here, so a
 // Gemini passthrough client must address it with Gemini's own native URL
 // structure, including its "/v1beta/models/{model}:generateContent"
 // paths — injectAuth still sets the same x-goog-api-key header it sets
@@ -1613,7 +1621,7 @@ func (g *Gateway) handlePassthrough(w http.ResponseWriter, r *http.Request, u *u
 			return
 		}
 		if grp.hasModelRestrictionForProviderPath(providerName, rest) {
-			model, ok := g.peekAndValidateModel(w, r)
+			model, ok := g.passthroughGrantedModel(w, r, providerName, rest)
 			if !ok {
 				return
 			}
@@ -1628,7 +1636,7 @@ func (g *Gateway) handlePassthrough(w http.ResponseWriter, r *http.Request, u *u
 		// to combine from, this can never produce the cross-grant leak the
 		// branch above exists to prevent.
 		if grp.hasModelRestriction() {
-			model, ok := g.peekAndValidateModel(w, r)
+			model, ok := g.passthroughGrantedModel(w, r, providerName, rest)
 			if !ok {
 				return
 			}
@@ -1684,16 +1692,27 @@ func (g *Gateway) handlePassthrough(w http.ResponseWriter, r *http.Request, u *u
 	// cost-budget refusal runMeteredCall applies to /v1/chat/completions
 	// must cover native passthrough, or a tenant whose cost budget is
 	// exhausted on the unified routes can keep spending through
-	// "/{provider}/...". Only the model the client's own body names is
-	// known here. A first 64KiB peek settles it when the object closes
+	// "/{provider}/...". A model the path names is the one gated and
+	// billed. Otherwise a first 64KiB peek of the body settles it when the object closes
 	// there; otherwise the body is read up to min(maxRequestBytes, the
 	// passthrough cap) and the request is refused (402 missing or repeated
 	// model, 413 object not closed) rather than served unpriced. Still
 	// ungated: Gemini passthrough (model in the URL), a binary content
 	// type, whose body is never read, and a body under 64KiB that is
 	// not a JSON object.
+	pathModel, pathSource := passthroughPathModel(adapter.typeName(), rest)
 	var gatedModel string
-	if !g.cfg.AllowUnpricedWithCostBudget && scopesHaveCostBudget(scopes) {
+	if pathSource == modelInPath {
+		gatedModel = pathModel
+	}
+	gated := !g.cfg.AllowUnpricedWithCostBudget && scopesHaveCostBudget(scopes)
+	switch {
+	case gated && pathSource == modelInPath:
+		// Gemini passthrough with the model in the URL is documented as ungated.
+		if adapter.typeName() != providerTypeGemini && g.refuseUnpriced(w, scopes, providerName, pathModel) {
+			return
+		}
+	case gated:
 		model, hasModel, truncated, duplicate, unparseable, isObject, peekErr := peekPassthroughModelUpTo(r, maxModelPeekBytes)
 		widened := peekErr == nil && truncated
 		if widened {
@@ -1740,19 +1759,8 @@ func (g *Gateway) handlePassthrough(w http.ResponseWriter, r *http.Request, u *u
 			return
 		}
 		if peekErr == nil && hasModel {
-			canonical := providerName + "/" + model
 			gatedModel = model
-			if !priceKnown(canonical, model, g.cfg.Pricing, g.cfg.ModelMeta) {
-				shown := shortenRefusedText(model)
-				// Only ids the provider is known to serve may name a counter key.
-				counterModel := ""
-				if g.registry.providerHasModel(providerName, model) {
-					counterModel = canonical
-				}
-				g.logf("passthrough: refusing model %q: it has no configured price, and a cost budget applies to this caller that cannot be enforced without one", shown)
-				g.recordUnpricedRefusal(scopes, counterModel, shortenRefusedText(canonical), providerName, routePassthrough) // F3 hook 5 (item 5, this round)
-				writeOAIError(w, http.StatusPaymentRequired, "invalid_request_error",
-					fmt.Sprintf("model %q has no configured price, so the cost budget that applies to this request cannot be enforced; add a \"pricing\" entry for it, or set allowUnpricedWithCostBudget to serve it unbounded", shown))
+			if g.refuseUnpriced(w, scopes, providerName, model) {
 				return
 			}
 		}
@@ -1760,8 +1768,8 @@ func (g *Gateway) handlePassthrough(w http.ResponseWriter, r *http.Request, u *u
 
 	upstreamBase := adapter.base()
 	if oa, isOpenAI := adapter.(*openaiAdapter); isOpenAI && oa.hasUpstreamOverrides() {
-		var model string
-		if len(oa.modelBases) > 0 {
+		model := pathModel
+		if len(oa.modelBases) > 0 && pathSource != modelInPath {
 			m, hasModel, truncated, peekErr := peekPassthroughModel(r)
 			if peekErr != nil {
 				writeOAIError(w, http.StatusBadRequest, "invalid_request_error", "cannot read request body")
@@ -1906,6 +1914,9 @@ func (g *Gateway) handlePassthrough(w http.ResponseWriter, r *http.Request, u *u
 		g.logf("passthrough: usage for provider %q logged as estimated (%s)", providerName, estimatedParts)
 	}
 
+	if respModel == "" && pathSource == modelInPath {
+		respModel = gatedModel
+	}
 	canonical := providerName + "/" + respModel
 	billModel := respModel
 	// Gate and bill on the same price: an upstream that echoes a model id

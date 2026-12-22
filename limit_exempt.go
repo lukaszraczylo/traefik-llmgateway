@@ -82,7 +82,8 @@ func configuredPathKind(kinds map[string]string, rest string) string {
 
 // passthroughKind classifies a native passthrough request before admission:
 // the provider's configured path kind, then the built-in path kind, then the
-// kind of the model the body names. It does nothing when no kind is exempt,
+// kind of the model the upstream will run: the path's, else the body's. A body
+// model never exempts a known generation path. It does nothing when no kind is exempt,
 // so the default path never peeks at the body. The body peek is bounded and
 // restores r.Body.
 func (g *Gateway) passthroughKind(r *http.Request, providerName, rest string) string {
@@ -102,9 +103,19 @@ func (g *Gateway) passthroughKind(r *http.Request, providerName, rest string) st
 	if pc == nil || !g.hasExemptModelKind(pc.Kinds) {
 		return ""
 	}
-	model, hasModel, truncated, err := peekPassthroughModel(r)
-	if err != nil || truncated || !hasModel {
+	model, source := passthroughPathModel(pc.Type, strings.TrimPrefix(rest, "/"))
+	switch source {
+	case modelAmbiguous:
 		return ""
+	case modelInBody:
+		if isGenerationPath(rest) {
+			return ""
+		}
+		bodyModel, hasModel, truncated, err := peekPassthroughModel(r)
+		if err != nil || truncated || !hasModel {
+			return ""
+		}
+		model = bodyModel
 	}
 	if k, ok := pc.Kinds[model]; ok {
 		return k
