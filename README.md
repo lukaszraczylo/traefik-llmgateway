@@ -1254,7 +1254,7 @@ users file, and `key` accepts the [secret forms](#secret-forms).
 - Each key must be unique across all users, both sources and expired keys.
 - A users file that holds an expired entry loads.
 - A users file that the gateway cannot load or accept does not change any
-  access.
+  access. The admin warnings show this until a reload succeeds.
 
 ### Keys that have no effect yet
 

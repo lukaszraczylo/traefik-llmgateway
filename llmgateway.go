@@ -1096,6 +1096,7 @@ func newGateway(ctx context.Context, next http.Handler, config *Config, name str
 	}
 	g := &Gateway{next: next, name: name, cfg: config, auth: auth, idleStreams: newIdleStreamSet()}
 	auth.log = g
+	auth.reloadState = g.setReloadWarning
 	// replica/collectingWarnings (F4/F9/F10, v0.3 dashboard task): resolved
 	// immediately, before anything below can call warnf — every warnf
 	// call from here to this function's return is a construction-time

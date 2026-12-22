@@ -729,13 +729,15 @@ type authStore struct {
 	// guards them.
 	lastReloadErrModTime time.Time
 	log                  gatewayLogger
-	failures             *authFailureTracker
-	shared               *sharedAuthFailures
-	usersFile            *usersFile
-	nowFn                func() time.Time
-	groups               map[string]*group
-	byDigest             map[[32]byte]*authEntry
-	inline               map[[32]byte]*authEntry
+	// reloadState reports whether the latest users file change applied; nil in bare stores.
+	reloadState func(failed bool)
+	failures    *authFailureTracker
+	shared      *sharedAuthFailures
+	usersFile   *usersFile
+	nowFn       func() time.Time
+	groups      map[string]*group
+	byDigest    map[[32]byte]*authEntry
+	inline      map[[32]byte]*authEntry
 	// anonymous is the principal for keyless requests; nil unless
 	// UsersConfig.AnonymousGroup is set.
 	anonymous *authEntry

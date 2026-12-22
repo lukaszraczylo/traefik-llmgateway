@@ -76,3 +76,23 @@ func (a *authStore) noteExpiredKey(userName string) {
 		a.log.logf("auth refused: expired API key of user %q%s", userName, suppressedSuffix(suppressed))
 	}
 }
+
+// usersFileReloadWarning names no file content: an error can quote an entry.
+const usersFileReloadWarning = "users file: the latest reload failed, so its access changes are not applied and the previous users stay active; see the log"
+
+// setReloadWarning adds or removes the admin warning. It bypasses the
+// construction-only collection and the cap, because it describes live access.
+func (g *Gateway) setReloadWarning(failed bool) {
+	g.warnMu.Lock()
+	defer g.warnMu.Unlock()
+	kept := make([]string, 0, len(g.configWarnings)+1)
+	for _, w := range g.configWarnings {
+		if w != usersFileReloadWarning {
+			kept = append(kept, w)
+		}
+	}
+	if failed {
+		kept = append(kept, usersFileReloadWarning)
+	}
+	g.configWarnings = kept
+}

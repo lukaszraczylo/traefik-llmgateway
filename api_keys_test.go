@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"time"
@@ -165,6 +166,57 @@ func TestAPIKeys_UsersFileValidation(t *testing.T) {
 		err := a.replaceFileUsers([]*UserConfig{u})
 		require.Error(t, err, name)
 		assert.NotContains(t, err.Error(), "MARKER", name)
+	}
+}
+
+// A file with an expired entry loads, a removed key stops at the reload, and a
+// failed reload shows in the admin warnings until one succeeds.
+func TestAPIKeys_Reload(t *testing.T) {
+	t.Parallel()
+	for _, anyKey := range []bool{false, true} {
+		fp := writeUsersFile(t, t.TempDir(), "users.json", []*UserConfig{
+			{Name: "f", Group: "eng", APIKey: "old-MARKER", APIKeys: []*APIKeyConfig{{Key: "gone-MARKER", ExpiresAt: "2000-01-01T00:00:00Z"}}},
+		})
+		cfg := rotationConfig()
+		cfg.Users.File = fp
+		if anyKey {
+			cfg.Users.AnonymousGroup, cfg.Users.AnonymousAcceptAnyKey = "public", true
+		}
+		h, err := New(context.Background(), http.NotFoundHandler(), cfg, "x")
+		require.NoError(t, err)
+		g, ok := h.(*Gateway)
+		require.True(t, ok)
+		assert.Equal(t, "f", whoIs(g.auth, "old-MARKER"))
+		assert.Empty(t, whoIs(g.auth, "gone-MARKER"))
+
+		clock := &fakeClock{now: time.Now()}
+		g.auth.nowFn = clock.Now
+		reload := func(body string, age time.Duration) {
+			require.NoError(t, os.WriteFile(fp, []byte(body), 0o600))
+			stamp := time.Now().Add(age)
+			require.NoError(t, os.Chtimes(fp, stamp, stamp))
+			clock.Advance(reloadEvery + time.Second)
+			g.auth.maybeReload()
+		}
+		warnings := func() string {
+			w, _ := g.configWarningsSnapshot()
+			return strings.Join(w, "\n")
+		}
+		dup := `{"users":[{"name":"f","group":"eng","apiKey":"d-MARKER","apiKeys":[{"key":"d-MARKER"}]}]}`
+		reload(dup, time.Hour)
+		reload(dup, 2*time.Hour)
+		assert.Equal(t, 1, strings.Count(warnings(), usersFileReloadWarning), "one warning")
+		assert.NotContains(t, warnings(), "MARKER")
+		assert.Equal(t, "f", whoIs(g.auth, "old-MARKER"), "the previous set stays")
+
+		reload(`{"users":[{"name":"f","group":"eng","apiKeys":[{"key":"new-MARKER"}]}]}`, 3*time.Hour)
+		assert.NotContains(t, warnings(), usersFileReloadWarning)
+		assert.Equal(t, "f", whoIs(g.auth, "new-MARKER"))
+		want := ""
+		if anyKey {
+			want = "anonymous"
+		}
+		assert.Equal(t, want, whoIs(g.auth, "old-MARKER"), "removed key")
 	}
 }
 
