@@ -1218,25 +1218,11 @@ func parseSSEUsageChunk(typeName string, raw []byte) (usage, string) {
 // Unmarshal requires a complete, valid document — it would reject a
 // legitimately-truncated-but-found "model" as if it were malformed JSON.
 //
-// truncated is the round-3 fix (coordinator ruling, 2026-08-22): it is
-// true exactly when BOTH (a) the read hit the maxModelPeekBytes cap
-// itself — io.ReadFull returned n == len(head) with no error, meaning
-// unread bytes genuinely remain on r.Body beyond what was scanned — AND
-// (b) scanTopLevelModel could not confirm the top-level JSON object
-// actually closed within that window. Only that combination means a
-// LATER "model" key could exist past the peek and this function cannot
-// rule it out; a body that is merely shorter than the window and
-// happens to be malformed (never closes, but nothing more of it exists
-// either) is NOT truncated — there is no hidden byte range to distrust,
-// and returning found=false there already denies via the caller's
-// existing "model could not be determined" branch. See handlePassthrough's
-// own doc comment for what a caller does with truncated=true: DENY,
-// fail-closed, regardless of what model/hasModel came back, because a
-// found model under truncation cannot be trusted — RFC 8259 permits
-// duplicate keys and every mainstream JSON parser an upstream might use
-// resolves them last-wins, so a second "model" sitting just past
-// maxModelPeekBytes would authorize against the first and execute the
-// second: `{"model":"cheap", <64KiB of padding>, "model":"expensive"}`.
+// truncated is true when the body is longer than maxModelPeekBytes. A
+// caller must then DENY whatever model/hasModel say: RFC 8259 permits
+// duplicate keys and mainstream parsers resolve them last-wins, so a second
+// "model" past the window would authorise against the first and execute the
+// second.
 //
 // err is non-nil only for a genuine body-read failure (client disconnect,
 // deadline) distinct from merely reaching the end of a body shorter than
@@ -1248,24 +1234,23 @@ func peekPassthroughModel(r *http.Request) (string, bool, bool, error) {
 }
 
 // peekPassthroughModelUpTo is peekPassthroughModel with an explicit read
-// limit. It also reports a duplicate top-level "model" key, and
-// unparseable: the body opens a JSON object that the scan could not follow
-// to its closing brace (malformed, or cut off by the limit). A later
-// duplicate key could hide behind such a point, so the cost gate treats it
-// as undeterminable. isObject reports that the body opens a JSON object.
+// limit. truncated means the body is longer than limit, so a later "model"
+// cannot be ruled out. It also reports a duplicate top-level "model" key, and
+// unparseable: the body opens a JSON object that is not exactly one whole
+// JSON value. An untruncated unparseable body reports no model, because an
+// upstream can read it differently. isObject reports that the body opens a
+// JSON object.
 func peekPassthroughModelUpTo(r *http.Request, limit int64) (string, bool, bool, bool, bool, bool, error) {
 	if r.Body == nil || isPassthroughBinaryContentType(r.Header.Get("Content-Type")) {
 		return "", false, false, false, false, false, nil
 	}
 
-	head, readErr := io.ReadAll(io.LimitReader(r.Body, limit))
+	// One byte past the limit tells a longer body from one that ends at it.
+	head, readErr := io.ReadAll(io.LimitReader(r.Body, limit+1))
 	if readErr != nil {
 		return "", false, false, false, false, false, readErr
 	}
-	// A full read means the body has at least that much; a LATER "model"
-	// key beyond the window cannot be ruled out unless the scan confirms
-	// the object closed within it. A shorter read is the whole body.
-	capped := int64(len(head)) >= limit
+	truncated := int64(len(head)) > limit
 	r.Body = io.NopCloser(io.MultiReader(bytes.NewReader(head), r.Body))
 
 	// A leading BOM makes the scan fail at the first token; the forwarded
@@ -1274,7 +1259,10 @@ func peekPassthroughModelUpTo(r *http.Request, limit int64) (string, bool, bool,
 	model, hasModel, closed, duplicate := scanTopLevelModel(scanned)
 	isObject := bytes.HasPrefix(bytes.TrimLeft(scanned, " \t\r\n"), []byte("{"))
 	unparseable := !closed && isObject
-	return model, hasModel, capped && !closed, duplicate, unparseable, isObject, nil
+	if unparseable && !truncated {
+		model, hasModel = "", false
+	}
+	return model, hasModel, truncated, duplicate, unparseable, isObject, nil
 }
 
 // scanTopLevelModel walks head — a bounded, possibly-truncated PREFIX of
@@ -1291,7 +1279,7 @@ func peekPassthroughModelUpTo(r *http.Request, limit int64) (string, bool, bool,
 // or "model" is present but its value is not a string.
 //
 // closed reports whether this walk actually confirmed the top-level
-// object's closing '}' within head — round-3 fix (coordinator ruling,
+// object's closing '}' within head, with only whitespace after it — round-3 fix (coordinator ruling,
 // 2026-08-22): every early-return branch below (a token error, a
 // non-string key, a duplicate "model", a nested value that never
 // finishes) sets closed=false, and the ONLY way to reach closed=true is
@@ -1387,6 +1375,10 @@ func scanTopLevelModel(head []byte) (string, bool, bool, bool) {
 		return model, found, false, false
 	}
 	if d, ok := closeTok.(json.Delim); !ok || d != '}' {
+		return model, found, false, false
+	}
+	// Anything but whitespace after the object means head is not one document.
+	if _, err := dec.Token(); err != io.EOF {
 		return model, found, false, false
 	}
 	return model, found, true, false
@@ -1723,8 +1715,7 @@ func (g *Gateway) handlePassthrough(w http.ResponseWriter, r *http.Request, u *u
 			if !admitted {
 				return
 			}
-			// One byte past the bound tells an over-cap body from one that ends at it.
-			model, hasModel, truncated, duplicate, unparseable, isObject, peekErr = peekPassthroughModelUpTo(r, bound+1)
+			model, hasModel, truncated, duplicate, unparseable, isObject, peekErr = peekPassthroughModelUpTo(r, bound)
 			release()
 			if peekErr != nil {
 				writeOAIError(w, http.StatusBadRequest, "invalid_request_error", "cannot read request body")
