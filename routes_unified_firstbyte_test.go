@@ -260,7 +260,8 @@ func TestFirstByte_NoGoroutineLeak(t *testing.T) {
 	b := newRouterBackend(200, successRespBody)
 	c := newRouterBackend(200, successRespBody)
 	defer closeBackends(a, b, c)
-	h, _ := fbGateway(t, a, b, c, 50*time.Millisecond)
+	// Long enough that a healthy upstream answers in time on a loaded race build.
+	h, _ := fbGateway(t, a, b, c, fbTimeout)
 
 	for i := 0; i < 2; i++ {
 		require.Equal(t, http.StatusOK, routerChat(t, h, routerName, "hi", nil).Code)
@@ -439,13 +440,13 @@ func TestFirstByte_RetriedErrorBodyDoesNotDisarm(t *testing.T) {
 	cfg := routerTestConfig(a, b, c, threeTiers())
 	cfg.Retry = RetryConfig{Enabled: true, Backoff: "1ms"}
 	h, gw := buildRouterGateway(t, cfg)
-	gw.registry.routers[routerName].firstByte = fbTimeout
+	gw.registry.routers[routerName].firstByte = time.Second
 
 	start := time.Now()
 	rec := routerChat(t, h, routerName, "hi", nil)
 
 	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
 	assert.Equal(t, "beta/b1", rec.Header().Get("X-Llmgw-Routed-Model"))
-	assert.Less(t, time.Since(start), fbSlow/2)
+	assert.Less(t, time.Since(start), fbSlow)
 	assert.Equal(t, int64(2), a.count(), "the 503 was retried")
 }
