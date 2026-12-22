@@ -684,6 +684,7 @@ func (g *Gateway) runMeteredCall(sw *statusTrackingWriter, r *http.Request, scop
 		if fbGuard != nil {
 			callErr = g.finishFirstByteAttempt(fbGuard, fbCancel, ctx, r, sw, plan, i, endpoint, scopes, cand, callErr)
 		}
+		callErr = sw.clientError(callErr)
 		bad := plan != nil && plan.badResult(result, callErr, sw.wroteHeader)
 
 		// Request-path health, recorded ONCE per candidate per logical
@@ -783,7 +784,8 @@ func (g *Gateway) runMeteredCall(sw *statusTrackingWriter, r *http.Request, scop
 				g.logf("%s: streaming response from model %q failed or was canceled after starting to write to the client with zero usage reported; accounting an estimate derived from request body size", logPrefix, cand.canonical)
 			case streaming:
 				g.logf("%s: zero usage reported for a streaming response from model %q; accounting the request only", logPrefix, cand.canonical)
-			case callErr == nil:
+			case callErr == nil || sw.writeErr != nil:
+				// A client that stops reading is still billed.
 				result.prompt = estimatePromptTokens(int64(len(body)))
 				result.estimated = true
 				promptEstimated = true
@@ -1398,6 +1400,11 @@ func (g *Gateway) handleAdapterErrorEnvelope(sw *statusTrackingWriter, err error
 	// 429, 501, 502 — must never carry a stale cache header from a
 	// request that turned out not to succeed.
 	sw.Header().Del("X-Llmgw-Cache")
+
+	if sw.writeErr != nil {
+		g.logf("%s: client went away during the response from provider %q: %v", logPrefix, providerName, sw.writeErr)
+		return
+	}
 
 	baseURL := g.providerBaseURL(providerName)
 	errText := sanitizeProviderErr(fmt.Sprint(err), baseURL)

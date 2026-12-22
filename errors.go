@@ -1,7 +1,9 @@
 package traefikllmgateway
 
 import (
+	"context"
 	"encoding/json"
+	"fmt"
 	"net/http"
 	"runtime/debug"
 	"strconv"
@@ -17,7 +19,9 @@ type statusTrackingWriter struct {
 	http.ResponseWriter
 	// sseError, when set, writes a mid-stream failure in the route's own SSE
 	// error shape instead of the OpenAI one.
-	sseError    func(msg string)
+	sseError func(msg string)
+	// writeErr is the first failed write to the client.
+	writeErr    error
 	wroteHeader bool
 }
 
@@ -31,7 +35,20 @@ func (w *statusTrackingWriter) WriteHeader(status int) {
 // delegates.
 func (w *statusTrackingWriter) Write(b []byte) (int, error) {
 	w.wroteHeader = true
-	return w.ResponseWriter.Write(b)
+	n, err := w.ResponseWriter.Write(b)
+	if err != nil && w.writeErr == nil {
+		w.writeErr = err
+	}
+	return n, err
+}
+
+// clientError returns err, or a client cancel when a write to the client
+// failed: the attempt then says nothing about the provider.
+func (w *statusTrackingWriter) clientError(err error) error {
+	if w.writeErr == nil {
+		return err
+	}
+	return fmt.Errorf("%w: client write: %w", context.Canceled, w.writeErr)
 }
 
 // Flush delegates to the underlying ResponseWriter's Flush when it
