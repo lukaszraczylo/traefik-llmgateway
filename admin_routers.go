@@ -100,18 +100,20 @@ type adminRouterAdaptiveView struct {
 // adminRouterView is one smart router's read-only row. Keywords are routing
 // hints, not secrets.
 type adminRouterView struct {
-	Adaptive         *adminRouterAdaptiveView   `json:"adaptive,omitempty"`
-	Decision         *adminRouterDecisionView   `json:"decision,omitempty"`
-	Name             string                     `json:"name"`
-	DefaultTier      string                     `json:"defaultTier"`
-	ToolsMinTier     string                     `json:"toolsMinTier,omitempty"`
-	Selection        string                     `json:"selection"`
-	Classifier       string                     `json:"classifier"`
-	ShadowClassifier string                     `json:"shadowClassifier,omitempty"`
-	FirstByteTimeout string                     `json:"firstByteTimeout,omitempty"`
-	Tiers            []adminRouterTierView      `json:"tiers"`
-	KeywordRules     []adminRouterRuleView      `json:"keywordRules"`
-	AskStripTags     []string                   `json:"askStripTags,omitempty"`
+	Adaptive         *adminRouterAdaptiveView `json:"adaptive,omitempty"`
+	Decision         *adminRouterDecisionView `json:"decision,omitempty"`
+	Name             string                   `json:"name"`
+	DefaultTier      string                   `json:"defaultTier"`
+	ToolsMinTier     string                   `json:"toolsMinTier,omitempty"`
+	Selection        string                   `json:"selection"`
+	Classifier       string                   `json:"classifier"`
+	ShadowClassifier string                   `json:"shadowClassifier,omitempty"`
+	FirstByteTimeout string                   `json:"firstByteTimeout,omitempty"`
+	Tiers            []adminRouterTierView    `json:"tiers"`
+	KeywordRules     []adminRouterRuleView    `json:"keywordRules"`
+	AskStripTags     []string                 `json:"askStripTags,omitempty"`
+	// PinIgnoresMargin is the session pin rule, absent when the router keeps no session.
+	PinIgnoresMargin *bool                      `json:"pinIgnoresMargin,omitempty"`
 	ContextTokens    *int                       `json:"contextTokens,omitempty"`
 	Stats            adminRouterStatsView       `json:"stats"`
 	Calibration      adminRouterCalibrationView `json:"calibration"`
@@ -129,6 +131,7 @@ type adminRouterView struct {
 	MaxTokensHints      bool  `json:"maxTokensHints"`
 	RelaxMarkerFloor    bool  `json:"relaxMarkerFloor"`
 	ShadowEnabled       bool  `json:"shadowEnabled"`
+	AskTextTail         bool  `json:"askTextTail"`
 	SaturationDowngrade bool  `json:"saturationDowngrade"`
 	TimeoutFallback     bool  `json:"timeoutFallback"`
 	// FellBack counts requests that took the extra timeout-fallback attempt.
@@ -149,6 +152,7 @@ func (g *Gateway) buildAdminRouterViews() []adminRouterView {
 			ReasoningHints:      !rt.ignoreHints,
 			MaxTokensHints:      !rt.ignoreMaxTokens,
 			AskTextCap:          rt.askTextCap,
+			AskTextTail:         rt.askTextTail,
 			MathStrict:          rt.mathStrict,
 			RelaxMarkerFloor:    rt.relaxMarkerFloor,
 			AskStripTags:        rt.askStrip,
@@ -164,6 +168,10 @@ func (g *Gateway) buildAdminRouterViews() []adminRouterView {
 		}
 		if rt.firstByte > 0 {
 			v.FirstByteTimeout = rt.firstByte.String()
+		}
+		if rt.session.active() {
+			pin := rt.session.pinIgnoresMargin
+			v.PinIgnoresMargin = &pin
 		}
 		if rt.topShare != nil {
 			v.TargetTopShare = rt.topShare.percent
