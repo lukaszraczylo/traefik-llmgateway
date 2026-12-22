@@ -52,6 +52,16 @@ var hiddenConfigKeys = map[string]bool{
 	"address": true,
 }
 
+// secretMapConfigKeys names JSON keys whose object values are all secrets
+// (TargetConfig.Headers). An array under the same key holds header names.
+var secretMapConfigKeys = map[string]bool{
+	"headers": true,
+}
+
+// apiKeyListConfigKey names UserConfig.APIKeys, whose "key" entries are
+// secrets while other "key" fields are not.
+const apiKeyListConfigKey = "apiKeys"
+
 // baseURLLikeConfigKeys names every JSON object key redactConfig passes
 // through sanitizeBaseURL (admin.go) instead of the literal/env/file
 // redaction rule above: ProviderConfig.BaseURL ("baseUrl") and
@@ -107,6 +117,14 @@ func redactValue(v any) {
 	switch t := v.(type) {
 	case map[string]any:
 		for k, val := range t {
+			if m, ok := val.(map[string]any); ok && secretMapConfigKeys[k] {
+				redactAllStrings(m)
+				continue
+			}
+			if list, ok := val.([]any); ok && k == apiKeyListConfigKey {
+				redactAPIKeyList(list)
+				continue
+			}
 			s, isString := val.(string)
 			switch {
 			case redactedConfigKeys[k] && isString:
@@ -124,6 +142,32 @@ func redactValue(v any) {
 	case []any:
 		for _, item := range t {
 			redactValue(item)
+		}
+	}
+}
+
+// redactAllStrings redacts every string at any depth, so an object that only
+// shares its name with a secret map (a server called "headers") leaks nothing.
+func redactAllStrings(m map[string]any) {
+	for k, val := range m {
+		if s, ok := val.(string); ok {
+			m[k] = redactSecretString(s)
+			continue
+		}
+		if child, ok := val.(map[string]any); ok {
+			redactAllStrings(child)
+		}
+	}
+}
+
+func redactAPIKeyList(list []any) {
+	for _, item := range list {
+		entry, ok := item.(map[string]any)
+		if !ok {
+			continue
+		}
+		if s, ok := entry["key"].(string); ok {
+			entry["key"] = redactSecretString(s)
 		}
 	}
 }

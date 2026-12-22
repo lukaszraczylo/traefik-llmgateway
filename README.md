@@ -1225,6 +1225,30 @@ own mtime alone. Rotating just the *referenced* secret file, leaving
 `users.json` itself untouched, is not picked up until something else also
 changes `users.json`'s mtime.
 
+### Keys that have no effect yet
+
+The gateway reads and checks these keys. It does not act on them yet. Do
+not rely on `mcpTools`, `apiKeys` or target `headers` to control access.
+
+| Key | Default | Value that keeps the old behaviour |
+|---|---|---|
+| `requestLog.enabled` | `true` | `false` |
+| `requestLog.headers` | `[]` | `[]`. Credential headers such as `Authorization` are refused. |
+| `requestIdHeader` | `X-Request-Id` | `off` |
+| `maxTotalDuration` | empty (no deadline) | empty |
+| `bodyReadTimeout` | `5m` | `0` |
+| `maxBodySlotsPerUser` | `0` (half of the global slots, at least 1) | The value of the global slot count, or more |
+| `messages.countTokens` | `true` | `false` |
+| `messages.pingInterval` | `15s` | `0` |
+| `mcpServers.<name>.headers` | none. Values accept [secret forms](#secret-forms). | none |
+| `groups.<name>.mcpTools` | none (all tools). Maps a server name to tool globs. | none |
+| `users.inline[].apiKeys` | none. Entries are `key` and optional `expiresAt` (RFC3339). `apiKey` stays required. | none |
+| `geminiKeyHeaders` | `true` | `false` |
+| `pricing.<model>.cacheWrite1hPerM` | none (the `cacheWritePerM` rate, then `inputPerM`) | none |
+
+The admin config view redacts `apiKeys[].key` and all target header values.
+It keeps `env:` and `file:` references.
+
 ### Users file format
 
 One JSON object, one `users` array, mounted from a single Kubernetes

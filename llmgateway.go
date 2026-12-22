@@ -34,6 +34,12 @@ type Config struct {
 	// default) exempts nothing.
 	LimitExemptKinds []string     `json:"limitExemptKinds,omitempty"`
 	Redis            *RedisConfig `json:"redis,omitempty"`
+	// RequestLog controls the request log. Nil means enabled with no headers.
+	RequestLog *RequestLogConfig `json:"requestLog,omitempty"`
+	// Messages controls the /v1/messages route.
+	Messages *MessagesConfig `json:"messages,omitempty"`
+	// GeminiKeyHeaders defaults to true.
+	GeminiKeyHeaders *bool `json:"geminiKeyHeaders,omitempty"`
 	// Admin gates the read-only admin dashboard (spec §4, v0.2): nil or
 	// Admin.Enabled false means the /admin* routes are not registered at
 	// all — ServeHTTP falls through to its existing 404/passthroughUnknown
@@ -119,9 +125,15 @@ type Config struct {
 	// construction error — zero or negative never means "no timeout" here,
 	// since that would silently reintroduce the exact hang this feature
 	// fixes.
-	RequestTimeout string         `json:"requestTimeout,omitempty"`
-	Failover       FailoverConfig `json:"failover"`
-	Breaker        BreakerConfig  `json:"breaker"`
+	// RequestIDHeader names the request id header; "off" disables it.
+	RequestIDHeader string `json:"requestIdHeader,omitempty"`
+	// MaxTotalDuration bounds one whole request; empty means no deadline.
+	MaxTotalDuration string `json:"maxTotalDuration,omitempty"`
+	// BodyReadTimeout bounds the request body read; "0" disables it.
+	BodyReadTimeout string         `json:"bodyReadTimeout,omitempty"`
+	RequestTimeout  string         `json:"requestTimeout,omitempty"`
+	Failover        FailoverConfig `json:"failover"`
+	Breaker         BreakerConfig  `json:"breaker"`
 	// Retry is a struct value, not a pointer, because its own Enabled
 	// field is the on/off signal (unlike Redis/Users, where the block's
 	// mere presence is the signal) — so its tag omits "omitempty":
@@ -203,6 +215,8 @@ type Config struct {
 	// headers (x-ratelimit-*, anthropic-ratelimit-*, RateLimit,
 	// RateLimit-Policy) for users with a per-minute limit. Defaults to false.
 	RateLimitHeaders bool `json:"rateLimitHeaders,omitempty"`
+	// MaxBodySlotsPerUser caps one user's body-admission slots; 0 means half of the global slots.
+	MaxBodySlotsPerUser int `json:"maxBodySlotsPerUser,omitempty"`
 	// MaxConcurrency, when > 0, is advertised on every response as a
 	// RateLimit-Policy concurrent-requests quota
 	// (draft-ietf-httpapi-ratelimit-headers). The gateway does not queue or
@@ -303,8 +317,10 @@ type GroupConfig struct {
 	// values. A user's own non-zero limits field wins per field; a user in
 	// several groups gets the strictest non-zero value per field.
 	MemberLimits *LimitsConfig `json:"memberLimits,omitempty"`
-	Providers    []string      `json:"providers,omitempty"`
-	Models       []string      `json:"models,omitempty"`
+	// MCPTools maps an mcpServers name to tool name globs; an absent server means all tools.
+	MCPTools  map[string][]string `json:"mcpTools,omitempty"`
+	Providers []string            `json:"providers,omitempty"`
+	Models    []string            `json:"models,omitempty"`
 	// Cache overrides the global cache.enabled setting for this group's
 	// requests (spec §2): nil inherits the global setting, false opts the
 	// group out even when caching is globally enabled, and true opts the
@@ -438,6 +454,8 @@ type UserConfig struct {
 	// (effectiveGroup's own back-compat rule, auth.go).
 	Groups []string `json:"groups,omitempty"`
 	APIKey string   `json:"apiKey"`
+	// APIKeys holds further keys, each with an optional expiry, beside APIKey.
+	APIKeys []*APIKeyConfig `json:"apiKeys,omitempty"`
 	// OIDCIdentity turns this entry into a per-user override for the OIDC
 	// virtual user with that identity: only Name and Limits apply, and the
 	// token's group mapping decides membership.
@@ -667,8 +685,10 @@ type AdminStatsConfig struct {
 type ModelPricing struct {
 	CachedInputPerM *float64 `json:"cachedInputPerM,omitempty"`
 	CacheWritePerM  *float64 `json:"cacheWritePerM,omitempty"`
-	InputPerM       float64  `json:"inputPerM"`
-	OutputPerM      float64  `json:"outputPerM"`
+	// CacheWrite1hPerM prices a one-hour cache write.
+	CacheWrite1hPerM *float64 `json:"cacheWrite1hPerM,omitempty"`
+	InputPerM        float64  `json:"inputPerM"`
+	OutputPerM       float64  `json:"outputPerM"`
 }
 
 // ModelMetaConfig overrides one model's context window and per-token
@@ -696,7 +716,9 @@ type ModelMetaConfig struct {
 
 // TargetConfig is a proxied upstream target (MCP server).
 type TargetConfig struct {
-	URL string `json:"url"`
+	// Headers are added to upstream requests; values accept env: and file:.
+	Headers map[string]string `json:"headers,omitempty"`
+	URL     string            `json:"url"`
 }
 
 // AgentConfig is a proxied A2A agent.
@@ -1063,6 +1085,9 @@ func newGateway(ctx context.Context, next http.Handler, config *Config, name str
 	// returned map is intentionally discarded — validatePricing returns
 	// raw unchanged on success, so there is nothing to assign back.
 	if _, err := validatePricing(config.Pricing); err != nil {
+		return nil, err
+	}
+	if err := validateWave2Config(config); err != nil {
 		return nil, err
 	}
 	auth, err := newAuthStore(config)

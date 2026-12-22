@@ -142,6 +142,45 @@ func TestRedactConfig_LiteralAndIndirectSecrets(t *testing.T) {
 	}
 }
 
+func TestRedactConfig_APIKeysAndTargetHeaders(t *testing.T) {
+	t.Parallel()
+	const secret = "LEAKCANARY" // #nosec G101 -- test fixture, not a real secret
+	target := func() *TargetConfig {
+		return &TargetConfig{URL: "https://mcp.invalid", Headers: map[string]string{
+			"Authorization": "Bearer " + secret + "1",
+			"X-Api-Key":     secret + "2",
+			"X-Env":         "env:MCP_TOKEN",
+		}}
+	}
+	cfg := &Config{
+		RequestLog: &RequestLogConfig{Headers: []string{"User-Agent"}},
+		// Names that collide with the redaction keys must not open a path.
+		MCPServers: map[string]*TargetConfig{"fs": target(), "headers": target(), "apiKeys": target()},
+		Providers:  map[string]*ProviderConfig{"apiKeys": {Type: "openai", APIKey: secret + "3"}},
+		Users: &UsersConfig{Inline: []*UserConfig{{Name: "u", Group: "g", APIKeys: []*APIKeyConfig{
+			{Key: secret + "4", ExpiresAt: "2027-01-02T03:04:05Z"},
+			{Key: "file:/etc/keys/u"},
+		}}}},
+	}
+	redacted, err := redactConfig(cfg)
+	if err != nil {
+		t.Fatal(err)
+	}
+	raw, err := json.Marshal(redacted)
+	if err != nil {
+		t.Fatal(err)
+	}
+	body := string(raw)
+	if strings.Contains(body, secret) {
+		t.Errorf("redacted config leaks a secret: %s", body)
+	}
+	for _, kept := range []string{"env:MCP_TOKEN", "file:/etc/keys/u", "2027-01-02T03:04:05Z", "User-Agent", "X-Api-Key"} {
+		if !strings.Contains(body, kept) {
+			t.Errorf("redacted config dropped %q: %s", kept, body)
+		}
+	}
+}
+
 // TestRedactSecretString_Table pins redactSecretString's three cases
 // directly, independent of the full Config walk above.
 func TestRedactSecretString_Table(t *testing.T) {

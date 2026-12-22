@@ -18,6 +18,7 @@ var nonSecretConfigKeys = map[string]bool{
 	"ttl": true, "type": true, "askStripTags": true,
 	"mathStrict":      true,
 	"cachedInputPerM": true, "cacheWritePerM": true, "defaultTier": true, "toolsMinTier": true, "classifier": true, "shadowClassifier": true, "intentTiers": true, "keywords": true, "selection": true, "tier": true, "header": true, "mode": true, "firstByteTimeout": true, "provider": true, "timeout": true, "sharedState": true,
+	"requestIdHeader": true, "maxTotalDuration": true, "bodyReadTimeout": true, "pingInterval": true, "expiresAt": true, "mcpTools": true,
 	"identityClaim": true, "jwksRefresh": true, "oidcIdentity": true, "groupMap": true, "groupClaim": true, "audiences": true,
 }
 
@@ -53,12 +54,12 @@ func TestRedaction_EveryStringKeyClassified(t *testing.T) {
 	keys := map[string]bool{}
 	collectStringKeys(reflect.TypeOf(Config{}), map[reflect.Type]bool{}, keys)
 	for k := range keys {
-		if !redactedConfigKeys[k] && !hiddenConfigKeys[k] && !baseURLLikeConfigKeys[k] && !nonSecretConfigKeys[k] {
+		if !redactedConfigKeys[k] && !hiddenConfigKeys[k] && !baseURLLikeConfigKeys[k] && !secretMapConfigKeys[k] && !nonSecretConfigKeys[k] {
 			t.Errorf("Config string key %q is unclassified: add it to the redaction sets or nonSecretConfigKeys", k)
 		}
 	}
 	for k := range nonSecretConfigKeys {
-		if redactedConfigKeys[k] || hiddenConfigKeys[k] || baseURLLikeConfigKeys[k] {
+		if redactedConfigKeys[k] || hiddenConfigKeys[k] || baseURLLikeConfigKeys[k] || secretMapConfigKeys[k] {
 			t.Errorf("key %q is both redacted and declared non-secret", k)
 		}
 	}
