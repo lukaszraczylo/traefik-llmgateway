@@ -28,6 +28,8 @@ func (g *Gateway) handleCountTokens(w http.ResponseWriter, r *http.Request, u *u
 		writeAnthropicError(sw, http.StatusBadRequest, "invalid_request_error", "model is required")
 		return
 	}
+	rec := recordOf(r.Context())
+	rec.setModel(requestedModel, false)
 	if v := g.countAllowance.take(buildLimitScopes(u, grp), g.limiter.now()); v != nil {
 		writeLimitViolationEnvelope(sw, v, writeAnthropicError)
 		return
@@ -50,10 +52,12 @@ func (g *Gateway) handleCountTokens(w http.ResponseWriter, r *http.Request, u *u
 		return
 	}
 	if cand.adapter.typeName() != providerTypeAnthropic {
+		rec.setServed(cand.providerName, cand.upstreamModel)
 		writeTokenEstimate(sw, req)
 		return
 	}
 	req["model"] = cand.upstreamModel
+	rec.setAttempt(cand.providerName, cand.upstreamModel)
 	g.forwardCountTokens(sw, r, cand.adapter, req)
 }
 
@@ -69,7 +73,7 @@ func (g *Gateway) forwardCountTokens(w http.ResponseWriter, r *http.Request, ada
 	resp, err := upstreamJSON(r.Context(), adapter.httpClient(), http.MethodPost, adapter.base()+countTokensPath, hdr,
 		withStrippedMessages(req, stripAnthropicMessageSignatures), retry, adapter.requestTimeout(), adapter.name())
 	if err != nil {
-		g.countTokensFailed(w, adapter, err)
+		g.countTokensFailed(w, adapter, recordOf(r.Context()).nameDeadline(err))
 		return
 	}
 	defer resp.Body.Close() //nolint:errcheck // read-side close; nothing actionable on failure
@@ -79,7 +83,7 @@ func (g *Gateway) forwardCountTokens(w http.ResponseWriter, r *http.Request, ada
 	}
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes+1))
 	if err != nil || len(raw) > maxResponseBytes {
-		g.countTokensFailed(w, adapter, fmt.Errorf("read response body: %w", err))
+		g.countTokensFailed(w, adapter, recordOf(r.Context()).nameDeadline(fmt.Errorf("read response body: %w", err)))
 		return
 	}
 	w.Header().Set("Content-Type", "application/json")

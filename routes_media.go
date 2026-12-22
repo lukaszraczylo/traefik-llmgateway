@@ -116,6 +116,8 @@ func (g *Gateway) handleImagesGenerations(w http.ResponseWriter, r *http.Request
 	if !ok {
 		return
 	}
+	rec := recordOf(r.Context())
+	rec.setModel(requestedModel, false)
 	adapter, upstreamModel, ok := g.resolveMediaModel(sw, grp, requestedModel)
 	if !ok {
 		return
@@ -140,10 +142,11 @@ func (g *Gateway) handleImagesGenerations(w http.ResponseWriter, r *http.Request
 			}
 		})
 	}
+	rec.setAttempt(adapter.name(), upstreamModel)
 	if _, err := adapter.imagesGeneration(ctx, sw, req); err != nil {
 		err = sw.clientError(err)
-		g.recordUpstreamEvent(scopes, upstreamModel, adapter.name(), routeImages, err)
-		g.handleAdapterError(sw, err, adapter.name())
+		g.recordUpstreamEvent(scopes, upstreamModel, adapter.name(), routeImages, err, rec.requestID())
+		g.handleAdapterError(sw, rec.nameDeadline(err), adapter.name())
 		return
 	}
 	g.recordMediaModelUsage(adapter.name(), upstreamModel, latSample, hasLat)
@@ -171,6 +174,8 @@ func (g *Gateway) handleAudioSpeech(w http.ResponseWriter, r *http.Request, u *u
 	if !ok {
 		return
 	}
+	rec := recordOf(r.Context())
+	rec.setModel(requestedModel, false)
 	adapter, upstreamModel, ok := g.resolveMediaModel(sw, grp, requestedModel)
 	if !ok {
 		return
@@ -216,10 +221,11 @@ func (g *Gateway) handleAudioSpeech(w http.ResponseWriter, r *http.Request, u *u
 			}
 		})
 	}
+	rec.setAttempt(adapter.name(), upstreamModel)
 	if _, err := adapter.audioSpeech(ctx, sw, body, "application/json"); err != nil {
 		err = sw.clientError(err)
-		g.recordUpstreamEvent(scopes, upstreamModel, adapter.name(), routeAudioSpeech, err)
-		g.handleAdapterError(sw, err, adapter.name())
+		g.recordUpstreamEvent(scopes, upstreamModel, adapter.name(), routeAudioSpeech, err, rec.requestID())
+		g.handleAdapterError(sw, rec.nameDeadline(err), adapter.name())
 		return
 	}
 	g.recordMediaModelUsage(adapter.name(), upstreamModel, latSample, hasLat)
@@ -295,6 +301,8 @@ func (g *Gateway) handleAudioTranscriptions(w http.ResponseWriter, r *http.Reque
 		return
 	}
 
+	rec := recordOf(r.Context())
+	rec.setModel(requestedModel, false)
 	adapter, upstreamModel, ok := g.resolveMediaModel(sw, grp, requestedModel)
 	if !ok {
 		return
@@ -331,10 +339,11 @@ func (g *Gateway) handleAudioTranscriptions(w http.ResponseWriter, r *http.Reque
 			}
 		})
 	}
+	rec.setAttempt(adapter.name(), upstreamModel)
 	if _, err := adapter.audioTranscription(ctx, sw, uploadBody, uploadContentType); err != nil {
 		err = sw.clientError(err)
-		g.recordUpstreamEvent(scopes, upstreamModel, adapter.name(), routeAudioTranscriptions, err)
-		g.handleAdapterError(sw, err, adapter.name())
+		g.recordUpstreamEvent(scopes, upstreamModel, adapter.name(), routeAudioTranscriptions, err, rec.requestID())
+		g.handleAdapterError(sw, rec.nameDeadline(err), adapter.name())
 		return
 	}
 	g.recordMediaModelUsage(adapter.name(), upstreamModel, latSample, hasLat)

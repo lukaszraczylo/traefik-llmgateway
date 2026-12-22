@@ -3,6 +3,7 @@ package traefikllmgateway
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"os"
@@ -125,6 +126,26 @@ func (rec *requestRecord) setRoute(tier, reason string) {
 	}
 	rec.tier = tier
 	rec.routerReason = bounded(reason)
+}
+
+// errTotalDeadline replaces the context error in the log when maxTotalDuration ended the request.
+var errTotalDeadline = errors.New("the request exceeded maxTotalDuration")
+
+// nameDeadline keeps a log from blaming the client for a cancel that maxTotalDuration caused.
+// Health and accounting must keep err itself.
+func (rec *requestRecord) nameDeadline(err error) error {
+	if rec == nil || !rec.writer.guard.fired() || !errors.Is(err, context.Canceled) {
+		return err
+	}
+	return errTotalDeadline
+}
+
+// cancelCause says who canceled the request context.
+func (rec *requestRecord) cancelCause() string {
+	if rec != nil && rec.writer.guard.fired() {
+		return errTotalDeadline.Error()
+	}
+	return "client canceled request"
 }
 
 func (rec *requestRecord) markCacheHit() {

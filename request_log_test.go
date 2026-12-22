@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"mime/multipart"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -13,6 +14,9 @@ import (
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 type logSink struct {
@@ -328,5 +332,82 @@ func TestRequestLog_ClientLeavesDuringPings(t *testing.T) {
 	line := sink.one(t)
 	if line["clientCanceled"] != true || line["status"] != 200.0 || line["streamCut"] == true {
 		t.Errorf("line = %v, want a client cancel of a started stream", line)
+	}
+}
+
+func withClaude(c *Config) {
+	c.Providers["claude"] = &ProviderConfig{Type: "anthropic", BaseURL: c.Providers["openai"].BaseURL, APIKey: "k", Models: []string{"c1"}}
+}
+
+// multipartUpload is a transcription body whose audio part holds a marker.
+func multipartUpload(t *testing.T) (body, contentType string) {
+	t.Helper()
+	var b strings.Builder
+	mw := multipart.NewWriter(&b)
+	require.NoError(t, mw.WriteField("model", "m1"))
+	part, err := mw.CreateFormFile("file", "SECRET-NAME.wav")
+	require.NoError(t, err)
+	_, err = io.WriteString(part, "SECRET-AUDIO")
+	require.NoError(t, err)
+	require.NoError(t, mw.Close())
+	return b.String(), mw.FormDataContentType()
+}
+
+func TestRequestLog_MediaAndCountTokens(t *testing.T) {
+	upload, uploadType := multipartUpload(t)
+	for _, tc := range []struct {
+		name, path, body, contentType, provider, model string
+		attempts                                       float64
+	}{
+		{"images", "/v1/images/generations", `{"model":"m1","prompt":"SECRET-PROMPT"}`, "application/json", "openai", "m1", 1},
+		{"speech", "/v1/audio/speech", `{"model":"m1","input":"SECRET-TEXT","voice":"v"}`, "application/json", "openai", "m1", 1},
+		{"transcription", "/v1/audio/transcriptions", upload, uploadType, "openai", "m1", 1},
+		{"count forwarded", "/v1/messages/count_tokens", `{"model":"c1","messages":[{"role":"user","content":"SECRET-PROMPT"}]}`, "application/json", "claude", "c1", 1},
+		{"count estimated", "/v1/messages/count_tokens", `{"model":"m1","messages":[{"role":"user","content":"SECRET-PROMPT"}]}`, "application/json", "openai", "m1", 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			gw, sink := newLogGateway(t, nil, withClaude)
+			r := logRequest(http.MethodPost, tc.path, "sk-alice-secret", tc.body)
+			r.Header.Set("Content-Type", tc.contentType)
+			w := httptest.NewRecorder()
+			gw.ServeHTTP(w, r)
+			require.Equal(t, http.StatusOK, w.Code, w.Body.String())
+			line := sink.one(t)
+			assert.Equal(t, tc.model, line["model"])
+			assert.Equal(t, tc.model, line["servedModel"])
+			assert.Equal(t, tc.provider, line["provider"])
+			assert.Equal(t, tc.attempts, line["attempts"])
+			assert.NotContains(t, sink.String(), "SECRET")
+		})
+	}
+}
+
+func TestDeadline_IsNotLoggedAsAClientCancel(t *testing.T) {
+	hang := func(_ http.ResponseWriter, r *http.Request) {
+		_, _ = io.ReadAll(r.Body)
+		<-r.Context().Done()
+	}
+	for _, tc := range []struct{ name, path, model string }{
+		{"unified", "/v1/chat/completions", "m1"},
+		{"media", "/v1/images/generations", "m1"},
+		{"count_tokens", "/v1/messages/count_tokens", "c1"},
+		{"passthrough", "/openai/v1/x", "m1"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			gw, sink := newLogGateway(t, hang, func(c *Config) {
+				c.MaxTotalDuration = "100ms"
+				withClaude(c)
+			})
+			capture := captureStderrStart()
+			w := httptest.NewRecorder()
+			gw.ServeHTTP(w, logRequest(http.MethodPost, tc.path, "sk-alice-secret", `{"model":"`+tc.model+`","messages":[]}`))
+			logged := captureStderrStop(capture)
+			assert.Equal(t, http.StatusGatewayTimeout, w.Code)
+			assert.NotContains(t, logged, "client canceled")
+			assert.Contains(t, logged, "maxTotalDuration")
+			line := sink.one(t)
+			assert.Equal(t, "deadline", line["outcome"])
+			assert.Equal(t, false, line["clientCanceled"])
+		})
 	}
 }
