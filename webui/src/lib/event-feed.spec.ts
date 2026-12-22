@@ -67,6 +67,15 @@ describe('eventDetails', () => {
   it('keeps a field the event does not have, with a dash', () => {
     expect(eventDetails(base).find((r) => r.label === 'User')?.value).toBe('—')
   })
+
+  it('adds the request id, as copyable text, to an event that has one', () => {
+    const rows = eventDetails({ ...base, requestId: 'req-7f3a' })
+    expect(rows.find((r) => r.label === 'Request ID')).toEqual({ label: 'Request ID', value: 'req-7f3a', copyable: true })
+  })
+
+  it('has no request id row for an event without one', () => {
+    expect(eventDetails(base).map((r) => r.label)).not.toContain('Request ID')
+  })
 })
 
 describe('collapseEvents row key', () => {

@@ -743,6 +743,8 @@ export interface AdminEventView {
   kind: AdminEventKind | string
   message: string
   status?: number
+  /** The gateway's id of the request behind the event, absent when no single request caused it. */
+  requestId?: string
 }
 
 /**
