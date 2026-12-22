@@ -1089,7 +1089,7 @@ A Redis that answers slowly, but answers, adds its delay to each request. The ga
 - With `failOpen: true`, three slow answers one after another, with no fast answer between them, count as a store failure. Calls that wait on the same stall count as one slow answer.
 - After this failure, the gateway uses the in-process counters for 5 seconds.
 - After that, one call at a time tests Redis, until one answer is fast.
-- A `tokensPerMinute` reservation can be in Redis, in the in-process counters, or in both. The gateway gives it back to each place that holds it. A refund for Redis that cannot go with the request goes after it, on a best-effort basis.
+- A `tokensPerMinute` reservation can be in Redis, in the in-process counters, or in both. The same applies to the request counts of a request. The gateway gives back a reservation, or the counts of a refused request, to each place that holds them. A refund for Redis that cannot go with the request goes after it, on a best-effort basis.
 - A single pause longer than about three times 500 ms can cause this failure, because calls that start during the pause count again. The in-process counters then work for 5 seconds.
 
 The bound does not apply to the response cache, the shared state or the admin reads.

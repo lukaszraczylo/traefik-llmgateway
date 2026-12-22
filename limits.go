@@ -727,6 +727,7 @@ func (h storeHold) inStore() (bool, *storeCall) {
 	}
 }
 
+// reservationRefund takes back what admission added: a token reservation or a request count.
 type reservationRefund struct {
 	hold  storeHold
 	entry counterIncr
@@ -766,18 +767,23 @@ func (l *limiter) storeSettle(entries []counterIncr, refunds []reservationRefund
 		_, ok = l.storeIncrMulti(entries)
 		return ok
 	}
-	var storeRefunds, fallbackRefunds []counterIncr
+	var storeRefunds, fallbackRefunds, lateRefunds []counterIncr
+	var after *storeCall // the refunds of one request come from one admission call
 	for _, r := range refunds {
 		held, pending := r.hold.inStore()
 		if held {
 			storeRefunds = append(storeRefunds, r.entry)
 		}
 		if pending != nil {
-			l.refundStoreLater([]counterIncr{r.entry}, pending)
+			after = pending
+			lateRefunds = append(lateRefunds, r.entry)
 		}
 		if r.hold.fallback {
 			fallbackRefunds = append(fallbackRefunds, r.entry)
 		}
+	}
+	if after != nil {
+		l.refundStoreLater(lateRefunds, after)
 	}
 	if l.store == nil {
 		_, _ = l.fallback.incrMulti(withRefunds(entries, fallbackRefunds)) // fallback never errors
@@ -2147,12 +2153,12 @@ func (l *limiter) checkAndCountInfo(scopes []limitScope, reserve int64) (*limitV
 		// stats-only, deliberately never read here.
 		if v := requestLimitViolation(sc, "requests-per-minute", sc.limits.RequestsPerMinute, minCount, windowMin, now); v != nil {
 			l.rejections.increment(sc.kind, sc.id)
-			l.settleRejection(entries, i, scopes, wb, et)
+			l.settleRejection(entries, held, i, scopes, wb, et)
 			return v, infoFor(v, i)
 		}
 		if v := requestLimitViolation(sc, "requests-per-day", sc.limits.RequestsPerDay, dayCount, windowDay, now); v != nil {
 			l.rejections.increment(sc.kind, sc.id)
-			l.settleRejection(entries, i, scopes, wb, et)
+			l.settleRejection(entries, held, i, scopes, wb, et)
 			return v, infoFor(v, i)
 		}
 		for _, p := range probes {
@@ -2167,7 +2173,7 @@ func (l *limiter) checkAndCountInfo(scopes []limitScope, reserve int64) (*limitV
 				continue
 			}
 			l.rejections.increment(sc.kind, sc.id)
-			l.settleRejection(entries, i, scopes, wb, et)
+			l.settleRejection(entries, held, i, scopes, wb, et)
 			v := &limitViolation{
 				limit:      p.name,
 				message:    fmt.Sprintf("%s %q exceeded %s budget", sc.kind, sc.id, p.name),
@@ -2235,9 +2241,11 @@ func (l *limiter) lastSeenEntries(scopes []limitScope, now time.Time) []counterI
 // compensating batch, rather than a separate storeIncrMulti call, means a
 // rejection still pays exactly the one further round trip it already did
 // before F4 existed — see checkAndCount's own doc comment for the round-
-// trip accounting this preserves.
-func (l *limiter) settleRejection(entries []counterIncr, violatedIdx int, scopes []limitScope, wb windowBuckets, et enforceTTLSet) {
-	comp := make([]counterIncr, 0, len(scopes)*checkAndCountKeysPerScope+4)
+// trip accounting this preserves. Each rolled-back count goes only to the
+// places that held names, so a late or latched store can get it in a
+// later write (storeSettle).
+func (l *limiter) settleRejection(entries []counterIncr, held storeHold, violatedIdx int, scopes []limitScope, wb windowBuckets, et enforceTTLSet) {
+	refunds := make([]reservationRefund, 0, len(scopes)*(checkAndCountKeysPerScope+1))
 	totalPresent := false
 	for i, sc := range scopes {
 		if i == violatedIdx {
@@ -2245,7 +2253,7 @@ func (l *limiter) settleRejection(entries []counterIncr, violatedIdx int, scopes
 		}
 		for k := 0; k < checkAndCountKeysPerScope; k++ {
 			e := entries[i*checkAndCountKeysPerScope+k]
-			comp = append(comp, counterIncr{key: e.key, delta: -e.delta, ttl: e.ttl, enforceTTL: e.enforceTTL})
+			refunds = append(refunds, reservationRefund{hold: held, entry: counterIncr{key: e.key, delta: -e.delta, ttl: e.ttl, enforceTTL: e.enforceTTL}})
 		}
 		if sc.kind == totalScopeKind && sc.id == totalScopeID {
 			totalPresent = true
@@ -2253,12 +2261,12 @@ func (l *limiter) settleRejection(entries []counterIncr, violatedIdx int, scopes
 	}
 	// A refused request gives back its tokensPerMinute reservations on every
 	// scope, the violated one included.
-	var refunds []reservationRefund
 	for _, sc := range scopes {
 		if sc.resv != nil && sc.resv.claim() {
 			refunds = append(refunds, sc.resv.refund(sc, et))
 		}
 	}
+	comp := make([]counterIncr, 0, 5)
 	violated := scopes[violatedIdx]
 	comp = append(comp, rejectionCounterIncr(violated.kind, violated.id, windowDay, wb.day, et.day))
 	if totalPresent {
@@ -2277,7 +2285,7 @@ func (l *limiter) settleRejection(entries []counterIncr, violatedIdx int, scopes
 		}
 	}
 	if !l.storeSettle(comp, refunds) {
-		l.logf("limits: rollback/rejection-accounting batch failed after a rejection; other scopes' req:min/day/hour counters may be over-counted by 1, and rejectionsPerDay may undercount, for the current window")
+		l.logf("limits: the store did not take the rollback/rejection-accounting batch after a rejection; other scopes' req:min/day/hour counters may be over-counted by 1, and rejectionsPerDay may undercount, for the current window")
 	}
 }
 

@@ -3131,7 +3131,7 @@ func TestSettleRejection_RejHour_OnlyWhenStatsAdmin(t *testing.T) {
 		l := newLimiter(store, true)
 		l.nowFn = func() time.Time { return now }
 		l.statsAdmin = statsAdmin
-		l.settleRejection(entries, 0, scopes, wb, et)
+		l.settleRejection(entries, storeHold{store: true}, 0, scopes, wb, et)
 
 		rejHourKey := windowKeyForBucket("user", "alice", metricRej, windowHour, wb.hour)
 		var gotHour bool

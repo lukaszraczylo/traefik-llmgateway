@@ -2,9 +2,12 @@ package traefikllmgateway
 
 import (
 	"errors"
+	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	"github.com/stretchr/testify/assert"
 )
 
 const (
@@ -178,5 +181,172 @@ func TestReservationRefund(t *testing.T) {
 		if counterOf(s.memoryStore) != resvActual || counterOf(l.fallback) != 0 {
 			t.Fatalf("store %d fallback %d", counterOf(s.memoryStore), counterOf(l.fallback))
 		}
+	})
+}
+
+// faultStore records each write and can hold, reject or follow up an admission.
+type faultStore struct {
+	release chan struct{} // nil: admission answers at once
+	after   func()        // runs after an applied admission
+	*memoryStore
+	batches [][]counterIncr
+	mu      sync.Mutex
+	reject  bool
+}
+
+func (s *faultStore) incrAndGetMulti(entries []counterIncr, reads []string) ([]int64, []int64, error) {
+	if s.release != nil {
+		<-s.release
+	}
+	if s.reject {
+		return nil, nil, errors.New("rejected")
+	}
+	incr, read, err := s.memoryStore.incrAndGetMulti(entries, reads)
+	if s.after != nil {
+		s.after()
+	}
+	return incr, read, err
+}
+
+func (s *faultStore) incrMulti(entries []counterIncr) ([]int64, error) {
+	s.mu.Lock()
+	s.batches = append(s.batches, append([]counterIncr(nil), entries...))
+	s.mu.Unlock()
+	return s.memoryStore.incrMulti(entries)
+}
+
+func (s *faultStore) writes() [][]counterIncr {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	return s.batches
+}
+
+// The user scope is over its limit, so the group and total counts are rolled back.
+func refusalScopes() []limitScope {
+	return []limitScope{
+		{kind: "user", id: "u", limits: &LimitsConfig{RequestsPerMinute: 1}},
+		{kind: "group", id: "g", limits: &LimitsConfig{RequestsPerMinute: 100}},
+		{kind: totalScopeKind, id: totalScopeID},
+	}
+}
+
+func reqKey(kind, id, window string) string {
+	return windowKeyForBucket(kind, id, metricReq, window, bucketFor(resvNow, window))
+}
+
+func refuse(t *testing.T, l *limiter, stores ...*memoryStore) {
+	t.Helper()
+	for _, m := range stores {
+		_, _ = m.incrMulti([]counterIncr{{key: reqKey("user", "u", windowMin), delta: 1, ttl: time.Hour}})
+	}
+	if v, _ := l.checkAndCountInfo(refusalScopes(), 0); v == nil {
+		t.Fatal("admitted")
+	}
+}
+
+// rolledBack reports whether m holds no count for the group and total scopes and no negative counter at all.
+func rolledBack(m *memoryStore) bool {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	for _, e := range m.data {
+		if e.value < 0 {
+			return false
+		}
+	}
+	for _, sc := range refusalScopes()[1:] {
+		for _, w := range []string{windowMin, windowDay, windowHour} {
+			if e := m.data[reqKey(sc.kind, sc.id, w)]; e != nil && e.value != 0 {
+				return false
+			}
+		}
+	}
+	return true
+}
+
+func requireRolledBack(t *testing.T, store, fallback *memoryStore) {
+	t.Helper()
+	waitFor(t, func() bool { return rolledBack(store) && rolledBack(fallback) })
+}
+
+func TestRejectionRollback(t *testing.T) {
+	t.Parallel()
+
+	t.Run("a late store gets the rollback after the count", func(t *testing.T) {
+		t.Parallel()
+		s := &faultStore{memoryStore: newMemoryStore(), release: make(chan struct{})}
+		l := newResvLimiter(s, 20*time.Millisecond)
+		refuse(t, l, l.fallback)
+		if !rolledBack(l.fallback) || !rolledBack(s.memoryStore) {
+			t.Fatal("the fallback keeps the count, or the store went below zero")
+		}
+		close(s.release)
+		waitFor(t, func() bool {
+			v, _ := s.get(reqKey("user", "u", windowMin))
+			return v == 1 && len(s.writes()) == 2
+		})
+		requireRolledBack(t, s.memoryStore, l.fallback)
+	})
+
+	t.Run("a late store that fails gets no rollback", func(t *testing.T) {
+		t.Parallel()
+		s := &faultStore{memoryStore: newMemoryStore(), release: make(chan struct{}), reject: true}
+		l := newResvLimiter(s, 20*time.Millisecond)
+		refuse(t, l, l.fallback)
+		close(s.release)
+		waitFor(t, func() bool { return l.storeFailureCounts().incrGet == 1 })
+		time.Sleep(20 * time.Millisecond)
+		requireRolledBack(t, s.memoryStore, l.fallback)
+	})
+
+	t.Run("a store that fails at once gets no rollback", func(t *testing.T) {
+		t.Parallel()
+		s := &faultStore{memoryStore: newMemoryStore(), reject: true}
+		l := newResvLimiter(s, time.Minute)
+		refuse(t, l, l.fallback)
+		requireRolledBack(t, s.memoryStore, l.fallback)
+	})
+
+	t.Run("an open latch leaves the store alone", func(t *testing.T) {
+		t.Parallel()
+		s := &faultStore{memoryStore: newMemoryStore()}
+		l := newResvLimiter(s, time.Minute)
+		latchStore(l, true)
+		refuse(t, l, l.fallback)
+		requireRolledBack(t, s.memoryStore, l.fallback)
+		if len(s.writes()) != 0 {
+			t.Fatalf("%d store writes", len(s.writes()))
+		}
+	})
+
+	t.Run("a latch that opens after the count still rolls the store back", func(t *testing.T) {
+		t.Parallel()
+		s := &faultStore{memoryStore: newMemoryStore()}
+		l := newResvLimiter(s, time.Minute)
+		s.after = func() { latchStore(l, true) }
+		refuse(t, l, s.memoryStore)
+		requireRolledBack(t, s.memoryStore, l.fallback)
+	})
+
+	t.Run("a fast store gets one batch", func(t *testing.T) {
+		t.Parallel()
+		s := &faultStore{memoryStore: newMemoryStore()}
+		l := newResvLimiter(s, time.Minute)
+		refuse(t, l, s.memoryStore)
+		wb, et := bucketsFor(resvNow), enforceTTLsFor()
+		var want []counterIncr
+		for _, e := range requestCountEntries(refusalScopes()[1:], wb, et) {
+			e.delta = -1
+			want = append(want, e)
+		}
+		want = append(want,
+			rejectionCounterIncr("user", "u", windowDay, wb.day, et.day),
+			rejectionCounterIncr(totalScopeKind, totalScopeID, windowDay, wb.day, et.day),
+			rejectionCounterIncr("user", "u", windowMonth, wb.month, et.month))
+		got := s.writes()
+		if len(got) != 1 {
+			t.Fatalf("%d batches", len(got))
+		}
+		assert.ElementsMatch(t, want, got[0])
+		requireRolledBack(t, s.memoryStore, l.fallback)
 	})
 }
