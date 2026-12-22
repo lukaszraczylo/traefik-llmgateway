@@ -1125,6 +1125,24 @@ func run() error {
 	if err := exerciseOIDC(i, pkgName); err != nil {
 		return err
 	}
+	if err := exerciseMCPRestricted(i, pkgName); err != nil {
+		return err
+	}
+	if err := exerciseMessagesFaults(i, pkgName); err != nil {
+		return err
+	}
+	if err := exerciseMessagesPing(i, pkgName); err != nil {
+		return err
+	}
+	if err := exerciseRouterSessionKeys(i, pkgName); err != nil {
+		return err
+	}
+	if err := exerciseRouterV3(i, pkgName); err != nil {
+		return err
+	}
+	if err := exercisePathModel(i, pkgName); err != nil {
+		return err
+	}
 	return exerciseAdminRedesignStats(i, pkgName)
 }
 
