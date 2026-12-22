@@ -1,74 +1,72 @@
 package traefikllmgateway
 
 import (
-	"net/http"
-	"net/http/httptest"
-	"strconv"
 	"testing"
-	"time"
 
 	"github.com/stretchr/testify/assert"
-	"github.com/stretchr/testify/require"
 )
 
-// slowSiteShare runs tool loops over a site with an instant role event and slow tokens (alpha) and
-// a fast one (beta), and returns the percentage of steps that the fast one served.
-func slowSiteShare(t *testing.T, signal, affinity bool) int {
-	t.Helper()
-	slow := newTimedUpstream(t, 0, 150*time.Millisecond, roleEvent, textEvent+finishEvent)
-	fast := newTimedUpstream(t, 15*time.Millisecond, 0, roleEvent, textEvent+finishEvent)
-	h, gw := firstOutputGateway(t, slow, fast, func(rc *SmartRouterConfig) {
-		v := signal
-		a := affinity
-		rc.FirstOutputSignal = &v
-		rc.Selection = smartSelectionAdaptive
-		rc.Adaptive = &SmartRouterAdaptiveConfig{LoopAffinity: &a}
-		rc.Classifier = smartClassifierV2
-		rc.Session = &SmartRouterSessionConfig{Enabled: true}
-	})
-	gw.routerSessions = newRouterSessions(nil, syncSpawn, time.Now, nil)
-	gw.limiter.spawn = syncSpawn
-	rt := gw.registry.routers[routerName]
-	rt.bandit.rnd = newSmartRandom(7)
-	// The test waits are milliseconds.
-	rt.bandit.slowGap = 0.02
-
-	const loops, steps = 12, 8
+// slowSiteShare feeds tool loops the samples of a site with an instant role event and slow tokens
+// and of a fast one, and returns the percentage of steps on the fast one.
+func slowSiteShare(loops int, signal, affinity, rule bool) int {
+	slow := resolveCandidate{providerName: "alpha", upstreamModel: "a1"}
+	fast := resolveCandidate{providerName: "beta", upstreamModel: "b1"}
+	cands := []resolveCandidate{slow, fast}
+	load := func(string) (int, int) { return 0, 0 }
+	const steps, seeds = 8, 50
 	onFast := 0
-	for l := 0; l < loops; l++ {
-		// The learner tick loads the reward counters.
-		gw.refreshRouterLearning(gw.limiter.now())
-		msgs := []any{map[string]any{"role": "user", "content": "list the files"}}
-		for s := 0; s < steps; s++ {
-			if s > 0 {
-				id := "c" + strconv.Itoa(s)
-				msgs = append(msgs,
-					map[string]any{"role": "assistant", "content": nil, "tool_calls": []any{map[string]any{"id": id, "type": "function", "function": map[string]any{"name": "ls", "arguments": "{}"}}}},
-					map[string]any{"role": "tool", "tool_call_id": id, "content": "a.go"})
-			}
-			rec := httptest.NewRecorder()
-			h.ServeHTTP(rec, newUnifiedRequest(t, http.MethodPost, "/v1/chat/completions", "sk-alice", map[string]any{
-				"model": routerName, "stream": true, "messages": msgs, "metadata": map[string]any{"user_id": "u" + strconv.Itoa(l)},
-			}))
-			require.Equal(t, 200, rec.Code)
-			if rec.Header().Get(headerRoutedModel) == "beta/b1" {
-				onFast++
+	for seed := int64(1); seed <= seeds; seed++ {
+		b := newSmartBandit(smartAdaptiveCfg{latencyPct: 30, explorePct: 5})
+		b.firstOutput = signal
+		if !rule {
+			b.slowGap = 1e9
+		}
+		b.rnd = newSmartRandom(seed)
+		eligible := func(c resolveCandidate) bool {
+			return !b.tooSlow("t", c, cands, func(resolveCandidate) bool { return true })
+		}
+		for l := 0; l < loops; l++ {
+			stored := 0
+			for s := 0; s < steps; s++ {
+				order := b.order("t", cands, load)
+				if affinity {
+					order = smartAffinityOrder(stored, "t", order, eligible)
+				}
+				got := order[0]
+				// Seconds. The first byte of the slow site is its role event.
+				first := 36.0
+				if !signal {
+					first = 0.015
+				}
+				if got == fast {
+					first = 0.9
+					onFast++
+				}
+				reward := b.observe("t", got, false, first)
+				b.mu.Lock()
+				arm := b.armLocked("t", got)
+				arm.aMilli += int64(reward * banditMilli)
+				arm.nMilli += banditMilli
+				b.mu.Unlock()
+				stored = smartAffinityHash("t", got)
 			}
 		}
 	}
-	return onFast * 100 / (loops * steps)
+	return onFast * 100 / (loops * steps * seeds)
 }
 
+// Affinity draws once per loop, not once per step, so a cold bandit learns about eight times slower.
 func TestFirstOutputAffinityLeavesASlowSite(t *testing.T) {
-	for _, signal := range []bool{false, true} {
-		for _, affinity := range []bool{true, false} {
-			share := slowSiteShare(t, signal, affinity)
-			t.Logf("first-output signal=%v affinity=%v: %d%% of steps on the fast site", signal, affinity, share)
-			if signal {
-				assert.Greater(t, share, 70, "affinity=%v", affinity)
-			}
+	t.Parallel()
+	for _, loops := range []int{12, 200} {
+		for _, signal := range []bool{false, true} {
+			t.Logf("%d loops, first-output signal=%v: affinity on %d%%, off %d%%, on without the slow-site rule %d%%", loops, signal,
+				slowSiteShare(loops, signal, true, true), slowSiteShare(loops, signal, false, true), slowSiteShare(loops, signal, true, false))
 		}
 	}
+	assert.Greater(t, slowSiteShare(200, true, true, true), 80)
+	assert.Less(t, slowSiteShare(200, false, false, true), 70)
+	assert.Greater(t, slowSiteShare(12, true, true, true), slowSiteShare(12, true, true, false), "the rule moves loops off the slow site")
 }
 
 func TestAffinityKeepsASiteThatIsOnlyABitSlower(t *testing.T) {

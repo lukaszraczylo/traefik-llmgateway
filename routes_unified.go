@@ -721,7 +721,8 @@ func (g *Gateway) runMeteredCall(sw *statusTrackingWriter, r *http.Request, scop
 			callErr = g.finishFirstByteAttempt(fbGuard, probe != nil, fbCancel, ctx, r, sw, plan, i, endpoint, scopes, cand, callErr)
 		}
 		if probe != nil && probe.hold != nil {
-			probe.hold.finish(isFirstByteTimeout(callErr) && !sw.wroteHeader)
+			// Any failure another model could answer drops an attempt that sent nothing.
+			probe.hold.finish(!sw.wroteHeader && failoverEligible(callErr))
 		}
 		if probe != nil && probe.seen {
 			latSample.firstOutput, latSample.hasFirstOutput = probe.after, true

@@ -36,6 +36,7 @@ const (
 	rv2Fail  = "rv2-toolfail"
 	rv2Cap   = "rv2-lengthcut"
 	rv2First = "rv2-firstoutput"
+	rv2Drop  = "rv2-dropped"
 
 	// rv2Ask scores 151 under the default v1 weights: below the rv2-calib t1 minScore (200)
 	// until calibration lowers that threshold by 100, and 51 points above the rv2-sat t1 minScore.
@@ -179,6 +180,7 @@ func rv2Config(urls map[string]string) string {
 		`"` + rv2Fail + `":{"classifier":"v2","session":{"enabled":true},"tiers":[{"name":"t0","minScore":0,"models":["rv2-fast/m"]},{"name":"t1","minScore":900,"models":["rv2-hi/m"]}]},` +
 		`"` + rv2Cap + `":{"classifier":"v2","session":{"enabled":true},"tiers":[{"name":"t0","minScore":0,"models":["rv2-cut/m"]},{"name":"t1","minScore":900,"models":["rv2-hi/m"]}]},` +
 		`"` + rv2First + `":{"firstByteTimeout":"1s","tiers":[{"name":"t0","minScore":0,"models":["rv2-stuck/m","rv2-hi/m"]}]},` +
+		`"` + rv2Drop + `":{"firstByteTimeout":"5s","tiers":[{"name":"t0","minScore":0,"models":["rv2-drop/m","rv2-hi/m"]}]},` +
 		`"` + rv2Sat + `":{"saturationDowngrade":true,"tiers":[{"name":"t0","minScore":0,"models":["rv2-fast/m"]},{"name":"t1","minScore":100,"models":["` + rv2HoldProvider + `/m"]}]}}}`
 }
 
@@ -189,6 +191,8 @@ func exerciseRouterV2(i *interp.Interpreter, pkgName string) error {
 	cut := rv2Upstream(rv2CutBody)
 	stuck := rv2StuckStream()
 	defer stuck.Close()
+	drop := rv2DroppingStream()
+	defer drop.Close()
 	hold := newRV2Hold()
 	defer cut.Close()
 	defer good.Close()
@@ -197,7 +201,7 @@ func exerciseRouterV2(i *interp.Interpreter, pkgName string) error {
 
 	handler, err := newRouterV2Handler(i, pkgName, rv2Config(map[string]string{
 		"rv2-low": empty.URL, "rv2-hi": good.URL, "rv2-good": good.URL, "rv2-flaky": empty.URL,
-		"rv2-fast": good.URL, "rv2-cut": cut.URL, "rv2-stuck": stuck.URL, rv2HoldProvider: hold.srv.URL,
+		"rv2-fast": good.URL, "rv2-cut": cut.URL, "rv2-stuck": stuck.URL, "rv2-drop": drop.URL, rv2HoldProvider: hold.srv.URL,
 	}))
 	if err != nil {
 		return err
@@ -212,6 +216,9 @@ func exerciseRouterV2(i *interp.Interpreter, pkgName string) error {
 		return err
 	}
 	if err := exerciseRouterFirstOutput(handler); err != nil {
+		return err
+	}
+	if err := exerciseRouterDroppedStream(handler); err != nil {
 		return err
 	}
 	return exerciseRouterLearning(handler)
@@ -392,6 +399,33 @@ func exerciseRouterFirstOutput(handler http.Handler) error {
 		return fmt.Errorf("router %q: status=%d routed=%q body=%q, want 200 from rv2-hi/m without the first attempt", rv2First, rec.Code, got, rec.Body.String())
 	}
 	fmt.Println("yaegi-check: a role-only stream missed the first-output deadline and failed over with nothing sent, under the interpreter")
+	return nil
+}
+
+// rv2DroppingStream sends a role-only event and then drops the connection.
+func rv2DroppingStream() *httptest.Server {
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, "data: {\"id\":\"dropped\",\"choices\":[{\"index\":0,\"delta\":{\"role\":\"assistant\"}}]}\n\n")
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
+		panic(http.ErrAbortHandler)
+	}))
+}
+
+// exerciseRouterDroppedStream checks that a stream that drops before any output fails over.
+func exerciseRouterDroppedStream(handler http.Handler) error {
+	body := `{"model":"` + rv2Drop + `","stream":true,"messages":[{"role":"user","content":"hi"}]}`
+	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(body))
+	req.Header.Set("Authorization", "Bearer "+rv2UserKey)
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if got := rec.Header().Get("X-Llmgw-Routed-Model"); rec.Code != http.StatusOK || got != "rv2-hi/m" || strings.Contains(rec.Body.String(), "dropped") {
+		return fmt.Errorf("router %q: status=%d routed=%q body=%q, want 200 from rv2-hi/m without the first attempt", rv2Drop, rec.Code, got, rec.Body.String())
+	}
+	fmt.Println("yaegi-check: a stream that dropped before any output failed over under the interpreter")
 	return nil
 }
 

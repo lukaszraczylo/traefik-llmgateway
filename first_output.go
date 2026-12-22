@@ -5,6 +5,7 @@ import (
 	"context"
 	"net/http"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -158,16 +159,23 @@ func outputProbeFromContext(ctx context.Context) *outputProbe {
 }
 
 // holdWriter keeps headers and body from dst until release, so that another candidate can still
-// answer. The hold budget and the size cap release it too.
+// answer. The hold budget and the size cap release it too. The adapter writes its own header map
+// without a lock, so only a snapshot, taken on its goroutine at commit, ever goes to dst.
 type holdWriter struct {
-	dst     http.ResponseWriter
-	hdr     http.Header
+	dst http.ResponseWriter
+	hdr http.Header
+	// snap is hdr at the adapter's WriteHeader or first Write; nil before that.
+	snap    http.Header
 	timer   *time.Timer
 	onPanic func(rec any)
 	buf     []byte
 	status  int
 	mu      sync.Mutex
 	done    bool
+	// due means the hold ended before the adapter committed, so the commit releases.
+	due bool
+	// stopped makes every later timer callback a no-op, also one that already waits for mu.
+	stopped atomic.Bool
 }
 
 func newHoldWriter(dst http.ResponseWriter, budget time.Duration, onPanic func(rec any)) *holdWriter {
@@ -182,7 +190,11 @@ func (h *holdWriter) expire() {
 			h.onPanic(rec)
 		}
 	}()
-	h.release()
+	h.mu.Lock()
+	defer h.mu.Unlock()
+	if !h.stopped.Load() {
+		h.releaseLocked()
+	}
 }
 
 func (h *holdWriter) Header() http.Header {
@@ -202,6 +214,17 @@ func (h *holdWriter) WriteHeader(status int) {
 		return
 	}
 	h.status = status
+	h.commitLocked()
+	if h.due {
+		h.releaseLocked()
+	}
+}
+
+// commitLocked freezes the headers; only the adapter's goroutine calls it.
+func (h *holdWriter) commitLocked() {
+	if h.snap == nil {
+		h.snap = h.hdr.Clone()
+	}
 }
 
 func (h *holdWriter) Write(b []byte) (int, error) {
@@ -211,7 +234,8 @@ func (h *holdWriter) Write(b []byte) (int, error) {
 		return h.dst.Write(b)
 	}
 	h.buf = append(h.buf, b...)
-	if len(h.buf) > holdMaxBytes {
+	h.commitLocked()
+	if h.due || len(h.buf) > holdMaxBytes {
 		h.releaseLocked()
 	}
 	return len(b), nil
@@ -242,14 +266,15 @@ func (h *holdWriter) releaseLocked() {
 	if h.done {
 		return
 	}
+	if h.snap == nil {
+		h.due = true
+		return
+	}
 	h.done = true
 	h.timer.Stop()
 	header := h.dst.Header()
-	for k, v := range h.hdr {
+	for k, v := range h.snap {
 		header[k] = v
-	}
-	if h.status == 0 && len(h.buf) == 0 {
-		return
 	}
 	if h.status != 0 {
 		h.dst.WriteHeader(h.status)
@@ -262,7 +287,10 @@ func (h *holdWriter) releaseLocked() {
 	}
 }
 
+// stopTimer ends the timer's part: after it returns, the committed state changes only on the
+// caller's goroutine.
 func (h *holdWriter) stopTimer() {
+	h.stopped.Store(true)
 	h.mu.Lock()
 	defer h.mu.Unlock()
 	h.timer.Stop()
@@ -275,16 +303,11 @@ func (h *holdWriter) finish(discard bool) {
 	if h.done {
 		return
 	}
-	if discard {
-		h.done = true
-		h.timer.Stop()
-		h.buf = nil
-		return
+	if !discard {
+		h.releaseLocked()
 	}
-	if h.status == 0 && len(h.buf) == 0 {
-		h.done = true
-		h.timer.Stop()
-		return
-	}
-	h.releaseLocked()
+	// Nothing to send, or dropped: a later write has no reader.
+	h.done = true
+	h.timer.Stop()
+	h.buf = nil
 }
