@@ -187,7 +187,7 @@ watch(() => props.id, () => (snippetOpen.value = false))
               {{ snippetOpen ? 'Hide router snippet' : 'Generate router snippet' }}
             </Button>
           </div>
-          <RouterForm v-if="snippetOpen" />
+          <RouterForm v-if="snippetOpen" :key="id" :name="id" />
         </PanelSection>
       </template>
     </div>

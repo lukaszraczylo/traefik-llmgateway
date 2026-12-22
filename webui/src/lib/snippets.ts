@@ -17,7 +17,7 @@
 // — auth.go ~1006, a user/group with a `models` glob but an EMPTY
 // `providers` list can never actually reach any of those models, since
 // authorizedProviders is computed first and gates model resolution).
-import { emitConfigSnippet, emitYamlFlowMap, emitYamlKey, emitYamlScalar } from '@/lib/yaml-emit'
+import { emitConfigSnippet, emitYamlFlowMap, emitYamlKey, emitYamlScalar, toYamlValue } from '@/lib/yaml-emit'
 import type { YamlValue } from '@/lib/yaml-emit'
 import type { LimitKey, LimitsConfig } from '@/types/api'
 
@@ -328,10 +328,16 @@ export interface RouterKeywordRuleInput {
   keywords: string[]
 }
 
+export type RouterSelection = 'ordered' | 'hash' | 'adaptive' | 'balanced'
+
 export interface RouterInput {
+  /** The router's current config: every key the form does not edit is copied from it. */
+  base?: Record<string, unknown>
+  /** Set for a router declared with `models`, which has no tiers. */
+  models?: string[]
   tiers: RouterTierInput[]
   keywordRules: RouterKeywordRuleInput[]
-  selection: 'ordered' | 'hash'
+  selection: RouterSelection
   /** 0 means the gateway default. */
   maxAttempts: number
   contextEscalation: boolean
@@ -345,7 +351,11 @@ export interface RouterInput {
  */
 export function validateRouter(router: RouterInput): string[] {
   const errors: string[] = []
-  if (router.tiers.length === 0) errors.push('Add at least one tier.')
+  if (router.models) {
+    if (router.models.length === 0) errors.push('A router with models needs at least one model.')
+    if (router.selection === 'hash') errors.push('Selection "hash" needs tiers.')
+  } else if (router.tiers.length === 0) errors.push('Add at least one tier.')
+  if (router.tiers.some((t) => t.name === '')) errors.push('Every tier with a score or models needs a name.')
   const names = new Set<string>()
   const modelTier = new Map<string, string>()
   let prev = -1
@@ -371,23 +381,54 @@ export function validateRouter(router: RouterInput): string[] {
     if (!names.has(rule.tier)) errors.push(`Keyword rule tier "${rule.tier}" is not a tier of this router.`)
     if (rule.keywords.length === 0) errors.push(`Keyword rule for tier "${rule.tier}" needs at least one keyword.`)
   }
+  if (!router.models) errors.push(...danglingTierRefs(router.base ?? {}, names))
   if (!Number.isInteger(router.maxAttempts) || router.maxAttempts < 0) errors.push('Max attempts must be a non-negative whole number.')
   return errors
 }
 
+// Keys the gateway refuses to start with when they name a tier that is gone.
+function danglingTierRefs(base: Record<string, unknown>, tiers: Set<string>): string[] {
+  const pins = Object.entries((base.intentTiers ?? {}) as Record<string, unknown>).map(([k, v]) => [`intentTiers.${k}`, v])
+  const refs = [['defaultTier', base.defaultTier], ['toolsMinTier', base.toolsMinTier], ...pins]
+  const errors = refs
+    .filter(([, tier]) => typeof tier === 'string' && tier !== '' && !tiers.has(tier))
+    .map(([key, tier]) => `${key} "${tier}" is not a tier of this router.`)
+  for (const key of ['saturationDowngrade', 'timeoutFallback']) {
+    if (base[key] === true && tiers.size < 2) errors.push(`${key} needs at least two tiers.`)
+  }
+  return errors
+}
+
+// JSON null is Go's unset value; the gateway must not receive it back as a setting.
+function configValue(value: unknown): YamlValue | undefined {
+  if (value === null) return undefined
+  if (Array.isArray(value)) return value.map(toYamlValue)
+  if (typeof value !== 'object') return toYamlValue(value)
+  return Object.fromEntries(Object.entries(value as Record<string, unknown>).map(([k, v]) => [k, configValue(v)]))
+}
+
 /**
  * routerSnippet builds one `smartRouters.<name>` YAML entry
- * (SmartRouterConfig, smart_router.go). Defaults stay out: selection
- * "ordered", maxAttempts 0 and contextEscalation true are omitted, so the
- * snippet only states what differs from the gateway.
+ * (SmartRouterConfig, smart_router.go). Keys of `base` that the form does not
+ * edit are kept. An edited key at its default is omitted.
  */
 export function routerSnippet(name: string, router: RouterInput): string {
-  const body: { [key: string]: YamlValue | undefined } = {
-    tiers: router.tiers.map((t) => ({ name: t.name, minScore: t.minScore, models: t.models })),
-  }
+  const {
+    tiers: _tiers,
+    models: _models,
+    keywordRules: _rules,
+    selection: _selection,
+    maxAttempts: _attempts,
+    contextEscalation: _escalation,
+    ...kept
+  } = router.base ?? {}
+  const body: { [key: string]: YamlValue | undefined } = router.models
+    ? { models: router.models }
+    : { tiers: router.tiers.map((t) => ({ name: t.name, minScore: t.minScore, models: t.models })) }
   if (router.keywordRules.length > 0) body.keywordRules = router.keywordRules.map((r) => ({ tier: r.tier, keywords: r.keywords }))
-  if (router.selection !== 'ordered') body.selection = router.selection
+  if (router.selection !== (router.models ? 'balanced' : 'ordered')) body.selection = router.selection
   if (router.maxAttempts > 0) body.maxAttempts = router.maxAttempts
   if (!router.contextEscalation) body.contextEscalation = false
+  Object.assign(body, configValue(kept))
   return emitConfigSnippet(['smartRouters', name], body)
 }

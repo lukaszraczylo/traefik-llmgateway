@@ -1,0 +1,111 @@
+// State of the router snippet form. It keeps the router's own config as `base`, so a key the form has no field for survives.
+import { parseList } from '@/lib/snippets'
+import type { RouterInput, RouterSelection } from '@/lib/snippets'
+
+export interface RouterTierRow {
+  name: string
+  minScore: string
+  models: string
+  original?: string[]
+}
+
+export interface RouterRuleRow {
+  tier: string
+  keywords: string
+  original?: string[]
+}
+
+export interface RouterFormState {
+  base: Record<string, unknown>
+  /** A router declared with `models`: one pool, no tiers and no classifier. */
+  pool: boolean
+  poolModels: string
+  poolOriginal?: string[]
+  tiers: RouterTierRow[]
+  rules: RouterRuleRow[]
+  selection: RouterSelection
+  maxAttempts: string
+  contextEscalation: boolean
+}
+
+const NEW_ROUTER_TIERS = 3
+
+export function emptyRouterForm(): RouterFormState {
+  return {
+    base: {},
+    pool: false,
+    poolModels: '',
+    tiers: Array.from({ length: NEW_ROUTER_TIERS }, (_, i) => ({ name: '', minScore: i === 0 ? '0' : '', models: '' })),
+    rules: [{ tier: '', keywords: '' }],
+    selection: 'ordered',
+    maxAttempts: '',
+    contextEscalation: true,
+  }
+}
+
+function record(value: unknown): Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value) ? (value as Record<string, unknown>) : {}
+}
+
+function records(value: unknown): Record<string, unknown>[] {
+  return Array.isArray(value) ? value.map(record) : []
+}
+
+function strings(value: unknown): string[] {
+  return Array.isArray(value) ? value.filter((v): v is string => typeof v === 'string') : []
+}
+
+/** routerFormFromConfig prefills the form from one `smartRouters.<name>` value of GET /admin/api/config. */
+export function routerFormFromConfig(config: unknown): RouterFormState {
+  const base = record(config)
+  const poolOriginal = strings(base.models)
+  const pool = poolOriginal.length > 0
+  return {
+    base,
+    pool,
+    poolModels: poolOriginal.join(', '),
+    poolOriginal,
+    tiers: records(base.tiers).map((t) => {
+      const original = strings(t.models)
+      return { name: String(t.name ?? ''), minScore: String(t.minScore ?? 0), models: original.join(', '), original }
+    }),
+    rules: records(base.keywordRules).map((r) => {
+      const original = strings(r.keywords)
+      return { tier: String(r.tier ?? ''), keywords: original.join(', '), original }
+    }),
+    selection: (base.selection as RouterSelection | undefined) || (pool ? 'balanced' : 'ordered'),
+    maxAttempts: base.maxAttempts ? String(base.maxAttempts) : '',
+    contextEscalation: base.contextEscalation !== false,
+  }
+}
+
+// An untouched field keeps its array, so a value that holds a comma is not split.
+function listValue(text: string, original: string[] | undefined): string[] {
+  return original && text === original.join(', ') ? original : parseList(text)
+}
+
+/** routerFormInput turns the form into the snippet input. A fully blank tier or rule row is ignored. */
+export function routerFormInput(form: RouterFormState): RouterInput {
+  const tiers = form.pool
+    ? []
+    : form.tiers
+        .filter((row, i) => row.name.trim() !== '' || row.models.trim() !== '' || (i > 0 && row.minScore.trim() !== ''))
+        .map((row) => ({
+          name: row.name.trim(),
+          minScore: row.minScore.trim() === '' ? Number.NaN : Number(row.minScore),
+          models: listValue(row.models, row.original),
+        }))
+  return {
+    base: form.base,
+    models: form.pool ? listValue(form.poolModels, form.poolOriginal) : undefined,
+    tiers,
+    keywordRules: form.pool
+      ? []
+      : form.rules
+          .filter((row) => row.tier.trim() !== '' || row.keywords.trim() !== '')
+          .map((row) => ({ tier: row.tier.trim(), keywords: listValue(row.keywords, row.original) })),
+    selection: form.selection,
+    maxAttempts: form.maxAttempts.trim() === '' ? 0 : Number(form.maxAttempts),
+    contextEscalation: form.contextEscalation,
+  }
+}
