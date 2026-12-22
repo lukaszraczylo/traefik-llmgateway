@@ -15,7 +15,7 @@ import (
 
 const (
 	mfKey  = "sk-mf-user" // #nosec G101 -- test fixture literal, not a real credential
-	mfNote = "image omitted: this model does not accept images"
+	mfNote = "image omitted: the model did not accept it"
 )
 
 type mfUpstream struct {
@@ -39,7 +39,7 @@ func (u *mfUpstream) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if strings.Contains(body, `"image_url"`) {
 		u.withImage.Add(1)
 		switch {
-		case strings.Contains(body, `"model":"vis-400"`):
+		case strings.Contains(body, `"model":"vis-400"`), strings.Contains(body, `"model":"vis-yes"`):
 			w.WriteHeader(http.StatusBadRequest)
 			_, _ = io.WriteString(w, `{"error":{"message":"this model does not support image input"}}`)
 			return
@@ -77,7 +77,7 @@ func exerciseMessagesFaults(i *interp.Interpreter, pkgName string) error {
 	up := &mfUpstream{}
 	srv := httptest.NewServer(up)
 	defer srv.Close()
-	cfg := `{"providers":{"mf":{"type":"openai","baseUrl":"` + srv.URL + `","apiKey":"sk-up","models":["vis-400","vis-500","vis-down","cut","plain"]},` +
+	cfg := `{"modelMeta":{"mf/vis-yes":{"vision":true}},"providers":{"mf":{"type":"openai","baseUrl":"` + srv.URL + `","apiKey":"sk-up","models":["vis-400","vis-yes","vis-500","vis-down","cut","plain"]},` +
 		`"mfa":{"type":"anthropic","baseUrl":"` + srv.URL + `","apiKey":"sk-up","models":["claude-cut"]}},` +
 		`"groups":{"g":{}},"users":{"inline":[{"name":"mf","group":"g","apiKey":"` + mfKey + `"}]}}`
 	handler, err := newRouterV2Handler(i, pkgName, cfg)
@@ -98,6 +98,9 @@ func exerciseMessagesFaults(i *interp.Interpreter, pkgName string) error {
 		{"mf/vis-500", http.StatusOK, 3, 4},
 		// A 500 that is not about images stays a failure and is not sent again.
 		{"mf/vis-down", http.StatusInternalServerError, 4, 4},
+		// vision true gets the retry, but the refusal is never remembered.
+		{"mf/vis-yes", http.StatusOK, 5, 5},
+		{"mf/vis-yes", http.StatusOK, 6, 6},
 	} {
 		rec := mfMessages(handler, mfImage(c.model))
 		if rec.Code != c.wantStatus || up.withImage.Load() != c.withImage || up.without.Load() != c.strip {
