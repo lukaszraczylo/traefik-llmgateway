@@ -685,6 +685,7 @@ type limitScope struct {
 // releaseReservations takes it back out, via claim.
 type tpmReservation struct {
 	bucket  string
+	hold    storeHold // written by admission before the reservation can be settled
 	amount  int64
 	mu      sync.Mutex
 	settled bool
@@ -701,22 +702,148 @@ func (r *tpmReservation) claim() bool {
 	return true
 }
 
-func (r *tpmReservation) refund(sc limitScope, et enforceTTLSet) counterIncr {
-	return counterIncr{key: windowKeyForBucket(sc.kind, sc.id, metricTokIn, windowMin, r.bucket), delta: -r.amount, ttl: minWindowTTL, enforceTTL: et.min}
+func (r *tpmReservation) refund(sc limitScope, et enforceTTLSet) reservationRefund {
+	entry := counterIncr{key: windowKeyForBucket(sc.kind, sc.id, metricTokIn, windowMin, r.bucket), delta: -r.amount, ttl: minWindowTTL, enforceTTL: et.min}
+	return reservationRefund{entry: entry, hold: r.hold}
+}
+
+// storeHold records which places took a write. A refund goes to each of them and to no other,
+// because a refund of an amount that a place does not hold drives its counter below zero.
+type storeHold struct {
+	pending         *storeCall // the store call that was not yet known to succeed; nil when store says it all
+	store, fallback bool
+}
+
+// inStore reports whether the store took the write. A non-nil call means that it is still on its way.
+func (h storeHold) inStore() (bool, *storeCall) {
+	if h.pending == nil {
+		return h.store, nil
+	}
+	select {
+	case <-h.pending.done:
+		return h.pending.reply.err == nil, nil
+	default:
+		return false, h.pending
+	}
+}
+
+type reservationRefund struct {
+	hold  storeHold
+	entry counterIncr
+}
+
+// withRefunds returns entries with each refund netted into the entry of the same key, so that a
+// request whose places agree sends no extra command.
+func withRefunds(entries, refunds []counterIncr) []counterIncr {
+	if len(refunds) == 0 {
+		return entries
+	}
+	out := append(make([]counterIncr, 0, len(entries)+len(refunds)), entries...)
+	for _, r := range refunds {
+		at := -1
+		for i := range out {
+			if out[i].key == r.key && !out[i].absolute {
+				at = i
+				break
+			}
+		}
+		if at < 0 {
+			out = append(out, r)
+			continue
+		}
+		out[at].delta += r.delta
+		if out[at].delta == 0 {
+			out = append(out[:at], out[at+1:]...)
+		}
+	}
+	return out
+}
+
+// storeSettle writes entries like storeIncrMulti, and gives each refund to the places that hold its reservation.
+// ok has the meaning that storeIncrMulti gives it.
+func (l *limiter) storeSettle(entries []counterIncr, refunds []reservationRefund) (ok bool) {
+	if len(refunds) == 0 {
+		_, ok = l.storeIncrMulti(entries)
+		return ok
+	}
+	var storeRefunds, fallbackRefunds []counterIncr
+	for _, r := range refunds {
+		held, pending := r.hold.inStore()
+		if held {
+			storeRefunds = append(storeRefunds, r.entry)
+		}
+		if pending != nil {
+			l.refundStoreLater([]counterIncr{r.entry}, pending)
+		}
+		if r.hold.fallback {
+			fallbackRefunds = append(fallbackRefunds, r.entry)
+		}
+	}
+	if l.store == nil {
+		_, _ = l.fallback.incrMulti(withRefunds(entries, fallbackRefunds)) // fallback never errors
+		return true
+	}
+	if len(entries) == 0 && len(storeRefunds) == 0 {
+		_, _ = l.fallback.incrMulti(fallbackRefunds)
+		return true
+	}
+	answered, sent := false, false
+	if !l.storeLatched() {
+		batch := withRefunds(entries, storeRefunds)
+		if len(batch) == 0 {
+			answered = true
+		} else {
+			r, c := l.callStore(storeOpIncr, func() *storeReply {
+				got, err := l.store.incrMulti(batch)
+				return &storeReply{incr: got, err: err}
+			})
+			answered, sent = r != nil, c != nil
+		}
+	}
+	if answered {
+		_, _ = l.fallback.incrMulti(fallbackRefunds)
+		return true
+	}
+	if l.failOpen {
+		fallbackRefunds = withRefunds(entries, fallbackRefunds)
+	}
+	_, _ = l.fallback.incrMulti(fallbackRefunds)
+	// A call that was sent and failed can have been applied, so only an unsent refund is sent again.
+	if !sent && len(storeRefunds) > 0 {
+		l.refundStoreLater(storeRefunds, nil)
+	}
+	return l.failOpen
+}
+
+// refundStoreLater sends refunds to the store off the request path, after the reservation call when
+// one is still pending. It ignores the latch: the store holds these amounts and nothing else returns them.
+func (l *limiter) refundStoreLater(entries []counterIncr, after *storeCall) {
+	l.spawn(func() {
+		if after != nil {
+			<-after.done
+			if after.reply.err != nil {
+				return
+			}
+		}
+		if _, err := l.store.incrMulti(entries); err != nil {
+			l.countStoreError(storeOpIncr)
+			l.logStoreError(err)
+		}
+	})
 }
 
 // releaseReservations gives back every reservation in scopes that nothing has
 // settled yet (a request that never reached accounting).
 func (l *limiter) releaseReservations(scopes []limitScope) {
-	var entries []counterIncr
+	var refunds []reservationRefund
 	et := enforceTTLsFor()
 	for _, sc := range scopes {
 		if sc.resv != nil && sc.resv.claim() {
-			entries = append(entries, sc.resv.refund(sc, et))
+			refunds = append(refunds, sc.resv.refund(sc, et))
 		}
 	}
-	if len(entries) > 0 {
-		l.storeIncrMulti(entries)
+	if len(refunds) > 0 {
+		l.storeSettle(nil, refunds)
 	}
 }
 
@@ -1446,7 +1573,7 @@ func (l *limiter) storeIncrMulti(entries []counterIncr) (v []int64, ok bool) {
 	if l.storeLatched() {
 		return l.failPolicyIncrMulti(entries)
 	}
-	r := l.callStore(storeOpIncr, func() *storeReply {
+	r, _ := l.callStore(storeOpIncr, func() *storeReply {
 		got, err := l.store.incrMulti(entries)
 		return &storeReply{incr: got, err: err}
 	})
@@ -1462,28 +1589,36 @@ type storeReply struct {
 	incr, read []int64
 }
 
+// storeCall is one sent store call. reply is valid after done is closed.
+type storeCall struct {
+	done  chan struct{}
+	reply *storeReply
+}
+
 var errStoreSlow = errors.New("limit store answers too slowly")
 
-// callStore runs one write against the configured store and returns nil when the fail policy must decide instead.
+// callStore runs one write against the configured store and returns a nil reply when the fail policy must decide
+// instead. The storeCall is nil when nothing was sent.
 // With failOpen it waits slowAfter at most: the call still completes, so the store keeps its counts.
 // With failOpen false slowness is ignored, because giving up would refuse a request the store can still admit.
-func (l *limiter) callStore(op string, call func() *storeReply) *storeReply {
+func (l *limiter) callStore(op string, call func() *storeReply) (*storeReply, *storeCall) {
+	c := &storeCall{done: make(chan struct{})}
 	if l.slowAfter <= 0 || !l.failOpen {
-		r := call()
-		if r.err != nil {
+		c.reply = call()
+		close(c.done)
+		if c.reply.err != nil {
 			l.countStoreError(op)
-			l.recordStoreFailure(r.err)
-			return nil
+			l.recordStoreFailure(c.reply.err)
+			return nil, c
 		}
-		return r
+		return c.reply, c
 	}
 
 	probe, ok := l.claimStoreCall()
 	if !ok {
-		return nil
+		return nil, nil
 	}
 	started := time.Now()
-	done := make(chan *storeReply, 1)
 	go func() {
 		r := &storeReply{err: errStoreSlow}
 		defer func() {
@@ -1498,7 +1633,8 @@ func (l *limiter) callStore(op string, call func() *storeReply) *storeReply {
 			if probe {
 				l.releaseStoreProbe()
 			}
-			done <- r
+			c.reply = r
+			close(c.done)
 		}()
 		r = call()
 	}()
@@ -1506,15 +1642,15 @@ func (l *limiter) callStore(op string, call func() *storeReply) *storeReply {
 	t := time.NewTimer(l.slowAfter)
 	defer t.Stop()
 	select {
-	case r := <-done:
-		if r.err != nil {
-			return nil
+	case <-c.done:
+		if c.reply.err != nil {
+			return nil, c
 		}
 		l.judgeStoreAnswer(started, false)
-		return r
+		return c.reply, c
 	case <-t.C:
 		l.judgeStoreAnswer(started, true)
-		return nil
+		return nil, c
 	}
 }
 
@@ -1539,7 +1675,7 @@ func (l *limiter) releaseStoreProbe() {
 }
 
 // judgeStoreAnswer counts slow answers in a row. A call that started before the last counted one shares
-// its stall, so one stall under load counts once.
+// its stall, so calls that wait together count once.
 func (l *limiter) judgeStoreAnswer(started time.Time, slow bool) {
 	l.logMu.Lock()
 	if !slow {
@@ -1577,23 +1713,25 @@ func (l *limiter) failPolicyIncrMulti(entries []counterIncr) ([]int64, bool) {
 // apply to their own separate batches. ok is false only in the fail-closed
 // case — checkAndCount must refuse the request for that, rather than
 // treating a nil/short slice as real counter readings. degraded is true when
-// the fallback answered in place of the configured store.
-func (l *limiter) storeIncrAndGetMulti(entries []counterIncr, reads []string) (incrVals, readVals []int64, ok, degraded bool) {
+// the fallback answered in place of the configured store. held says which places took entries.
+func (l *limiter) storeIncrAndGetMulti(entries []counterIncr, reads []string) (incrVals, readVals []int64, ok, degraded bool, held storeHold) {
 	if l.store == nil {
 		incrVals, readVals, _ = l.fallback.incrAndGetMulti(entries, reads) // fallback never errors
-		return incrVals, readVals, true, false
+		return incrVals, readVals, true, false, storeHold{fallback: true}
 	}
+	var sent *storeCall
 	if !l.storeLatched() {
-		r := l.callStore(storeOpIncrGet, func() *storeReply {
+		r, c := l.callStore(storeOpIncrGet, func() *storeReply {
 			incr, read, err := l.store.incrAndGetMulti(entries, reads)
 			return &storeReply{incr: incr, read: read, err: err}
 		})
 		if r != nil {
-			return r.incr, r.read, true, false
+			return r.incr, r.read, true, false, storeHold{store: true}
 		}
+		sent = c
 	}
 	incrVals, readVals, ok = l.failPolicyIncrAndGetMulti(entries, reads)
-	return incrVals, readVals, ok, ok
+	return incrVals, readVals, ok, ok, storeHold{pending: sent, fallback: ok}
 }
 
 // failPolicyIncrAndGetMulti mirrors failPolicyIncrMulti for the fused
@@ -1937,13 +2075,19 @@ func (l *limiter) checkAndCountInfo(scopes []limitScope, reserve int64) (*limitV
 		}
 	}
 
-	incrVals, readVals, ok, degraded := l.storeIncrAndGetMulti(entries, reads)
+	incrVals, readVals, ok, degraded, held := l.storeIncrAndGetMulti(entries, reads)
 	if !ok || len(incrVals) != len(entries) || len(readVals) != len(reads) {
 		for i := range scopes {
 			scopes[i].resv = nil
 		}
 		l.rejections.increment(rejectionScopeStoreDown, rejectionScopeStoreDown)
 		return storeDownViolation(), nil
+	}
+
+	for i := range scopes {
+		if scopes[i].resv != nil {
+			scopes[i].resv.hold = held
+		}
 	}
 
 	// probeUsed returns a budget probe's usage including this request's own
@@ -2109,9 +2253,10 @@ func (l *limiter) settleRejection(entries []counterIncr, violatedIdx int, scopes
 	}
 	// A refused request gives back its tokensPerMinute reservations on every
 	// scope, the violated one included.
+	var refunds []reservationRefund
 	for _, sc := range scopes {
 		if sc.resv != nil && sc.resv.claim() {
-			comp = append(comp, sc.resv.refund(sc, et))
+			refunds = append(refunds, sc.resv.refund(sc, et))
 		}
 	}
 	violated := scopes[violatedIdx]
@@ -2131,7 +2276,7 @@ func (l *limiter) settleRejection(entries []counterIncr, violatedIdx int, scopes
 			comp = append(comp, rejectionCounterIncr(totalScopeKind, totalScopeID, windowHour, wb.hour, et.hour))
 		}
 	}
-	if _, ok := l.storeIncrMulti(comp); !ok {
+	if !l.storeSettle(comp, refunds) {
 		l.logf("limits: rollback/rejection-accounting batch failed after a rejection; other scopes' req:min/day/hour counters may be over-counted by 1, and rejectionsPerDay may undercount, for the current window")
 	}
 }
@@ -2315,6 +2460,7 @@ func (l *limiter) accountWith(scopes []limitScope, u usage, costMicros int64, x 
 		}
 	}
 	entries := make([]counterIncr, 0, len(scopes)*12+16)
+	var refunds []reservationRefund
 	userScopeCount := 0
 	var userScopeID string
 	hasModelScope := false
@@ -2352,11 +2498,7 @@ func (l *limiter) accountWith(scopes []limitScope, u usage, costMicros int64, x 
 		if sc.limits != nil && sc.limits.TokensPerMinute > 0 {
 			mp := u.minutePrompt()
 			if sc.resv != nil && sc.resv.claim() {
-				if sc.resv.bucket == wb.min {
-					mp -= sc.resv.amount
-				} else {
-					entries = append(entries, sc.resv.refund(sc, et))
-				}
+				refunds = append(refunds, sc.resv.refund(sc, et))
 			}
 			if mp != 0 {
 				entries = append(entries, counterIncr{key: windowKeyForBucket(sc.kind, sc.id, metricTokIn, windowMin, wb.min), delta: mp, ttl: minWindowTTL, enforceTTL: et.min})
@@ -2475,10 +2617,10 @@ func (l *limiter) accountWith(scopes []limitScope, u usage, costMicros int64, x 
 		}
 	}
 
-	if len(entries) == 0 {
+	if len(entries) == 0 && len(refunds) == 0 {
 		return // every metric was zero for every scope, and no extra was set — nothing to write
 	}
-	l.storeIncrMulti(entries) // no error return by contract (doc comment above); ok is intentionally discarded
+	l.storeSettle(entries, refunds) // no error return by contract (doc comment above); ok is intentionally discarded
 }
 
 // latencyCounterEntries returns the hour+day duration-bucket entries for

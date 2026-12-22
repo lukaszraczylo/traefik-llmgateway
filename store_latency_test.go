@@ -209,7 +209,7 @@ func TestLimiter_SlowStore(t *testing.T) {
 		s.held.Store(true)
 		defer close(s.release)
 		l := newSlowLimiter(s, true, 20*time.Millisecond)
-		_, _, ok, degraded := l.storeIncrAndGetMulti(slowTestEntry, []string{"k"})
+		_, _, ok, degraded, _ := l.storeIncrAndGetMulti(slowTestEntry, []string{"k"})
 		if !ok || !degraded {
 			t.Fatalf("ok %v degraded %v", ok, degraded)
 		}
