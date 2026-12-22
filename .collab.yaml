@@ -1,0 +1,12 @@
+base: fix/gateway-hardening
+gates:
+  - "go vet ./..."
+  - "golangci-lint run"
+  - "go test -count=1 ./..."
+  - "make yaegi-check"
+shared: ["README.md"]
+generated:
+  - path: admin_assets_gen.go
+    regenerate: "make admin-ui"
+gate_timeout: 30m
+log_retention: 50
