@@ -1,42 +1,39 @@
 <script setup lang="ts">
 import { Button, Callout, Input } from '@perfect-design/ui'
-import { computed, onMounted, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 
 import NumberField from '@/components/NumberField.vue'
 import SnippetBlock from '@/components/SnippetBlock.vue'
-import { emptyRouterForm, routerFormFromConfig, routerFormInput } from '@/lib/router-form'
+import { useRunningSection } from '@/composables/useRunningSection'
+import { emptyRouterForm, retargetRouterForm, routerFormInput } from '@/lib/router-form'
+import type { RouterTarget } from '@/lib/router-form'
 import { isValidName, routerSnippet, validateRouter } from '@/lib/snippets'
-import { useConfigStore } from '@/stores/config'
 
 /**
- * RouterForm (ChangeHelper) builds one `smartRouters` entry. With `name` it
- * edits that router: it prefills from the running config and keeps the keys
- * it has no field for.
+ * RouterForm (ChangeHelper) builds one `smartRouters` entry. A name that is in
+ * the running config prefills from that router and keeps the keys the form has
+ * no field for. `name` opens it on one router.
  */
 const props = defineProps<{ name?: string }>()
 
-const config = useConfigStore()
-
 const routerName = ref(props.name ?? '')
-const form = ref(emptyRouterForm())
-// A blank form for an existing router would produce a snippet that erases its settings.
-const ready = ref(!props.name)
-const loadError = ref('')
+const target = ref<RouterTarget>({ form: emptyRouterForm(), draft: null })
+const form = computed(() => target.value.form)
 
-onMounted(async () => {
-  if (!props.name) return
-  await config.fetchConfig()
-  const routers = config.data?.config.smartRouters as Record<string, unknown> | undefined
-  const current = routers?.[props.name]
-  if (config.error || !current) {
-    loadError.value = config.error || 'This router is not in the running config.'
-    return
-  }
-  form.value = routerFormFromConfig(current)
-  ready.value = true
+const { entry, ready, loadError } = useRunningSection('smartRouters', (routers) => {
+  if (!props.name) return ''
+  if (!routers(props.name)) return 'This router is not in the running config.'
+  target.value = { form: retargetRouterForm(target.value, routers(props.name)).form, draft: null }
+  return ''
 })
 
-const nameValid = computed(() => routerName.value === props.name || isValidName(routerName.value.trim()))
+const existing = computed(() => entry(routerName.value.trim()) !== undefined)
+watch(
+  () => routerName.value.trim(),
+  (name) => (target.value = retargetRouterForm(target.value, entry(name))),
+)
+
+const nameValid = computed(() => existing.value || isValidName(routerName.value.trim()))
 
 const router = computed(() => routerFormInput(form.value))
 const touched = computed(() => router.value.tiers.length > 0 || form.value.pool)
@@ -69,6 +66,7 @@ function addRule(): void {
     <div class="flex flex-col gap-1">
       <label for="router-name" class="text-xs font-medium text-muted-foreground">Router name (the model clients request)</label>
       <Input id="router-name" v-model="routerName" placeholder="auto" class="font-mono" />
+      <p v-if="existing && !name" class="text-xs text-muted-foreground">This router exists. The form holds its running settings.</p>
     </div>
 
     <div v-if="form.pool" class="flex flex-col gap-1">
@@ -134,6 +132,6 @@ function addRule(): void {
 
     <SnippetBlock v-if="snippet" label="Paste into middleware.yaml" :text="snippet" />
     <p v-else class="text-sm text-muted-foreground">Enter a router name and at least one tier with models to build a snippet.</p>
-    <p v-if="name && snippet" class="text-xs text-muted-foreground">Replace the whole smartRouters entry. Keys without a field here are copied from the running config.</p>
+    <p v-if="existing && snippet" class="text-xs text-muted-foreground">Replace the whole smartRouters entry. Keys without a field here are copied from the running config.</p>
   </div>
 </template>

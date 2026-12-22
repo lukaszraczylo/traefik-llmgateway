@@ -146,7 +146,7 @@ for (const [vp, size] of Object.entries(VIEWPORTS)) {
 }
 
 // The Change helper sheet, deep-linked onto a form: captured whole like the entity panels.
-for (const form of ['router', 'limits'] as const) {
+for (const form of ['router', 'limits', 'provider'] as const) {
   for (const [vp, size] of Object.entries(VIEWPORTS)) {
     for (const theme of THEMES) {
       test(`config helper ${form} live ${vp} ${theme}`, async ({ page }) => {
@@ -157,6 +157,79 @@ for (const form of ['router', 'limits'] as const) {
       })
     }
   }
+}
+
+// The two forms that read the running config, filled in: the states an operator actually sees.
+for (const [vp, size] of Object.entries(VIEWPORTS)) {
+  for (const theme of THEMES) {
+    test(`config helper filled ${vp} ${theme}`, async ({ page }) => {
+      await page.setViewportSize(size)
+      const capture = async (label: string) => {
+        await expandPanelViewport(page)
+        mkdirSync(OUT, { recursive: true })
+        await page.locator('[data-panel-scroll]').screenshot({ path: join(OUT, `${label}-${vp}-${theme}.png`) })
+        for (const r of await runChecks(page, [])) expect.soft(r.ok, `${label} ${r.name}: ${r.detail}`).toBe(true)
+        await page.setViewportSize(size)
+      }
+
+      await visit(page, '#config?sel=helper:router', 'live', theme)
+      await page.getByLabel(/Router name/).fill('smartrouter/gx10')
+      await expect(page.getByText('This router exists.')).toBeVisible()
+      await expect(page.locator('pre', { hasText: 'smartRouters' })).toContainText('calibration')
+      await capture('config-helper-router-existing')
+
+      await page.getByRole('button', { name: 'Provider', exact: true }).click()
+      const key = page.getByLabel(/API key reference/)
+      await page.getByLabel('Provider name').fill('newlocal')
+      await key.fill('plain-value-not-a-reference')
+      await expect(key).toHaveValue('')
+      await expect(page.getByRole('alert')).toContainText('env:NAME')
+      expect(await page.locator('[data-panel-kind="helper"]').innerHTML()).not.toContain('plain-value-not')
+      await expect(page.locator('[data-panel-kind="helper"] pre')).toHaveCount(0)
+      await capture('config-helper-provider-refused')
+
+      await key.pressSequentially('env:NEWLOCAL_API_KEY')
+      await page.getByLabel(/Base URL/).fill('http://vllm.internal:8000')
+      await page.getByLabel(/^Models/).fill('qwen3-32b, org/embed')
+      await page.getByLabel('Discover models from the provider').check()
+      const snippet = page.locator('pre', { hasText: 'providers' })
+      await expect(snippet).toContainText('apiKey: "env:NEWLOCAL_API_KEY"')
+      await expect(snippet).toContainText('discovery: true')
+      await capture('config-helper-provider-filled')
+    })
+  }
+}
+
+test('config helper router keeps a typed draft around an existing name', async ({ page }) => {
+  await page.setViewportSize(VIEWPORTS.desktop)
+  await visit(page, '#config?sel=helper:router', 'live', 'light')
+  await page.getByLabel('Tier 1 name').fill('typed')
+  const name = page.getByLabel(/Router name/)
+  await name.fill('smartrouter/gx10')
+  await expect(page.getByLabel('Tier 1 name')).not.toHaveValue('typed')
+  await name.fill('brand-new')
+  await expect(page.getByLabel('Tier 1 name')).toHaveValue('typed')
+})
+
+test('config helper provider refuses a configured name', async ({ page }) => {
+  await page.setViewportSize(VIEWPORTS.desktop)
+  const headers = { 'x-api-key': 'e2e-dummy-key', 'x-mock-scenario': 'live' }
+  const { config } = await (await page.request.get('/admin/api/config', { headers })).json()
+  await visit(page, '#config?sel=helper:provider', 'live', 'light')
+  await page.getByLabel('Provider name').fill(Object.keys(config.providers)[0])
+  await expect(page.getByRole('alert')).toContainText('already configured')
+  await expect(page.locator('[data-panel-kind="helper"] pre')).toHaveCount(0)
+})
+
+for (const form of ['router', 'provider'] as const) {
+  test(`config helper ${form} builds no snippet when the config cannot be read`, async ({ page }) => {
+    await page.setViewportSize(VIEWPORTS.desktop)
+    await page.route('**/admin/api/config', (route) => route.fulfill({ status: 500, body: '{}' }))
+    await visit(page, `#config?sel=helper:${form}`, 'live', 'light')
+    const panel = page.locator('[data-panel-kind="helper"]')
+    await expect(panel.getByRole('alert')).toContainText('No snippet is built')
+    await expect(panel.locator('input')).toHaveCount(0)
+  })
 }
 
 // Config warnings show as callouts above the viewer; the global banner steps aside on this page.
@@ -362,6 +435,18 @@ test('group member link filters users by exact group', async ({ page }) => {
   const cells = page.getByRole('table', { name: 'Users' }).getByRole('row')
   expect(await cells.count()).toBeGreaterThan(1)
 })
+
+// The group filter chip is a button; an unimported one renders unstyled.
+for (const [vp, size] of Object.entries(VIEWPORTS)) {
+  for (const theme of THEMES) {
+    test(`users group filter ${vp} ${theme}`, async ({ page }) => {
+      await page.setViewportSize(size)
+      const group = decodeURIComponent((await sampleIds(page, 'live')).group.replace(/^group:/, ''))
+      await exercise(page, 'users-group-filter', `#users?group=${encodeURIComponent(group)}`, 'live', vp as keyof typeof VIEWPORTS, theme)
+      await expect(page.getByRole('button', { name: `Clear group filter ${group}` })).toHaveAttribute('data-slot', 'button')
+    })
+  }
+}
 
 // Under redis-down the usage counters read "—", never 0.
 test('users page shows unavailable usage when the store is down', async ({ page }) => {

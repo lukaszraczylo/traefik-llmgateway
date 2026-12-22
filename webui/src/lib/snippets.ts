@@ -432,3 +432,63 @@ export function routerSnippet(name: string, router: RouterInput): string {
   Object.assign(body, configValue(kept))
   return emitConfigSnippet(['smartRouters', name], body)
 }
+
+export const PROVIDER_TYPES = ['openai', 'anthropic', 'gemini'] as const
+
+export type ProviderType = (typeof PROVIDER_TYPES)[number]
+
+export interface ProviderInput {
+  type: ProviderType
+  baseUrl: string
+  /** An env: or file: reference, never a key value. */
+  apiKey: string
+  discovery: boolean
+  models: string[]
+}
+
+// providers.go's reservedConfigNames and dotOnlyConfigNames.
+const RESERVED_PROVIDER_NAMES = new Set(['v1', 'mcp', 'a2a', 'admin', '.', '..'])
+
+const SECRET_REF = /^(env:[A-Za-z_]\w*|file:\/.+)$/
+const SECRET_REF_DRAFT = /^(env:([A-Za-z_]\w*)?|file:(\/.*)?)$/
+
+export function isSecretRef(value: string): boolean {
+  return SECRET_REF.test(value)
+}
+
+/** mayBecomeSecretRef is false once the text can no longer turn into a reference, so it is treated as a key value. */
+export function mayBecomeSecretRef(value: string): boolean {
+  return 'env:'.startsWith(value) || 'file:'.startsWith(value) || SECRET_REF_DRAFT.test(value)
+}
+
+// A URL can carry a credential, so the gateway's modelBaseUrls rule applies and no message echoes the value.
+function isPlainHttpUrl(value: string): boolean {
+  if (!URL.canParse(value)) return false
+  const url = new URL(value)
+  return (url.protocol === 'http:' || url.protocol === 'https:') && !url.username && !url.password && !url.search && !url.hash
+}
+
+/** validateProvider returns every problem with a new `providers.<name>` entry; `existing` names would be replaced by it. */
+export function validateProvider(name: string, provider: ProviderInput, existing: string[]): string[] {
+  const errors: string[] = []
+  if (!isValidName(name) || RESERVED_PROVIDER_NAMES.has(name)) {
+    errors.push('Provider name may only use letters, digits, dot, underscore and hyphen, and may not be v1, mcp, a2a or admin.')
+  } else if (existing.includes(name)) {
+    errors.push(`Provider "${name}" is already configured. A new entry would erase its other settings.`)
+  }
+  if (provider.baseUrl && !isPlainHttpUrl(provider.baseUrl)) errors.push('Base URL must be an http(s) URL with no user name, password, query or fragment.')
+  if (provider.apiKey && !isSecretRef(provider.apiKey)) errors.push('API key must be a reference: env:NAME or file:/path.')
+  else if (!provider.apiKey && provider.type !== 'openai') errors.push(`Type ${provider.type} needs an API key reference.`)
+  return errors
+}
+
+/** providerSnippet builds one `providers.<name>` YAML entry; a value that is not a reference is left out. */
+export function providerSnippet(name: string, provider: ProviderInput): string {
+  return emitConfigSnippet(['providers', name], {
+    type: provider.type,
+    baseUrl: provider.baseUrl || undefined,
+    apiKey: isSecretRef(provider.apiKey) ? provider.apiKey : undefined,
+    discovery: provider.discovery || undefined,
+    models: provider.models.length > 0 ? provider.models : undefined,
+  })
+}

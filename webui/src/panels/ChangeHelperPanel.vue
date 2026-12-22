@@ -5,6 +5,7 @@ import GrantForm from '@/components/forms/GrantForm.vue'
 import LimitsForm from '@/components/forms/LimitsForm.vue'
 import ModelMetaForm from '@/components/forms/ModelMetaForm.vue'
 import PricingForm from '@/components/forms/PricingForm.vue'
+import ProviderForm from '@/components/forms/ProviderForm.vue'
 import RouterForm from '@/components/forms/RouterForm.vue'
 import UserForm from '@/components/forms/UserForm.vue'
 import { HELPER_IDS, HELPER_LABEL } from '@/lib/helper-forms'
@@ -44,6 +45,7 @@ function onOpen(open: boolean): void {
           <GrantForm v-else-if="form === 'grant'" :group-names="groupNames" :user-names="userNames" />
           <PricingForm v-else-if="form === 'pricing'" />
           <ModelMetaForm v-else-if="form === 'model'" />
+          <ProviderForm v-else-if="form === 'provider'" />
           <RouterForm v-else-if="form === 'router'" />
           <UserForm v-else :group-names="groupNames" />
         </div>

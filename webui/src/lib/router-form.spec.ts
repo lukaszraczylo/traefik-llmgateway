@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { emptyRouterForm, routerFormFromConfig, routerFormInput } from './router-form'
+import { emptyRouterForm, retargetRouterForm, routerFormFromConfig, routerFormInput } from './router-form'
 import { routerSnippet, validateRouter } from './snippets'
 
 const config = {
@@ -103,5 +103,27 @@ describe('routerFormFromConfig', () => {
     const form = emptyRouterForm()
     form.tiers[0].models = 'a/1'
     expect(validateRouter(routerFormInput(form)).join(' ')).toContain('Every tier with a score or models needs a name')
+  })
+})
+
+describe('retargetRouterForm', () => {
+  const blank = () => ({ form: emptyRouterForm(), draft: null })
+
+  it('starts from the settings of an existing router', () => {
+    const next = retargetRouterForm(blank(), config)
+    expect(emit(next.form)).toBe(emit(routerFormFromConfig(config)))
+  })
+
+  it('restores what was typed when the name stops matching', () => {
+    const start = blank()
+    start.form.tiers[0].name = 'typed'
+    const other = retargetRouterForm(retargetRouterForm(start, config), { models: ['a/1'] })
+    expect(other.form.pool).toBe(true)
+    expect(retargetRouterForm(other, undefined)).toEqual({ form: start.form, draft: null })
+  })
+
+  it('keeps the form for a new name', () => {
+    const start = blank()
+    expect(retargetRouterForm(start, undefined)).toBe(start)
   })
 })

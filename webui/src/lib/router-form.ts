@@ -109,3 +109,15 @@ export function routerFormInput(form: RouterFormState): RouterInput {
     contextEscalation: form.contextEscalation,
   }
 }
+
+export interface RouterTarget {
+  form: RouterFormState
+  /** What the form held before an existing router's settings replaced it. */
+  draft: RouterFormState | null
+}
+
+/** retargetRouterForm follows the typed name: `current` is that router's config, or undefined for a new name. */
+export function retargetRouterForm(target: RouterTarget, current: unknown): RouterTarget {
+  if (current !== undefined) return { form: routerFormFromConfig(current), draft: target.draft ?? target.form }
+  return target.draft ? { form: target.draft, draft: null } : target
+}

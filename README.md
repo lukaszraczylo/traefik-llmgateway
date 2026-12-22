@@ -3837,9 +3837,9 @@ Page details:
   compared (the toggle disables itself with a "retention limit" reason);
   the other five ranges can.
 - **Hash schema**: `#<page>?range=7d&cmp=prev&scope=group:friends&<page params>`. Global filters and page params share one `location.hash`, so a link or a reload restores what was showing. A default value is omitted from the hash. Page params include `by` and `metric` on Usage & spend, `q`, `provider`, `kind` and `price` on Models & providers, `tab`, `q` and `group` on Users & groups, and `sel` for the open detail panel. **Legacy mapping** (`LEGACY_PAGE_MAP`, `lib/hash-state.ts`): `#home` opens `overview`, `#spend` and `#charts` open `usage`, `#consumers` opens `users`, and `#providers` opens `models`. A legacy hash drops its old query params.
-- **Config page's change helper** (`ChangeHelperPanel.vue`) is six forms —
-  limits, an access grant, pricing, model metadata, a new user, and a smart
-  router — each
+- **Config page's change helper** (`ChangeHelperPanel.vue`) is seven forms —
+  limits, an access grant, pricing, model metadata, a provider, a smart
+  router, and a new user — each
   producing a paste-ready YAML or `users.json` snippet
   (`lib/snippets.ts`/`lib/yaml-emit.ts`) in the exact shape the
   production config repo actually uses (nested at
@@ -3852,6 +3852,11 @@ Page details:
   rejection mirroring `auth.go`'s own "models without providers" check)
   catches a malformed value before it is ever rendered into a snippet,
   but nothing here ever mutates a running Gateway.
+  The provider form adds a new provider. Its key field takes only an
+  `env:NAME` or `file:/path` reference, and removes any other text. It
+  refuses the name of a configured provider. The smart router form starts
+  from the running settings when you type the name of a configured router.
+  Both forms build no snippet when the form cannot read the running config.
 - **Still true from the earlier dashboard**: usage-vs-limit bars (amber
   at 80% of a configured limit, red at 100%+), the cost forecast card
   (`lib/forecast.ts`, nothing shown for the first 2% of the UTC calendar
