@@ -169,6 +169,7 @@ func (l *sharedStateLoop) touch() {
 	l.mu.Lock()
 	l.lastUse = l.nowFn()
 	start := !l.running && !l.closed
+	prev := l.done
 	if start {
 		l.running = true
 		l.stop = make(chan struct{})
@@ -177,21 +178,28 @@ func (l *sharedStateLoop) touch() {
 	stop, done := l.stop, l.done
 	l.mu.Unlock()
 	if start {
-		go l.run(stop, done) //nolint:gosec // G118: bounded by close and sharedStateIdleStop, one goroutine per gateway
+		go l.run(prev, stop, done) //nolint:gosec // G118: bounded by close and sharedStateIdleStop, one goroutine per gateway
 	}
 }
 
-func (l *sharedStateLoop) run(stop, done chan struct{}) {
+func (l *sharedStateLoop) run(prev, stop, done chan struct{}) {
 	// No request goroutine can catch a panic here, and it would end the whole Traefik process.
 	defer func() {
 		if rec := recover(); rec != nil {
 			l.log("shared state refresh panicked: %v", rec)
 			l.mu.Lock()
-			l.running = false
+			// A panic in the idle clear can come after a newer run started.
+			if l.done == done {
+				l.running = false
+			}
 			l.mu.Unlock()
 		}
 		close(done)
 	}()
+	// An idle-stopped run clears the values after it unlocks; publishing before that ends would lose them.
+	if prev != nil {
+		<-prev
+	}
 	l.refresh()
 	t := time.NewTicker(l.every)
 	defer t.Stop()
