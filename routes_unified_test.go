@@ -3425,3 +3425,98 @@ func TestHandleChat_BreakerProbe_ClientCancelReleasesTheLease(t *testing.T) {
 
 	assert.False(t, gw.failoverHealth.claimProbe("alpha").IsZero(), "a canceled probe must free the lease")
 }
+
+func TestCacheHit_ParsesTheStoredBodyOnce(t *testing.T) {
+	srv := jsonServer(http.StatusOK, successRespBody)
+	t.Cleanup(srv.Close)
+	cfg := CreateConfig()
+	cfg.Providers = map[string]*ProviderConfig{"openai": {Type: "openai", BaseURL: srv.URL, APIKey: "k", Models: []string{"gpt-test"}}}
+	cfg.Groups = map[string]*GroupConfig{"default": {}}
+	cfg.Users = &UsersConfig{Inline: []*UserConfig{{Name: "alice", Group: "default", APIKey: "sk-alice", Limits: &LimitsConfig{}}}}
+	cfg.Redis = &RedisConfig{Address: newBehavioralRedisServer(t).Addr().String()}
+	cfg.Cache = CacheConfig{Enabled: true, TTL: "1m", AccountHits: true}
+	cfg.Admin = &AdminConfig{Enabled: true}
+	h, err := New(context.Background(), http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}), cfg, "llmgw")
+	require.NoError(t, err)
+	gw, ok := h.(*Gateway)
+	require.True(t, ok)
+	gw.limiter.spawn = func(f func()) { f() }
+	var parses atomic.Int64
+	gw.parseHitUsage = func(b []byte) usage {
+		parses.Add(1)
+		return cachedUsage(b)
+	}
+	sink := &logSink{}
+	gw.requestOut = sink
+	body := map[string]any{"model": "gpt-test", "messages": []any{map[string]any{"role": "user", "content": "hi"}}}
+	for range [2]int{} {
+		h.ServeHTTP(httptest.NewRecorder(), newUnifiedRequest(t, http.MethodPost, "/v1/chat/completions", "sk-alice", body))
+	}
+	assert.Equal(t, int64(1), parses.Load())
+	lines := sink.lines(t)
+	require.Len(t, lines, 2)
+	assert.Equal(t, true, lines[1]["cacheHit"])
+	assert.Equal(t, 0.0, lines[1]["attempts"])
+	assert.Equal(t, "openai", lines[1]["provider"])
+	assert.Equal(t, lines[0]["promptTokens"], lines[1]["promptTokens"])
+}
+
+func TestRequestLog_UnifiedRoute(t *testing.T) {
+	bad := jsonServer(http.StatusInternalServerError, `{"error":{"message":"down"}}`)
+	t.Cleanup(bad.Close)
+	good := jsonServer(http.StatusOK, successRespBody)
+	t.Cleanup(good.Close)
+	refusing := jsonServer(http.StatusUnauthorized, `{"error":{"message":"bad provider key"}}`)
+	t.Cleanup(refusing.Close)
+	cfg := CreateConfig()
+	cfg.Providers = map[string]*ProviderConfig{
+		"alpha": {Type: "openai", BaseURL: bad.URL, APIKey: "k", Models: []string{"m"}},
+		"beta":  {Type: "openai", BaseURL: good.URL, APIKey: "k", Models: []string{"m"}},
+		"gamma": {Type: "openai", BaseURL: refusing.URL, APIKey: "k", Models: []string{"g"}},
+	}
+	cfg.Pricing = map[string]*ModelPricing{"m": {InputPerM: 1_000_000, OutputPerM: 1_000_000}}
+	cfg.Failover = FailoverConfig{Enabled: boolPtr(true)}
+	cfg.Groups = map[string]*GroupConfig{"default": {}}
+	cfg.Users = &UsersConfig{Inline: []*UserConfig{{Name: "alice", Group: "default", APIKey: "sk-alice"}}}
+	h, err := New(context.Background(), http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}), cfg, "llmgw")
+	require.NoError(t, err)
+	gw, ok := h.(*Gateway)
+	require.True(t, ok)
+	sink := &logSink{}
+	gw.requestOut = sink
+	call := func(model string) {
+		h.ServeHTTP(httptest.NewRecorder(), newUnifiedRequest(t, http.MethodPost, "/v1/chat/completions", "sk-alice", map[string]any{"model": model, "messages": []any{}}))
+	}
+	call("m")
+	call("g")
+	lines := sink.lines(t)
+	require.Len(t, lines, 2)
+	first := lines[0]
+	assert.Equal(t, "m", first["model"])
+	assert.Equal(t, "m", first["servedModel"])
+	assert.Equal(t, "beta", first["provider"])
+	assert.Equal(t, 2.0, first["attempts"])
+	assert.NotZero(t, first["promptTokens"])
+	assert.NotZero(t, first["costMicroUsd"])
+	// A provider's 401 is not a refusal of this gateway.
+	assert.Equal(t, "error", lines[1]["outcome"])
+	for _, ev := range gw.events.ring.snapshot(eventRingCap) {
+		assert.NotEqual(t, eventKindDenied, ev.Kind)
+		if ev.Kind == eventKindUpstream {
+			assert.NotEmpty(t, ev.RequestID, "event %s has no request id", ev.Kind)
+		}
+	}
+}
+
+func TestRequestLog_MidStreamFailureIsACut(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "text/event-stream")
+		w.Header().Set("Content-Length", "4096")
+		_, _ = w.Write([]byte("data: {\"choices\":[{\"delta\":{\"content\":\"a\"}}]}\n\n"))
+	}))
+	t.Cleanup(srv.Close)
+	gw, sink := newLogGateway(t, nil, func(c *Config) { c.Providers["openai"].BaseURL = srv.URL })
+	gw.ServeHTTP(httptest.NewRecorder(), newUnifiedRequest(t, http.MethodPost, "/v1/chat/completions", "sk-alice-secret", map[string]any{"model": "m1", "stream": true, "messages": []any{}}))
+	line := sink.one(t)
+	assert.Equal(t, true, line["streamCut"], "line %v", line)
+}

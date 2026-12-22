@@ -299,6 +299,10 @@ func (g *Gateway) runMeteredCall(sw *statusTrackingWriter, r *http.Request, scop
 	// failoverCandidates' own provider scan entirely, so a config that
 	// never opted into failover pays nothing extra for a pool it will
 	// never use.
+	rec := recordOf(r.Context())
+	// Set before resolution, so that a refused or unknown model is in the log line.
+	asksStream, _ := req["stream"].(bool)
+	rec.setModel(requestedModel, asksStream)
 	var plan *routerPlan
 	var candidates []resolveCandidate
 	if rt := g.registry.routers[requestedModel]; rt != nil {
@@ -413,7 +417,7 @@ func (g *Gateway) runMeteredCall(sw *statusTrackingWriter, r *http.Request, scop
 				if plan != nil {
 					g.recordRouterOutcome(plan, i-1, false, false)
 				}
-				g.recordUpstreamEvent(scopes, candidates[i-1].canonical, lastProviderName, eventRouteForEndpoint(endpoint), lastErr)
+				g.recordUpstreamEvent(scopes, candidates[i-1].canonical, lastProviderName, eventRouteForEndpoint(endpoint), lastErr, rec.requestID())
 				g.handleAdapterErrorEnvelope(sw, lastErr, lastProviderName, logPrefix, envelope, writeUpstream)
 				return
 			}
@@ -511,6 +515,7 @@ func (g *Gateway) runMeteredCall(sw *statusTrackingWriter, r *http.Request, scop
 		attemptReq[gatewayAliasKey] = requestedModel
 		if plan != nil {
 			setRouterHeaders(sw.Header(), plan, i)
+			rec.setRoute(plan.entries[i].tier, plan.reason)
 			g.recordRouterAttempt(plan, i, endpoint, scopes)
 		}
 
@@ -560,13 +565,20 @@ func (g *Gateway) runMeteredCall(sw *statusTrackingWriter, r *http.Request, scop
 				// requires for a cache-enabled, admin-ENABLED-but-stats-off
 				// case. Gating here, not just inside recordCacheHit, is what
 				// actually saves the parse.
-				if g.cfg.Cache.AccountHits {
+				rec.setServed(cand.providerName, cand.upstreamModel)
+				rec.markCacheHit()
+				// One parse serves both: a large body is costly to decode.
+				if g.cfg.Cache.AccountHits || g.limiter.statsAdmin {
 					hitUsage := g.cachedHitUsage(cached.Body)
-					g.limiter.accountWith(scopes, hitUsage, unifiedCostMicros(cand.canonical, cand.upstreamModel, hitUsage, g.cfg.Pricing, g.cfg.ModelMeta, g.pricingWarn), accountExtras{provider: cand.providerName, responseCacheHit: true, cachedModel: cand.canonical})
-				}
-				if g.limiter.statsAdmin {
-					saved := unifiedCostMicros(cand.canonical, cand.upstreamModel, g.cachedHitUsage(cached.Body), g.cfg.Pricing, g.cfg.ModelMeta, func(string) {})
-					g.limiter.recordCacheHit(cand.canonical, saved)
+					if g.cfg.Cache.AccountHits {
+						cost := unifiedCostMicros(cand.canonical, cand.upstreamModel, hitUsage, g.cfg.Pricing, g.cfg.ModelMeta, g.pricingWarn)
+						rec.addUsage(hitUsage, cost)
+						g.limiter.accountWith(scopes, hitUsage, cost, accountExtras{provider: cand.providerName, responseCacheHit: true, cachedModel: cand.canonical})
+					}
+					if g.limiter.statsAdmin {
+						saved := unifiedCostMicros(cand.canonical, cand.upstreamModel, hitUsage, g.cfg.Pricing, g.cfg.ModelMeta, func(string) {})
+						g.limiter.recordCacheHit(cand.canonical, saved)
+					}
 				}
 				if plan != nil {
 					plan.cacheHit = true
@@ -641,7 +653,7 @@ func (g *Gateway) runMeteredCall(sw *statusTrackingWriter, r *http.Request, scop
 			!priceKnown(cand.canonical, cand.upstreamModel, g.cfg.Pricing, g.cfg.ModelMeta) &&
 			scopesHaveCostBudget(scopes) {
 			g.logf("%s: refusing model %q: it has no configured price, and a cost budget applies to this caller that cannot be enforced without one", logPrefix, cand.canonical)
-			g.recordUnpricedRefusalEvent(scopes, cand.canonical, cand.providerName, eventRouteForEndpoint(endpoint)) // F3 hook 5 (item 5, this round)
+			g.recordUnpricedRefusalEvent(scopes, cand.canonical, cand.providerName, eventRouteForEndpoint(endpoint), rec.requestID()) // F3 hook 5 (item 5, this round)
 			envelope(sw, http.StatusPaymentRequired, "invalid_request_error",
 				fmt.Sprintf("model %q has no configured price, so the cost budget that applies to this request cannot be enforced; add a \"pricing\" entry for it, or set allowUnpricedWithCostBudget to serve it unbounded", cand.canonical))
 			if plan != nil {
@@ -687,6 +699,7 @@ func (g *Gateway) runMeteredCall(sw *statusTrackingWriter, r *http.Request, scop
 		if g.failover.enabled {
 			lease = g.failoverHealth.claimProbe(providerName)
 		}
+		rec.setAttempt(providerName, upstreamModel)
 		result, callErr := call(cand.adapter, ctx, respWriter, attemptReq)
 		endUpstream()
 		if fbGuard != nil {
@@ -860,7 +873,9 @@ func (g *Gateway) runMeteredCall(sw *statusTrackingWriter, r *http.Request, scop
 		}
 		extras.promptCacheSaved = unifiedPromptCacheSaved(cand.canonical, cand.upstreamModel, result, g.cfg.Pricing, g.cfg.ModelMeta)
 		g.recordPromptCache(providerName, cand.upstreamModel, result)
-		g.limiter.accountWith(acctScopes, result, unifiedCostMicros(cand.canonical, cand.upstreamModel, result, g.cfg.Pricing, g.cfg.ModelMeta, g.pricingWarn), extras)
+		cost := unifiedCostMicros(cand.canonical, cand.upstreamModel, result, g.cfg.Pricing, g.cfg.ModelMeta, g.pricingWarn)
+		rec.addUsage(result, cost)
+		g.limiter.accountWith(acctScopes, result, cost, extras)
 		if result.estimated {
 			detail := estimatedUsageDetail(promptEstimated, completionEstimated, inputEstimated)
 			g.logf("%s: usage for model %q logged as estimated (%s, not the provider's reported usage)", logPrefix, cand.canonical, detail)
@@ -930,10 +945,13 @@ func (g *Gateway) runMeteredCall(sw *statusTrackingWriter, r *http.Request, scop
 		// before this feature existed, regardless of how many candidates
 		// remain.
 		if sw.wroteHeader {
+			if sw.writeErr == nil && !errors.Is(callErr, context.Canceled) {
+				rec.markStreamCut()
+			}
 			if plan != nil {
 				g.recordRouterOutcome(plan, i, false, bad)
 			}
-			g.recordUpstreamEvent(scopes, cand.canonical, providerName, eventRouteForEndpoint(endpoint), callErr)
+			g.recordUpstreamEvent(scopes, cand.canonical, providerName, eventRouteForEndpoint(endpoint), callErr, rec.requestID())
 			g.handleAdapterErrorEnvelope(sw, callErr, providerName, logPrefix, envelope, writeUpstream)
 			return
 		}
@@ -966,7 +984,7 @@ func (g *Gateway) runMeteredCall(sw *statusTrackingWriter, r *http.Request, scop
 			if plan != nil && i == len(candidates)-1 && routerEscalatable(callErr, true) {
 				g.recordRouterExhausted(plan, i, endpoint, scopes)
 			}
-			g.recordUpstreamEvent(scopes, cand.canonical, providerName, eventRouteForEndpoint(endpoint), callErr)
+			g.recordUpstreamEvent(scopes, cand.canonical, providerName, eventRouteForEndpoint(endpoint), callErr, rec.requestID())
 			g.handleAdapterErrorEnvelope(sw, callErr, providerName, logPrefix, envelope, writeUpstream)
 			return
 		}
@@ -1081,7 +1099,7 @@ func (g *Gateway) admitRequestForRoute(ctx context.Context, sw *statusTrackingWr
 		return scopes, false
 	}
 	if violation != nil {
-		g.recordLimitEvent(scopes, route, violation)
+		g.recordLimitEvent(scopes, route, violation, recordOf(ctx).requestID())
 		writeLimitViolationEnvelope(sw, violation, envelope)
 		return scopes, false
 	}
@@ -1102,6 +1120,9 @@ func (g *Gateway) admitRequestForRoute(ctx context.Context, sw *statusTrackingWr
 // bodies: a stalled body keeps its slot, and the ReadTimeout comment in
 // cmd/gateway/main.go says why the binary sets no read timeout.
 const bodyAdmissionRetryAfterSeconds = 2
+
+// serverFullReason is the answer and the log reason when no body-admission slot is free.
+const serverFullReason = "server is at capacity"
 
 // acquireBodyAdmission non-blockingly claims one of g.bodyAdmission's
 // slots (security review finding 1b, 2026-08-22) — bounding how many
@@ -1217,6 +1238,7 @@ func (g *Gateway) readAndDecodeUnifiedBody(sw *statusTrackingWriter, r *http.Req
 	release, admitted := g.acquireBodyAdmission(sw, envelope)
 	defer release()
 	if !admitted {
+		recordOf(r.Context()).deny(serverFullReason)
 		return nil, nil, false
 	}
 

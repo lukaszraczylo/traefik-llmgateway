@@ -107,6 +107,29 @@ func (rec *requestRecord) setAttempt(provider, model string) {
 	rec.attempts++
 }
 
+// setServed names a provider that answered without an attempt, from the response cache.
+func (rec *requestRecord) setServed(provider, model string) {
+	if rec == nil {
+		return
+	}
+	rec.provider = provider
+	rec.servedModel = bounded(model)
+}
+
+func (rec *requestRecord) setRoute(tier, reason string) {
+	if rec == nil {
+		return
+	}
+	rec.tier = tier
+	rec.routerReason = bounded(reason)
+}
+
+func (rec *requestRecord) markCacheHit() {
+	if rec != nil {
+		rec.cacheHit = true
+	}
+}
+
 func (rec *requestRecord) addUsage(u usage, costMicroUSD int64) {
 	if rec == nil {
 		return
