@@ -26,3 +26,21 @@ func smartCapAsk(prose string, limit int, tail bool) string {
 	half := limit / 2
 	return smartRuneHead(prose, half) + "\n" + smartRuneTail(prose, limit-half-1)
 }
+
+// smartIsNewAsk reports whether the request brings a new ask: its newest message, system messages
+// aside, is user text and not a tool result.
+func smartIsNewAsk(req map[string]any, strip []string) bool {
+	msgs, _ := req["messages"].([]any)
+	for i := len(msgs) - 1; i >= 0; i-- {
+		msg, ok := msgs[i].(map[string]any)
+		if !ok {
+			return false
+		}
+		role, _ := msg["role"].(string)
+		if role != "system" && role != "developer" {
+			text, _, toolParts := smartContentText(msg["content"])
+			return role == "user" && !toolParts && smartStripTags(text, strip) != ""
+		}
+	}
+	return false
+}

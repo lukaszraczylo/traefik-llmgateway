@@ -418,7 +418,7 @@ func TestSessionOffKeepsRoutingAndHeaders(t *testing.T) {
 	assert.Equal(t, "t0", plan.startTier)
 	h := http.Header{}
 	setRouterHeaders(h, plan, 0)
-	assert.Empty(t, h.Get(headerRouterReason), "routers without sessions keep their old headers")
+	assert.Equal(t, smartReasonScore, h.Get(headerRouterReason))
 
 	gwOff, rtOff := planTestGateway(t, func(c *Config) { c.SmartRouters[routerName].Classifier = smartClassifierV2 })
 	assert.Nil(t, planOf(t, gwOff, rtOff, sessionReq("u1", "hi")).sess, "v2 alone does not start sessions")
@@ -664,7 +664,7 @@ func TestSessionShadowOutcomeLeavesShadowPin(t *testing.T) {
 	assert.Equal(t, before, onlySession(t, gw), "a live escalation or bad answer must not move the shadow pin")
 }
 
-func TestSessionShadowOnlyNoReasonHeader(t *testing.T) {
+func TestSessionShadowOnlyKeepsLiveReason(t *testing.T) {
 	gw, rt := planTestGateway(t, func(c *Config) {
 		c.SmartRouters[routerName].ShadowClassifier = smartClassifierV2
 		c.SmartRouters[routerName].Session = &SmartRouterSessionConfig{Enabled: true}
@@ -674,7 +674,7 @@ func TestSessionShadowOnlyNoReasonHeader(t *testing.T) {
 	require.NotNil(t, plan.sess)
 	h := http.Header{}
 	setRouterHeaders(h, plan, 0)
-	assert.Empty(t, h.Get(headerRouterReason), "a shadow-only session must not show on live responses")
+	assert.Equal(t, smartReasonScore, h.Get(headerRouterReason), "a shadow-only session must not show on live responses")
 	assert.NotEmpty(t, h.Get(headerRouterTier))
 }
 

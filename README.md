@@ -1586,7 +1586,7 @@ smartRouters:
 - **`relaxMarkerFloor: true`**: lowers the reasoning-marker floor by one tier when the router has at least two tiers. The score or another routing rule can still take the request to the top tier.
 - **Observe**: the counter `llmgateway_router_floor_cause_total{router,tier,cause}` shows why requests sit above their score tier. The `tier` label is the first tier the gateway attempts. The causes are `explicit_reasoning`, `tools`, `marker`, `keyword`, `margin` and `session_pin`. The counter is per process and does not use the shared store.
 - **Score bands**: the counter `llmgateway_router_score_total{router,reason,band}` counts first attempts by routing reason and by the score before the risk margin. The `band` label is the four-digit lower bound of a 50-point step. For example, scores from 50 to 99 use `band="0050"`, and scores of 1000 or higher use `band="1000"`. Routers configured with `models` emit `reason="default",band="0000"` because they do not score requests. For routers with `tiers`, compare the band ranges with the tier `minScore` values. The counter is per process and does not use the shared store.
-- **Ask shape**: the counter `llmgateway_router_ask_total{router,tier,intent,size}` counts first attempts by the size and intent of the ask. See [The shape of the ask](#the-shape-of-the-ask).
+- **Ask shape**: the counter `llmgateway_router_ask_total{router,tier,intent,size}` counts first attempts by the size and intent of the ask. See [The shape of the ask](#the-shape-of-the-ask). `llmgateway_router_new_ask_total` has the same labels and counts new asks only.
 - **Math markers**: for routers using `classifier: v2`, the counter `llmgateway_router_math_marker_total{router,marker}` counts first attempts classified as math, once for each matched marker. The former `struct` label value was replaced by the `sym_*` values listed under [Strict math intent](#strict-math-intent), even when `mathStrict` is `false`. Update dashboard and alert filters that select `marker="struct"`. By default, the math intent uses the top tier’s `minScore` as its base score. Set `intentTiers` to override it. The counter is per process and does not use the shared store.
 
 ### Text that a client injects into the ask
@@ -1624,6 +1624,7 @@ smartRouters:
 - **Measured trade**: the test measures a cap of `1024` with the layout `0/150/350`. On older labelled asks wrapped in filler prose, under-routing falls from 2.7% to 0.2%, over-routing moves from 43.2% to 43.5%, and the top tier share rises from 46.1% to 55.6%. On 39 long asks written for this key, under-routing falls from 25.6% to 7.7%, over-routing rises from 2.6% to 10.3%, and the top tier share rises from 23.1% to 53.8%. A trivial ask after a long boilerplate block can reach the top tier, because the end of that block now counts.
 - **Limits**: the gateway accepts `0` or `256` through `8192` for `askTextCap`. A router with `models` and no `tiers` refuses either value of `maxTokensHints` or `askTextTail`, and any nonzero `askTextCap`.
 - **Observe**: tiered routers emit `llmgateway_router_ask_total{router,tier,intent,size}` on the first attempt. The `tier` label is the first tier attempted. The `size` label buckets the newest user ask after `askStripTags` and before `askTextCap` into `lt200`, `lt1k`, `lt4k`, `lt16k` or `ge16k` bytes. The `intent` label gives the v2 intent, or `none` for v1 and requests without a scored ask. The counter is per process and does not use the shared store.
+- **New asks**: `llmgateway_router_new_ask_total` has the same labels. It counts only requests whose newest message, apart from system messages, is user text and not a tool result. Tool-loop steps do not count, so it shows the shape of distinct asks. A client retry counts again. The counter is per process.
 
 ### Strict math intent
 
@@ -1859,7 +1860,8 @@ The gateway picks the highest tier below the first attempted tier, and goes lowe
 |---|---|
 | `X-Llmgw-Routed-Model` | Canonical `provider/model` id that served the request. |
 | `X-Llmgw-Router-Tier` | Name of the serving tier. |
-| `X-Llmgw-Router-Reason` | Routing reason. Sent only by routers with live sessions (`classifier: v2` and `session.enabled`). |
+| `X-Llmgw-Router-Reason` | Routing reason. Sent by every router with `tiers`. A router with `models` sends none. Earlier releases sent it only with live sessions. No key restores that. |
+| `X-Llmgw-Router-Score` | Score of the ask before the risk margin, 0 to 1000. Sent by every router with `tiers`. A request with no scored ask reports `0`. |
 | `X-Llmgw-Router-Downgraded` | Classified tier name, when saturation moved the request down and the lower tier serves it. |
 
 The response body keeps the real model that served the request.

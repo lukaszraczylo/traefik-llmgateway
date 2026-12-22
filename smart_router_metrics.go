@@ -89,6 +89,7 @@ type routerStats struct {
 	floorCauses map[routerFloorCauseKey]int64
 	scores      map[routerScoreKey]int64
 	asks        map[routerAskKey]int64
+	newAsks     map[routerAskKey]int64
 	mathHits    map[routerMathKey]int64
 	decisions   map[routerDecisionKey]int64
 	decisionMx  map[routerDecisionTierKey]int64
@@ -104,6 +105,7 @@ func newRouterStats() *routerStats {
 		floorCauses: make(map[routerFloorCauseKey]int64),
 		scores:      make(map[routerScoreKey]int64),
 		asks:        make(map[routerAskKey]int64),
+		newAsks:     make(map[routerAskKey]int64),
 		mathHits:    make(map[routerMathKey]int64),
 		decisions:   make(map[routerDecisionKey]int64),
 		decisionMx:  make(map[routerDecisionTierKey]int64),
@@ -207,6 +209,30 @@ func (s *routerStats) addAsk(k routerAskKey) {
 	s.mu.Lock()
 	s.asks[k]++
 	s.mu.Unlock()
+}
+
+// addNewAsk counts an attempt that addAsk also counts, when it brings a new ask.
+func (s *routerStats) addNewAsk(k routerAskKey) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.newAsks[k]++
+	s.mu.Unlock()
+}
+
+// newAskSnapshot copies the new-ask counters.
+func (s *routerStats) newAskSnapshot() map[routerAskKey]int64 {
+	out := make(map[routerAskKey]int64)
+	if s == nil {
+		return out
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for k, v := range s.newAsks {
+		out[k] = v
+	}
+	return out
 }
 
 func (s *routerStats) addMathHit(k routerMathKey) {
@@ -336,7 +362,11 @@ func (g *Gateway) recordRouterAttempt(plan *routerPlan, i int, endpoint string, 
 				g.routerStats.addScore(routerScoreKey{router: plan.router, reason: plan.reason, band: plan.scoreBand})
 			}
 			if plan.askSize != "" {
-				g.routerStats.addAsk(routerAskKey{router: plan.router, tier: plan.entries[0].tier, intent: plan.askIntent, size: plan.askSize})
+				ask := routerAskKey{router: plan.router, tier: plan.entries[0].tier, intent: plan.askIntent, size: plan.askSize}
+				g.routerStats.addAsk(ask)
+				if plan.newAsk {
+					g.routerStats.addNewAsk(ask)
+				}
 			}
 			for _, marker := range plan.mathHits {
 				g.routerStats.addMathHit(routerMathKey{router: plan.router, marker: marker})
@@ -594,9 +624,17 @@ func (g *Gateway) writeRouterScoreMetrics(m *metricWriter) {
 	}
 }
 
-// writeRouterAskMetrics emits the per-process ask-shape counter.
+// writeRouterAskMetrics emits the per-process ask-shape counters.
 func (g *Gateway) writeRouterAskMetrics(m *metricWriter) {
-	asks := g.routerStats.askSnapshot()
+	writeRouterAskFamily(m, "llmgateway_router_ask_total",
+		"Smart router first attempts by router, first attempted tier, ask intent (the v2 intent names, or none when no ask was scored) and the size bucket of the newest user ask after tag stripping (lt200, lt1k, lt4k, lt16k, ge16k bytes)."+aggregationNotePerProcess,
+		g.routerStats.askSnapshot())
+	writeRouterAskFamily(m, "llmgateway_router_new_ask_total",
+		"Smart router first attempts that bring a new user ask, without tool-loop steps. The labels match llmgateway_router_ask_total."+aggregationNotePerProcess,
+		g.routerStats.newAskSnapshot())
+}
+
+func writeRouterAskFamily(m *metricWriter, name, help string, asks map[routerAskKey]int64) {
 	if len(asks) == 0 {
 		return
 	}
@@ -617,10 +655,9 @@ func (g *Gateway) writeRouterAskMetrics(m *metricWriter) {
 		}
 		return x.size < y.size
 	})
-	m.family("llmgateway_router_ask_total", "counter",
-		"Smart router first attempts by router, first attempted tier, ask intent (the v2 intent names, or none when no ask was scored) and the size bucket of the newest user ask after tag stripping (lt200, lt1k, lt4k, lt16k, ge16k bytes)."+aggregationNotePerProcess)
+	m.family(name, "counter", help)
 	for _, k := range keys {
-		m.sampleInt("llmgateway_router_ask_total",
+		m.sampleInt(name,
 			[]metricLabel{{"router", k.router}, {"tier", k.tier}, {"intent", k.intent}, {"size", k.size}}, asks[k])
 	}
 }

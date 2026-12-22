@@ -5,14 +5,16 @@ import (
 	"fmt"
 	"hash/fnv"
 	"net/http"
+	"strconv"
 	"time"
 )
 
 const (
 	headerRoutedModel = "X-Llmgw-Routed-Model"
 	headerRouterTier  = "X-Llmgw-Router-Tier"
-	// headerRouterReason is set only on routers whose sessions change live routing.
+	// headerRouterReason and headerRouterScore are set only on routers with tiers.
 	headerRouterReason = "X-Llmgw-Router-Reason"
+	headerRouterScore  = "X-Llmgw-Router-Score"
 	// headerRouterDowngraded names the tier a saturated router started below.
 	headerRouterDowngraded = "X-Llmgw-Router-Downgraded"
 	smartReasonSaturated   = "saturated"
@@ -48,7 +50,9 @@ type routerPlan struct {
 	// scoreBand is the 50-point step of the score before the risk margin; empty for tierless routers.
 	scoreBand string
 	// askSize and askIntent label the ask counter; askSize is empty for tierless routers.
-	askSize   string
+	askSize string
+	// score is the score before the risk margin; empty for tierless routers.
+	score     string
 	askIntent string
 	// mathHits labels the math marker counter; empty unless the ask has the math intent.
 	mathHits []string
@@ -76,6 +80,8 @@ type routerPlan struct {
 	maxTokensSet bool
 	// slowSeen is set when an attempt missed the first-byte deadline.
 	slowSeen bool
+	// newAsk is true when the request brings a new ask, not a tool-loop step.
+	newAsk bool
 	// cacheHit is set when the response cache answered, so no model gave a sample.
 	cacheHit bool
 	hasImage bool
@@ -162,6 +168,7 @@ func (g *Gateway) planSmartRouter(ctx context.Context, rt *smartRouter, req map[
 	plan := &routerPlan{router: rt.name, reason: reason, floorCause: cls.floorCause, scoreBand: smartScoreBand(cls.score), startTier: rt.tiers[start].name, promptBytes: promptBytes, hasImage: hasImage, maxTokensSet: facts.outputTokens > 0, sess: sess, calibrate: rt.calibState != nil, bandit: rt.bandit, firstByte: rt.firstByte}
 	if !rt.tierless {
 		plan.askSize, plan.askIntent, plan.mathHits = smartAskSize(cls.askBytes), smartAskIntent(cls.intent), cls.mathHits
+		plan.score, plan.newAsk = strconv.Itoa(cls.score), smartIsNewAsk(req, rt.askStrip)
 	}
 	if cls.shadowRank >= 0 {
 		plan.shadowTier = rt.tiers[cls.shadowRank].name
@@ -394,8 +401,9 @@ func (g *Gateway) routerCandidateSkipped(cand resolveCandidate, target, tier str
 func setRouterHeaders(h http.Header, plan *routerPlan, i int) {
 	h.Set(headerRoutedModel, plan.entries[i].cand.canonical)
 	h.Set(headerRouterTier, plan.entries[i].tier)
-	if plan.sess != nil && plan.sess.rt.session.live {
+	if plan.score != "" {
 		h.Set(headerRouterReason, routerRequestReason(plan))
+		h.Set(headerRouterScore, plan.score)
 	}
 	if plan.fallbackAt > 0 && i == plan.fallbackAt {
 		h.Set(headerRouterDowngraded, plan.fallbackFrom)
