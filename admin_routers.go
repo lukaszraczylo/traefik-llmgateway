@@ -119,7 +119,6 @@ type adminRouterView struct {
 	Calibration      adminRouterCalibrationView `json:"calibration"`
 	MaxAttempts      int                        `json:"maxAttempts"`
 	AskTextCap       int                        `json:"askTextCap,omitempty"`
-	MathStrict       bool                       `json:"mathStrict,omitempty"`
 	// Downgraded counts requests a saturated tier sent one tier lower.
 	Downgraded          int64 `json:"downgraded"`
 	DowngradeBand       int   `json:"downgradeBand"`
@@ -132,6 +131,7 @@ type adminRouterView struct {
 	RelaxMarkerFloor    bool  `json:"relaxMarkerFloor"`
 	ShadowEnabled       bool  `json:"shadowEnabled"`
 	AskTextTail         bool  `json:"askTextTail"`
+	MathStrict          bool  `json:"mathStrict,omitempty"`
 	SaturationDowngrade bool  `json:"saturationDowngrade"`
 	TimeoutFallback     bool  `json:"timeoutFallback"`
 	// FellBack counts requests that took the extra timeout-fallback attempt.
