@@ -117,6 +117,34 @@ func refusedImageInput(perr *providerHTTPError) bool {
 	return false
 }
 
+// mergeToolRuns joins a user message that ends with a tool_result to the next one
+// that starts with one, so the images of the run follow all its tool messages.
+func mergeToolRuns(msgs []any) []any {
+	out := make([]any, 0, len(msgs))
+	for _, m := range msgs {
+		if n := len(out); n > 0 {
+			prev, _ := out[n-1].(map[string]any)
+			next, _ := m.(map[string]any)
+			head, _ := prev["content"].([]any)
+			tail, _ := next["content"].([]any)
+			if prev["role"] == "user" && next["role"] == "user" &&
+				len(head) > 0 && len(tail) > 0 && isToolResult(head[len(head)-1]) && isToolResult(tail[0]) {
+				merged := copyMap(prev)
+				merged["content"] = append(append([]any{}, head...), tail...)
+				out[n-1] = merged
+				continue
+			}
+		}
+		out = append(out, m)
+	}
+	return out
+}
+
+func isToolResult(block any) bool {
+	b, _ := block.(map[string]any)
+	return b["type"] == "tool_result"
+}
+
 // withoutToolResultImages returns req with every tool_result image replaced by a
 // note, and the number of base64 images, which are the ones that would be sent.
 func withoutToolResultImages(req map[string]any) (map[string]any, int) {

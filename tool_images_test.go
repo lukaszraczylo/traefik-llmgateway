@@ -292,3 +292,38 @@ func TestRefusedImagesMemoryIsBoundedAndExpires(t *testing.T) {
 	assert.True(t, a.refusesToolImages(last, now.Add(time.Minute)))
 	assert.False(t, a.refusesToolImages(last, now.Add(refusedImageTTL+time.Hour)))
 }
+func TestToolResultImageURLSourceIsDropped(t *testing.T) {
+	u := newVisionUpstream(t, false)
+	gw := newVisionGateway(t, nil, map[string]*visionUpstream{"a": u})
+	body := toolImageBody("a/m1", false)
+	body["messages"].([]any)[2] = map[string]any{"role": "user", "content": []any{map[string]any{"type": "tool_result", "tool_use_id": "a", "content": []any{
+		map[string]any{"type": "text", "text": "see"},
+		map[string]any{"type": "image", "source": map[string]any{"type": "url", "url": "https://example.invalid/x.png"}},
+	}}}}
+
+	var rec *httptest.ResponseRecorder
+	log := captureStderr(t, func() { rec = sendMessages(t, gw, body) })
+	require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+	assert.Equal(t, []bool{false}, u.images())
+	assert.Contains(t, log, "tool_result image source url")
+}
+
+func TestToolResultImagesFollowTheWholeToolRun(t *testing.T) {
+	result := func(id string, content any) map[string]any {
+		return map[string]any{"type": "tool_result", "tool_use_id": id, "content": content}
+	}
+	out, _, err := openAIRequestFromAnthropic(map[string]any{"model": "m", "messages": []any{
+		map[string]any{"role": "assistant", "content": []any{
+			map[string]any{"type": "tool_use", "id": "a", "name": "f"},
+			map[string]any{"type": "tool_use", "id": "b", "name": "f"},
+		}},
+		map[string]any{"role": "user", "content": []any{result("a", []any{imageBlock()})}},
+		map[string]any{"role": "user", "content": []any{result("b", "done")}},
+	}})
+	require.NoError(t, err)
+	var roles []any
+	for _, m := range out["messages"].([]any) {
+		roles = append(roles, m.(map[string]any)["role"])
+	}
+	assert.Equal(t, []any{"assistant", "tool", "tool", "user"}, roles)
+}

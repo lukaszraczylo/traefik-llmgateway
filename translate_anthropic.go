@@ -443,9 +443,17 @@ func responseFormatFrom(req map[string]any) (kind string, schema any, supported 
 	return "", nil, false
 }
 
+// anthropicIgnoresResponseFormat reports a format that asks Anthropic for nothing
+// it can do, such as {} or a bare string. Such requests were always served.
+func anthropicIgnoresResponseFormat(req map[string]any) bool {
+	format, _ := req["response_format"].(map[string]any)
+	_, typed := format["type"]
+	return req["response_format"] != nil && !typed
+}
+
 // anthropicDroppedFields names the request fields that anthropicRequestFromOpenAI leaves out.
 func anthropicDroppedFields(req map[string]any) []string {
-	if kind, schema, _ := responseFormatFrom(req); kind != "" && schema == nil {
+	if kind, schema, _ := responseFormatFrom(req); (kind != "" && schema == nil) || anthropicIgnoresResponseFormat(req) {
 		return []string{"response_format"}
 	}
 	return nil
@@ -625,7 +633,7 @@ func anthropicRequestFromOpenAI(req map[string]any) (map[string]any, error) {
 	_, schema, supported := responseFormatFrom(req)
 	// Anthropic's structured output needs a schema. A format without one is dropped
 	// (anthropicDroppedFields), because such requests were always served.
-	if !supported {
+	if !supported && !anthropicIgnoresResponseFormat(req) {
 		return nil, unsupportedFieldError("response_format")
 	}
 	if schema != nil {
@@ -1348,9 +1356,9 @@ func openAIToolResultContentString(content any) string {
 }
 
 // openAIImagesFromToolResult returns a tool_result's images, which an OpenAI tool message cannot carry.
-func openAIImagesFromToolResult(content any) ([]any, error) {
+// An image that is not base64 is left out and named in dropped.
+func openAIImagesFromToolResult(content any) (images []any, dropped []string) {
 	blocks, _ := content.([]any)
-	var images []any
 	for _, block := range blocks {
 		bm, _ := block.(map[string]any)
 		if bm["type"] != "image" {
@@ -1358,11 +1366,14 @@ func openAIImagesFromToolResult(content any) ([]any, error) {
 		}
 		part, err := openAIContentPartFromAnthropicImage(bm)
 		if err != nil {
-			return nil, err
+			src, _ := bm["source"].(map[string]any)
+			srcType, _ := src["type"].(string)
+			dropped = append(dropped, "tool_result image source "+srcType)
+			continue
 		}
 		images = append(images, part)
 	}
-	return images, nil
+	return images, dropped
 }
 
 // insertToolResultImages puts images in one user message after the last tool message,
@@ -1481,10 +1492,8 @@ func openAIMessagesFromAnthropic(role string, content any) ([]any, []string, err
 		case "tool_result":
 			flushPending()
 			out = append(out, openAIToolMessageFromAnthropic(bm))
-			images, err := openAIImagesFromToolResult(bm["content"])
-			if err != nil {
-				return nil, nil, err
-			}
+			images, skipped := openAIImagesFromToolResult(bm["content"])
+			dropped = append(dropped, skipped...)
 			resultImages = append(resultImages, images...)
 		default:
 			// L9 fix: "document", "thinking", "redacted_thinking", and any
@@ -1504,8 +1513,9 @@ func openAIMessagesFromAnthropic(role string, content any) ([]any, []string, err
 
 // openAIToolsFromAnthropic maps Anthropic's tools[]{name, description,
 // input_schema} to OpenAI's tools[].function{name, description,
-// parameters}, the mirror of anthropicToolsFromOpenAI above. A typed
-// server tool runs inside Anthropic's API, so it is skipped and reported.
+// parameters}, the mirror of anthropicToolsFromOpenAI above. A server tool
+// runs inside Anthropic's API, and a tool without a name cannot be a
+// function, so both are skipped and reported.
 func openAIToolsFromAnthropic(toolsRaw []any) (out []any, dropped []string) {
 	out = make([]any, 0, len(toolsRaw))
 	for _, t := range toolsRaw {
@@ -1513,7 +1523,8 @@ func openAIToolsFromAnthropic(toolsRaw []any) (out []any, dropped []string) {
 		if !ok {
 			continue
 		}
-		if kind, _ := tm["type"].(string); kind != "" && kind != "custom" {
+		name, _ := tm["name"].(string)
+		if kind, _ := tm["type"].(string); kind != "" && kind != "custom" && (isAnthropicServerTool(kind) || name == "") {
 			dropped = append(dropped, "tool type "+kind)
 			continue
 		}
@@ -1524,6 +1535,19 @@ func openAIToolsFromAnthropic(toolsRaw []any) (out []any, dropped []string) {
 		out = append(out, map[string]any{"type": "function", "function": fn})
 	}
 	return out, dropped
+}
+
+// anthropicServerTools are the type prefixes of the tools that Anthropic runs, from
+// platform.claude.com/docs/en/agents-and-tools/tool-use/tool-reference. Every other kind runs on the client.
+var anthropicServerTools = []string{"web_search_", "web_fetch_", "code_execution_", "advisor_", "tool_search_tool_", "mcp_toolset"}
+
+func isAnthropicServerTool(kind string) bool {
+	for _, prefix := range anthropicServerTools {
+		if strings.HasPrefix(kind, prefix) {
+			return true
+		}
+	}
+	return false
 }
 
 // openAIToolsHaveName reports whether tools defines the function name.
@@ -1640,7 +1664,7 @@ func openAIRequestFromAnthropic(req map[string]any) (map[string]any, []string, e
 	}
 
 	msgsRaw, _ := req["messages"].([]any)
-	for _, m := range msgsRaw {
+	for _, m := range mergeToolRuns(msgsRaw) {
 		msg, ok := m.(map[string]any)
 		if !ok {
 			continue

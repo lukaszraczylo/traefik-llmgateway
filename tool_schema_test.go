@@ -52,11 +52,29 @@ func TestAnthropicServerToolsDropped(t *testing.T) {
 	assert.NotContains(t, out, "tool_choice")
 	assert.ElementsMatch(t, []string{"tool type web_search_20250305", "tool_choice:web_search"}, dropped)
 
-	req["tools"] = []any{map[string]any{"type": "bash_20250124", "name": "bash"}}
+	req["tools"] = []any{map[string]any{"type": "code_execution_20250825", "name": "code_execution"}}
 	req["tool_choice"] = map[string]any{"type": "any"}
 	out, dropped, err = openAIRequestFromAnthropic(req)
 	require.NoError(t, err)
 	assert.NotContains(t, out, "tools")
 	assert.NotContains(t, out, "tool_choice")
-	assert.Contains(t, dropped, "tool type bash_20250124")
+	assert.Contains(t, dropped, "tool type code_execution_20250825")
+}
+
+func TestToolsThatRunOnTheClientAreForwardedByName(t *testing.T) {
+	object := map[string]any{"type": "object", "properties": map[string]any{}}
+	for _, kind := range []string{"bash_20250124", "text_editor_20250728", "computer_20251124", "memory_20250818", "future_tool_20300101"} {
+		out, dropped := openAIToolsFromAnthropic([]any{map[string]any{"type": kind, "name": "n"}})
+		assert.Equal(t, []any{map[string]any{"type": "function", "function": map[string]any{"name": "n", "parameters": object}}}, out, kind)
+		assert.Empty(t, dropped, kind)
+	}
+	for _, kind := range []string{"web_search_20250305", "web_fetch_20250910", "code_execution_20250825", "advisor_20260301", "tool_search_tool_regex_20251119", "mcp_toolset", "computer_toolset_20260801"} {
+		tool := map[string]any{"type": kind, "name": "n"}
+		if kind == "computer_toolset_20260801" {
+			delete(tool, "name")
+		}
+		out, dropped := openAIToolsFromAnthropic([]any{tool})
+		assert.Empty(t, out, kind)
+		assert.Equal(t, []string{"tool type " + kind}, dropped, kind)
+	}
 }

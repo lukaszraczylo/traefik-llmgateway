@@ -1223,3 +1223,19 @@ func TestToInt64_Saturates(t *testing.T) {
 		})
 	}
 }
+
+func TestAnthropicResponseFormatWithoutATypeIsDropped(t *testing.T) {
+	for _, v := range []any{map[string]any{}, "json_object"} {
+		req := map[string]any{"model": "m", "messages": []any{}, "response_format": v}
+		out, err := anthropicRequestFromOpenAI(req)
+		if err != nil {
+			t.Fatalf("response_format %v: %v", v, err)
+		}
+		if _, ok := out["output_config"]; ok {
+			t.Errorf("response_format %v: output_config sent", v)
+		}
+		if got := anthropicDroppedFields(req); len(got) != 1 || got[0] != "response_format" {
+			t.Errorf("response_format %v: dropped = %v", v, got)
+		}
+	}
+}
