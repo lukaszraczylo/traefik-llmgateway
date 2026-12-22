@@ -139,6 +139,7 @@ func TestToolResultImageRefusalStatuses(t *testing.T) {
 	}{
 		{"415", `{}`, http.StatusUnsupportedMediaType, true},
 		{"422", `{}`, http.StatusUnprocessableEntity, true},
+		{"413", `{}`, http.StatusRequestEntityTooLarge, true},
 		{"500 image", `{"error":"image input is not supported"}`, http.StatusInternalServerError, true},
 		{"500 multimodal", `{"error":"Multimodal data unsupported"}`, http.StatusInternalServerError, true},
 		{"500 other", `{"error":"out of memory"}`, http.StatusInternalServerError, false},
@@ -187,8 +188,10 @@ func TestToolResultImageVisionConfig(t *testing.T) {
 
 		rec := sendMessages(t, gw, toolImageBody("a/m1", false))
 		if vision {
-			assert.Equal(t, http.StatusBadRequest, rec.Code, "vision true sends images and does not retry")
-			assert.Equal(t, []bool{true}, u.images())
+			require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+			assert.Equal(t, []bool{true, false}, u.images(), "a refusal gets one retry without the images")
+			sendMessages(t, gw, toolImageBody("a/m1", false))
+			assert.Equal(t, []bool{true, false, true, false}, u.images(), "vision true is never overruled by a remembered refusal")
 			continue
 		}
 		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())

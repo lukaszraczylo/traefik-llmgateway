@@ -1190,7 +1190,7 @@ gates only the background probe sweep.
 | `path` | `string` | `/metrics` | Overrides the served path. Must start with `/`, or construction fails. A path at or under a reserved route prefix (the admin dashboard, `/v1`, `/mcp`, `/a2a`) is accepted with a construction warning — see [Metrics](#metrics). |
 | `allowedCIDRs` | `[]string` | `[]` (no bypass) | CIDR blocks whose source address may scrape without an admin key — e.g. `10.42.0.0/16` for a cluster's pod network. **Never use a whole RFC1918 range like `10.0.0.0/8`** — see [Metrics](#metrics)'s own warning for why that specific mistake is live-reproducible, not theoretical. |
 | `modelLabel` | `bool` | `false` | Adds a `model` label to the provider attempt/failure counters, breaking them out per `(provider, model)` pair. Off by default: a deployment with hundreds of discovered model ids is a series-count explosion waiting to happen. |
-| `stateMetrics` | `bool` | `true` | Emits `llmgateway_provider_breaker_open`, `llmgateway_limit_fail_open_total`, `llmgateway_limit_store_errors_total`, `llmgateway_router_outcomes_total`, `llmgateway_model_cost_micro_usd_total` and `llmgateway_model_tokens_total`. `false` removes these six families. The two model families count the billed cost and tokens by provider and served model, per process. |
+| `stateMetrics` | `bool` | `true` | Emits `llmgateway_provider_breaker_open`, `llmgateway_limit_fail_open_total`, `llmgateway_limit_store_errors_total`, `llmgateway_router_outcomes_total`, `llmgateway_model_cost_micro_usd_total` and `llmgateway_model_tokens_total`. `false` removes these six families. The two model families count the billed cost and tokens by provider and served model, per process. `modelLabel` does not control them: they hold only served models, 1000 pairs at most. |
 
 ### `ModelPricing`
 
@@ -3213,9 +3213,10 @@ A few translation specifics worth knowing:
     the gateway does not send the images. A short text note tells the
     model that an image was omitted. The gateway logs a warning.
   - `modelMeta.<model>.vision: true`, or the same value from discovery:
-    the gateway sends the images and does not retry.
+    the gateway sends the images. A refusal gets one retry without them,
+    as below, but the gateway does not remember it.
   - Unknown, on an `openai`-type provider: the gateway sends the images.
-    If the upstream answers `400`, `415` or `422`, the gateway sends the
+    If the upstream answers `400`, `413`, `415` or `422`, the gateway sends the
     request once more without them. It does the same for a `500` whose
     text names image or multimodal input. An answer that reports a context
     overflow gets no retry, so that a [smart router](#smart-routers) can

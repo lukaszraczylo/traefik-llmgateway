@@ -9,7 +9,7 @@ import (
 )
 
 // toolImageOmittedNote takes the place of a tool_result image that is not sent.
-const toolImageOmittedNote = "[image omitted: this model does not accept images]"
+const toolImageOmittedNote = "[image omitted: the model did not accept it]"
 
 const (
 	refusedImageTTL    = time.Hour
@@ -28,9 +28,9 @@ func (g *Gateway) callTranslatedMessages(ctx context.Context, w http.ResponseWri
 	case vision != nil && !*vision:
 		g.warnOmittedImages(images, adapter.name(), model)
 		return g.sendTranslatedMessages(ctx, w, adapter, stripped, requestedModel)
-	case vision != nil || oa == nil || images == 0:
+	case oa == nil || images == 0:
 		return g.sendTranslatedMessages(ctx, w, adapter, req, requestedModel)
-	case oa.refusesToolImages(model, g.limiter.now()):
+	case vision == nil && oa.refusesToolImages(model, g.limiter.now()):
 		g.warnOmittedImages(images, adapter.name(), model)
 		result, err := g.sendTranslatedMessages(ctx, w, adapter, stripped, requestedModel)
 		result.noStore = true
@@ -61,9 +61,9 @@ func (g *Gateway) callTranslatedMessages(ctx context.Context, w http.ResponseWri
 	if cerr := ctx.Err(); cerr != nil {
 		return result, fmt.Errorf("%w: %w", errUpstream, cerr)
 	}
-	g.warnOmittedImages(images, adapter.name(), model)
+	g.warnf("messages route: provider %q model %q answered %d, so the gateway sends the request again without its %d tool_result image(s)", adapter.name(), model, perr.status, images)
 	result, err = g.sendTranslatedMessages(ctx, w, adapter, stripped, requestedModel)
-	if err == nil && namesNoImageInput(perr.body) {
+	if err == nil && vision == nil && namesNoImageInput(perr.body) {
 		oa.rememberRefusedImages(model, g.limiter.now())
 	}
 	// The answer lacks the images, so it must not be cached for this request.
@@ -128,14 +128,14 @@ func (a *openaiAdapter) rememberRefusedImages(model string, now time.Time) {
 	a.refusedImages[model] = now.Add(refusedImageTTL)
 }
 
-// refusedImageInput reports whether perr can mean that the upstream does not take images.
+// refusedImageInput reports whether perr can mean that the upstream does not take these images.
 func refusedImageInput(perr *providerHTTPError) bool {
 	// An overflow belongs to the router, which can move to a larger model with the images.
 	if isContextOverflowBody(perr.body) {
 		return false
 	}
 	switch perr.status {
-	case http.StatusBadRequest, http.StatusUnsupportedMediaType, http.StatusUnprocessableEntity:
+	case http.StatusBadRequest, http.StatusRequestEntityTooLarge, http.StatusUnsupportedMediaType, http.StatusUnprocessableEntity:
 		return true
 	case http.StatusInternalServerError:
 		text := strings.ToLower(string(perr.body))
