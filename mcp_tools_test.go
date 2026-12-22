@@ -392,3 +392,27 @@ func TestRestrictedMCPRequestKeepsID(t *testing.T) {
 		t.Errorf("id = %q, ok = %v", mcpRequestID(out), ok)
 	}
 }
+
+func TestMCPReply_StripsOneByteOrderMark(t *testing.T) {
+	const event = "data: {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{}}\n\n"
+	const relayed = "data: {\"id\":1,\"jsonrpc\":\"2.0\",\"result\":{}}\n\n"
+	cases := map[string]struct{ in, want string }{
+		"first event":  {sseBOM + event + event, relayed + relayed},
+		"only one":     {sseBOM + sseBOM + event, ":\n\n"},
+		"not at start": {event + sseBOM + event, relayed + ":\n\n"},
+		"second line":  {": ping\n" + sseBOM + event, ":\n\n"},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			for cut := 0; cut <= len(c.in); cut++ {
+				rec, m := eventReply()
+				_, _ = m.Write([]byte(c.in[:cut]))
+				_, _ = m.Write([]byte(c.in[cut:]))
+				m.finish()
+				if got := rec.Body.String(); got != c.want {
+					t.Fatalf("split %d: body = %q, want %q", cut, got, c.want)
+				}
+			}
+		})
+	}
+}

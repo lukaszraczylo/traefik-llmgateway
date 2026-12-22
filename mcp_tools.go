@@ -334,6 +334,8 @@ type mcpReply struct {
 	status  int
 	mode    int
 	isJSON  bool
+	// begun is set once the start of an event stream is past its byte order mark.
+	begun bool
 }
 
 func (m *mcpReply) Header() http.Header { return m.w.Header() }
@@ -437,6 +439,14 @@ func (m *mcpReply) pass(p []byte) error {
 // event after the filter.
 func (m *mcpReply) events(p []byte, last bool) error {
 	m.buf = append(m.buf, p...)
+	if !m.begun {
+		// A first write can end inside the mark.
+		if !last && len(m.buf) < len(sseBOM) && strings.HasPrefix(sseBOM, string(m.buf)) {
+			return nil
+		}
+		m.buf = bytes.TrimPrefix(m.buf, []byte(sseBOM))
+		m.begun = true
+	}
 	for {
 		i := bytes.IndexAny(m.buf, "\r\n")
 		// A final CR can be the first half of a CRLF.
