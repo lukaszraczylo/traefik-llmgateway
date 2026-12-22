@@ -49,6 +49,9 @@ import (
 // actual scrapers — a Prometheus/VictoriaMetrics pod CIDR such as
 // 10.42.0.0/16, not the broad private range it happens to sit inside.
 type MetricsConfig struct {
+	// StateMetrics emits the breaker-open, limit-store failure and router
+	// outcome families. Unset means true.
+	StateMetrics *bool `json:"stateMetrics,omitempty"`
 	// Path overrides the served path. Empty (the default) serves at
 	// metricsPathDefault ("/metrics").
 	Path string `json:"path,omitempty"`
@@ -70,9 +73,6 @@ type MetricsConfig struct {
 	// when your Prometheus retention and cardinality budget can absorb
 	// one series per (provider, model) pair actually seen.
 	ModelLabel bool `json:"modelLabel,omitempty"`
-	// StateMetrics emits the breaker-open, limit-store failure and router
-	// outcome families. Unset means true.
-	StateMetrics *bool `json:"stateMetrics,omitempty"`
 }
 
 func stateMetricsEnabled(cfg *Config) bool {
