@@ -732,6 +732,15 @@ func (g *Gateway) runMeteredCall(sw *statusTrackingWriter, r *http.Request, scop
 			}
 		}
 		callErr = sw.clientError(callErr)
+		// A client that leaves after the finish reason has its answer. billErr keeps the accounting as it was.
+		billErr := callErr
+		if streaming && sw.finish != "" && !errors.Is(rec.nameDeadline(callErr), errTotalDeadline) {
+			rec.markAnswered()
+			if errors.Is(callErr, context.Canceled) {
+				callErr = nil
+				result = withAnswerFlags(result, chatFinishReason(sw.finish), probe == nil || probe.seen)
+			}
+		}
 		bad := plan != nil && plan.badResult(result, callErr, sw.wroteHeader)
 		if plan != nil {
 			plan.clientEnded = callErr != nil && !routerEscalatable(callErr, true)
@@ -764,7 +773,7 @@ func (g *Gateway) runMeteredCall(sw *statusTrackingWriter, r *http.Request, scop
 		// reach requestBreakerFailureThreshold, so failover never routed
 		// around it.
 		if g.failover.enabled {
-			if success, ok := requestHealthOutcome(callErr); ok {
+			if success, ok := requestHealthOutcome(billErr); ok {
 				g.failoverHealth.record(providerName, success)
 			}
 			// After record, so that the breaker is up to date before the next probe can start.
@@ -799,7 +808,7 @@ func (g *Gateway) runMeteredCall(sw *statusTrackingWriter, r *http.Request, scop
 		completionEstimated := result.estimated && result.completion > 0
 		promptEstimated := false
 		inputEstimated := result.estimated && result.completion == 0 && result.prompt > 0
-		if streaming && callErr != nil && sw.wroteHeader && result.prompt == 0 && result.total() != 0 {
+		if streaming && billErr != nil && sw.wroteHeader && result.prompt == 0 && result.total() != 0 {
 			// An estimated completion must not suppress the prompt estimate.
 			result.prompt = estimatePromptTokens(int64(len(body)))
 			result.estimated = true
@@ -807,7 +816,7 @@ func (g *Gateway) runMeteredCall(sw *statusTrackingWriter, r *http.Request, scop
 		}
 		if result.total() == 0 {
 			switch {
-			case streaming && callErr != nil && sw.wroteHeader:
+			case streaming && billErr != nil && sw.wroteHeader:
 				// Finding 1 fix (review-routes.md): a streaming response
 				// that fails or is canceled before its usage chunk
 				// arrives — most commonly the client itself disconnecting
@@ -837,7 +846,7 @@ func (g *Gateway) runMeteredCall(sw *statusTrackingWriter, r *http.Request, scop
 				g.logf("%s: streaming response from model %q failed or was canceled after starting to write to the client with zero usage reported; accounting an estimate derived from request body size", logPrefix, cand.canonical)
 			case streaming:
 				g.logf("%s: zero usage reported for a streaming response from model %q; accounting the request only", logPrefix, cand.canonical)
-			case callErr == nil || sw.writeErr != nil:
+			case billErr == nil || sw.writeErr != nil:
 				// A client that stops reading is still billed.
 				result.prompt = estimatePromptTokens(int64(len(body)))
 				result.estimated = true
@@ -850,16 +859,16 @@ func (g *Gateway) runMeteredCall(sw *statusTrackingWriter, r *http.Request, scop
 		// chain of 3 candidates where only the last succeeded inflated
 		// that model's served-request count by 2 phantom attempts. Adding
 		// the model scope only when this candidate actually served
-		// something (callErr == nil: a genuine 2xx, even a zero-usage
+		// something (billErr == nil: a genuine 2xx, even a zero-usage
 		// streaming one) or reported nonzero usage (result.total() > 0: a
 		// mid-stream failure that still delivered content, billed via the
 		// estimate branch above) excludes exactly the one remaining case —
-		// callErr != nil && result.total() == 0, a candidate that failed
+		// billErr != nil && result.total() == 0, a candidate that failed
 		// with nothing to show for it — from ever touching kindModel's req
 		// counter at all. Token/cost counters were never affected by this
 		// bug: they were already gated on nonzero usage independently.
 		acctScopes := scopes
-		if callErr == nil || result.total() > 0 {
+		if billErr == nil || result.total() > 0 {
 			acctScopes = withModelScope(scopes, cand.canonical)
 		}
 		// P3 fix (admin dashboard redesign verify round): cacheMiss used to
@@ -874,7 +883,7 @@ func (g *Gateway) runMeteredCall(sw *statusTrackingWriter, r *http.Request, scop
 		// actually gets served/billed (or that reported nonzero usage
 		// before failing) ever reports a miss, matching plan §2(d)'s "miss
 		// -> cacheMiss extras in served candidate's account".
-		extras := accountExtras{provider: providerName, cacheMiss: cacheable && (callErr == nil || result.total() > 0)}
+		extras := accountExtras{provider: providerName, cacheMiss: cacheable && (billErr == nil || result.total() > 0)}
 		if i > 0 {
 			extras.failoverFrom = candidates[i-1].providerName
 		}
@@ -886,7 +895,7 @@ func (g *Gateway) runMeteredCall(sw *statusTrackingWriter, r *http.Request, scop
 		// mirror rides accountWith's own batch; the in-memory record below
 		// stays after it.
 		var provenance string
-		if callErr == nil && metricsEnabled(g.cfg) {
+		if billErr == nil && metricsEnabled(g.cfg) {
 			provenance = provenanceReported
 			switch {
 			case result.estimated:
@@ -897,7 +906,7 @@ func (g *Gateway) runMeteredCall(sw *statusTrackingWriter, r *http.Request, scop
 			extras.provenance = provenance
 			extras.provenanceTokens = result.total()
 		}
-		calibrate := plan != nil && callErr == nil && !plan.hasImage && !result.estimated
+		calibrate := plan != nil && billErr == nil && !plan.hasImage && !result.estimated
 		if calibrate {
 			extras.calibration = g.tokenCalib.fleetEntries(providerName, cand.upstreamModel, plan.promptBytes, result.prompt)
 		}
@@ -957,13 +966,16 @@ func (g *Gateway) runMeteredCall(sw *statusTrackingWriter, r *http.Request, scop
 		// own re-encoding (an unrewritten /v1/messages body): storing it
 		// would let a later request get a copy of a reply that was never
 		// valid for the cache's own key.
-		if cacheable && callErr == nil && capture.status == http.StatusOK && !capture.oversize && !result.noStore && !bad {
+		if cacheable && billErr == nil && capture.status == http.StatusOK && !capture.oversize && !result.noStore && !bad {
 			g.cache.store(cacheKeyStr, capture.status, capture.contentType, capture.buf.Bytes(), effectiveTTL(g.cache, grp))
 		}
 
 		if callErr == nil {
 			if plan != nil {
 				g.recordRouterOutcome(plan, i, true, bad)
+			}
+			if billErr != nil {
+				g.logf("%s: the client left after the finish reason of model %q", logPrefix, cand.canonical)
 			}
 			return
 		}

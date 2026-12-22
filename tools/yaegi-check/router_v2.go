@@ -37,6 +37,7 @@ const (
 	rv2Cap   = "rv2-lengthcut"
 	rv2First = "rv2-firstoutput"
 	rv2Drop  = "rv2-dropped"
+	rv2Leave = "rv2-leave"
 
 	// rv2Ask scores 151 under the default v1 weights: below the rv2-calib t1 minScore (200)
 	// until calibration lowers that threshold by 100, and 51 points above the rv2-sat t1 minScore.
@@ -181,6 +182,7 @@ func rv2Config(urls map[string]string) string {
 		`"` + rv2Cap + `":{"classifier":"v2","session":{"enabled":true},"tiers":[{"name":"t0","minScore":0,"models":["rv2-cut/m"]},{"name":"t1","minScore":900,"models":["rv2-hi/m"]}]},` +
 		`"` + rv2First + `":{"firstByteTimeout":"1s","tiers":[{"name":"t0","minScore":0,"models":["rv2-stuck/m","rv2-hi/m"]}]},` +
 		`"` + rv2Drop + `":{"firstByteTimeout":"5s","tiers":[{"name":"t0","minScore":0,"models":["rv2-drop/m","rv2-hi/m"]}]},` +
+		`"` + rv2Leave + `":{"tiers":[{"name":"t0","minScore":0,"models":["rv2-leave/m"]}]},` +
 		`"` + rv2Sat + `":{"saturationDowngrade":true,"tiers":[{"name":"t0","minScore":0,"models":["rv2-fast/m"]},{"name":"t1","minScore":100,"models":["` + rv2HoldProvider + `/m"]}]}}}`
 }
 
@@ -193,6 +195,8 @@ func exerciseRouterV2(i *interp.Interpreter, pkgName string) error {
 	defer stuck.Close()
 	drop := rv2DroppingStream()
 	defer drop.Close()
+	finished := rv2FinishedStream()
+	defer finished.Close()
 	hold := newRV2Hold()
 	defer cut.Close()
 	defer good.Close()
@@ -201,7 +205,7 @@ func exerciseRouterV2(i *interp.Interpreter, pkgName string) error {
 
 	handler, err := newRouterV2Handler(i, pkgName, rv2Config(map[string]string{
 		"rv2-low": empty.URL, "rv2-hi": good.URL, "rv2-good": good.URL, "rv2-flaky": empty.URL,
-		"rv2-fast": good.URL, "rv2-cut": cut.URL, "rv2-stuck": stuck.URL, "rv2-drop": drop.URL, rv2HoldProvider: hold.srv.URL,
+		"rv2-fast": good.URL, "rv2-cut": cut.URL, "rv2-stuck": stuck.URL, "rv2-drop": drop.URL, "rv2-leave": finished.URL, rv2HoldProvider: hold.srv.URL,
 	}))
 	if err != nil {
 		return err
@@ -219,6 +223,9 @@ func exerciseRouterV2(i *interp.Interpreter, pkgName string) error {
 		return err
 	}
 	if err := exerciseRouterDroppedStream(handler); err != nil {
+		return err
+	}
+	if err := exerciseRouterClientLeaves(handler); err != nil {
 		return err
 	}
 	return exerciseRouterLearning(handler)
@@ -427,6 +434,53 @@ func exerciseRouterDroppedStream(handler http.Handler) error {
 	}
 	fmt.Println("yaegi-check: a stream that dropped before any output failed over under the interpreter")
 	return nil
+}
+
+// rv2FinishedStream sends an answer and its finish reason, then holds the stream open.
+func rv2FinishedStream() *httptest.Server {
+	return httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.Copy(io.Discard, r.Body)
+		w.Header().Set("Content-Type", "text/event-stream")
+		_, _ = io.WriteString(w, "data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"hi\"},\"finish_reason\":\"stop\"}]}\n\n")
+		if f, ok := w.(http.Flusher); ok {
+			f.Flush()
+		}
+		select {
+		case <-r.Context().Done():
+		case <-time.After(rv2HoldArrival):
+		}
+	}))
+}
+
+// rv2Leaver cancels its request as soon as the finish reason arrives.
+type rv2Leaver struct {
+	*httptest.ResponseRecorder
+	cancel context.CancelFunc
+}
+
+func (l rv2Leaver) Write(b []byte) (int, error) {
+	n, err := l.ResponseRecorder.Write(b)
+	if strings.Contains(string(b), "\"finish_reason\"") {
+		l.cancel()
+	}
+	return n, err
+}
+
+// exerciseRouterClientLeaves checks that leaving after the finish reason counts as ok.
+func exerciseRouterClientLeaves(handler http.Handler) error {
+	body := `{"model":"` + rv2Leave + `","stream":true,"messages":[{"role":"user","content":"hi"}]}`
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(body)).WithContext(ctx)
+	req.Header.Set("Authorization", "Bearer "+rv2UserKey)
+	handler.ServeHTTP(rv2Leaver{httptest.NewRecorder(), cancel}, req)
+	for _, line := range strings.Split(rv2Metrics(handler), "\n") {
+		if strings.Contains(line, `router="`+rv2Leave+`"`) && strings.Contains(line, `outcome="ok"`) {
+			fmt.Println("yaegi-check: a client that left after the finish reason counted as ok under the interpreter")
+			return nil
+		}
+	}
+	return fmt.Errorf("router %q: no ok outcome after the client left", rv2Leave)
 }
 
 // rv2LogLine sends one request to model and returns what the interpreted gateway wrote to stderr.

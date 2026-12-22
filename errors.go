@@ -1,6 +1,7 @@
 package traefikllmgateway
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -21,7 +22,9 @@ type statusTrackingWriter struct {
 	// error shape instead of the OpenAI one.
 	sseError func(msg string)
 	// writeErr is the first failed write to the client.
-	writeErr    error
+	writeErr error
+	// finish is the finish reason that was written to the client, "" before that.
+	finish      string
 	wroteHeader bool
 }
 
@@ -38,6 +41,12 @@ func (w *statusTrackingWriter) Write(b []byte) (int, error) {
 	n, err := w.ResponseWriter.Write(b)
 	if err != nil && w.writeErr == nil {
 		w.writeErr = err
+	}
+	// After one failed write the client has a gap, so a later finish reason did not reach it.
+	if w.writeErr == nil {
+		if reason := sentFinishReason(b); reason != "" {
+			w.finish = reason
+		}
 	}
 	return n, err
 }
@@ -82,4 +91,39 @@ func recoverPanic(w *statusTrackingWriter, g *Gateway) {
 		}
 		writeOAIError(w, http.StatusInternalServerError, "server_error", "internal error")
 	}
+}
+
+var stopReasonKey = []byte(`"stop_reason":`)
+
+// sentFinishReason returns the last finish_reason or stop_reason with a value in bytes for the
+// client. Text inside a JSON string has escaped quotes, so it does not match.
+func sentFinishReason(b []byte) string {
+	out := ""
+	keys := [][]byte{finishKey, stopReasonKey}
+	for i := 0; i < len(keys); i++ {
+		from := 0
+		for {
+			at := bytes.Index(b[from:], keys[i])
+			if at < 0 {
+				break
+			}
+			from += at + len(keys[i])
+			at = skipJSONSpace(b, from)
+			if at >= len(b) || b[at] != '"' {
+				continue
+			}
+			if end := bytes.IndexByte(b[at+1:], '"'); end > 0 {
+				out = string(b[at+1 : at+1+end])
+			}
+		}
+	}
+	return out
+}
+
+// chatFinishReason maps a finish or stop reason of either client format to the chat one.
+func chatFinishReason(reason string) string {
+	if reason == finishReasonLength || reason == finishReasonContentFilter {
+		return reason
+	}
+	return anthropicFinishReason(reason)
 }

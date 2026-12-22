@@ -1882,7 +1882,9 @@ Each request counts once by first attempted tier, routing reason, and outcome.
 
 A request that took the timeout-fallback attempt counts under the routing reason `fallback`, with outcome `slow`.
 
-`bad` overrides `slow`, and `slow` overrides the other three. `bad` changes routing through live session pins, live calibration, session affinity and the `adaptive` reward.
+`bad` overrides `slow`, and `slow` overrides the other three. **Client leaves**: some clients close a stream after the finish reason and before the last events. When the finish reason reached the client, such a request is a success. It counts as `ok` or by its answer in the outcome metric, session, affinity, `adaptive` reward and calibration. The request log shows `outcome: "ok"` with `clientCanceled: true`. A close before the finish reason stays `canceled`. Billing does not change: it uses the usage that arrived, else the estimates for a cut stream.
+
+`bad` changes routing through live session pins, live calibration, session affinity and the `adaptive` reward.
 
 #### Length cuts
 

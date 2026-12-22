@@ -69,6 +69,7 @@ type requestRecord struct {
 	stream       bool
 	streamCut    bool
 	cacheHit     bool
+	answered     bool
 	// relayed means the status is the upstream's, so a 401 or 403 is not this gateway's denial.
 	relayed bool
 	// returned stays false when a panic unwinds the router.
@@ -109,6 +110,13 @@ func (rec *requestRecord) setModel(model string, stream bool) {
 func (rec *requestRecord) setFirstOutput(at time.Time) {
 	if rec != nil {
 		rec.firstOutput = at
+	}
+}
+
+// markAnswered records that the finish reason of the answer reached the client.
+func (rec *requestRecord) markAnswered() {
+	if rec != nil {
+		rec.answered = true
 	}
 }
 
@@ -356,7 +364,7 @@ func (g *Gateway) finishRequest(rec *requestRecord, client context.Context) {
 		outcome = outcomePanic
 	case fired:
 		outcome = outcomeDeadline
-	case canceled:
+	case canceled && !rec.answered:
 		outcome = outcomeCanceled
 	case g.deniedStatus(rec, status):
 		outcome = outcomeDenied
