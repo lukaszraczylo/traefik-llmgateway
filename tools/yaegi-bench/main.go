@@ -316,6 +316,9 @@ func sessionHelperCheck() string {
 	if got, ok := smartSessionDecode(enc); !ok || got.pin != 2 || got.seenAt != 6 || !got.found {
 		return "smartSessionDecode missed a value"
 	}
+	if got, ok := smartSessionDecode(smartSessionEncode(smartSession{askHash: 99, answered: true})); !ok || !got.answered || got.askHash != 99 {
+		return "smartSessionDecode lost the answered mark"
+	}
 	if _, ok := smartSessionDecode([]byte("v1|1")); ok {
 		return "smartSessionDecode kept ok from the previous call"
 	}
@@ -324,7 +327,7 @@ func sessionHelperCheck() string {
 	if rank, reason, _ := smartSessionRoute(cfg, 2, loopFeat, loopSess, smartVerdict{rank: 0}, 2, 5); rank != 2 || reason != "loop" {
 		return "smartSessionRoute lost loop inheritance"
 	}
-	regenSess := smartSession{found: true, askHash: 9, askAt: 100, msgCount: 3, seenAt: 100}
+	regenSess := smartSession{found: true, answered: true, askHash: 9, askAt: 100, msgCount: 3, seenAt: 100}
 	if rank, reason, _ := smartSessionRoute(cfg, 2, &smartFeatures{found: true, msgCount: 3}, regenSess, smartVerdict{}, 110, 9); rank != 1 || reason != "bump" {
 		return "smartSessionRoute lost the regenerate bump"
 	}
