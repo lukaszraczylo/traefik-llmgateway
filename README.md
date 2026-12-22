@@ -4048,10 +4048,10 @@ plugin's config.
     `_meta`, ...) passes through unchanged — only `name` is rewritten. A
     paginated server is followed via its own `nextCursor` up to a
     per-server page cap, still inside that server's share of the shared
-    20s budget, never a fresh timeout per page. Two servers whose
-    namespaced tool name collides keep only the first, by a deterministic
-    `(name, server)` sort — never whichever goroutine happened to finish
-    first — and drop the rest, logged. A server that errors, times out, or
+    20s budget, never a fresh timeout per page. `tools/call` routes a name
+    to the allowed server with the longest matching `"<serverName>_"` prefix.
+    `tools/list` drops and logs a tool that resolves to another server, so
+    every listed tool is one that the call reaches. A server that errors, times out, or
     answers with a response that is not valid JSON-RPC is skipped, not
     surfaced as a whole-call failure — the aggregate degrades to every
     other server's tools. If EVERY attempted server fails, the response is
