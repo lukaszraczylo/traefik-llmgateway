@@ -126,21 +126,12 @@ spec:
       admin:
         enabled: false
       # Prometheus text-exposition endpoint — see ../README.md#metrics.
-      # allowedCIDRs is the cluster's OWN pod network (a placeholder here;
-      # replace 10.42.0.0/16 with your cluster CIDR, e.g. `kubectl get
-      # nodes -o jsonpath='{.items[0].spec.podCIDR}'`), letting an
-      # in-cluster scraper (VMServiceScrape/ServiceMonitor below) hit
-      # /metrics with no credential. NEVER widen this to a whole RFC1918
-      # range like 10.0.0.0/8 — see ../README.md#metrics for why that
-      # specific mistake is live-reproducible, not theoretical: a
-      # SNAT-ing router or load balancer makes EXTERNAL traffic arrive
-      # from an address inside that same private range too. The
-      # dashboard-admin key above (users.inline) works here regardless,
-      # for a scraper that lives outside allowedCIDRs.
+      # Every scrape needs an admin key. There is no allowedCIDRs here: the
+      # route below is on a public entrypoint, and a SNAT-ing router or load
+      # balancer can make external traffic arrive from a pod or private
+      # range, which an allowlist would then admit with no key.
       metrics:
         enabled: true
-        allowedCIDRs:
-          - 10.42.0.0/16
         modelLabel: false
       pricing:
         gpt-5-mini: {inputPerM: 0.25, outputPerM: 2.0}
@@ -223,9 +214,8 @@ spec:
 # specifically so an in-cluster scraper, addressing this Service by
 # whatever internal name/IP it resolves to, still reaches the metrics
 # route regardless of Host. /metrics is already gated by its own auth
-# inside the plugin (an admin key, or metrics.allowedCIDRs — see
-# ../README.md#metrics), so this being reachable without a Host match is
-# not a second, unguarded door — but if your own Traefik instance fronts
+# inside the plugin (an admin key — see ../README.md#metrics), so this
+# being reachable without a Host match is not an unguarded door — but if your own Traefik instance fronts
 # other Host-restricted routers on the SAME entryPoint, this route is
 # reachable via any of THEIR hostnames too, not only in-cluster; narrow
 # entryPoints below to an internal-only one, or add your own Host()
@@ -287,6 +277,11 @@ spec:
     - port: websecure # the Traefik Service's own named entryPoint port llmgateway is exposed on
       path: /metrics # the default; matches metrics.path left unset above
       scheme: https
+      # The dashboard-admin key, from the same Secret the Traefik pod reads as
+      # LLMGW_ADMIN_KEY. The Secret must be in this namespace.
+      bearerTokenSecret:
+        name: llmgw-admin-key
+        key: apiKey
       tlsConfig:
         insecureSkipVerify: true # adjust for your cluster's own CA/cert setup
 
