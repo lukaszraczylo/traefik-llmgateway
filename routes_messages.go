@@ -138,6 +138,31 @@ type responseTranslationError struct {
 // Error implements the error interface.
 func (e *responseTranslationError) Error() string { return "translate response: " + e.err.Error() }
 
+// anthropicPassthroughHeader builds the headers of a native Anthropic call.
+func (g *Gateway) anthropicPassthroughHeader(clientHeaders http.Header, adapter providerAdapter) http.Header {
+	hdr := http.Header{}
+	hdr.Set("Content-Type", "application/json")
+	for _, name := range anthropicPassthroughForwardedHeaders {
+		if g.cfg.StripClientAnthropicBeta && strings.EqualFold(name, "anthropic-beta") {
+			continue
+		}
+		values := clientHeaders.Values(name)
+		// The cache key treats a header of empty tokens as absent, so it must not reach the upstream.
+		if strings.EqualFold(name, "anthropic-beta") && normalizeBetaSet(values) == "" {
+			continue
+		}
+		for _, v := range values {
+			hdr.Add(name, v)
+		}
+	}
+	// injectAuth runs AFTER the allowlist copy above, so it always wins
+	// (item 5 ruling) — in practice the two never collide (the allowlist
+	// carries no auth-shaped header), but the ordering is deliberate and
+	// documented, not incidental.
+	adapter.injectAuth(&http.Request{Header: hdr})
+	return hdr
+}
+
 // callAnthropicMessagesPassthrough handles a /v1/messages request already
 // resolved to an anthropic-type provider: forward req to that provider's
 // own Messages endpoint UNTRANSLATED (brief: "pass through, no
@@ -186,26 +211,7 @@ func (g *Gateway) callAnthropicMessagesPassthrough(ctx context.Context, w http.R
 		retry = aa.retry
 	}
 
-	hdr := http.Header{}
-	hdr.Set("Content-Type", "application/json")
-	for _, name := range anthropicPassthroughForwardedHeaders {
-		if g.cfg.StripClientAnthropicBeta && strings.EqualFold(name, "anthropic-beta") {
-			continue
-		}
-		values := clientHeaders.Values(name)
-		// The cache key treats a header of empty tokens as absent, so it must not reach the upstream.
-		if strings.EqualFold(name, "anthropic-beta") && normalizeBetaSet(values) == "" {
-			continue
-		}
-		for _, v := range values {
-			hdr.Add(name, v)
-		}
-	}
-	// injectAuth runs AFTER the allowlist copy above, so it always wins
-	// (item 5 ruling) — in practice the two never collide (the allowlist
-	// carries no auth-shaped header), but the ordering is deliberate and
-	// documented, not incidental.
-	adapter.injectAuth(&http.Request{Header: hdr})
+	hdr := g.anthropicPassthroughHeader(clientHeaders, adapter)
 
 	upstreamBody := withStrippedMessages(req, stripAnthropicMessageSignatures)
 	if g.providerPromptCache(adapter.name()).Inject {

@@ -925,6 +925,7 @@ type Gateway struct {
 	provenance                    *provenanceStore
 	routerStats                   *routerStats
 	promptCacheStats              promptCacheStats
+	countAllowance                countAllowance
 	routerSessions                *routerSessions
 	routerLearn                   *routerLearner
 	sharedState                   *sharedStateLoop
@@ -1591,6 +1592,15 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		default:
 			g.handleRerank(sw, r, u, grp)
 		}
+		return
+	}
+
+	if r.Method == http.MethodPost && r.URL.Path == countTokensPath && g.cfg.Messages.countTokensEnabled() {
+		u, grp, ok := g.requireAuth(sw, r, true)
+		if !ok {
+			return
+		}
+		g.handleCountTokens(sw, r, u, grp)
 		return
 	}
 

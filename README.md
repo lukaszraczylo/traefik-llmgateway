@@ -1309,7 +1309,6 @@ The gateway reads and checks these keys. It does not act on them yet.
 | `maxTotalDuration` | empty (no deadline) | empty |
 | `bodyReadTimeout` | `5m` | `0` |
 | `maxBodySlotsPerUser` | `0` (half of the global slots, at least 1) | The value of the global slot count, or more |
-| `messages.countTokens` | `true` | `false` |
 | `pricing.<model>.cacheWrite1hPerM` | none (the `cacheWritePerM` rate, then `inputPerM`) | none |
 
 The admin config view redacts `apiKeys[].key` and all target header values.
@@ -3253,6 +3252,30 @@ whole point of this route is for the gateway itself to answer
 currently proxying `/v1/messages` downstream through
 `passthroughUnknown`. Route that traffic elsewhere, or expect the
 gateway to answer it directly, before upgrading.
+
+### Token counting
+
+`POST /v1/messages/count_tokens` uses the same authentication, model access,
+aliases and provider resolution as `/v1/messages`. The answer is
+`{"input_tokens": N}`.
+
+| Resolved model | Answer |
+|---|---|
+| A provider of type `anthropic` | The gateway forwards the request to the native endpoint of the provider. It changes only `model` and removes a Gemini thought signature from tool ids. |
+| Any other provider type | A local estimate: one token for each four bytes of text in `system`, `messages` and `tools`, plus 1000 tokens for each image. |
+| A [smart router](#smart-routers) name | The same local estimate. The router picks a model only for a real request. |
+
+The estimate is not the count of the model. Use it only as a guide.
+
+A count writes no session, no pin and no router statistic. It costs nothing
+against a budget or a token window. It does not count against the request
+limits of real requests, so a client that counts often does not lose quota.
+Count requests have their own allowance: the `requestsPerMinute` value of the
+user and of each group, held in the memory of each replica. A call above it
+gets `429`.
+
+Set `messages.countTokens: false` to remove the route. The path is then an
+unknown route: `404`, or the next handler with `passthroughUnknown: true`.
 
 ## Rerank endpoint
 
