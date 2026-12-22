@@ -11,7 +11,7 @@ import (
 
 // sseScannerInitialBufSize is bufio.Scanner's starting token buffer for
 // readSSE. It grows on demand up to sseScannerMaxLineSize.
-const sseScannerInitialBufSize = 64 * 1024
+const sseScannerInitialBufSize = 4 * 1024
 
 // sseScannerMaxLineSize caps a single text/event-stream field line at
 // 4MiB. Upstream LLM SSE events can carry large data lines — a
