@@ -860,6 +860,13 @@ to serve those requests as `anonymous` too:
   401.
 - The admin API and the metrics key fallback still need a valid admin key.
 
+A web page can send requests to a gateway that needs no key. The gateway
+refuses (403) a request that runs as `anonymous` and has an `Origin` header
+on `/mcp`, `/mcp/{name}/...` and `/a2a/{name}/...`. A request with no
+`Origin` header, or with the key of a configured user, does not change. A
+browser application on these routes must send a user key. There is no list
+of permitted origins.
+
 Anyone who can reach the gateway can spend the providers this group allows.
 An empty `mcpServers`, `agents` or `passthroughPaths` list on this group
 allows every MCP server, A2A agent and native passthrough path. The example

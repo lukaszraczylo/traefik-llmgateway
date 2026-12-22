@@ -1654,13 +1654,16 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if !ok {
 			return
 		}
+		if g.refuseAnonymousOrigin(sw, r, u) {
+			return
+		}
 		g.handleMCPFederated(sw, r, u, grp)
 		return
 	}
 
 	if name, rest, ok := targetRoute(r.URL.EscapedPath(), targetKindMCP); ok {
 		u, grp, authed := g.requireAuth(sw, r, false)
-		if !authed {
+		if !authed || g.refuseAnonymousOrigin(sw, r, u) {
 			return
 		}
 		g.handleTargetProxy(sw, r, u, grp, targetKindMCP, name, rest)
@@ -1668,7 +1671,7 @@ func (g *Gateway) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if name, rest, ok := targetRoute(r.URL.EscapedPath(), targetKindAgent); ok {
 		u, grp, authed := g.requireAuth(sw, r, false)
-		if !authed {
+		if !authed || g.refuseAnonymousOrigin(sw, r, u) {
 			return
 		}
 		g.handleTargetProxy(sw, r, u, grp, targetKindAgent, name, rest)
