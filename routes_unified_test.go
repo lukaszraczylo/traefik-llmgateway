@@ -2807,7 +2807,12 @@ func TestHandleChat_ZeroConfig_ConcurrentAboveDefaultCap_NoThrottling_SlotsRelea
 		"openai": {Type: "openai", BaseURL: srv.URL, APIKey: "k", Models: []string{"gpt-test"}},
 	}
 	cfg.Groups = map[string]*GroupConfig{"default": {}}
-	cfg.Users = &UsersConfig{Inline: []*UserConfig{{Name: "alice", Group: "default", APIKey: "sk-alice"}}}
+	// Four users, so that no user reaches the per-user share and only the pool is under test.
+	users := []string{"sk-alice", "sk-bob", "sk-carol", "sk-dave"}
+	cfg.Users = &UsersConfig{}
+	for _, key := range users {
+		cfg.Users.Inline = append(cfg.Users.Inline, &UserConfig{Name: key[3:], Group: "default", APIKey: key})
+	}
 	// Deliberately no MaxInFlightBodyRequests set — every config that
 	// predates this finding.
 	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {})
@@ -2830,7 +2835,7 @@ func TestHandleChat_ZeroConfig_ConcurrentAboveDefaultCap_NoThrottling_SlotsRelea
 		go func(i int) {
 			defer wg.Done()
 			body := map[string]any{"model": "gpt-test", "messages": []any{}}
-			req := newUnifiedRequest(t, http.MethodPost, "/v1/chat/completions", "sk-alice", body)
+			req := newUnifiedRequest(t, http.MethodPost, "/v1/chat/completions", users[i%len(users)], body)
 			rec := httptest.NewRecorder()
 			h.ServeHTTP(rec, req)
 			statuses[i] = rec.Code
