@@ -2295,7 +2295,7 @@ func (g *Gateway) proxyUpstream(w http.ResponseWriter, r *http.Request, upstream
 	if err != nil {
 		cancel()
 		if errors.Is(err, context.Canceled) {
-			g.logf("%s: client canceled request: %v", logPrefix, scrub(err))
+			g.logf("%s: %s: %v", logPrefix, recordOf(r.Context()).cancelCause(), scrub(err))
 			return proxyResult{clientCanceled: true}, false
 		}
 		if bodyTooLarge {
@@ -2426,7 +2426,7 @@ func (g *Gateway) proxyUpstream(w http.ResponseWriter, r *http.Request, upstream
 		// disconnect from this gateway's own idle-progress watchdog firing
 		// — the latter falls through to the errorf below, unchanged.
 		if errors.Is(err, context.Canceled) {
-			g.logf("%s: client canceled request: %v", logPrefix, scrub(err))
+			g.logf("%s: %s: %v", logPrefix, recordOf(r.Context()).cancelCause(), scrub(err))
 			return proxyResult{isJSON: isJSON, isSSE: isSSE, tee: tee, sseTee: sseTee, status: resp.StatusCode, clientCanceled: true, requestBytes: requestBytes}, false
 		}
 		refused := errors.Is(fw.err, errMCPReplyRefused)

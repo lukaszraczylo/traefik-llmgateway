@@ -418,7 +418,7 @@ func (g *Gateway) runMeteredCall(sw *statusTrackingWriter, r *http.Request, scop
 					g.recordRouterOutcome(plan, i-1, false, false)
 				}
 				g.recordUpstreamEvent(scopes, candidates[i-1].canonical, lastProviderName, eventRouteForEndpoint(endpoint), lastErr, rec.requestID())
-				g.handleAdapterErrorEnvelope(sw, lastErr, lastProviderName, logPrefix, envelope, writeUpstream)
+				g.handleAdapterErrorEnvelope(sw, rec.nameDeadline(lastErr), lastProviderName, logPrefix, envelope, writeUpstream)
 				return
 			}
 
@@ -952,7 +952,7 @@ func (g *Gateway) runMeteredCall(sw *statusTrackingWriter, r *http.Request, scop
 				g.recordRouterOutcome(plan, i, false, bad)
 			}
 			g.recordUpstreamEvent(scopes, cand.canonical, providerName, eventRouteForEndpoint(endpoint), callErr, rec.requestID())
-			g.handleAdapterErrorEnvelope(sw, callErr, providerName, logPrefix, envelope, writeUpstream)
+			g.handleAdapterErrorEnvelope(sw, rec.nameDeadline(callErr), providerName, logPrefix, envelope, writeUpstream)
 			return
 		}
 
@@ -985,7 +985,7 @@ func (g *Gateway) runMeteredCall(sw *statusTrackingWriter, r *http.Request, scop
 				g.recordRouterExhausted(plan, i, endpoint, scopes)
 			}
 			g.recordUpstreamEvent(scopes, cand.canonical, providerName, eventRouteForEndpoint(endpoint), callErr, rec.requestID())
-			g.handleAdapterErrorEnvelope(sw, callErr, providerName, logPrefix, envelope, writeUpstream)
+			g.handleAdapterErrorEnvelope(sw, rec.nameDeadline(callErr), providerName, logPrefix, envelope, writeUpstream)
 			return
 		}
 		// Falls through to the next candidate.
@@ -1504,6 +1504,12 @@ func (g *Gateway) handleAdapterErrorEnvelope(sw *statusTrackingWriter, err error
 	if _, ok := err.(*firstByteTimeoutError); ok {
 		g.errorf("%s: %v", logPrefix, errText)
 		envelope(sw, http.StatusGatewayTimeout, "timeout_error", routerSlowMessage)
+		return
+	}
+
+	// The 504 is written after this handler returns.
+	if errors.Is(err, errTotalDeadline) {
+		g.logf("%s: %v, stopped the request to provider %q", logPrefix, err, providerName)
 		return
 	}
 
