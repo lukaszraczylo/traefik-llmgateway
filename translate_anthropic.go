@@ -70,6 +70,9 @@ func isTruthy(v any) bool {
 		return t
 	case float64:
 		return t != 0
+	case json.Number:
+		f, err := t.Float64()
+		return err != nil || f != 0
 	case string:
 		return t != ""
 	case map[string]any:
@@ -83,11 +86,14 @@ func isTruthy(v any) bool {
 	}
 }
 
-// toFloat64 extracts a numeric value from v, which may be float64 (the
-// normal shape after json.Unmarshal into map[string]any) or a Go-native
+// toFloat64 extracts a numeric value from v, which may be json.Number (a
+// decoded request, decodeJSONKeepNumbers), float64 or a Go-native
 // int/int64/float32 (a test, or a caller that builds req by hand).
 func toFloat64(v any) (float64, bool) {
 	switch n := v.(type) {
+	case json.Number:
+		f, err := n.Float64()
+		return f, err == nil
 	case float64:
 		return n, true
 	case float32:
@@ -105,6 +111,12 @@ func toFloat64(v any) (float64, bool) {
 // range saturates, because Go leaves that conversion implementation-defined;
 // NaN is refused.
 func toInt64(v any) (int64, bool) {
+	if n, isNumber := v.(json.Number); isNumber {
+		// Exact above 2^53. Fractions and out-of-range values fall through.
+		if i, err := n.Int64(); err == nil {
+			return i, true
+		}
+	}
 	f, ok := toFloat64(v)
 	if !ok || math.IsNaN(f) {
 		return 0, false
@@ -213,7 +225,7 @@ func anthropicToolUseBlockFromOpenAI(tc any) (map[string]any, error) {
 
 	input := any(map[string]any{})
 	if argsStr != "" {
-		if err := json.Unmarshal([]byte(argsStr), &input); err != nil {
+		if err := decodeJSONKeepNumbers([]byte(argsStr), &input); err != nil {
 			return nil, &translateError{msg: "assistant tool_calls[].function.arguments is not valid JSON"}
 		}
 	}
@@ -711,7 +723,7 @@ func openAIResponseFromAnthropic(body []byte, model string, created int64) (map[
 func reMarshalToolInput(raw json.RawMessage) (string, error) {
 	parsed := any(map[string]any{})
 	if len(raw) > 0 {
-		if err := json.Unmarshal(raw, &parsed); err != nil {
+		if err := decodeJSONKeepNumbers(raw, &parsed); err != nil {
 			return "", fmt.Errorf("%w: decode tool_use input: %w", errUpstream, err)
 		}
 	}
@@ -1594,7 +1606,7 @@ type openAIChatResponseBody struct {
 func anthropicToolInputFromOpenAI(argsStr string) (any, error) {
 	input := any(map[string]any{})
 	if argsStr != "" {
-		if err := json.Unmarshal([]byte(argsStr), &input); err != nil {
+		if err := decodeJSONKeepNumbers([]byte(argsStr), &input); err != nil {
 			return nil, fmt.Errorf("%w: decode tool_calls[].function.arguments: %w", errUpstream, err)
 		}
 	}

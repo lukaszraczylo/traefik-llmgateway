@@ -439,8 +439,8 @@ func cacheKey(provider, upstreamModel, requestedModel, endpoint string, req map[
 
 	canonical, err := json.Marshal(stripped)
 	if err != nil {
-		// stripped holds only values encoding/json.Unmarshal ever
-		// produces into a map[string]any (nil, bool, float64, string,
+		// stripped holds only values decodeJSONKeepNumbers produces
+		// into a map[string]any (nil, bool, json.Number, string,
 		// []any, map[string]any) — every one of Marshal's own
 		// always-succeeds types. Reaching here would be a programming
 		// error, not a runtime condition to recover from.

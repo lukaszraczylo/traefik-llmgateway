@@ -137,7 +137,7 @@ func geminiFunctionCallPartFromOpenAI(tc any) (part map[string]any, id, name str
 
 	args := any(map[string]any{})
 	if argsStr != "" {
-		if err := json.Unmarshal([]byte(argsStr), &args); err != nil {
+		if err := decodeJSONKeepNumbers([]byte(argsStr), &args); err != nil {
 			return nil, "", "", &translateError{msg: "assistant tool_calls[].function.arguments is not valid JSON"}
 		}
 	}

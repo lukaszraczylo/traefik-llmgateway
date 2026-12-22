@@ -1218,7 +1218,7 @@ func (g *Gateway) readAndDecodeUnifiedBody(sw *statusTrackingWriter, r *http.Req
 		return nil, nil, false
 	}
 
-	if err = json.Unmarshal(body, &req); err != nil {
+	if err = decodeJSONKeepNumbers(body, &req); err != nil {
 		envelope(sw, http.StatusBadRequest, "invalid_request_error", "invalid JSON body")
 		return nil, nil, false
 	}
