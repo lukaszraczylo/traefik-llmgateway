@@ -122,6 +122,7 @@ type adminRouterView struct {
 	Downgraded          int64 `json:"downgraded"`
 	DowngradeBand       int   `json:"downgradeBand"`
 	RiskZ               int   `json:"riskZ"`
+	TargetTopShare      int   `json:"targetTopShare,omitempty"`
 	ContextEscalation   bool  `json:"contextEscalation"`
 	SizeBonus           bool  `json:"sizeBonus"`
 	ReasoningHints      bool  `json:"reasoningHints"`
@@ -163,6 +164,9 @@ func (g *Gateway) buildAdminRouterViews() []adminRouterView {
 		}
 		if rt.firstByte > 0 {
 			v.FirstByteTimeout = rt.firstByte.String()
+		}
+		if rt.topShare != nil {
+			v.TargetTopShare = rt.topShare.percent
 		}
 		if rt.shadowV2 {
 			v.ShadowClassifier = smartClassifierV2

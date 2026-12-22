@@ -98,6 +98,9 @@ type SmartRouterConfig struct {
 	MaxAttempts int `json:"maxAttempts,omitempty"`
 	// AskTextCap caps the bytes of ask prose the scorer reads, between 256 and 8192; 0 means 8192.
 	AskTextCap int `json:"askTextCap,omitempty"`
+	// TargetTopShare sets the top threshold so at most this percent of asks reach the top tier by score;
+	// 0 keeps the configured minScore.
+	TargetTopShare int `json:"targetTopShare,omitempty"`
 	// MathStrict reads formula symbols from the ask prose at a word start and needs two weak math markers.
 	MathStrict bool `json:"mathStrict,omitempty"`
 	// SaturationDowngrade starts a score-routed request one tier lower when its tier has no free capacity.
@@ -139,6 +142,8 @@ type SmartRouterWeights struct {
 // smartRouter is a validated SmartRouterConfig with defaults applied and
 // keywords lowercased; it is immutable after construction.
 type smartRouter struct {
+	// topShare is the score histogram of targetTopShare, or nil without the key.
+	topShare *smartTopShare
 	// v3 is the learned model, loaded when the router routes or shadows with it.
 	v3                *smartV3Model
 	shadow            *smartWeights
@@ -427,6 +432,11 @@ func compileSmartRouter(name string, cfg *SmartRouterConfig, routers map[string]
 		}
 	}
 
+	topShare, err := compileSmartTopShare(name, cfg.TargetTopShare, classifier, len(tiers))
+	if err != nil {
+		return nil, err
+	}
+
 	calib, calibState, err := compileSmartCalibration(name, cfg.Calibration, tiers)
 	if err != nil {
 		return nil, err
@@ -470,6 +480,7 @@ func compileSmartRouter(name string, cfg *SmartRouterConfig, routers map[string]
 		shadowV2:          shadowV2,
 		shadowV3:          shadowV3,
 		v3:                model,
+		topShare:          topShare,
 		riskZ:             riskZ,
 		session:           session,
 		sessionEnabled:    cfg.Session != nil && cfg.Session.Enabled,
@@ -651,4 +662,17 @@ func compileSmartKeywordRules(router string, raw []SmartRouterKeywordRule, tierR
 		rules = append(rules, smartKeywordRule{rank: rank, keywords: kws})
 	}
 	return rules, nil
+}
+
+func compileSmartTopShare(router string, percent int, classifier string, tiers int) (*smartTopShare, error) {
+	if percent == 0 {
+		return nil, nil
+	}
+	if percent < 0 || percent > maxSmartTopShare {
+		return nil, fmt.Errorf("llmgateway: smartRouters: router %q: targetTopShare must be between 0 and %d, got %d", router, maxSmartTopShare, percent)
+	}
+	if classifier == smartClassifierV1 || tiers < 2 {
+		return nil, fmt.Errorf("llmgateway: smartRouters: router %q: targetTopShare needs at least two tiers and classifier %q or %q", router, smartClassifierV2, smartClassifierV3)
+	}
+	return newSmartTopShare(percent), nil
 }

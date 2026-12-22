@@ -607,6 +607,7 @@ func classifySmartV2With(rt *smartRouter, req map[string]any, endpoint string, f
 	} else {
 		verdict = scoreSmartV2(rt, f, rt.weights, hint)
 	}
+	verdict = rt.applyTopShare(verdict, f.found && !f.toolLoopTurn)
 	out.score = verdict.score
 	out.hardRank = smartMaxInt(floorRank, kwRank)
 	rank, reason := verdict.rank, smartReasonScore
