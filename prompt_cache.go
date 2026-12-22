@@ -154,7 +154,7 @@ func markMessage(messages []any, idx int) ([]any, bool) {
 // never mutates req; touched nodes are copied. A body that already carries
 // any cache_control is returned unchanged.
 func injectCacheControl(req map[string]any) (map[string]any, int) {
-	if hasCacheControl(req["tools"]) || hasCacheControl(req["system"]) || hasCacheControl(req["messages"]) {
+	if req["cache_control"] != nil || hasCacheControl(req["tools"]) || hasCacheControl(req["system"]) || hasCacheControl(req["messages"]) {
 		return req, 0
 	}
 	out := make(map[string]any, len(req))
