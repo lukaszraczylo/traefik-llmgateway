@@ -31,12 +31,13 @@ const (
 	banditOutputSuffix  = "2"
 	// banditSpeedMinTokens is the shortest answer whose time per token says something.
 	banditSpeedMinTokens = 32
-	// affinitySlowFactor and affinitySlowGap: a candidate this far behind the best in first output
-	// costs more than the prompt cache that affinity saves.
-	affinitySlowFactor = 3.0
-	affinitySlowGap    = 2.0 // seconds
-	banditArmsMax      = 256
-	banditMilli        = 1000
+	// affinitySlowFactor and affinitySlowGap: a candidate this far behind another one in the time for
+	// an answer of affinityAnswerTokens costs more than the prompt cache that affinity saves.
+	affinitySlowFactor   = 3.0
+	affinitySlowGap      = 2.0 // seconds
+	affinityAnswerTokens = 200
+	banditArmsMax        = 256
+	banditMilli          = 1000
 	// banditPriorA and banditPriorB give a new arm an optimistic Beta(2,1) prior, so it gets tried.
 	banditPriorA = 2.0
 	banditPriorB = 1.0
@@ -278,32 +279,42 @@ func (b *smartBandit) metric(name string) string {
 	return name
 }
 
-// tooSlow reports that cand is far behind the best eligible candidate in first output. It is false
-// until both have a sample on this instance.
+// tooSlow reports that cand is far behind another eligible candidate in the time for a typical
+// answer. It is false until both have a sample on this instance.
 func (b *smartBandit) tooSlow(tier string, cand resolveCandidate, cands []resolveCandidate, eligible func(resolveCandidate) bool) bool {
 	if !b.firstOutput {
 		return false
 	}
-	best := 0.0
+	start, perToken := b.averages(tier, cand)
 	for i := 0; i < len(cands); i++ {
 		if !eligible(cands[i]) {
 			continue
 		}
-		if t := b.average(tier, cands[i]); t > 0 && (best == 0 || t < best) {
-			best = t
+		mine := start
+		other, otherToken := b.averages(tier, cands[i])
+		if other <= 0 {
+			continue
+		}
+		// One unknown generation time says nothing about the other, so only the starts compare.
+		if perToken > 0 && otherToken > 0 {
+			mine += perToken * affinityAnswerTokens
+			other += otherToken * affinityAnswerTokens
+		}
+		if mine > affinitySlowFactor*other && mine-other > b.slowGap {
+			return true
 		}
 	}
-	mine := b.average(tier, cand)
-	return best > 0 && mine > affinitySlowFactor*best && mine-best > b.slowGap
+	return false
 }
 
-func (b *smartBandit) average(tier string, cand resolveCandidate) float64 {
+// averages returns the first-output time and the time per output token, each 0 without a sample.
+func (b *smartBandit) averages(tier string, cand resolveCandidate) (float64, float64) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	if arm := b.arms[smartArmKey(tier, cand)]; arm != nil {
-		return arm.ttfbEWMA
+		return arm.ttfbEWMA, arm.tokenEWMA
 	}
-	return 0
+	return 0, 0
 }
 
 // observe folds one attempt's first-byte or first-output time into the arm's average and returns the

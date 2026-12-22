@@ -1827,7 +1827,7 @@ Two keys use first output. `firstOutputSignal` only measures it. `firstOutputDea
 With `firstOutputSignal: true`, the default, a router does these things for a stream. It does not change what the client receives, or when.
 
 - **Adaptive selection**: the reward uses first output, and the generation time per output token for answers of 32 tokens or more. The slower of the two ratios sets the penalty. These samples use new counters, so each arm starts again after the upgrade. The reward counts an empty thinking block as first output, because the model has read the prompt by then. The output token count includes thinking, so the generation time must start there too.
-- **Affinity**: a conversation leaves its model when that model's average first output is more than 3 times, and more than 2 seconds, above the best eligible model. The averages live in each instance.
+- **Affinity**: a conversation leaves its model when that model needs more than 3 times, and more than 2 seconds more, than another eligible model for an answer of 200 tokens. The estimate adds the average first output and the average time per token. If a model has no time per token yet, only the first output counts. The averages live in each instance.
 
 With `firstOutputDeadline: true`, the default is `false`, the router also does these things. The key needs `firstByteTimeout`.
 

@@ -234,8 +234,8 @@ func TestFirstOutputBanditPrefersTheFastSite(t *testing.T) {
 			streamChat(t, h, "/v1/chat/completions")
 		}
 		rt := gw.registry.routers[routerName]
-		fast := rt.bandit.average("t0", resolveCandidate{providerName: "beta", upstreamModel: "b1"})
-		slow := rt.bandit.average("t0", resolveCandidate{providerName: "alpha", upstreamModel: "a1"})
+		fast, _ := rt.bandit.averages("t0", resolveCandidate{providerName: "beta", upstreamModel: "b1"})
+		slow, _ := rt.bandit.averages("t0", resolveCandidate{providerName: "alpha", upstreamModel: "a1"})
 		require.Positive(t, fast)
 		require.Positive(t, slow)
 		if on {

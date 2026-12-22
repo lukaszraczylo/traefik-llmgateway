@@ -137,3 +137,33 @@ func TestFirstOutputRewardSimulation(t *testing.T) {
 			share(tc.firstA, tc.firstC, tc.tokA, tc.tokC, false), share(tc.firstA, tc.firstC, tc.tokA, tc.tokC, true))
 	}
 }
+
+func TestAffinitySlowSiteCountsTheWholeAnswer(t *testing.T) {
+	t.Parallel()
+	a, c := resolveCandidate{providerName: "a", upstreamModel: "m"}, resolveCandidate{providerName: "c", upstreamModel: "m"}
+	cands := []resolveCandidate{a, c}
+	tests := []struct {
+		name         string
+		a, c         smartArm
+		aSlow, cSlow bool
+	}{
+		{"early thinking that ends late loses", smartArm{ttfbEWMA: 0.1, tokenEWMA: 0.2}, smartArm{ttfbEWMA: 5, tokenEWMA: 0.01}, true, false},
+		{"faster writing does not save a start 30 s late", smartArm{ttfbEWMA: 30, tokenEWMA: 0.005}, smartArm{ttfbEWMA: 1, tokenEWMA: 0.006}, true, false},
+		{"one unknown token time compares the start only", smartArm{ttfbEWMA: 0.1, tokenEWMA: 0.2}, smartArm{ttfbEWMA: 5}, false, true},
+		{"no sample for the other site", smartArm{ttfbEWMA: 30, tokenEWMA: 0.2}, smartArm{}, false, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			b := newSmartBandit(smartAdaptiveCfg{latencyPct: 30})
+			b.firstOutput = true
+			for cand, want := range map[resolveCandidate]smartArm{a: tt.a, c: tt.c} {
+				arm := b.armLocked("t", cand)
+				arm.ttfbEWMA, arm.tokenEWMA = want.ttfbEWMA, want.tokenEWMA
+			}
+			all := func(resolveCandidate) bool { return true }
+			assert.Equal(t, tt.aSlow, b.tooSlow("t", a, cands, all), "site a")
+			assert.Equal(t, tt.cSlow, b.tooSlow("t", c, cands, all), "site c")
+		})
+	}
+}
