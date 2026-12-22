@@ -41,69 +41,85 @@ func requireOrder(t *testing.T, got []string, want ...string) {
 func TestBreakerProbe(t *testing.T) {
 	t.Parallel()
 
-	t.Run("one request probes, the others fail over", func(t *testing.T) {
+	t.Run("ordering alone takes no lease", func(t *testing.T) {
 		t.Parallel()
 		tr, _ := trippedTracker()
+		// A router plan orders candidates that its request can fail to reach.
 		requireOrder(t, probeOrder(tr, "a", "b"), "a", "b")
-		requireOrder(t, probeOrder(tr, "a", "b"), "b", "a")
-		requireOrder(t, probeOrder(tr, "a", "b"), "b", "a")
+		requireOrder(t, probeOrder(tr, "a", "b"), "a", "b")
+		if !tr.claimProbe("a") {
+			t.Fatal("ordering took the lease")
+		}
 	})
 
-	t.Run("success lets every request in", func(t *testing.T) {
+	t.Run("an attempt claims and the others fail over", func(t *testing.T) {
 		t.Parallel()
 		tr, _ := trippedTracker()
-		probeOrder(tr, "a", "b")
-		tr.record("a", true)
+		if !tr.claimProbe("a") || tr.claimProbe("a") {
+			t.Fatal("want exactly one claim")
+		}
+		requireOrder(t, probeOrder(tr, "a", "b"), "b", "a")
+		requireOrder(t, probeOrder(tr, "b", "a"), "b", "a")
+		requireOrder(t, probeOrder(tr, "a"), "a")
+	})
+
+	t.Run("release frees the lease", func(t *testing.T) {
+		t.Parallel()
+		tr, _ := trippedTracker()
+		tr.claimProbe("a")
+		tr.releaseProbe("a")
 		requireOrder(t, probeOrder(tr, "a", "b"), "a", "b")
+		if !tr.claimProbe("a") {
+			t.Fatal("lease still held")
+		}
+	})
+
+	t.Run("a closed breaker gives no lease", func(t *testing.T) {
+		t.Parallel()
+		tr, _ := trippedTracker()
+		if tr.claimProbe("b") {
+			t.Fatal("claimed a closed provider")
+		}
+		tr.claimProbe("a")
+		tr.record("a", true)
+		if tr.claimProbe("a") {
+			t.Fatal("claimed after success")
+		}
 		requireOrder(t, probeOrder(tr, "a", "b"), "a", "b")
 	})
 
 	t.Run("failure reopens and the next cooldown gives one probe", func(t *testing.T) {
 		t.Parallel()
 		tr, now := trippedTracker()
-		probeOrder(tr, "a", "b")
+		tr.claimProbe("a")
 		tr.record("a", false)
 		requireOrder(t, probeOrder(tr, "a", "b"), "b")
 		*now = now.Add(requestBreakerMaxOpenDuration)
-		requireOrder(t, probeOrder(tr, "a", "b"), "a", "b")
+		if !tr.claimProbe("a") {
+			t.Fatal("no probe after the new cooldown")
+		}
 		requireOrder(t, probeOrder(tr, "a", "b"), "b", "a")
 	})
 
-	t.Run("a probe that never reports does not hold the breaker shut", func(t *testing.T) {
+	t.Run("a probe that never reports gives way to the next one", func(t *testing.T) {
 		t.Parallel()
 		tr, now := trippedTracker()
-		probeOrder(tr, "a", "b")
+		tr.claimProbe("a")
 		*now = now.Add(requestBreakerProbeLease)
 		requireOrder(t, probeOrder(tr, "a", "b"), "a", "b")
-		requireOrder(t, probeOrder(tr, "a", "b"), "a", "b")
-	})
-
-	t.Run("a candidate that is not first takes no lease", func(t *testing.T) {
-		t.Parallel()
-		tr, _ := trippedTracker()
-		requireOrder(t, probeOrder(tr, "b", "a"), "b", "a")
-		requireOrder(t, probeOrder(tr, "a", "b"), "a", "b")
-	})
-
-	t.Run("no other candidate keeps the old order", func(t *testing.T) {
-		t.Parallel()
-		tr, now := trippedTracker()
-		for i := 0; i < requestBreakerFailureThreshold; i++ {
-			tr.record("b", false)
+		if !tr.claimProbe("a") {
+			t.Fatal("expired lease not reusable")
 		}
-		*now = now.Add(requestBreakerOpenDuration)
-		probeOrder(tr, "a")
-		probeOrder(tr, "a", "b")
-		probeOrder(tr, "b", "a")
-		requireOrder(t, probeOrder(tr, "a", "b"), "a", "b")
-		requireOrder(t, probeOrder(tr, "a"), "a")
+		requireOrder(t, probeOrder(tr, "a", "b"), "b", "a")
 	})
 
 	t.Run("zero lease restores the old behaviour", func(t *testing.T) {
 		t.Parallel()
 		tr, _ := trippedTracker()
 		tr.probeLease = 0
-		requireOrder(t, probeOrder(tr, "a", "b"), "a", "b")
+		if tr.claimProbe("a") {
+			t.Fatal("claimed with the lease off")
+		}
 		requireOrder(t, probeOrder(tr, "a", "b"), "a", "b")
 	})
 
@@ -114,10 +130,14 @@ func TestBreakerProbe(t *testing.T) {
 		b := newSharedBreaker(l, "req", []string{"a", "b"}, 3, time.Second, time.Minute, time.Minute)
 		tr.share(b)
 		b.apply([]int64{time.Now().Add(-time.Second).UnixMilli(), 0, 1, 0, 0, 0})
-		requireOrder(t, probeOrder(tr, "a", "b"), "a", "b")
+		if !tr.claimProbe("a") || tr.claimProbe("a") {
+			t.Fatal("want exactly one claim")
+		}
 		requireOrder(t, probeOrder(tr, "a", "b"), "b", "a")
 		tr.record("a", true)
 		requireOrder(t, probeOrder(tr, "a", "b"), "a", "b")
-		requireOrder(t, probeOrder(tr, "a", "b"), "a", "b")
+		if tr.claimProbe("a") {
+			t.Fatal("claimed after success")
+		}
 	})
 }

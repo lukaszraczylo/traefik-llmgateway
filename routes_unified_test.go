@@ -22,6 +22,7 @@ import (
 	"time"
 
 	"github.com/stretchr/testify/assert"
+	"github.com/stretchr/testify/require"
 )
 
 // newUnifiedRequest builds a POST request against the unified routes,
@@ -3342,4 +3343,85 @@ func TestNew_MaxRequestBytes_ClampedAndDefaulted(t *testing.T) {
 			}
 		})
 	}
+}
+
+// halfOpenAlphaGateway has alpha tripped with its cooldown over. Alpha holds every request until release
+// is closed or the client gives up.
+func halfOpenAlphaGateway(t *testing.T) (gw *Gateway, alphaCalls *atomic.Int64, release chan struct{}) {
+	t.Helper()
+	alphaCalls = &atomic.Int64{}
+	release = make(chan struct{})
+	alpha := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		alphaCalls.Add(1)
+		_, _ = io.Copy(io.Discard, r.Body)
+		select {
+		case <-release:
+		case <-r.Context().Done():
+			return
+		}
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = w.Write([]byte(successRespBody))
+	}))
+	t.Cleanup(alpha.Close)
+	beta := jsonServer(http.StatusOK, successRespBody)
+	t.Cleanup(beta.Close)
+
+	h, err := New(context.Background(), http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}), twoProviderFailoverConfig(alpha, beta), "llmgw")
+	require.NoError(t, err)
+	gw, ok := h.(*Gateway)
+	require.True(t, ok)
+	for i := 0; i < requestBreakerFailureThreshold; i++ {
+		gw.failoverHealth.record("alpha", false)
+	}
+	later := time.Now().Add(requestBreakerOpenDuration + time.Second)
+	gw.failoverHealth.nowFn = func() time.Time { return later }
+	return gw, alphaCalls, release
+}
+
+func sharedModelRequest(t *testing.T) *http.Request {
+	t.Helper()
+	body := map[string]any{"model": "shared", "messages": []any{map[string]any{"role": "user", "content": "hi"}}}
+	return newUnifiedRequest(t, http.MethodPost, "/v1/chat/completions", "sk-alice", body)
+}
+
+func TestHandleChat_BreakerProbe_SecondRequestPutsProbedProviderLast(t *testing.T) {
+	gw, alphaCalls, release := halfOpenAlphaGateway(t)
+
+	first := httptest.NewRecorder()
+	req := sharedModelRequest(t)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		gw.ServeHTTP(first, req)
+	}()
+	require.Eventually(t, func() bool { return alphaCalls.Load() == 1 }, 10*time.Second, time.Millisecond)
+
+	second := httptest.NewRecorder()
+	// Without the lease this request reaches alpha and waits: the deadline turns that into a failure.
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	gw.ServeHTTP(second, sharedModelRequest(t).WithContext(ctx))
+	assert.Equal(t, http.StatusOK, second.Code)
+	assert.Equal(t, int64(1), alphaCalls.Load(), "the second request must go to beta")
+
+	close(release)
+	<-done
+	assert.Equal(t, http.StatusOK, first.Code)
+}
+
+func TestHandleChat_BreakerProbe_ClientCancelReleasesTheLease(t *testing.T) {
+	gw, alphaCalls, _ := halfOpenAlphaGateway(t)
+
+	ctx, cancel := context.WithCancel(context.Background())
+	req := sharedModelRequest(t).WithContext(ctx)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		gw.ServeHTTP(httptest.NewRecorder(), req)
+	}()
+	require.Eventually(t, func() bool { return alphaCalls.Load() == 1 }, 10*time.Second, time.Millisecond)
+	cancel()
+	<-done
+
+	assert.True(t, gw.failoverHealth.claimProbe("alpha"), "a canceled probe must free the lease")
 }

@@ -680,6 +680,8 @@ func (g *Gateway) runMeteredCall(sw *statusTrackingWriter, r *http.Request, scop
 			fbGuard = newFirstByteGuard(fbCancel, plan.firstByte)
 			ctx = withFirstByteGuard(ctx, fbGuard)
 		}
+		// Claimed here, not when the candidates are ordered: only this attempt is certain to reach the provider.
+		probing := g.failover.enabled && g.failoverHealth.claimProbe(providerName)
 		result, callErr := call(cand.adapter, ctx, respWriter, attemptReq)
 		endUpstream()
 		if fbGuard != nil {
@@ -716,6 +718,8 @@ func (g *Gateway) runMeteredCall(sw *statusTrackingWriter, r *http.Request, scop
 		if g.failover.enabled {
 			if success, ok := requestHealthOutcome(callErr); ok {
 				g.failoverHealth.record(providerName, success)
+			} else if probing {
+				g.failoverHealth.releaseProbe(providerName)
 			}
 		}
 
