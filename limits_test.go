@@ -3620,3 +3620,29 @@ func TestAccountWith_ZeroValueExtras_AddsNoFailoverLatencyOrCacheEntries(t *test
 		}
 	}
 }
+
+func TestMemoryStore_IncrMultiReadsTheClockOncePerBatch(t *testing.T) {
+	t.Parallel()
+	m := newMemoryStore()
+	now := time.Unix(1_800_000_000, 0)
+	reads := 0
+	m.nowFn = func() time.Time { reads++; return now }
+
+	entries := []counterIncr{
+		{key: "a", delta: 1, ttl: time.Minute},
+		{key: "a", delta: 2, ttl: time.Hour},
+		{key: "b", delta: 7, ttl: time.Minute, absolute: true},
+		{key: "b", delta: 1, ttl: time.Minute},
+		{key: "b", delta: 3, ttl: time.Minute, absolute: true},
+	}
+	got, err := m.incrMulti(entries)
+	require.NoError(t, err)
+	require.Equal(t, []int64{1, 3, 7, 8, 3}, got)
+	require.Equal(t, 1, reads)
+	require.Equal(t, now.Add(time.Minute), m.data["a"].expiry, "an existing key keeps its expiry")
+
+	now = now.Add(time.Minute)
+	got, err = m.incrMulti(entries[:1])
+	require.NoError(t, err)
+	require.Equal(t, []int64{1}, got, "an expired key starts again")
+}

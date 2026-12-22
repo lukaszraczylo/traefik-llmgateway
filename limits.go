@@ -414,7 +414,7 @@ func clampTTL(ttl, enforceTTL time.Duration) time.Duration {
 // instance is rebuilt on every config reload, and any ticker or goroutine
 // started here would leak on rebuild instead of being collected with the
 // rest of the old instance. Expired entries are instead swept
-// opportunistically from applyIncr, at most once every sweepEvery.
+// opportunistically on writes, at most once every sweepEvery.
 type memoryStore struct {
 	data      map[string]*memoryEntry
 	nowFn     func() time.Time // injected for tests; defaults to time.Now
@@ -510,23 +510,35 @@ func (m *memoryStore) getMulti(keys []string) ([]int64, error) {
 	return out, nil
 }
 
-// incrMulti implements counterStore by looping over applyIncr:
-// memoryStore's in-process map access is already effectively free per
-// key, so there is no round-trip cost to batch away — this exists purely
-// so memoryStore satisfies counterStore's incrMulti contract for the
-// limiter's nil-store fallback path (storeIncrMulti). Each entry's own
-// ttl is clamped with ITS OWN enforceTTL floor (clampTTL), not incrBy's
-// floor-less clamp — this is the window-aware path real enforcement
-// (checkAndCount/account) relies on; see counterIncr.enforceTTL's own
-// doc comment for the bug this fixes.
+// incrMulti implements counterStore. One lock and one clock read serve the
+// whole batch. Each entry's ttl is clamped with its own enforceTTL floor
+// (clampTTL), and only when the entry is created; see counterIncr.enforceTTL.
 func (m *memoryStore) incrMulti(entries []counterIncr) ([]int64, error) {
 	out := make([]int64, len(entries))
-	for i, e := range entries {
-		if e.absolute {
-			out[i] = m.applySet(e.key, e.delta, clampTTL(e.ttl, e.enforceTTL))
-			continue
+	if len(entries) == 0 {
+		return out, nil
+	}
+	now := m.now()
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	if now.Sub(m.lastSweep) >= sweepEvery {
+		m.sweepLocked(now)
+		m.lastSweep = now
+	}
+	for i := range entries {
+		e := &entries[i]
+		cur, ok := m.data[e.key]
+		if !ok || e.absolute || !now.Before(cur.expiry) {
+			cur = &memoryEntry{expiry: now.Add(clampTTL(e.ttl, e.enforceTTL))}
+			m.data[e.key] = cur
 		}
-		out[i] = m.applyIncr(e.key, e.delta, clampTTL(e.ttl, e.enforceTTL))
+		if e.absolute {
+			cur.value = e.delta
+		} else {
+			cur.value += e.delta
+		}
+		out[i] = cur.value
 	}
 	return out, nil
 }
