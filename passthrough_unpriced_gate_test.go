@@ -62,6 +62,8 @@ func newGateEnv(t *testing.T, mutate func(*Config)) *gateEnv {
 		t.Fatal("handler is not *Gateway")
 	}
 	gw.limiter.spawn = func(f func()) { f() }
+	// The request line is not part of the gateway log that the bound tests measure.
+	gw.requestOut = io.Discard
 	return &gateEnv{gw: gw, h: h, calls: &calls, lastBody: &lastBody}
 }
 

@@ -9,6 +9,7 @@ import (
 // nonSecretConfigKeys lists every string-valued JSON key in Config reviewed as
 // non-secret. A new key must be classified here or in the redaction sets.
 var nonSecretConfigKeys = map[string]bool{
+	"breakerProbeLease": true, "slowAfter": true,
 	"agents": true, "anonymousGroup": true, "promptCache": true, "inject": true, "key": true, "thinking": true, "offBelowMaxTokens": true, "allowedCIDRs": true, "backoff": true, "cacheTTL": true, "maxDelay": true,
 	"card": true, "discoveryInterval": true, "embeddingsDialect": true, "rerankDialect": true, "file": true, "group": true,
 	"groups": true, "maxOpenDuration": true, "mcpServers": true,
