@@ -1085,10 +1085,10 @@ A Redis that answers slowly, but answers, adds its delay to each request. The ga
 
 - An answer later than 500 ms is slow.
 - With `failOpen: true`, a request waits 500 ms at most for each limit write. Then it uses the in-process counters. The Redis write continues, so the shared counters keep the count.
-- With `failOpen: false`, a request always waits for the answer. A slow answer does not refuse that request.
-- Three slow answers one after another, with no fast answer between them, count as a store failure. Calls that wait on the same stall count as one slow answer.
-- After this failure, `failOpen` decides for 5 seconds: the in-process counters with `true`, or `503` with `false`. A Redis that stays slower than 500 ms therefore refuses most requests with `failOpen: false`.
-- With `failOpen: true`, one call at a time then tests Redis, until one answer is fast.
+- With `failOpen: false`, the bound has no effect. A request waits for the answer, and a slow answer never refuses a request. Only a Redis error counts as a store failure.
+- With `failOpen: true`, three slow answers one after another, with no fast answer between them, count as a store failure. Calls that wait on the same stall count as one slow answer.
+- After this failure, the gateway uses the in-process counters for 5 seconds.
+- After that, one call at a time tests Redis, until one answer is fast.
 
 The bound does not apply to the response cache, the shared state or the admin reads.
 

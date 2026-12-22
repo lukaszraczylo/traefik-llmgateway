@@ -53,6 +53,11 @@ func (s *slowStore) incrMulti(entries []counterIncr) ([]int64, error) {
 	return s.memoryStore.incrMulti(entries)
 }
 
+func (s *slowStore) incrAndGetMulti(entries []counterIncr, reads []string) ([]int64, []int64, error) {
+	time.Sleep(time.Duration(s.delay.Load()))
+	return s.memoryStore.incrAndGetMulti(entries, reads)
+}
+
 var slowTestEntry = []counterIncr{{key: "k", delta: 1, ttl: time.Hour}}
 
 func newSlowLimiter(store counterStore, failOpen bool, after time.Duration) *limiter {
@@ -141,20 +146,32 @@ func TestLimiter_SlowStore(t *testing.T) {
 		}
 	})
 
-	t.Run("fail closed waits, then refuses after repeated slow answers", func(t *testing.T) {
+	t.Run("fail closed admits every slow answer and keeps the latch shut", func(t *testing.T) {
 		t.Parallel()
 		s := &slowStore{memoryStore: newMemoryStore()}
-		s.delay.Store(int64(20 * time.Millisecond))
+		s.delay.Store(int64(5 * time.Millisecond))
 		l := newSlowLimiter(s, false, time.Millisecond)
+		scopes := []limitScope{{kind: "user", id: "u", limits: &LimitsConfig{RequestsPerDay: 100}}}
 
-		for i := 0; i < storeSlowStreak; i++ {
-			time.Sleep(time.Millisecond)
-			if v, ok := l.storeIncrMulti(slowTestEntry); !ok || v[0] != int64(i+1) {
-				t.Fatalf("call %d: got %v %v, want the store answer", i, v, ok)
+		admitted := 0
+		for i := 0; i < 8; i++ {
+			if l.checkAndCount(scopes) == nil {
+				admitted++
 			}
+			time.Sleep(time.Millisecond)
 		}
-		if _, ok := l.storeIncrMulti(slowTestEntry); ok {
-			t.Fatal("request admitted while the latch must be open")
+		if admitted != 8 || l.storeLatched() {
+			t.Fatalf("admitted %d of 8, latched %v", admitted, l.storeLatched())
+		}
+	})
+
+	t.Run("fail closed still latches on an error", func(t *testing.T) {
+		t.Parallel()
+		s := newGatedStore()
+		s.err = errors.New("boom")
+		l := newSlowLimiter(s, false, time.Minute)
+		if _, ok := l.storeIncrMulti(slowTestEntry); ok || !l.storeLatched() {
+			t.Fatalf("ok %v, latched %v", ok, l.storeLatched())
 		}
 	})
 

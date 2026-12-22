@@ -986,8 +986,8 @@ type limiter struct {
 	// not "is the store currently failing" (storeLatched already answers
 	// that question for the enforcement path).
 	lastErrMsg string
-	// slowAfter bounds the wait for one limit store call; 0 waits for the client's own deadline and
-	// never counts a slow answer.
+	// slowAfter bounds the wait for one limit store call when failOpen is true; 0 waits for the client's own
+	// deadline and never counts a slow answer.
 	slowAfter time.Duration
 	// slowStreak is guarded by logMu.
 	slowStreak int
@@ -1461,18 +1461,14 @@ var errStoreSlow = errors.New("limit store answers too slowly")
 
 // callStore runs one write against the configured store and returns nil when the fail policy must decide instead.
 // With failOpen it waits slowAfter at most: the call still completes, so the store keeps its counts.
-// With failOpen false it always waits, because giving up would refuse a request the store can still admit.
+// With failOpen false slowness is ignored, because giving up would refuse a request the store can still admit.
 func (l *limiter) callStore(op string, call func() *storeReply) *storeReply {
 	if l.slowAfter <= 0 || !l.failOpen {
-		started := time.Now()
 		r := call()
 		if r.err != nil {
 			l.countStoreError(op)
 			l.recordStoreFailure(r.err)
 			return nil
-		}
-		if l.slowAfter > 0 {
-			l.judgeStoreAnswer(started, time.Since(started) >= l.slowAfter)
 		}
 		return r
 	}
