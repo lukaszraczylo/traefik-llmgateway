@@ -8,6 +8,7 @@ import (
 	"math/bits"
 	"strconv"
 	"strings"
+	"sync/atomic"
 )
 
 const (
@@ -24,6 +25,8 @@ const (
 	smartV3CJKLast = 0xed
 	// smartV3HardMax caps the hard-subject count, which is only informative while small.
 	smartV3HardMax = 4
+	// smartV3ShadowEvery samples the v3 shadow: scoring every request costs about as much as v2 itself under yaegi.
+	smartV3ShadowEvery = 8
 	// smartV3Shape marks shape tokens, which no word can collide with before hashing.
 	smartV3Shape = "\x01"
 )
@@ -91,6 +94,13 @@ func (f *smartFeatures) v3Features() []int {
 // smartV3Model is the decoded linear model: one weight per bucket and head.
 type smartV3Model struct {
 	mid, top []byte
+	// seen counts the requests offered to the shadow; it follows two slices, so it stays 64-bit aligned.
+	seen uint64
+}
+
+// sampleShadow reports whether this request is one the v3 shadow scores, starting with the first.
+func (m *smartV3Model) sampleShadow() bool {
+	return atomic.AddUint64(&m.seen, 1)%smartV3ShadowEvery == 1
 }
 
 func loadSmartV3Model() (*smartV3Model, error) {

@@ -120,17 +120,22 @@ func TestSmartV3ShadowNeverChangesLive(t *testing.T) {
 	t.Parallel()
 	on := v3ShadowRouter(t, smartClassifierV2, "")
 	off := v3ShadowRouter(t, smartClassifierV2, smartShadowOff)
+	sampled, total := 0, 0
 	for c, conv := range pinConversations(t, 20) {
 		liveOn, stateOn := pinReplay(on, conv)
 		liveOff, stateOff := pinReplay(off, conv)
 		require.Equal(t, stateOff, stateOn, "conversation %d", c)
 		for i := range liveOn {
-			require.NotEqual(t, -1, liveOn[i].shadowRank)
 			require.Equal(t, -1, liveOff[i].shadowRank)
+			if liveOn[i].shadowRank >= 0 {
+				sampled++
+			}
+			total++
 			liveOn[i].shadowRank = -1
 			require.Equal(t, liveOff[i], liveOn[i])
 		}
 	}
+	assert.Equal(t, (total+smartV3ShadowEvery-1)/smartV3ShadowEvery, sampled, "one request in %d is scored", smartV3ShadowEvery)
 }
 
 func TestSmartClassifierV3RoutesLive(t *testing.T) {

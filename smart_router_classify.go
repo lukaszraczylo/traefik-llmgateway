@@ -178,7 +178,7 @@ func classifySmartWith(rt *smartRouter, req map[string]any, endpoint string, f *
 	if rt.shadowV2 {
 		out.shadowRank = classifySmartV2With(rt, req, endpoint, f, sc, nil).rank
 	}
-	if rt.shadowV3 {
+	if rt.shadowV3 && rt.v3.sampleShadow() {
 		out.shadowRank = smartShadowV3OfV1(rt, req, endpoint, f)
 	}
 	return out
@@ -569,7 +569,8 @@ func classifySmartV2With(rt *smartRouter, req map[string]any, endpoint string, f
 		}
 		out.floorCause = smartCauseFor(rt, out, floorCause)
 		out.scoredText = f.system
-		if rt.shadowEnabled() {
+		if rt.shadow != nil || (rt.shadowV3 && rt.classifier == smartClassifierV2 && rt.v3.sampleShadow()) ||
+			(rt.shadowV2 && rt.classifier == smartClassifierV3) {
 			out.shadowRank = out.rank
 		}
 		return out
@@ -710,7 +711,7 @@ func (rt *smartRouter) shadowVerdict(f *smartFeatures, hint smartSessionHint) (s
 	switch {
 	case rt.shadow != nil:
 		return scoreSmartV2(rt, f, *rt.shadow, hint), true
-	case rt.shadowV3 && rt.classifier == smartClassifierV2:
+	case rt.shadowV3 && rt.classifier == smartClassifierV2 && rt.v3.sampleShadow():
 		return scoreSmartV3(rt, f, false), true
 	case rt.shadowV2 && rt.classifier == smartClassifierV3:
 		return scoreSmartV2(rt, f, rt.weights, hint), true
