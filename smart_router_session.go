@@ -567,13 +567,48 @@ func (rs *routerSessions) put(key string, st smartSession, ttl time.Duration) {
 		return
 	}
 	val := smartSessionEncode(st)
+	rs.spawn(func() { rs.write(key, val, ttl) })
+}
+
+func (rs *routerSessions) write(key string, val []byte, ttl time.Duration) {
+	if rs.latched(rs.nowFn()) {
+		return
+	}
+	if err := rs.store.setEx(key, val, ttl); err != nil {
+		rs.recordFailure(err, rs.nowFn())
+	}
+}
+
+// update applies change to base in the LRU at once. Off the request path, it applies change again to the
+// merge with Redis, so a late turn keeps what another replica wrote. A write between that GET and SET is
+// lost in Redis, but the replica that made it still holds it and merges it on its next read.
+func (rs *routerSessions) update(key string, base smartSession, ttl time.Duration, change func(smartSession) (smartSession, bool)) {
+	st, changed := change(base)
+	if !changed {
+		return
+	}
+	rs.lru.put(key, st)
+	if rs.store == nil || rs.spawn == nil {
+		return
+	}
 	rs.spawn(func() {
 		if rs.latched(rs.nowFn()) {
 			return
 		}
-		if err := rs.store.setEx(key, val, ttl); err != nil {
+		raw, ok, err := rs.store.getBytes(key)
+		if err != nil {
 			rs.recordFailure(err, rs.nowFn())
+			return
 		}
+		out := st
+		if remote, decoded := smartSessionDecode(raw); ok && decoded {
+			merged, write := change(smartSessionMerge(base, remote))
+			if !write {
+				return
+			}
+			out = merged
+		}
+		rs.write(key, smartSessionEncode(out), ttl)
 	})
 }
 
@@ -696,21 +731,23 @@ func (g *Gateway) onRouterOutcome(plan *routerPlan, attempt int, served, bad boo
 	if first < 0 || servedRank < 0 {
 		return
 	}
-	st := sc.next
+	base := sc.next
 	if mem, ok := g.routerSessions.lru.get(sc.key); ok {
-		st = smartSessionRaisePin(mem, st)
+		base = smartSessionRaisePin(mem, base)
 	}
-	changed := false
-	if rt.session.live && plan.fallbackAt == 0 {
-		st, changed = smartSessionOutcome(st, first, servedRank, len(rt.tiers)-1, served, bad)
-	}
-	if served && !st.answered && st.askHash == sc.next.askHash {
-		st.answered = true
-		changed = true
-	}
-	if changed {
-		g.routerSessions.put(sc.key, st, time.Duration(rt.session.ttl)*time.Second)
-	}
+	outcomePins := rt.session.live && plan.fallbackAt == 0
+	top, askHash := len(rt.tiers)-1, sc.next.askHash
+	g.routerSessions.update(sc.key, base, time.Duration(rt.session.ttl)*time.Second, func(st smartSession) (smartSession, bool) {
+		changed := false
+		if outcomePins {
+			st, changed = smartSessionOutcome(st, first, servedRank, top, served, bad)
+		}
+		if served && !st.answered && st.askHash == askHash {
+			st.answered = true
+			changed = true
+		}
+		return st, changed
+	})
 }
 
 // warnRouterSessions notes session settings that do nothing or stay per instance.

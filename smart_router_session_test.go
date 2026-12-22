@@ -577,7 +577,7 @@ func TestNoPromptTextStored(t *testing.T) {
 			t.Errorf("smartSession.%s is a %s: sessions hold small integers only", typ.Field(i).Name, typ.Field(i).Type.Kind())
 		}
 	}
-	assert.Equal(t, store.gets, 4, "one GET per request")
+	assert.Equal(t, 8, store.gets, "each request reads once to plan and once before its outcome write")
 }
 
 func TestSessionMissMatchesStateless(t *testing.T) {
@@ -980,4 +980,83 @@ func TestSessionPinReport(t *testing.T) {
 		}
 		t.Logf("layout %s:\n%s", l.name, b.String())
 	}
+}
+
+// lateTurn opens one conversation on a slow replica at tier low and then on a second replica at newerRank.
+func lateTurn(t *testing.T, store routerStateStore, newerRank int, spawn func(func())) (*Gateway, *routerPlan, func() smartSession) {
+	t.Helper()
+	now := time.Unix(1_800_000_000, 0)
+	clock := func() time.Time { return now }
+	replica := func(sp func(func())) *Gateway {
+		return &Gateway{routerSessions: newRouterSessions(store, sp, clock, nil)}
+	}
+	rt := &smartRouter{name: "r", tiers: []smartTier{{name: "low"}, {name: "mid"}, {name: "high"}}}
+	rt.session = smartSessionCfg{header: "X-Session-Id", ttl: 3600, idle: 1800, decayAsks: 3, regen: 120, toolStreak: 3, live: true}
+	turn := func(g *Gateway, askHash, rank int) *smartSessionRun {
+		sc := g.routerSessions.open(rt, map[string]any{"prompt_cache_key": "conv-1"}, &smartFeatures{}, nil, nil)
+		next := sc.sess
+		next.found, next.askHash, next.seenAt, next.askAt, next.answered = true, askHash, sc.now, sc.now, false
+		sc.finish(next, rank, rank)
+		g.storeSession(sc)
+		return sc
+	}
+	a := replica(syncSpawn)
+	slow := turn(a, 111, 0)
+	now = now.Add(20 * time.Second)
+	turn(replica(syncSpawn), 222, newerRank)
+	now = now.Add(20 * time.Second)
+	a.routerSessions.spawn = spawn
+	plan := &routerPlan{sess: slow, entries: []routerPlanEntry{{tier: "low"}, {tier: "mid"}, {tier: "high"}}}
+	return a, plan, func() smartSession { return replica(syncSpawn).routerSessions.get(slow.key) }
+}
+
+func TestSessionLateOutcomeKeepsNewerState(t *testing.T) {
+	t.Parallel()
+	cases := map[string]struct {
+		newer, attempt, pin int
+		served, bad         bool
+	}{
+		"answered":   {newer: 2, served: true, pin: 2},
+		"bad":        {newer: 2, served: true, bad: true, pin: 2},
+		"escalated":  {newer: 2, attempt: 1, served: true, pin: 2},
+		"raises pin": {newer: 0, attempt: 1, served: true, bad: true, pin: 2},
+	}
+	for name, c := range cases {
+		t.Run(name, func(t *testing.T) {
+			t.Parallel()
+			a, plan, stored := lateTurn(t, newStubStore(), c.newer, syncSpawn)
+			a.onRouterOutcome(plan, c.attempt, c.served, c.bad)
+			got := stored()
+			assert.Equal(t, c.pin, got.pin)
+			assert.Equal(t, 222, got.askHash)
+			assert.False(t, got.answered, "the answer belongs to the older ask")
+		})
+	}
+}
+
+func TestSessionOutcomeReadsStoreOffRequest(t *testing.T) {
+	t.Parallel()
+	store := newStubStore()
+	var queued []func()
+	a, plan, _ := lateTurn(t, store, 0, func(f func()) { queued = append(queued, f) })
+	gets, sets := store.counts()
+	a.onRouterOutcome(plan, 0, true, true)
+	g, s := store.counts()
+	assert.Equal(t, [2]int{gets, sets}, [2]int{g, s}, "no redis command on the request goroutine")
+	for _, f := range queued {
+		f()
+	}
+	g, s = store.counts()
+	assert.Equal(t, [2]int{gets + 1, sets + 1}, [2]int{g, s})
+}
+
+func TestSessionOutcomeSkipsWriteOnRedisError(t *testing.T) {
+	t.Parallel()
+	store := newStubStore()
+	a, plan, _ := lateTurn(t, store, 0, syncSpawn)
+	store.getErr = errors.New("down")
+	_, sets := store.counts()
+	a.onRouterOutcome(plan, 0, true, false)
+	_, s := store.counts()
+	assert.Equal(t, sets, s, "a write without a read can lose a newer state")
 }
