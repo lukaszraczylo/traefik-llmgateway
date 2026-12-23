@@ -72,6 +72,8 @@ type smartExtract struct {
 
 // smartClassification is the full result of scoring one request.
 type smartClassification struct {
+	// scores holds the ranks of the two scores alone; nil when no shadow scored the ask.
+	scores     *smartScorePair
 	reason     string
 	scoredText string
 	// intent is the v2 intent name of the scored ask; empty when no ask was scored.
@@ -84,9 +86,7 @@ type smartClassification struct {
 	bumpCause string
 	// mathHits lists the math markers that the ask matched when the ask has the math intent.
 	mathHits []string
-	// scores holds the ranks of the two scores alone; nil when no shadow scored the ask.
-	scores *smartScorePair
-	rank   int
+	rank     int
 	// shadowRank is the rank the router's shadowWeights would have chosen, or -1 when unset.
 	shadowRank int
 	// score is the router's score before any risk margin, and hardRank the highest floor or keyword
