@@ -83,7 +83,9 @@ type adminRouterStatsView struct {
 	Reasons     []adminRouterCountView      `json:"reasons"`
 	Escalations []adminRouterEscalationView `json:"escalations"`
 	Shadow      []adminRouterShadowView     `json:"shadow"`
-	Outcomes    []adminRouterOutcomeView    `json:"outcomes"`
+	// ShadowAsks counts new asks by the tiers of the two scores alone, before sessions, rules and floors.
+	ShadowAsks []adminRouterShadowView  `json:"shadowAsks"`
+	Outcomes   []adminRouterOutcomeView `json:"outcomes"`
 	// Decision is the heuristic-vs-model tier matrix; DecisionOutcomes has one row per outcome when the router has a decision block.
 	Decision         []adminRouterDecisionTierView `json:"decision"`
 	DecisionOutcomes []adminRouterCountView        `json:"decisionOutcomes"`
@@ -290,6 +292,7 @@ func buildAdminRouterStats(rt *smartRouter, c routerCounters) adminRouterStatsVi
 		return a.To < b.To
 	})
 	st.Shadow = buildAdminRouterShadow(rt, c.shadow)
+	st.ShadowAsks = buildAdminRouterShadow(rt, c.shadowAsks)
 	st.Outcomes = buildAdminRouterOutcomes(rt, c.outcomes)
 	st.Decision = buildAdminRouterDecisionTiers(rt, c.decMx)
 	st.DecisionOutcomes = buildAdminRouterDecisionOutcomes(rt, c.decs)

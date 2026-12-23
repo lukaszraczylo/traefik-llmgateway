@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { routerPanelModel, shadowShift } from '@/lib/router-panel'
+import { routerPanelModel, shadowAgreement, shadowShift } from '@/lib/router-panel'
 import type { AdminRouterView } from '@/types/api'
 
 function view(over: Partial<AdminRouterView> = {}): AdminRouterView {
@@ -69,6 +69,16 @@ describe('routerPanelModel', () => {
       }),
     )
     expect(m.shadow).toEqual({ rows: ['low', 'mid', 'top'], cols: ['low', 'mid', 'top'], values: [[9, 2, 0], [0, 0, 0], [4, 0, 0]] })
+  })
+
+  it('builds the new-ask matrix apart from the full one and measures both', () => {
+    const m = routerPanelModel(
+      view({ stats: { ...view().stats!, shadow: [{ live: 'top', shadow: 'top', count: 9 }], shadowAsks: [{ live: 'low', shadow: 'low', count: 1 }, { live: 'low', shadow: 'mid', count: 2 }] } }),
+    )
+    expect(shadowAgreement(m.shadow!)).toBe(100)
+    expect(shadowAgreement(m.shadowAsks!)).toBe(33)
+    expect(shadowShift(m.shadowAsks!)).toEqual({ lower: 0, higher: 2 })
+    expect(routerPanelModel(view()).shadowAsks).toBeNull()
   })
 
   it('split percentages sum to 100', () => {

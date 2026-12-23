@@ -17,8 +17,8 @@ const (
 	rv3Primes    = "Prove that there are infinitely many primes of the form 4k+3 and analyse the error term."
 )
 
-// rv3ShadowCounts returns the number of shadow matrix cells of each router in the admin overview.
-func rv3ShadowCounts(handler http.Handler) (map[string]int, error) {
+// rv3ShadowCounts returns the number of shadow matrix cells and of new-ask cells of each router in the admin overview.
+func rv3ShadowCounts(handler http.Handler) (map[string][2]int, error) {
 	req := httptest.NewRequest(http.MethodGet, "/admin/api/overview", nil)
 	req.Header.Set("Authorization", "Bearer "+rsKey)
 	rec := httptest.NewRecorder()
@@ -27,16 +27,17 @@ func rv3ShadowCounts(handler http.Handler) (map[string]int, error) {
 		Routers []struct {
 			Name  string `json:"name"`
 			Stats struct {
-				Shadow []json.RawMessage `json:"shadow"`
+				Shadow     []json.RawMessage `json:"shadow"`
+				ShadowAsks []json.RawMessage `json:"shadowAsks"`
 			} `json:"stats"`
 		} `json:"routers"`
 	}
 	if err := json.Unmarshal(rec.Body.Bytes(), &body); err != nil {
 		return nil, fmt.Errorf("GET /admin/api/overview: status=%d: %w", rec.Code, err)
 	}
-	out := make(map[string]int, len(body.Routers))
+	out := make(map[string][2]int, len(body.Routers))
 	for _, r := range body.Routers {
-		out[r.Name] = len(r.Stats.Shadow)
+		out[r.Name] = [2]int{len(r.Stats.Shadow), len(r.Stats.ShadowAsks)}
 	}
 	return out, nil
 }
@@ -71,8 +72,8 @@ func exerciseRouterV3(i *interp.Interpreter, pkgName string) error {
 	if err != nil {
 		return err
 	}
-	if counts["rv3-shadowed"] != 1 || counts["rv3-off"] != 0 {
-		return fmt.Errorf("shadow cells = %v, want 1 for rv3-shadowed and 0 for rv3-off", counts)
+	if counts["rv3-shadowed"] != [2]int{1, 1} || counts["rv3-off"] != [2]int{0, 0} {
+		return fmt.Errorf("shadow cells = %v, want [1 1] for rv3-shadowed and [0 0] for rv3-off", counts)
 	}
 
 	for n := 0; n <= rv3TopSample; n++ {

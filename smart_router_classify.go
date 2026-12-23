@@ -84,7 +84,9 @@ type smartClassification struct {
 	bumpCause string
 	// mathHits lists the math markers that the ask matched when the ask has the math intent.
 	mathHits []string
-	rank     int
+	// scores holds the ranks of the two scores alone; nil when no shadow scored the ask.
+	scores *smartScorePair
+	rank   int
 	// shadowRank is the rank the router's shadowWeights would have chosen, or -1 when unset.
 	shadowRank int
 	// score is the router's score before any risk margin, and hardRank the highest floor or keyword
@@ -100,6 +102,11 @@ type smartClassification struct {
 	// margin is the score points that the risk margin added.
 	margin   int
 	hasImage bool
+}
+
+// smartScorePair is the rank of the live score and of the shadow score, before session pins, rules and floors.
+type smartScorePair struct {
+	live, shadow int
 }
 
 // smartAssist returns the model's view for a near-boundary request; nil means no assist.
@@ -643,6 +650,7 @@ func classifySmartV2With(rt *smartRouter, req map[string]any, endpoint string, f
 		sc.finish(next, out.rank, smartPinRank(&rt.session, f, verdict, routeRank, routeReason, smartMaxInt(floorRank, kwRank), out.rank))
 	}
 	if shadow, ok := rt.shadowVerdict(f, hint); ok {
+		out.scores = &smartScorePair{live: verdict.rank, shadow: shadow.rank}
 		shadowRank := shadow.rank
 		if sc != nil {
 			shadowRank, _, _ = smartSessionRoute(&rt.session, top, f, sc.sess, shadow, sc.now, askHash)

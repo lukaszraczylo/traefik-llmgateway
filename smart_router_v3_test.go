@@ -136,6 +136,7 @@ func TestSmartV3ShadowNeverChangesLive(t *testing.T) {
 			}
 			total++
 			liveOn[i].shadowRank = -1
+			liveOn[i].scores = nil
 			require.Equal(t, liveOff[i], liveOn[i])
 		}
 	}

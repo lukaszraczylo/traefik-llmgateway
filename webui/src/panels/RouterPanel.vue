@@ -6,7 +6,7 @@ import RouterForm from '@/components/forms/RouterForm.vue'
 import { decisionView } from '@/lib/decision-view'
 import { formatCompactCount, formatExactInt } from '@/lib/format'
 import { formatSel } from '@/lib/panel-selection'
-import { routerPanelModel, shadowShift } from '@/lib/router-panel'
+import { routerPanelModel, shadowAgreement, shadowShift } from '@/lib/router-panel'
 import { useModelsStore } from '@/stores/models'
 import { useNavStore } from '@/stores/nav'
 import DetailPanel from '@/widgets/DetailPanel.vue'
@@ -29,15 +29,14 @@ const requests = computed(() => view.value?.stats?.requests ?? 0)
 const scope = computed(() => (view.value?.stats?.scope === 'shared' ? 'all replicas, this month (UTC)' : 'this gateway instance, since start'))
 const escalations = computed(() => view.value?.stats?.escalations ?? [])
 const reasonTotal = computed(() => model.value?.reasons.reduce((a, r) => a + r.count, 0) ?? 0)
-const agreement = computed(() => {
-  const m = model.value?.shadow
-  if (!m) return null
-  const total = m.values.flat().reduce((a, b) => a + b, 0)
-  const same = m.values.reduce((a, row, i) => a + row[i], 0)
-  return total > 0 ? Math.round((same * 100) / total) : null
+const shadows = computed(() => {
+  const m = model.value
+  if (!m) return []
+  return [
+    { key: 'asks', title: 'New asks, by score alone', matrix: m.shadowAsks },
+    { key: 'all', title: 'All sampled requests, with session pins and floors', matrix: m.shadow },
+  ].flatMap(({ key, title, matrix }) => (matrix ? [{ key, title, matrix, agreement: shadowAgreement(matrix), shift: shadowShift(matrix) }] : []))
 })
-
-const shift = computed(() => (model.value?.shadow ? shadowShift(model.value.shadow) : null))
 
 const tierValue = (count: number, pct: number): string => `${formatCompactCount(count)} · ${pct}%`
 
@@ -131,30 +130,30 @@ watch(() => props.id, () => (snippetOpen.value = false))
         </PanelSection>
 
         <PanelSection v-if="model.shadow || view.shadowEnabled" title="Shadow classifier">
-          <p v-if="!model.shadow" class="text-muted-foreground m-0 text-sm">Shadow scoring is on. No requests compared yet.</p>
-          <template v-else>
-          <p class="text-muted-foreground m-0 text-xs">
-            Rows: live tier. Columns: shadow tier.<template v-if="agreement !== null"> Agreement <span class="font-mono tabular-nums">{{ agreement }}%</span>.</template>
-          </p>
-          <p v-if="shift" class="text-muted-foreground m-0 text-xs" data-testid="shadow-shift">
-            The shadow routes <span class="font-mono tabular-nums">{{ formatExactInt(shift.lower) }}</span> requests lower and
-            <span class="font-mono tabular-nums">{{ formatExactInt(shift.higher) }}</span> higher.
-          </p>
-          <div data-wb-ignore-numeric>
-            <Heatmap
-              :values="model.shadow.values"
-              :row-labels="model.shadow.rows"
-              :col-labels="model.shadow.cols"
-              tone="info"
-              :levels="5"
-              fit
-              :min="0"
-              show-legend
-              label="Live tier by shadow tier request counts"
-              :cell-title="(v: number | null, r: string, c: string) => `live ${r}, shadow ${c}: ${formatExactInt(v ?? 0)}`"
-            />
+          <p v-if="!shadows.length" class="text-muted-foreground m-0 text-sm">Shadow scoring is on. No requests compared yet.</p>
+          <p v-else class="text-muted-foreground m-0 text-xs">Rows: live tier. Columns: shadow tier.</p>
+          <div v-for="s in shadows" :key="s.key" class="flex flex-col gap-1" :data-testid="`shadow-${s.key}`">
+            <h4 class="m-0 text-xs font-medium">{{ s.title }}</h4>
+            <p class="text-muted-foreground m-0 text-xs">
+              <template v-if="s.agreement !== null">Agreement <span class="font-mono tabular-nums">{{ s.agreement }}%</span>. </template>The shadow routes
+              <span class="font-mono tabular-nums">{{ formatExactInt(s.shift.lower) }}</span> requests lower and
+              <span class="font-mono tabular-nums">{{ formatExactInt(s.shift.higher) }}</span> higher.
+            </p>
+            <div data-wb-ignore-numeric>
+              <Heatmap
+                :values="s.matrix.values"
+                :row-labels="s.matrix.rows"
+                :col-labels="s.matrix.cols"
+                tone="info"
+                :levels="5"
+                fit
+                :min="0"
+                show-legend
+                :label="`${s.title}: live tier by shadow tier request counts`"
+                :cell-title="(v: number | null, r: string, c: string) => `live ${r}, shadow ${c}: ${formatExactInt(v ?? 0)}`"
+              />
+            </div>
           </div>
-          </template>
         </PanelSection>
 
         <PanelSection v-if="decision" title="Decision model">

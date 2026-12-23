@@ -85,6 +85,7 @@ type routerStats struct {
 	requests    map[routerRequestKey]int64
 	escalations map[routerEscalationKey]int64
 	shadow      map[routerShadowKey]int64
+	shadowAsks  map[routerShadowKey]int64
 	outcomes    map[routerOutcomeKey]int64
 	floorCauses map[routerFloorCauseKey]int64
 	scores      map[routerScoreKey]int64
@@ -101,6 +102,7 @@ func newRouterStats() *routerStats {
 		requests:    make(map[routerRequestKey]int64),
 		escalations: make(map[routerEscalationKey]int64),
 		shadow:      make(map[routerShadowKey]int64),
+		shadowAsks:  make(map[routerShadowKey]int64),
 		outcomes:    make(map[routerOutcomeKey]int64),
 		floorCauses: make(map[routerFloorCauseKey]int64),
 		scores:      make(map[routerScoreKey]int64),
@@ -155,6 +157,30 @@ func (s *routerStats) addShadow(k routerShadowKey) {
 	s.mu.Lock()
 	s.shadow[k]++
 	s.mu.Unlock()
+}
+
+// addShadowAsk counts a new ask by the tiers of the live and the shadow score alone.
+func (s *routerStats) addShadowAsk(k routerShadowKey) {
+	if s == nil {
+		return
+	}
+	s.mu.Lock()
+	s.shadowAsks[k]++
+	s.mu.Unlock()
+}
+
+// shadowAskSnapshot copies the new-ask shadow counters.
+func (s *routerStats) shadowAskSnapshot() map[routerShadowKey]int64 {
+	out := make(map[routerShadowKey]int64)
+	if s == nil {
+		return out
+	}
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	for k, v := range s.shadowAsks {
+		out[k] = v
+	}
+	return out
 }
 
 func (s *routerStats) addOutcome(k routerOutcomeKey) {
@@ -384,6 +410,13 @@ func (g *Gateway) recordRouterAttempt(plan *routerPlan, i int, endpoint string, 
 				g.routerStats.addShadow(sk)
 			}
 			g.countRouterShared(func(bucket string) string { return routerShadowKeyFor(sk, bucket) })
+		}
+		if plan.shadowScoreTier != "" {
+			ak := routerShadowKey{router: plan.router, live: plan.scoreTier, shadow: plan.shadowScoreTier}
+			if metricsEnabled(g.cfg) {
+				g.routerStats.addShadowAsk(ak)
+			}
+			g.countRouterShared(func(bucket string) string { return routerShadowAskKeyFor(ak, bucket) })
 		}
 		g.recordRouterDecision(plan)
 		return

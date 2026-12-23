@@ -297,6 +297,8 @@ export interface AdminRouterStatsView {
   escalations: AdminRouterEscalationView[]
   /** Non-zero cells of the live-by-shadow tier matrix; empty without shadowWeights. */
   shadow: AdminRouterShadowView[]
+  /** New asks only, by the tiers of the two scores alone; absent on an older gateway. */
+  shadowAsks?: AdminRouterShadowView[]
   outcomes: AdminRouterOutcomeView[]
   /** Non-zero heuristic-by-model cells; empty without a decision block. */
   decision?: AdminRouterDecisionTierView[]

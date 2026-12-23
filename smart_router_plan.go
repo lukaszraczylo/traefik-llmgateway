@@ -60,6 +60,9 @@ type routerPlan struct {
 	mathHits []string
 	// shadowTier is the tier the router's shadowWeights chose; empty when unset.
 	shadowTier string
+	// scoreTier and shadowScoreTier are the tiers of the two scores alone; empty unless a new ask was scored twice.
+	scoreTier       string
+	shadowScoreTier string
 	// heuristicTier, decisionTier and decisionOutcome describe the decision-model call; empty when none was made.
 	heuristicTier   string
 	decisionTier    string
@@ -192,6 +195,9 @@ func (g *Gateway) planSmartRouter(ctx context.Context, rt *smartRouter, req map[
 	}
 	if cls.shadowRank >= 0 {
 		plan.shadowTier = rt.tiers[cls.shadowRank].name
+	}
+	if cls.scores != nil && plan.newAsk {
+		plan.scoreTier, plan.shadowScoreTier = rt.tiers[cls.scores.live].name, rt.tiers[cls.scores.shadow].name
 	}
 	if cls.decisionOutcome != "" {
 		plan.decisionOutcome = cls.decisionOutcome

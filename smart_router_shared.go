@@ -10,6 +10,7 @@ const (
 	metricRouterReq  = "rreq"
 	metricRouterEsc  = "resc"
 	metricRouterShd  = "rshd"
+	metricRouterSha  = "rsha"
 	metricRouterOut  = "rout"
 	metricRouterDec  = "rdec"
 	metricRouterDmx  = "rdmx"
@@ -29,6 +30,10 @@ func routerEscKeyFor(k routerEscalationKey, bucket string) string {
 
 func routerShadowKeyFor(k routerShadowKey, bucket string) string {
 	return windowKeyForBucket(kindRouter, k.router, metricRouterShd+routerKeySep+k.live+routerKeySep+k.shadow, windowMonth, bucket)
+}
+
+func routerShadowAskKeyFor(k routerShadowKey, bucket string) string {
+	return windowKeyForBucket(kindRouter, k.router, metricRouterSha+routerKeySep+k.live+routerKeySep+k.shadow, windowMonth, bucket)
 }
 
 func routerDecisionKeyFor(k routerDecisionKey, bucket string) string {
@@ -59,13 +64,15 @@ func (g *Gateway) countRouterShared(key func(bucket string) string) {
 
 // routerCounters is one read of every router counter family and the scope it covers.
 type routerCounters struct {
-	reqs     map[routerRequestKey]int64
-	escs     map[routerEscalationKey]int64
-	shadow   map[routerShadowKey]int64
-	outcomes map[routerOutcomeKey]int64
-	decs     map[routerDecisionKey]int64
-	decMx    map[routerDecisionTierKey]int64
-	scope    string
+	reqs   map[routerRequestKey]int64
+	escs   map[routerEscalationKey]int64
+	shadow map[routerShadowKey]int64
+	// shadowAsks holds new asks by the two scores alone.
+	shadowAsks map[routerShadowKey]int64
+	outcomes   map[routerOutcomeKey]int64
+	decs       map[routerDecisionKey]int64
+	decMx      map[routerDecisionTierKey]int64
+	scope      string
 }
 
 // routerStatsSnapshot returns the counters the admin view shows and their scope.
@@ -79,7 +86,7 @@ func (g *Gateway) routerStatsSnapshot(now time.Time) routerCounters {
 	reqs, escs := g.routerStats.snapshot()
 	shadow, outcomes := g.routerStats.extraSnapshot()
 	decs, decMx := g.routerStats.decisionSnapshot()
-	return routerCounters{reqs: reqs, escs: escs, shadow: shadow, outcomes: outcomes, decs: decs, decMx: decMx, scope: statsScopeInstance}
+	return routerCounters{reqs: reqs, escs: escs, shadow: shadow, shadowAsks: g.routerStats.shadowAskSnapshot(), outcomes: outcomes, decs: decs, decMx: decMx, scope: statsScopeInstance}
 }
 
 // readRouterShared reads every config-derived key in one chunked round trip; ok is false on any store failure.
@@ -91,7 +98,7 @@ func (g *Gateway) readRouterShared(now time.Time) (routerCounters, bool) {
 	var outKeys []routerOutcomeKey
 	var decKeys []routerDecisionKey
 	var dmxKeys []routerDecisionTierKey
-	var reqNames, escNames, outNames, shdNames, decNames, dmxNames []string
+	var reqNames, escNames, outNames, shdNames, shaNames, decNames, dmxNames []string
 	for _, rt := range g.registry.routers {
 		for _, t := range rt.tiers {
 			for _, reason := range routerReasonNames {
@@ -119,6 +126,7 @@ func (g *Gateway) readRouterShared(now time.Time) (routerCounters, bool) {
 					k := routerShadowKey{router: rt.name, live: t.name, shadow: to.name}
 					shdKeys = append(shdKeys, k)
 					shdNames = append(shdNames, routerShadowKeyFor(k, bucket))
+					shaNames = append(shaNames, routerShadowAskKeyFor(k, bucket))
 				}
 			}
 			if rt.decision != nil {
@@ -138,14 +146,15 @@ func (g *Gateway) readRouterShared(now time.Time) (routerCounters, bool) {
 		}
 	}
 	names := append(append(append(reqNames, escNames...), outNames...), shdNames...)
-	names = append(append(names, decNames...), dmxNames...)
+	names = append(append(append(names, shaNames...), decNames...), dmxNames...)
 	c := routerCounters{
-		reqs:     make(map[routerRequestKey]int64),
-		escs:     make(map[routerEscalationKey]int64),
-		shadow:   make(map[routerShadowKey]int64),
-		outcomes: make(map[routerOutcomeKey]int64),
-		decs:     make(map[routerDecisionKey]int64),
-		decMx:    make(map[routerDecisionTierKey]int64),
+		reqs:       make(map[routerRequestKey]int64),
+		escs:       make(map[routerEscalationKey]int64),
+		shadow:     make(map[routerShadowKey]int64),
+		shadowAsks: make(map[routerShadowKey]int64),
+		outcomes:   make(map[routerOutcomeKey]int64),
+		decs:       make(map[routerDecisionKey]int64),
+		decMx:      make(map[routerDecisionTierKey]int64),
 	}
 	if len(names) == 0 {
 		return c, true
@@ -176,6 +185,12 @@ func (g *Gateway) readRouterShared(now time.Time) (routerCounters, bool) {
 	for _, k := range shdKeys {
 		if vals[pos] > 0 {
 			c.shadow[k] = vals[pos]
+		}
+		pos++
+	}
+	for _, k := range shdKeys {
+		if vals[pos] > 0 {
+			c.shadowAsks[k] = vals[pos]
 		}
 		pos++
 	}

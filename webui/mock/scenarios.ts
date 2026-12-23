@@ -159,6 +159,7 @@ function routerEscalations(path: string, body: Obj) {
     stats.escalations = tiers.slice(0, -1).map((from, i) => ({ from, to: tiers[i + 1], count: 14 - i * 5 }))
     if (tiers.length > 2) stats.escalations.push({ from: tiers[0], to: tiers[tiers.length - 1], count: 3 })
     stats.shadow = tiers.flatMap((live, i) => tiers.map((shadow, j) => ({ live, shadow, count: i === j ? 40 - i * 9 : 4 + ((i + j) % 3) * 3 })))
+    stats.shadowAsks = tiers.flatMap((live, i) => tiers.map((shadow, j) => ({ live, shadow, count: i === j ? 9 : 2 + ((i + j) % 2) })))
     const target = Math.max(stats.requests ?? 0, ROUTER_MIN_REQUESTS)
     const factor = target / Math.max(stats.requests ?? 0, 1)
     stats.requests = target

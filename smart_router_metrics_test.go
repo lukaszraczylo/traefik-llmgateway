@@ -354,7 +354,7 @@ func TestRouterV2DefaultsUnchanged(t *testing.T) {
 				off.shadowV3 = false
 				c := classifySmart(off, fx.Request, fx.endpoint())
 				on := classifySmart(evalRouter(t, l.mins, smartClassifierV2), fx.Request, fx.endpoint())
-				on.shadowRank = c.shadowRank
+				on.shadowRank, on.scores = c.shadowRank, nil
 				assert.Equal(t, c, on, "%s %s: the default shadow changed the live result", fx.ID, l.name)
 				legacy := evalRouter(t, l.mins, smartClassifierV2)
 				legacy.shadowV3, legacy.toolFailAnchored = false, false

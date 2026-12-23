@@ -1,4 +1,4 @@
-import type { AdminRouterView } from '@/types/api'
+import type { AdminRouterShadowView, AdminRouterView } from '@/types/api'
 
 const UNSET = '—'
 const WHOLE = 100
@@ -39,6 +39,7 @@ export interface RouterPanelModel {
   reasons: Array<{ name: string; count: number }>
   outcomes: RouterOutcome[]
   shadow: RouterShadow | null
+  shadowAsks: RouterShadow | null
   settings: RouterSetting[]
 }
 
@@ -80,6 +81,13 @@ export function shadowShift(m: RouterShadow): { lower: number; higher: number } 
   return { lower, higher }
 }
 
+/** shadowAgreement is the whole-number percentage of requests on the diagonal; null without requests. */
+export function shadowAgreement(m: RouterShadow): number | null {
+  const total = m.values.flat().reduce((a, b) => a + b, 0)
+  const same = m.values.reduce((a, row, i) => a + row[i], 0)
+  return total > 0 ? Math.round((same * WHOLE) / total) : null
+}
+
 const onOff = (v: boolean): string => (v ? 'on' : 'off')
 
 function settings(v: AdminRouterView): RouterSetting[] {
@@ -110,8 +118,7 @@ function settings(v: AdminRouterView): RouterSetting[] {
   ]
 }
 
-function shadow(v: AdminRouterView, order: string[]): RouterShadow | null {
-  const cells = v.stats?.shadow ?? []
+function shadowMatrix(cells: AdminRouterShadowView[], order: string[]): RouterShadow | null {
   if (cells.length === 0) return null
   const seen = new Set(order)
   for (const c of cells) for (const n of [c.live, c.shadow]) if (!seen.has(n)) seen.add(n)
@@ -143,7 +150,8 @@ export function routerPanelModel(view: AdminRouterView): RouterPanelModel {
     split,
     reasons: [...(stats?.reasons ?? [])].sort((a, b) => b.count - a.count || a.name.localeCompare(b.name)),
     outcomes,
-    shadow: shadow(view, order),
+    shadow: shadowMatrix(stats?.shadow ?? [], order),
+    shadowAsks: shadowMatrix(stats?.shadowAsks ?? [], order),
     settings: settings(view),
   }
 }
