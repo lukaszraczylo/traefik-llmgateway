@@ -492,6 +492,8 @@ func validatePricing(raw map[string]*ModelPricing) (map[string]*ModelPricing, er
 // warnCapMessage — after that, further unknown models are silently
 // unwarned rather than growing the set forever.
 func warnUnknownModelFor(model string, warn func(string)) {
+	// An upstream can echo an id of any size, and warn keeps what it gets.
+	model = shortenRefusedText(model)
 	warnedModelsMu.Lock()
 	defer warnedModelsMu.Unlock()
 	if warnedModels[model] {

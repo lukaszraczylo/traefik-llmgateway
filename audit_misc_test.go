@@ -5,6 +5,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -55,4 +56,40 @@ func TestAudit_MultipartPartDisposition(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestAudit_UnknownModelWarnIsShortened(t *testing.T) {
+	// warnedModels is process-global, so this test does not run in parallel.
+	warnedModelsMu.Lock()
+	prevWarned, prevCapNotified := warnedModels, warnCapNotified
+	warnedModels, warnCapNotified = map[string]bool{}, false
+	warnedModelsMu.Unlock()
+	t.Cleanup(func() {
+		warnedModelsMu.Lock()
+		warnedModels, warnCapNotified = prevWarned, prevCapNotified
+		warnedModelsMu.Unlock()
+	})
+
+	long := strings.Repeat("A", 1<<20)
+	var warned []string
+	warn := func(m string) { warned = append(warned, m) }
+	warnUnknownModelFor(long, warn)
+	warnUnknownModelFor(long, warn)
+	warnUnknownModelFor("short-model", warn)
+
+	require.Len(t, warned, 2)
+	assert.Equal(t, shortenRefusedText(long), warned[0])
+	assert.Equal(t, "short-model", warned[1])
+	warnedModelsMu.Lock()
+	defer warnedModelsMu.Unlock()
+	for k := range warnedModels {
+		assert.LessOrEqual(t, len(k), maxRefusedModelChars+len("..."))
+	}
+}
+
+func TestAudit_LongModelPriceLookupUnshortened(t *testing.T) {
+	long := strings.Repeat("m", maxRefusedModelChars+50)
+	p, ok := lookupPricing(long, map[string]*ModelPricing{long: {InputPerM: 7}})
+	require.True(t, ok)
+	assert.InDelta(t, 7, p.InputPerM, 0)
 }
