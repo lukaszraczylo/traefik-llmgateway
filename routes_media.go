@@ -9,6 +9,7 @@ import (
 	"mime"
 	"mime/multipart"
 	"net/http"
+	"strings"
 )
 
 // Route paths for the three unified media endpoints (spec §3, v0.2):
@@ -294,6 +295,9 @@ func (g *Gateway) handleAudioTranscriptions(w http.ResponseWriter, r *http.Reque
 	case errors.Is(err, errDuplicateModelField):
 		writeOAIError(sw, http.StatusBadRequest, "invalid_request_error", "duplicate model field")
 		return
+	case errors.Is(err, errPartDisposition):
+		writeOAIError(sw, http.StatusBadRequest, "invalid_request_error", "each multipart part needs one form-data Content-Disposition with a name")
+		return
 	case err != nil:
 		writeOAIError(sw, http.StatusBadRequest, "invalid_request_error", "malformed multipart body")
 		return
@@ -442,6 +446,44 @@ func readCapped(r io.Reader, limit int64) (body []byte, oversize bool, err error
 // (400) rather than silently picking one.
 var errDuplicateModelField = errors.New("multipart body has more than one model field")
 
+// errPartDisposition marks a part that upstream parsers can name differently
+// from this gateway, which would let it carry a model past the allowlist.
+var errPartDisposition = errors.New("multipart part has an ambiguous Content-Disposition")
+
+// strictDisposition reports whether a part has exactly one Content-Disposition
+// header, of type form-data, with a non-empty plain name.
+func strictDisposition(values []string) bool {
+	if len(values) != 1 {
+		return false
+	}
+	disposition, params, err := mime.ParseMediaType(values[0])
+	if err != nil || disposition != "form-data" || params["name"] == "" {
+		return false
+	}
+	return !hasExtendedName(values[0])
+}
+
+// hasExtendedName finds a name* parameter in the raw header, because
+// mime.ParseMediaType folds it into name. Quoted text is skipped.
+func hasExtendedName(header string) bool {
+	quoted := false
+	for i := 0; i < len(header); i++ {
+		switch header[i] {
+		case '\\':
+			if quoted {
+				i++
+			}
+		case '"':
+			quoted = !quoted
+		case ';':
+			if !quoted && strings.HasPrefix(strings.ToLower(strings.TrimSpace(header[i+1:])), "name*") {
+				return true
+			}
+		}
+	}
+	return false
+}
+
 // extractMultipartModel scans body — a full multipart/form-data payload
 // already read into memory (bounded by handleAudioTranscriptions' own
 // readCapped call before this is ever reached) — for its "model" form
@@ -466,6 +508,10 @@ func extractMultipartModel(body []byte, boundary string) (string, error) {
 		}
 		if err != nil {
 			return "", err
+		}
+		if !strictDisposition(part.Header["Content-Disposition"]) {
+			_ = part.Close() //nolint:errcheck // read-side close; nothing actionable on failure
+			return "", errPartDisposition
 		}
 		if part.FormName() != "model" {
 			_ = part.Close() //nolint:errcheck // read-side close; nothing actionable on failure
