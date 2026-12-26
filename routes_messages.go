@@ -66,6 +66,11 @@ func (g *Gateway) handleMessages(w http.ResponseWriter, r *http.Request, u *user
 		return
 	}
 
+	if err := checkGatewayKeys(req); err != nil {
+		writeAnthropicError(sw, http.StatusBadRequest, "invalid_request_error", err.Error())
+		return
+	}
+
 	requestedModel, _ := req["model"].(string)
 	recordOf(r.Context()).setModel(requestedModel, isStreamingRequested(req))
 	if requestedModel == "" {

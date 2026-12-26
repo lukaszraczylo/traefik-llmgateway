@@ -239,6 +239,18 @@ func (g *Gateway) runUnified(w http.ResponseWriter, r *http.Request, u *user, gr
 		return
 	}
 
+	if err := checkGatewayKeys(req); err != nil {
+		writeOAIError(sw, http.StatusBadRequest, "invalid_request_error", err.Error())
+		return
+	}
+	// A lenient upstream streams on "true" or 1, which the gateway would bill as not streamed.
+	if v := req["stream"]; endpoint == cacheEndpointChat && v != nil {
+		if _, isBool := v.(bool); !isBool {
+			writeOAIError(sw, http.StatusBadRequest, "invalid_request_error", `"stream" must be a boolean`)
+			return
+		}
+	}
+
 	requestedModel, _ := req["model"].(string)
 	if requestedModel == "" {
 		writeOAIError(sw, http.StatusBadRequest, "invalid_request_error", "model is required")
@@ -252,6 +264,19 @@ func (g *Gateway) runUnified(w http.ResponseWriter, r *http.Request, u *user, gr
 	}
 
 	g.runMeteredCall(sw, r, scopes, body, req, requestedModel, grp, endpoint, "unified route", writeOAIError, writeProviderUpstreamError, call)
+}
+
+// checkGatewayKeys refuses a case variant of a key the gateway reads: a
+// case-folding upstream would act on a value the gateway never saw.
+func checkGatewayKeys(req map[string]any) error {
+	for key := range req {
+		for _, want := range []string{"model", "stream", "stream_options"} {
+			if key != want && strings.EqualFold(key, want) {
+				return fmt.Errorf("top-level field %q must be spelled exactly", want)
+			}
+		}
+	}
+	return nil
 }
 
 // runMeteredCall is the shared implementation from model resolution

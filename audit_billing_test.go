@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync/atomic"
 	"testing"
 
 	"github.com/stretchr/testify/assert"
@@ -102,6 +103,45 @@ func TestAuditVectorRoutesIgnoreStream(t *testing.T) {
 			g := billingGateway(t, providerTypeOpenAI, srv.URL, &GroupConfig{}, &LimitsConfig{TokensPerDay: 1 << 30})
 			require.Equal(t, http.StatusOK, billingPost(g, path, body).Code)
 			assert.Equal(t, estimatePromptTokens(int64(len(body))), billingDay(g, "tokin"))
+		})
+	}
+}
+
+func TestAuditAmbiguousStreamAndModelKeys(t *testing.T) {
+	var calls atomic.Int64
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.ReadAll(r.Body)
+		calls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"choices":[],"usage":{"prompt_tokens":1,"completion_tokens":1}}`)
+	}))
+	defer srv.Close()
+	g := billingGateway(t, providerTypeOpenAI, srv.URL, &GroupConfig{}, nil)
+
+	tests := []struct {
+		name, path, extra string
+		want              int
+	}{
+		{"string stream", "/v1/chat/completions", `"stream":"true"`, http.StatusBadRequest},
+		{"numeric stream", "/v1/chat/completions", `"stream":1`, http.StatusBadRequest},
+		{"capital Stream", "/v1/chat/completions", `"Stream":true`, http.StatusBadRequest},
+		{"long s stream", "/v1/chat/completions", `"\u017ftream":true`, http.StatusBadRequest},
+		{"capital Model", "/v1/chat/completions", `"Model":"other"`, http.StatusBadRequest},
+		{"capital Stream_Options", "/v1/chat/completions", `"Stream_Options":{}`, http.StatusBadRequest},
+		{"embeddings Model", "/v1/embeddings", `"Model":"other"`, http.StatusBadRequest},
+		{"messages Stream", "/v1/messages", `"Stream":true`, http.StatusBadRequest},
+		{"null stream", "/v1/chat/completions", `"stream":null`, http.StatusOK},
+		{"bool stream", "/v1/chat/completions", `"stream":false`, http.StatusOK},
+		{"messages string stream stays normalised", "/v1/messages", `"stream":"true"`, http.StatusOK},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			before := calls.Load()
+			rec := billingPost(g, tt.path, `{"model":"m1","max_tokens":1,"messages":[{"role":"user","content":"hi"}],`+tt.extra+`}`)
+			assert.Equal(t, tt.want, rec.Code, rec.Body.String())
+			if tt.want != http.StatusOK {
+				assert.Equal(t, before, calls.Load(), "upstream must not be called")
+			}
 		})
 	}
 }
