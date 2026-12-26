@@ -7,6 +7,7 @@ import (
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/stretchr/testify/assert"
 	"github.com/stretchr/testify/require"
@@ -92,4 +93,47 @@ func TestAudit_LongModelPriceLookupUnshortened(t *testing.T) {
 	p, ok := lookupPricing(long, map[string]*ModelPricing{long: {InputPerM: 7}})
 	require.True(t, ok)
 	assert.InDelta(t, 7, p.InputPerM, 0)
+}
+
+func TestAudit_CostBaselineStaysResolveWinner(t *testing.T) {
+	cheap := &ModelPricing{InputPerM: 1, OutputPerM: 2}
+	dear := &ModelPricing{InputPerM: 100, OutputPerM: 200}
+	trip := func(g *Gateway, names ...string) {
+		for _, name := range names {
+			for i := 0; i < requestBreakerFailureThreshold; i++ {
+				g.failoverHealth.record(name, false)
+			}
+		}
+	}
+	openDiscovery := func(g *Gateway, name string) {
+		st := g.registry.states[name]
+		st.mu.Lock()
+		st.health = breakerOpen
+		st.openUntil = time.Now().Add(time.Hour)
+		st.mu.Unlock()
+	}
+	tests := []struct {
+		name    string
+		beta    *ModelPricing
+		prepare func(g *Gateway)
+		want    []string
+	}{
+		{"open breaker, pricier rest", dear, func(g *Gateway) { trip(g, "alpha") }, []string{"alpha"}},
+		{"open breaker, equal rest", cheap, func(g *Gateway) { trip(g, "alpha") }, []string{"beta"}},
+		{"all open, pricier rest", dear, func(g *Gateway) { trip(g, "alpha", "beta") }, []string{"alpha"}},
+		{"discovery unhealthy, pricier rest", dear, func(g *Gateway) { openDiscovery(g, "alpha") }, []string{"alpha"}},
+		{"discovery unhealthy, equal rest", cheap, func(g *Gateway) { openDiscovery(g, "alpha") }, []string{"beta", "alpha"}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			g := testGatewayForCandidates(t, []string{"alpha", "beta"}, failoverConfig{enabled: true, maxAttempts: 3})
+			g.cfg = &Config{Pricing: map[string]*ModelPricing{"alpha/shared": cheap, "beta/shared": tc.beta}}
+			tc.prepare(g)
+			side := func(name string) resolveCandidate {
+				return resolveCandidate{providerName: name, canonical: name + "/shared", upstreamModel: "shared"}
+			}
+			got := g.orderedFailoverCandidates(side("alpha"), []resolveCandidate{side("beta")})
+			assert.Equal(t, tc.want, candNames(g.filterCandidatesByCost(got, "shared")))
+		})
+	}
 }

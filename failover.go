@@ -323,14 +323,10 @@ func (m *modelRegistry) failoverCandidates(bareID, extraID, primaryProvider stri
 //     half-open one (a stable partition, not a full sort — relative
 //     order within each bucket is preserved), never dropped.
 //
-// This does NOT apply the cost guard or the maxAttempts cap — see
-// runMeteredCall's own call sequence (routes_unified.go): candidates[0]
-// coming out of THIS function is what filterCandidatesByCost (below)
-// treats as "the primary" for pricing-guard purposes, so cost filtering
-// must run against the health/discovery-ordered result, not the raw
-// resolveWithCandidates order; and the maxAttempts cap runs LAST, after
-// cost filtering, so a cap never re-admits an expensive candidate purely
-// because a cheaper one ahead of it was removed on cost.
+// The cost guard runs here only when health moves primary from the front,
+// against primary; the callers' own filterCandidatesByCost compares with
+// candidates[0]. The maxAttempts cap runs LAST, after cost filtering, so
+// a cap never re-admits an expensive candidate.
 func (g *Gateway) orderedFailoverCandidates(primary resolveCandidate, extra []resolveCandidate) []resolveCandidate {
 	if !g.failover.enabled || len(extra) == 0 {
 		return []resolveCandidate{primary}
@@ -339,6 +335,12 @@ func (g *Gateway) orderedFailoverCandidates(primary resolveCandidate, extra []re
 	all := make([]resolveCandidate, 0, len(extra)+1)
 	all = append(all, primary)
 	all = append(all, extra...)
+	// The cost baseline is the resolve winner. When health moves it from the
+	// front, filtering here stops a pricier provider from becoming the baseline.
+	moved := !g.failoverHealth.healthy(primary.providerName) || !g.registry.discoveryHealthy(primary.providerName)
+	if moved && g.cfg != nil { // no config means no prices to compare
+		all = g.filterCandidatesByCost(all, primary.upstreamModel)
+	}
 
 	healthy := make([]resolveCandidate, 0, len(all))
 	for _, c := range all {
