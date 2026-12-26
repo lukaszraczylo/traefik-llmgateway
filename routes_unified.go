@@ -1845,13 +1845,24 @@ func writeProviderUpstreamError(w http.ResponseWriter, providerName string, perr
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(perr.status)
 	_ = json.NewEncoder(w).Encode(map[string]any{ // headers already committed; nothing useful to do on encode failure
-		"error": map[string]any{
-			"message":  providerName + " upstream error",
-			"type":     "upstream_error",
-			"code":     strconv.Itoa(perr.status),
-			"upstream": decodeUpstreamErrorBody(perr),
-		},
+		"error": upstreamErrorFields(providerName, perr),
 	})
+}
+
+// upstreamErrorFields is the "error" object for perr, without the provider's
+// body on a 401 or 403.
+func upstreamErrorFields(providerName string, perr *providerHTTPError) map[string]any {
+	fields := map[string]any{
+		"message": providerName + " upstream error",
+		"type":    "upstream_error",
+		"code":    strconv.Itoa(perr.status),
+	}
+	if isUpstreamAuthStatus(perr.status) {
+		fields["message"] = providerName + " upstream error: " + upstreamAuthRefusal
+	} else {
+		fields["upstream"] = decodeUpstreamErrorBody(perr)
+	}
+	return fields
 }
 
 // cacheCaptureWriter tees a cacheable request's response into an

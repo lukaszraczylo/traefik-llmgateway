@@ -157,6 +157,7 @@ func (g *Gateway) handleImagesGenerations(w http.ResponseWriter, r *http.Request
 	if _, err := adapter.imagesGeneration(ctx, sw, req); err != nil {
 		err = sw.clientError(err)
 		g.recordUpstreamEvent(scopes, upstreamModel, adapter.name(), routeImages, err, rec.requestID())
+		rec.setUpstreamError(adapter.name(), err)
 		g.handleAdapterError(sw, rec.nameDeadline(err), adapter.name())
 		return
 	}
@@ -240,6 +241,7 @@ func (g *Gateway) handleAudioSpeech(w http.ResponseWriter, r *http.Request, u *u
 	if _, err := adapter.audioSpeech(ctx, sw, body, "application/json"); err != nil {
 		err = sw.clientError(err)
 		g.recordUpstreamEvent(scopes, upstreamModel, adapter.name(), routeAudioSpeech, err, rec.requestID())
+		rec.setUpstreamError(adapter.name(), err)
 		g.handleAdapterError(sw, rec.nameDeadline(err), adapter.name())
 		return
 	}
@@ -369,6 +371,7 @@ func (g *Gateway) handleAudioTranscriptions(w http.ResponseWriter, r *http.Reque
 	if _, err := adapter.audioTranscription(ctx, sw, uploadBody, uploadContentType); err != nil {
 		err = sw.clientError(err)
 		g.recordUpstreamEvent(scopes, upstreamModel, adapter.name(), routeAudioTranscriptions, err, rec.requestID())
+		rec.setUpstreamError(adapter.name(), err)
 		g.handleAdapterError(sw, rec.nameDeadline(err), adapter.name())
 		return
 	}

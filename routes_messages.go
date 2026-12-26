@@ -7,7 +7,6 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"strconv"
 	"strings"
 )
 
@@ -522,12 +521,7 @@ func writeAnthropicProviderUpstreamError(w http.ResponseWriter, providerName str
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(perr.status)
 	_ = json.NewEncoder(w).Encode(map[string]any{ // headers already committed; nothing useful to do on encode failure
-		"type": "error",
-		"error": map[string]any{
-			"type":     "upstream_error",
-			"message":  providerName + " upstream error",
-			"code":     strconv.Itoa(perr.status),
-			"upstream": decodeUpstreamErrorBody(perr),
-		},
+		"type":  "error",
+		"error": upstreamErrorFields(providerName, perr),
 	})
 }

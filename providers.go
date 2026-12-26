@@ -80,6 +80,14 @@ func newProviderHTTPError(resp *http.Response) *providerHTTPError {
 	return &providerHTTPError{status: resp.StatusCode, body: body}
 }
 
+// upstreamAuthRefusal replaces what a provider said with a 401 or 403: it
+// describes the gateway's own key and account, not the client's request.
+const upstreamAuthRefusal = "the provider refused the gateway's credentials"
+
+func isUpstreamAuthStatus(status int) bool {
+	return status == http.StatusUnauthorized || status == http.StatusForbidden
+}
+
 // readAllHintMax caps how much readAllLimited allocates up front from a
 // declared Content-Length. A peer that declares a large length and then
 // stalls must not make the gateway hold more than this before any byte

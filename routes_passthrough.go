@@ -2338,6 +2338,9 @@ func (g *Gateway) handlePassthrough(w http.ResponseWriter, r *http.Request, u *u
 	defer result.tee.release()
 	defer result.sseTee.release()
 	g.recordProxyEvent(scopes, providerName, routePassthrough, result, record.requestID()) // F3 hook 3 (v0.3 dashboard task)
+	if result.refusal != nil {
+		record.setUpstreamError(providerName, result.refusal)
+	}
 
 	// Finding 2 fix (review-routes.md): a build/dial failure that never
 	// produced any response at all (result.status == 0 — proxyUpstream
@@ -2523,6 +2526,8 @@ func sseUsageTypeOf(ctx context.Context) string {
 type proxyResult struct {
 	tee    *cappedAccountingBuffer
 	sseTee *sseAccountingBuffer
+	// refusal is a provider's 401 or 403 that was not relayed, for the request log.
+	refusal *providerHTTPError
 	// status is the upstream response's own status code, once headers
 	// were actually written to w — 0 when proxyUpstream returned before
 	// ever writing them (a build/connection failure, or a client cancel
@@ -2879,8 +2884,16 @@ func (g *Gateway) proxyUpstream(w http.ResponseWriter, r *http.Request, upstream
 	resp.Body = wb
 	defer resp.Body.Close() //nolint:errcheck // read-side close; nothing actionable on failure
 
+	// With the gateway's own key, a 401 or 403 describes the operator's account:
+	// none of its headers or body reaches the client. A target proxy (no
+	// injectAuth) relays it.
+	refused := injectAuth != nil && isUpstreamAuthStatus(resp.StatusCode)
+	relayHeader := resp.Header
+	if refused {
+		relayHeader = http.Header{}
+	}
 	gwRateHeaders := snapshotRateLimitHeaders(w.Header())
-	copyHeadersExcept(w.Header(), resp.Header, hopByHopHeaders, dangerousResponseHeaders, connectionNamedHeaders(resp.Header))
+	copyHeadersExcept(w.Header(), relayHeader, hopByHopHeaders, dangerousResponseHeaders, connectionNamedHeaders(relayHeader))
 	record := recordOf(r.Context())
 	record.markRelayed()
 	if record != nil {
@@ -2891,6 +2904,12 @@ func (g *Gateway) proxyUpstream(w http.ResponseWriter, r *http.Request, upstream
 	}
 	stripHeaderPrefixes(w.Header(), dangerousResponseHeaderPrefixes)
 	restoreRateLimitHeaders(w.Header(), gwRateHeaders)
+	if refused {
+		detail, _ := io.ReadAll(io.LimitReader(resp.Body, errorLogMaxBody+1)) // best effort: only the log reads it
+		g.errorf("%s: upstream answered %d; not relaying its reply", logPrefix, resp.StatusCode)
+		writeOAIError(w, resp.StatusCode, "upstream_error", upstreamAuthRefusal)
+		return proxyResult{status: resp.StatusCode, requestBytes: requestBytes, refusal: &providerHTTPError{status: resp.StatusCode, body: detail}}, true
+	}
 	w.WriteHeader(resp.StatusCode)
 	fw := newFlushWriter(w)
 	// An event stream can stay silent for a long time, and a proxy in front
