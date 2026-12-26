@@ -622,54 +622,22 @@ type sseAccountingBuffer struct {
 	// estimate when no usage arrives. A marker split across two writes is
 	// missed; that is acceptable for an estimate.
 	events int64
-	// line holds the unfinished line, outBytes the Anthropic delta text seen.
+	// The rest parses usage as the stream passes, so that a final event of any
+	// size is read. typeName selects the provider's shapes.
+	budget   *teeBudget
+	typeName string
+	model    string
+	event    string
+	// line is the unfinished line, data the open event's joined data lines.
 	line     []byte
+	data     []byte
+	u        usage
 	outBytes int64
-}
-
-// countDeltas adds the delta text of each complete line, for the completion
-// estimate of a stream that ends before message_delta.
-func (b *sseAccountingBuffer) countDeltas(p []byte) {
-	for {
-		i := bytes.IndexByte(p, '\n')
-		if i < 0 {
-			break
-		}
-		line := p[:i]
-		if len(b.line) > 0 {
-			b.line = append(b.line, line...)
-			line = b.line
-		}
-		b.outBytes += anthropicDeltaBytes(line)
-		b.line = b.line[:0]
-		p = p[i+1:]
-	}
-	if len(b.line)+len(p) > sseScannerMaxLineSize {
-		b.outBytes += int64(len(b.line) + len(p))
-		b.line = b.line[:0]
-		return
-	}
-	b.line = append(b.line, p...)
-}
-
-var anthropicDeltaMarker = []byte(`"content_block_delta"`)
-
-func anthropicDeltaBytes(line []byte) int64 {
-	if !bytes.HasPrefix(line, sseDataMarker) || !bytes.Contains(line, anthropicDeltaMarker) {
-		return 0
-	}
-	var ev struct {
-		Type  string `json:"type"`
-		Delta struct {
-			Text        string `json:"text"`
-			Thinking    string `json:"thinking"`
-			PartialJSON string `json:"partial_json"`
-		} `json:"delta"`
-	}
-	if json.Unmarshal(line[len(sseDataMarker):], &ev) != nil || ev.Type != "content_block_delta" {
-		return 0
-	}
-	return int64(len(ev.Delta.Text) + len(ev.Delta.Thinking) + len(ev.Delta.PartialJSON))
+	reserved int64
+	// over marks an event past the bound: data then holds only its tail.
+	over    bool
+	hasData bool
+	afterCR bool
 }
 
 // Write implements io.Writer. head fills once, like
@@ -691,8 +659,221 @@ func (b *sseAccountingBuffer) Write(p []byte) (int, error) {
 		b.head.Write(head) //nolint:errcheck // bytes.Buffer.Write never errors
 	}
 	b.appendTail(p)
-	b.countDeltas(p)
+	b.parse(p)
 	return n, nil
+}
+
+// parse splits p into lines, ending on CR, LF or CRLF as readSSE does.
+func (b *sseAccountingBuffer) parse(p []byte) {
+	for len(p) > 0 {
+		if b.afterCR && p[0] == '\n' {
+			p = p[1:]
+			b.afterCR = false
+			continue
+		}
+		b.afterCR = false
+		i := bytes.IndexByte(p, '\n')
+		head := p
+		if i >= 0 {
+			head = p[:i]
+		}
+		if cr := bytes.IndexByte(head, '\r'); cr >= 0 {
+			i = cr
+			b.afterCR = true
+		}
+		if i < 0 {
+			b.addLine(p)
+			return
+		}
+		b.addLine(p[:i])
+		b.endLine()
+		p = p[i+1:]
+	}
+}
+
+// addLine extends the unfinished line. Past the event bound, or when the tee
+// budget is spent, only the event's tail is kept.
+func (b *sseAccountingBuffer) addLine(p []byte) {
+	if !b.over {
+		size := int64(len(b.data) + len(b.line) + len(p))
+		if size > maxAccountingTeeBytes || !b.grow(size) {
+			b.over = true
+			b.hasData = b.hasData || bytes.HasPrefix(b.line, sseDataMarker)
+			b.data = appendRollingTail(appendRollingTail(nil, b.data), b.line)
+			b.line = nil
+		}
+	}
+	if b.over {
+		b.data = appendRollingTail(b.data, p)
+		return
+	}
+	b.line = append(b.line, p...)
+}
+
+// grow reserves budget for an event of size bytes. The first
+// sseAccountingTailBytes are free, like the rolling tail.
+func (b *sseAccountingBuffer) grow(size int64) bool {
+	need := size - sseAccountingTailBytes - b.reserved
+	if b.budget == nil || need <= 0 {
+		return true
+	}
+	if !b.budget.reserve(need) {
+		return false
+	}
+	b.reserved += need
+	return true
+}
+
+// release returns the reserved bytes and drops the buffers. It is safe on a
+// nil receiver.
+func (b *sseAccountingBuffer) release() {
+	if b == nil {
+		return
+	}
+	if b.budget != nil && b.reserved > 0 {
+		b.budget.free(b.reserved)
+	}
+	b.reserved = 0
+	b.line = nil
+	b.data = nil
+}
+
+func (b *sseAccountingBuffer) endLine() {
+	if b.over {
+		// The line breaks of an oversized event do not matter to the tail scan.
+		if len(b.data) > 0 && b.data[len(b.data)-1] == '\n' {
+			b.endEvent()
+			return
+		}
+		b.data = appendRollingTail(b.data, []byte{'\n'})
+		return
+	}
+	line := b.line
+	b.line = b.line[:0]
+	if len(line) == 0 {
+		b.endEvent()
+		return
+	}
+	colon := bytes.IndexByte(line, ':')
+	if colon <= 0 {
+		return
+	}
+	value := bytes.TrimPrefix(line[colon+1:], []byte(" "))
+	switch string(line[:colon]) {
+	case "event":
+		b.event = string(value)
+	case "data":
+		if b.hasData {
+			b.data = append(b.data, '\n')
+		}
+		b.data = append(b.data, value...)
+		b.hasData = true
+	}
+}
+
+func (b *sseAccountingBuffer) endEvent() {
+	switch {
+	case b.over:
+		if u, ok := tailEventUsage(b.typeName, b.data); ok {
+			b.u = mergeTailUsage(b.u, u)
+		}
+	case b.hasData && len(b.data) > 0:
+		b.apply(sseEvent{event: b.event, data: b.data})
+	}
+	b.release()
+	b.event = ""
+	b.over = false
+	b.hasData = false
+}
+
+func (b *sseAccountingBuffer) apply(ev sseEvent) {
+	if b.typeName == providerTypeAnthropic {
+		b.outBytes += anthropicDeltaBytes(ev.data)
+	}
+	// Most events are deltas: once the model is known, only usage matters.
+	if b.model != "" && !bytes.Contains(ev.data, []byte(`"usage`)) {
+		return
+	}
+	applySSEUsage(b.typeName, ev, &b.u, &b.model)
+}
+
+// finish reads an event the stream left open and returns what was seen.
+func (b *sseAccountingBuffer) finish(providerName string) (usage, string) {
+	if len(b.line) > 0 {
+		b.endLine()
+	}
+	b.endEvent()
+	model := b.model
+	if model == "" {
+		model = "unknown/" + providerName
+	}
+	return b.u, model
+}
+
+var anthropicDeltaMarker = []byte(`"content_block_delta"`)
+
+func anthropicDeltaBytes(data []byte) int64 {
+	if !bytes.Contains(data, anthropicDeltaMarker) {
+		return 0
+	}
+	var ev struct {
+		Type  string `json:"type"`
+		Delta struct {
+			Text        string `json:"text"`
+			Thinking    string `json:"thinking"`
+			PartialJSON string `json:"partial_json"`
+		} `json:"delta"`
+	}
+	if json.Unmarshal(data, &ev) != nil || ev.Type != "content_block_delta" {
+		return 0
+	}
+	return int64(len(ev.Delta.Text) + len(ev.Delta.Thinking) + len(ev.Delta.PartialJSON))
+}
+
+// mergeTailUsage overlays the non-zero sides of next on u, so that an
+// Anthropic message_delta keeps the prompt of message_start.
+func mergeTailUsage(u, next usage) usage {
+	if next.prompt > 0 {
+		u.prompt = next.prompt
+		u.cached = next.cached
+		u.cacheWrite = next.cacheWrite
+		u.cacheWrite1h = next.cacheWrite1h
+	}
+	if next.completion > 0 {
+		u.completion = next.completion
+	}
+	return u
+}
+
+// tailEventUsage reads the usage object from the tail of an event too large to
+// decode whole: the last usage key whose value decodes with figures wins.
+func tailEventUsage(typeName string, tail []byte) (usage, bool) {
+	usageKey := "usage"
+	if typeName == providerTypeGemini {
+		usageKey = "usageMetadata"
+	}
+	needle := []byte(`"` + usageKey + `"`)
+	end := len(tail)
+	for attempt := 0; attempt < maxKeyDecodeAttempts; attempt++ {
+		i := bytes.LastIndex(tail[:end], needle)
+		if i < 0 {
+			break
+		}
+		end = i
+		rest := bytes.TrimLeft(tail[i+len(needle):], " \t\r\n")
+		if len(rest) == 0 || rest[0] != ':' {
+			continue
+		}
+		var raw json.RawMessage
+		if json.NewDecoder(bytes.NewReader(rest[1:])).Decode(&raw) != nil {
+			continue
+		}
+		u, _, err := extractPassthroughUsage(typeName, "", []byte(`{"`+usageKey+`":`+string(raw)+`}`))
+		if err == nil && u.total() > 0 {
+			return u, true
+		}
+	}
+	return usage{}, false
 }
 
 func (b *sseAccountingBuffer) appendTail(p []byte) { b.tail = appendRollingTail(b.tail, p) }
@@ -1163,91 +1344,89 @@ func parseSSEUsageChunk(typeName string, raw []byte) (usage, string) {
 	var u usage
 	var model string
 
-	switch typeName {
-	case providerTypeOpenAI:
-		_ = readSSE(bytes.NewReader(raw), func(ev sseEvent) error {
-			if string(ev.data) == "[DONE]" {
-				return nil
-			}
-			var chunk passthroughUsagePayload
-			if json.Unmarshal(ev.data, &chunk) != nil {
-				return nil
-			}
-			if cu := openAIUsageOf(&chunk); cu.prompt > 0 || cu.completion > 0 {
-				u = cu
-			}
-			if chunk.Model != "" {
-				model = chunk.Model
-			}
-			if r := chunk.Response; r != nil {
-				if r.Usage.InputTokens > 0 || r.Usage.OutputTokens > 0 {
-					u = usage{prompt: r.Usage.InputTokens, completion: r.Usage.OutputTokens, cached: r.Usage.InputDetails.CachedTokens}
-				}
-				if r.Model != "" {
-					model = r.Model
-				}
-			}
-			return nil
-		})
-	case providerTypeGemini:
-		_ = readSSE(bytes.NewReader(raw), func(ev sseEvent) error {
-			var chunk passthroughUsagePayload
-			if json.Unmarshal(ev.data, &chunk) != nil {
-				return nil
-			}
-			if gu := geminiUsageOf(&chunk); gu.total() > 0 {
-				u = gu
-			}
-			if chunk.ModelVersion != "" {
-				model = chunk.ModelVersion
-			}
-			return nil
-		})
-	case providerTypeAnthropic:
-		_ = readSSE(bytes.NewReader(raw), func(ev sseEvent) error {
-			switch ev.event {
-			case "message_start":
-				var payload struct {
-					Message struct {
-						Model string `json:"model"`
-						Usage struct {
-							InputTokens              int64 `json:"input_tokens"`
-							OutputTokens             int64 `json:"output_tokens"`
-							CacheCreationInputTokens int64 `json:"cache_creation_input_tokens"`
-							CacheReadInputTokens     int64 `json:"cache_read_input_tokens"`
-
-							CacheCreation anthropicCacheCreation `json:"cache_creation"`
-						} `json:"usage"`
-					} `json:"message"`
-				}
-				if json.Unmarshal(ev.data, &payload) != nil {
-					return nil
-				}
-				u.prompt = payload.Message.Usage.InputTokens + payload.Message.Usage.CacheCreationInputTokens + payload.Message.Usage.CacheReadInputTokens
-				u.cached = payload.Message.Usage.CacheReadInputTokens
-				u.cacheWrite = payload.Message.Usage.CacheCreationInputTokens
-				u.cacheWrite1h = payload.Message.Usage.CacheCreation.Ephemeral1h
-				if payload.Message.Model != "" {
-					model = payload.Message.Model
-				}
-			case "message_delta":
-				var payload struct {
-					Usage struct {
-						OutputTokens int64 `json:"output_tokens"`
-					} `json:"usage"`
-				}
-				if json.Unmarshal(ev.data, &payload) != nil {
-					return nil
-				}
-				if payload.Usage.OutputTokens > 0 {
-					u.completion = payload.Usage.OutputTokens
-				}
-			}
-			return nil
-		})
-	}
+	_ = readSSE(bytes.NewReader(raw), func(ev sseEvent) error {
+		applySSEUsage(typeName, ev, &u, &model)
+		return nil
+	})
 
 	return u, model
+}
+
+// applySSEUsage folds one event's usage and model into u and model.
+func applySSEUsage(typeName string, ev sseEvent, u *usage, model *string) {
+	switch typeName {
+	case providerTypeOpenAI:
+		if string(ev.data) == "[DONE]" {
+			return
+		}
+		var chunk passthroughUsagePayload
+		if json.Unmarshal(ev.data, &chunk) != nil {
+			return
+		}
+		if cu := openAIUsageOf(&chunk); cu.prompt > 0 || cu.completion > 0 {
+			*u = cu
+		}
+		if chunk.Model != "" {
+			*model = chunk.Model
+		}
+		if r := chunk.Response; r != nil {
+			if r.Usage.InputTokens > 0 || r.Usage.OutputTokens > 0 {
+				*u = usage{prompt: r.Usage.InputTokens, completion: r.Usage.OutputTokens, cached: r.Usage.InputDetails.CachedTokens}
+			}
+			if r.Model != "" {
+				*model = r.Model
+			}
+		}
+	case providerTypeGemini:
+		var chunk passthroughUsagePayload
+		if json.Unmarshal(ev.data, &chunk) != nil {
+			return
+		}
+		if gu := geminiUsageOf(&chunk); gu.total() > 0 {
+			*u = gu
+		}
+		if chunk.ModelVersion != "" {
+			*model = chunk.ModelVersion
+		}
+	case providerTypeAnthropic:
+		switch ev.event {
+		case "message_start":
+			var payload struct {
+				Message struct {
+					Model string `json:"model"`
+					Usage struct {
+						InputTokens              int64 `json:"input_tokens"`
+						CacheCreationInputTokens int64 `json:"cache_creation_input_tokens"`
+						CacheReadInputTokens     int64 `json:"cache_read_input_tokens"`
+
+						CacheCreation anthropicCacheCreation `json:"cache_creation"`
+					} `json:"usage"`
+				} `json:"message"`
+			}
+			if json.Unmarshal(ev.data, &payload) != nil {
+				return
+			}
+			u.prompt = payload.Message.Usage.InputTokens + payload.Message.Usage.CacheCreationInputTokens + payload.Message.Usage.CacheReadInputTokens
+			u.cached = payload.Message.Usage.CacheReadInputTokens
+			u.cacheWrite = payload.Message.Usage.CacheCreationInputTokens
+			u.cacheWrite1h = payload.Message.Usage.CacheCreation.Ephemeral1h
+			if payload.Message.Model != "" {
+				*model = payload.Message.Model
+			}
+		case "message_delta":
+			var payload struct {
+				Usage struct {
+					OutputTokens int64 `json:"output_tokens"`
+				} `json:"usage"`
+			}
+			if json.Unmarshal(ev.data, &payload) != nil {
+				return
+			}
+			if payload.Usage.OutputTokens > 0 {
+				u.completion = payload.Usage.OutputTokens
+			}
+		}
+	}
 }
 
 // peekPassthroughModel reads at most maxModelPeekBytes of a passthrough
@@ -1890,8 +2069,10 @@ func (g *Gateway) handlePassthrough(w http.ResponseWriter, r *http.Request, u *u
 	record := recordOf(r.Context())
 	record.setModel(gatedModel, false)
 	record.setAttempt(providerName, gatedModel)
+	r = r.WithContext(context.WithValue(r.Context(), sseUsageTypeKey{}, adapter.typeName()))
 	result, complete := g.proxyUpstream(w, withConfiguredURL(r, upstreamBase), upstreamURL, adapter.httpClient(), adapter.injectAuth, providerCredentialRetargetHeaders, true, "passthrough (provider "+providerName+")", adapter.requestTimeout(), false)
 	defer result.tee.release()
+	defer result.sseTee.release()
 	g.recordProxyEvent(scopes, providerName, routePassthrough, result, record.requestID()) // F3 hook 3 (v0.3 dashboard task)
 
 	// Finding 2 fix (review-routes.md): a build/dial failure that never
@@ -1934,7 +2115,7 @@ func (g *Gateway) handlePassthrough(w http.ResponseWriter, r *http.Request, u *u
 			g.logf("passthrough: response body exceeded %d bytes; falling back to an estimate (provider %q)", maxAccountingTeeBytes, providerName)
 		}
 	default: // result.isSSE
-		respUsage, respModel = extractPassthroughSSEUsage(adapter.typeName(), providerName, result.sseTee.head.Bytes(), result.sseTee.tailBytes())
+		respUsage, respModel = result.sseTee.finish(providerName)
 	}
 
 	is2xx := result.status >= 200 && result.status < 300
@@ -2046,6 +2227,15 @@ func (g *Gateway) handlePassthrough(w http.ResponseWriter, r *http.Request, u *u
 	}
 	g.recordPromptCache(providerName, statModel, respUsage)
 	g.limiter.accountWith(withModelScope(scopes, canonical), respUsage, cost, extras)
+}
+
+// sseUsageTypeKey carries the provider type whose usage shapes the SSE tee
+// reads. The field keeps it distinct from other context keys under Yaegi.
+type sseUsageTypeKey struct{ _ [13]byte }
+
+func sseUsageTypeOf(ctx context.Context) string {
+	v, _ := ctx.Value(sseUsageTypeKey{}).(string)
+	return v
 }
 
 // proxyResult is what proxyUpstream reports back to its caller once it has
@@ -2461,7 +2651,7 @@ func (g *Gateway) proxyUpstream(w http.ResponseWriter, r *http.Request, upstream
 		tee = &cappedAccountingBuffer{budget: g.teeBudget}
 		reader = io.TeeReader(resp.Body, tee)
 	case isSSE:
-		sseTee = &sseAccountingBuffer{}
+		sseTee = &sseAccountingBuffer{typeName: sseUsageTypeOf(r.Context()), budget: g.teeBudget}
 		reader = io.TeeReader(resp.Body, sseTee)
 	}
 
@@ -2470,6 +2660,7 @@ func (g *Gateway) proxyUpstream(w http.ResponseWriter, r *http.Request, upstream
 	defer func() {
 		if p := recover(); p != nil {
 			tee.release()
+			sseTee.release()
 			panic(p)
 		}
 	}()

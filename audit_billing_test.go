@@ -75,11 +75,11 @@ func TestAuditPassthroughAnthropicAbortBillsForwardedDeltas(t *testing.T) {
 }
 
 func TestAuditSSEDeltaBytesAcrossWrites(t *testing.T) {
-	stream := "data: {\"type\":\"content_block_delta\",\"delta\":{\"text\":\"abcd\"}}\n" +
-		"data: {\"type\":\"content_block_delta\",\"delta\":{\"thinking\":\"ef\"}}\r\n" +
-		"data: {\"type\":\"content_block_delta\",\"delta\":{\"partial_json\":\"ghi\"}}\n" +
+	stream := "data: {\"type\":\"content_block_delta\",\"delta\":{\"text\":\"abcd\"}}\n\n" +
+		"data: {\"type\":\"content_block_delta\",\"delta\":{\"thinking\":\"ef\"}}\r\n\r\n" +
+		"data: {\"type\":\"content_block_delta\",\"delta\":{\"partial_json\":\"ghi\"}}\r\r" +
 		"data: {\"type\":\"message_stop\"}\n"
-	b := &sseAccountingBuffer{}
+	b := &sseAccountingBuffer{typeName: providerTypeAnthropic}
 	for i := 0; i < len(stream); i++ {
 		_, _ = b.Write([]byte{stream[i]})
 	}
@@ -142,6 +142,34 @@ func TestAuditAmbiguousStreamAndModelKeys(t *testing.T) {
 			if tt.want != http.StatusOK {
 				assert.Equal(t, before, calls.Load(), "upstream must not be called")
 			}
+		})
+	}
+}
+
+func TestAuditPassthroughHugeFinalEventIsBilled(t *testing.T) {
+	tests := []struct {
+		name string
+		pad  int
+	}{
+		{"past the old window", 70 << 10},
+		{"past the event bound", maxAccountingTeeBytes + 100},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				_, _ = io.ReadAll(r.Body)
+				w.Header().Set("Content-Type", "text/event-stream")
+				_, _ = io.WriteString(w, "event: response.created\ndata: {\"type\":\"response.created\",\"response\":{\"model\":\"m1\",\"usage\":null}}\n\n")
+				_, _ = io.WriteString(w, "event: response.completed\ndata: {\"type\":\"response.completed\",\"response\":{\"model\":\"m1\",\"instructions\":\""+strings.Repeat("a", tt.pad)+"\",\"usage\":{\"input_tokens\":17000,\"output_tokens\":100000},\"metadata\":{}}}\n\n")
+			}))
+			defer srv.Close()
+			g := billingGateway(t, providerTypeOpenAI, srv.URL, &GroupConfig{}, nil)
+
+			require.Equal(t, http.StatusOK, billingPost(g, "/p/v1/responses", `{"model":"m1","stream":true,"input":"x"}`).Code)
+
+			assert.Equal(t, int64(17000), billingDay(g, "tokin"))
+			assert.Equal(t, int64(100000), billingDay(g, "tokout"))
+			assert.Zero(t, atomic.LoadInt64(&g.teeBudget.used), "tee budget must be returned")
 		})
 	}
 }
