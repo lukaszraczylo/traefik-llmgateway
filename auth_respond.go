@@ -21,6 +21,10 @@ func (g *Gateway) requireAuth(w http.ResponseWriter, r *http.Request, anthropic 
 	}
 	switch st {
 	case authOK:
+		if g.refuseAnonymousOrigin(w, r, u, write) {
+			rec.deny("anonymous request from a browser origin")
+			break
+		}
 		return u, grp, true
 	case authForbidden:
 		rec.deny("token has no group mapped for this gateway")

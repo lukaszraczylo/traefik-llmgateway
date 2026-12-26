@@ -1768,9 +1768,6 @@ func (g *Gateway) route(sw *statusTrackingWriter, r *http.Request, rec *requestR
 		if !ok {
 			return
 		}
-		if g.refuseAnonymousOrigin(sw, r, u) {
-			return
-		}
 		g.handleMCPFederated(sw, r, u, grp)
 		return
 	}
@@ -1778,7 +1775,7 @@ func (g *Gateway) route(sw *statusTrackingWriter, r *http.Request, rec *requestR
 	if name, rest, ok := targetRoute(r.URL.EscapedPath(), targetKindMCP); ok {
 		rec.route = targetKindMCP
 		u, grp, authed := g.requireAuth(sw, r, false)
-		if !authed || g.refuseAnonymousOrigin(sw, r, u) {
+		if !authed {
 			return
 		}
 		g.handleTargetProxy(sw, r, u, grp, targetKindMCP, name, rest)
@@ -1787,7 +1784,7 @@ func (g *Gateway) route(sw *statusTrackingWriter, r *http.Request, rec *requestR
 	if name, rest, ok := targetRoute(r.URL.EscapedPath(), targetKindAgent); ok {
 		rec.route = targetKindAgent
 		u, grp, authed := g.requireAuth(sw, r, false)
-		if !authed || g.refuseAnonymousOrigin(sw, r, u) {
+		if !authed {
 			return
 		}
 		g.handleTargetProxy(sw, r, u, grp, targetKindAgent, name, rest)
