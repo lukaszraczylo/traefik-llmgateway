@@ -76,6 +76,7 @@ const (
 	defaultReadHeaderWait = 10 * time.Second
 	defaultIdleTimeout    = 120 * time.Second
 	defaultMaxHeaderBytes = 1 << 20
+	refusedBodyWait       = 5 * time.Second
 	defaultReloadEvery    = 5 * time.Second
 	defaultReloadDrain    = 10 * time.Minute
 )
@@ -282,44 +283,20 @@ func run() error {
 	reqCtx, cancelRequests := context.WithCancel(rl.context(context.Background()))
 	defer cancelRequests()
 	srv := &http.Server{
-		Addr:        opts.listenAddr,
-		Handler:     withHealth(countRequests(sw, &running), &ready, opts.healthPath, opts.readyPath),
+		Addr: opts.listenAddr,
+		Handler: traefikllmgateway.BoundUnreadBody(
+			withHealth(countRequests(sw, &running), &ready, opts.healthPath, opts.readyPath), refusedBodyWait),
 		BaseContext: func(net.Listener) context.Context { return reqCtx },
 		// Bounds a Slowloris header trickle (and satisfies gosec G112).
 		ReadHeaderTimeout: defaultReadHeaderWait,
-		// ReadTimeout and WriteTimeout are BOTH deliberately zero.
+		// ReadTimeout and WriteTimeout stay zero. net/http sets each as an
+		// ABSOLUTE deadline, not an idle one: a write timeout truncates long
+		// streams, a read timeout truncates large uploads over slow links.
 		//
-		// net/http sets each as an ABSOLUTE deadline on the connection
-		// before the handler runs — neither is an idle timeout. A
-		// non-zero WriteTimeout therefore expires mid-generation on any
-		// stream that outlives it: writes start failing with
-		// os.ErrDeadlineExceeded and the client gets a truncated SSE
-		// stream with no terminal `data: [DONE]`, which is a worse
-		// defect than the burst-delivery bug this binary exists to fix.
-		// ReadTimeout has the same shape on the way in and would
-		// truncate a large multipart audio upload over a slow link.
-		//
-		// For the OUTBOUND leg this is covered one layer in:
-		// Config.RequestTimeout (timeout.go) is a PROGRESS-based
-		// watchdog, five minutes by default, with a per-provider
-		// override. Body size is capped inside the root package
-		// independently.
-		//
-		// CORRECTION (security audit run-1): that delegation does NOT
-		// cover the INBOUND leg, and this comment previously implied it
-		// did. newWatchdogBody wraps only an UPSTREAM RESPONSE body — its
-		// two production call sites both pass resp.Body (providers.go,
-		// routes_passthrough.go) — and is never applied to r.Body. So
-		// between a complete header block and the handler returning,
-		// nothing here bounds a client that trickles its request body,
-		// while that read holds one of the process-wide body-admission
-		// slots (acquireBodyAdmission, routes_unified.go). A deployment
-		// that fronts this binary with a proxy inherits that proxy's read
-		// timeout; one that exposes it directly has none. Fixing it
-		// properly needs a progress-based bound on r.Body for the
-		// duration of the admission-held read, in the root package —
-		// a finite ReadTimeout here is the wrong shape, for exactly the
-		// truncation reason stated above.
+		// Other bounds apply instead. Config.RequestTimeout watches upstream
+		// progress. Config.BodyReadTimeout limits the read of an accepted
+		// request body (body_slots.go). BoundUnreadBody limits the body of a
+		// refused request.
 		ReadTimeout:    0,
 		WriteTimeout:   0,
 		IdleTimeout:    defaultIdleTimeout,
