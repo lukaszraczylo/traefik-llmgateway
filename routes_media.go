@@ -66,6 +66,10 @@ func (g *Gateway) decodeMediaJSONRequest(sw *statusTrackingWriter, r *http.Reque
 		writeOAIError(sw, http.StatusBadRequest, "invalid_request_error", "invalid JSON body")
 		return nil, "", false
 	}
+	if err = checkGatewayKeys(req); err != nil {
+		writeOAIError(sw, http.StatusBadRequest, "invalid_request_error", err.Error())
+		return nil, "", false
+	}
 	model, _ = req["model"].(string)
 	if model == "" {
 		writeOAIError(sw, http.StatusBadRequest, "invalid_request_error", "model is required")
@@ -124,6 +128,10 @@ func (g *Gateway) handleImagesGenerations(w http.ResponseWriter, r *http.Request
 	if !ok {
 		return
 	}
+	if selectorField(req) != "" && refusesSelectors(grp, adapter.name(), scopes) {
+		writeOAIError(sw, http.StatusBadRequest, "invalid_request_error", selectorRefusal)
+		return
+	}
 	req["model"] = upstreamModel
 
 	// Feature A (v0.22): see routes_unified.go's runUnified for the
@@ -180,6 +188,10 @@ func (g *Gateway) handleAudioSpeech(w http.ResponseWriter, r *http.Request, u *u
 	rec.setModel(requestedModel, false)
 	adapter, upstreamModel, ok := g.resolveMediaModel(sw, grp, requestedModel)
 	if !ok {
+		return
+	}
+	if selectorField(req) != "" && refusesSelectors(grp, adapter.name(), scopes) {
+		writeOAIError(sw, http.StatusBadRequest, "invalid_request_error", selectorRefusal)
 		return
 	}
 	req["model"] = upstreamModel
@@ -295,6 +307,9 @@ func (g *Gateway) handleAudioTranscriptions(w http.ResponseWriter, r *http.Reque
 	case errors.Is(err, errDuplicateModelField):
 		writeOAIError(sw, http.StatusBadRequest, "invalid_request_error", "duplicate model field")
 		return
+	case errors.Is(err, errModelFieldCase):
+		writeOAIError(sw, http.StatusBadRequest, "invalid_request_error", `form field "model" must be spelled exactly`)
+		return
 	case errors.Is(err, errPartDisposition):
 		writeOAIError(sw, http.StatusBadRequest, "invalid_request_error", "each multipart part needs one form-data Content-Disposition with a name")
 		return
@@ -310,6 +325,11 @@ func (g *Gateway) handleAudioTranscriptions(w http.ResponseWriter, r *http.Reque
 	rec.setModel(requestedModel, false)
 	adapter, upstreamModel, ok := g.resolveMediaModel(sw, grp, requestedModel)
 	if !ok {
+		return
+	}
+
+	if refusesSelectors(grp, adapter.name(), scopes) && hasMultipartSelector(body, boundary) {
+		writeOAIError(sw, http.StatusBadRequest, "invalid_request_error", selectorRefusal)
 		return
 	}
 
@@ -446,6 +466,35 @@ func readCapped(r io.Reader, limit int64) (body []byte, oversize bool, err error
 // (400) rather than silently picking one.
 var errDuplicateModelField = errors.New("multipart body has more than one model field")
 
+// errModelFieldCase marks a part a lenient upstream can read as "model" though
+// this gateway does not.
+var errModelFieldCase = errors.New("multipart body has a variant of the model field")
+
+// formFieldBase is a field name without its "[...]" suffix.
+func formFieldBase(name string) string {
+	if at := strings.IndexByte(name, '['); at >= 0 {
+		return name[:at]
+	}
+	return name
+}
+
+// hasMultipartSelector reports a selector field in a body that
+// extractMultipartModel already parsed.
+func hasMultipartSelector(body []byte, boundary string) bool {
+	mr := multipart.NewReader(bytes.NewReader(body), boundary)
+	for {
+		part, err := mr.NextPart()
+		if err != nil {
+			return !errors.Is(err, io.EOF)
+		}
+		name := part.FormName()
+		_ = part.Close() //nolint:errcheck // read-side close; nothing actionable on failure
+		if isSelectorKey(formFieldBase(name)) {
+			return true
+		}
+	}
+}
+
 // errPartDisposition marks a part that upstream parsers can name differently
 // from this gateway, which would let it carry a model past the allowlist.
 var errPartDisposition = errors.New("multipart part has an ambiguous Content-Disposition")
@@ -513,8 +562,11 @@ func extractMultipartModel(body []byte, boundary string) (string, error) {
 			_ = part.Close() //nolint:errcheck // read-side close; nothing actionable on failure
 			return "", errPartDisposition
 		}
-		if part.FormName() != "model" {
+		if name := part.FormName(); name != "model" {
 			_ = part.Close() //nolint:errcheck // read-side close; nothing actionable on failure
+			if strings.EqualFold(formFieldBase(name), "model") {
+				return "", errModelFieldCase
+			}
 			continue
 		}
 		if found {

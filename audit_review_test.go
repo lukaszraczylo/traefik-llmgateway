@@ -112,3 +112,48 @@ func TestReviewFieldCheckBypasses(t *testing.T) {
 		})
 	}
 }
+
+func TestReviewMediaAndCountTokensSelectors(t *testing.T) {
+	srv, seen := reviewUpstream(t)
+	const js = "application/json"
+	const mp = "multipart/form-data; boundary=b"
+	upload := func(name string) string {
+		return "--b\r\nContent-Disposition: form-data; name=\"model\"\r\n\r\nm1\r\n" +
+			"--b\r\nContent-Disposition: form-data; name=\"" + name + "\"\r\n\r\nbig\r\n--b--\r\n"
+	}
+	restricted := &GroupConfig{Models: []string{"m1", "p/m1"}}
+	cost := &LimitsConfig{CostPerDayUSD: 5}
+	cases := []struct {
+		group                                *GroupConfig
+		limits                               *LimitsConfig
+		name, ptype, path, contentType, body string
+		refused                              bool
+	}{
+		{restricted, nil, "images case variant", "openai", "/v1/images/generations", js, `{"model":"m1","Model":"big","prompt":"x"}`, true},
+		{restricted, nil, "images fallbacks", "openai", "/v1/images/generations", js, `{"model":"m1","fallbacks":["big"],"prompt":"x"}`, true},
+		{&GroupConfig{}, cost, "speech models under budget", "openai", "/v1/audio/speech", js, `{"model":"m1","models":["big"],"input":"x"}`, true},
+		{&GroupConfig{}, nil, "images fallbacks unlimited", "openai", "/v1/images/generations", js, `{"model":"m1","fallbacks":["big"],"prompt":"x"}`, false},
+		{&GroupConfig{}, nil, "upload case variant", "openai", "/v1/audio/transcriptions", mp, upload("Model"), true},
+		{restricted, nil, "upload fallbacks", "openai", "/v1/audio/transcriptions", mp, upload("fallbacks"), true},
+		{restricted, nil, "upload models array", "openai", "/v1/audio/transcriptions", mp, upload("Models[]"), true},
+		{&GroupConfig{}, nil, "upload fallbacks unlimited", "openai", "/v1/audio/transcriptions", mp, upload("fallbacks"), false},
+		{restricted, nil, "upload other field", "openai", "/v1/audio/transcriptions", mp, upload("language"), false},
+		{restricted, nil, "count case variant", "anthropic", "/v1/messages/count_tokens", js, `{"model":"m1","Model":"big","messages":[]}`, true},
+		{restricted, nil, "count fallbacks", "anthropic", "/v1/messages/count_tokens", js, `{"model":"m1","fallbacks":["big"],"messages":[]}`, true},
+		{restricted, nil, "count plain", "anthropic", "/v1/messages/count_tokens", js, `{"model":"m1","messages":[]}`, false},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			*seen = nil
+			g := billingGateway(t, c.ptype, srv.URL, c.group, c.limits)
+			rec := reviewDo(g, c.path, c.contentType, c.body, nil)
+			if c.refused {
+				assert.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+				assert.Empty(t, *seen)
+				return
+			}
+			assert.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+			assert.Len(t, *seen, 1)
+		})
+	}
+}

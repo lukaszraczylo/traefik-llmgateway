@@ -23,6 +23,10 @@ func (g *Gateway) handleCountTokens(w http.ResponseWriter, r *http.Request, u *u
 	if !ok {
 		return
 	}
+	if err := checkGatewayKeys(req); err != nil {
+		writeAnthropicError(sw, http.StatusBadRequest, "invalid_request_error", err.Error())
+		return
+	}
 	requestedModel, _ := req["model"].(string)
 	if requestedModel == "" {
 		writeAnthropicError(sw, http.StatusBadRequest, "invalid_request_error", "model is required")
@@ -49,6 +53,10 @@ func (g *Gateway) handleCountTokens(w http.ResponseWriter, r *http.Request, u *u
 	cand, err := g.registry.resolvePrimaryOnly(requestedModel, grp)
 	if err != nil {
 		writeModelResolveErrorEnvelope(sw, err, writeAnthropicError)
+		return
+	}
+	if selectorField(req) != "" && refusesSelectors(grp, cand.providerName, withTotalScope(buildLimitScopes(u, grp))) {
+		writeAnthropicError(sw, http.StatusBadRequest, "invalid_request_error", selectorRefusal)
 		return
 	}
 	if cand.adapter.typeName() != providerTypeAnthropic {

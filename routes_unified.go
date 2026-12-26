@@ -310,6 +310,12 @@ func (grp *group) restrictsModels(provider string) bool {
 	return true
 }
 
+// refusesSelectors reports a caller whose model restriction or cost budget a
+// selector field would slip past on provider.
+func refusesSelectors(grp *group, providerName string, scopes []limitScope) bool {
+	return scopesHaveCostBudget(scopes) || grp.restrictsModels(providerName)
+}
+
 const selectorRefusal = `"models" and "fallbacks" are not accepted: a model restriction or cost budget applies to this caller`
 
 // runMeteredCall is the shared implementation from model resolution
