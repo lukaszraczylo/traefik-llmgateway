@@ -1462,7 +1462,7 @@ func applySSEUsage(typeName string, ev sseEvent, u *usage, model *string) {
 // multi-grant — first) — this function itself has no fail-open/
 // fail-closed opinion; hasModel simply reports whether a non-empty
 // top-level "model" STRING was found
-// within the peek window. It is skipped, at no cost — no read at all —
+// within the peek window. Unless billed, it is skipped, with no read at all,
 // for a Content-Type isPassthroughBinaryContentType recognizes as
 // genuinely binary (multipart uploads, audio/image/video, octet-stream):
 // none of those carry a JSON "model" field to find. Every OTHER
@@ -1488,7 +1488,7 @@ func applySSEUsage(typeName string, ev sseEvent, u *usage, model *string) {
 // the peek window — the caller maps err to the same 400 runUnified's own
 // body-read failure uses (routes_unified.go).
 func peekPassthroughModel(r *http.Request) (string, bool, bool, error) {
-	model, hasModel, truncated, _, _, _, err := peekPassthroughModelUpTo(r, maxModelPeekBytes)
+	model, hasModel, truncated, _, _, _, err := peekPassthroughModelUpTo(r, maxModelPeekBytes, false)
 	return model, hasModel, truncated, err
 }
 
@@ -1499,8 +1499,9 @@ func peekPassthroughModel(r *http.Request) (string, bool, bool, error) {
 // JSON value. An untruncated unparseable body reports no model, because an
 // upstream can read it differently. isObject reports that the body opens a
 // JSON object.
-func peekPassthroughModelUpTo(r *http.Request, limit int64) (string, bool, bool, bool, bool, bool, error) {
-	if r.Body == nil || isPassthroughBinaryContentType(r.Header.Get("Content-Type")) {
+func peekPassthroughModelUpTo(r *http.Request, limit int64, billed bool) (string, bool, bool, bool, bool, bool, error) {
+	// A token-billed path is read whatever its Content-Type says: the client picks that header.
+	if r.Body == nil || (!billed && isPassthroughBinaryContentType(r.Header.Get("Content-Type"))) {
 		return "", false, false, false, false, false, nil
 	}
 
@@ -2159,9 +2160,9 @@ func (g *Gateway) handlePassthrough(w http.ResponseWriter, r *http.Request, u *u
 	// there; otherwise the body is read up to min(maxRequestBytes, the
 	// passthrough cap) and the request is refused (402 missing or repeated
 	// model, 413 object not closed) rather than served unpriced. Still
-	// ungated: Gemini passthrough (model in the URL), a binary content
-	// type, whose body is never read, and a body under 64KiB that is
-	// not a JSON object.
+	// ungated: Gemini passthrough (model in the URL) and, off the token-billed
+	// paths, a binary content type or a body under 64KiB that is not a JSON
+	// object.
 	upstreamBase, baseErr := passthroughUpstreamBase(r, adapter, rest)
 	if baseErr != nil {
 		writeOAIError(w, http.StatusBadRequest, "invalid_request_error", "cannot read request body")
@@ -2185,7 +2186,8 @@ func (g *Gateway) handlePassthrough(w http.ResponseWriter, r *http.Request, u *u
 			"the model cannot be determined from the request path, so the cost budget that applies to this request cannot be enforced; send a path that names one model, or set allowUnpricedWithCostBudget to serve it unbounded")
 		return
 	case gated:
-		model, hasModel, truncated, duplicate, unparseable, isObject, peekErr := peekPassthroughModelUpTo(r, maxModelPeekBytes)
+		billed := billsPrompt(normalPath(rest))
+		model, hasModel, truncated, duplicate, unparseable, isObject, peekErr := peekPassthroughModelUpTo(r, maxModelPeekBytes, billed)
 		widened := peekErr == nil && truncated
 		if widened {
 			// The first window cannot settle the model (a later key may add or
@@ -2207,7 +2209,7 @@ func (g *Gateway) handlePassthrough(w http.ResponseWriter, r *http.Request, u *u
 				return
 			}
 			guarded := g.guardBody(r, u.name)
-			model, hasModel, truncated, duplicate, unparseable, isObject, peekErr = peekPassthroughModelUpTo(r, bound)
+			model, hasModel, truncated, duplicate, unparseable, isObject, peekErr = peekPassthroughModelUpTo(r, bound, billed)
 			guarded.finish()
 			release()
 			if peekErr != nil {

@@ -10,6 +10,8 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+
+	"github.com/stretchr/testify/assert"
 	"time"
 )
 
@@ -468,5 +470,32 @@ func TestUnifiedUnpricedRefusal_Unchanged(t *testing.T) {
 	}
 	if got, _ := e.gw.limiter.getCounter(kindModel, "openai/cat-unpriced", metricR402, windowDay, time.Now()); got != 1 {
 		t.Errorf("model r402 counter = %d, want 1", got)
+	}
+}
+
+func TestPassthroughCostGate_BinaryContentType(t *testing.T) {
+	const body = `{"model":"cat-unpriced","messages":[]}`
+	tests := []struct {
+		name, path, contentType, body string
+		status, calls                 int
+	}{
+		{"octet-stream on a billed path", "/openai/v1/chat/completions", "application/octet-stream", body, http.StatusPaymentRequired, 0},
+		{"multipart type on a billed path", "/openai/v1/embeddings", "multipart/form-data; boundary=x", body, http.StatusPaymentRequired, 0},
+		{"encoded billed path", "/openai/v1/chat/%63ompletions", "audio/wav", body, http.StatusPaymentRequired, 0},
+		{"no model on a billed path", "/openai/v1/chat/completions", "application/octet-stream", `{"messages":[]}`, http.StatusPaymentRequired, 0},
+		{"upload on another path", "/openai/v1/files", "application/octet-stream", body, http.StatusOK, 1},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			e := newGateEnv(t, nil)
+			req := httptest.NewRequest(http.MethodPost, tc.path, strings.NewReader(tc.body))
+			req.Header.Set("Authorization", "Bearer sk-alice")
+			req.Header.Set("Content-Type", tc.contentType)
+			rec := httptest.NewRecorder()
+			e.h.ServeHTTP(rec, req)
+
+			assert.Equal(t, tc.status, rec.Code, "body=%.300s", rec.Body.String())
+			assert.Equal(t, tc.calls, e.upstreamCalls())
+		})
 	}
 }
