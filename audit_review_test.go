@@ -157,3 +157,41 @@ func TestReviewMediaAndCountTokensSelectors(t *testing.T) {
 		})
 	}
 }
+
+func TestReviewToolModels(t *testing.T) {
+	srv, seen := reviewUpstream(t)
+	const msg = `{"model":"m1","max_tokens":5,"messages":[{"role":"user","content":"x"}],"tools":[{"type":"advisor_20260301","name":"advisor","model":"big"}]}`
+	const chat = `{"model":"m1","messages":[],"tools":[{"type":"advisor_20260301","model":"big"}]}`
+	const resp = `{"model":"m1","input":"x","tools":[{"type":"image_generation","model":"big"}]}`
+	restricted := &GroupConfig{Models: []string{"m1", "p/m1"}}
+	cost := &LimitsConfig{CostPerDayUSD: 5}
+	cases := []struct {
+		group                   *GroupConfig
+		limits                  *LimitsConfig
+		name, ptype, path, body string
+		status                  int
+	}{
+		{restricted, nil, "messages", "anthropic", "/v1/messages", msg, 403},
+		{restricted, nil, "unified chat", "openai", "/v1/chat/completions", chat, 403},
+		{restricted, nil, "native responses", "openai", "/p/v1/responses", resp, 403},
+		{restricted, nil, "native folded keys", "openai", "/p/v1/responses", `{"model":"m1","Tools":[{"Model":"big","model":"m1"}]}`, 403},
+		{restricted, nil, "native messages", "anthropic", "/p/v1/messages", msg, 403},
+		{&GroupConfig{}, cost, "budget messages", "anthropic", "/v1/messages", msg, 400},
+		{&GroupConfig{}, cost, "budget native", "openai", "/p/v1/responses", resp, 400},
+		{restricted, nil, "allowed tool model", "openai", "/p/v1/responses", `{"model":"m1","tools":[{"type":"image_generation","model":"m1"}]}`, 200},
+		{restricted, nil, "function tool", "openai", "/p/v1/responses", `{"model":"m1","tools":[{"type":"function","name":"f","parameters":{"properties":{"model":{"type":"string"}}}}]}`, 200},
+		{&GroupConfig{}, nil, "unlimited caller", "openai", "/p/v1/responses", resp, 200},
+		{&GroupConfig{}, nil, "unlimited unified", "anthropic", "/v1/messages", msg, 200},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			*seen = nil
+			g := billingGateway(t, c.ptype, srv.URL, c.group, c.limits)
+			rec := reviewDo(g, c.path, "application/json", c.body, nil)
+			assert.Equal(t, c.status, rec.Code, rec.Body.String())
+			if c.status != http.StatusOK {
+				assert.Empty(t, *seen)
+			}
+		})
+	}
+}

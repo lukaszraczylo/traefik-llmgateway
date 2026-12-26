@@ -316,6 +316,40 @@ func refusesSelectors(grp *group, providerName string, scopes []limitScope) bool
 	return scopesHaveCostBudget(scopes) || grp.restrictsModels(providerName)
 }
 
+// toolModels lists the models that "tools" entries name, such as an advisor or
+// image generation tool.
+func toolModels(req map[string]any) []string {
+	var models []string
+	for key, v := range req {
+		if !strings.EqualFold(key, "tools") {
+			continue
+		}
+		tools, _ := v.([]any)
+		for _, tool := range tools {
+			entry, _ := tool.(map[string]any)
+			for k, val := range entry {
+				if m, ok := val.(string); ok && strings.EqualFold(k, "model") {
+					models = append(models, m)
+				}
+			}
+		}
+	}
+	return models
+}
+
+// toolModelRefusal returns the status and message that refuse a tool's model.
+// granted is false when the caller may not use it. A tool's usage is billed at
+// the request's model, so a cost budget cannot price it.
+func (g *Gateway) toolModelRefusal(granted bool, scopes []limitScope) (int, string) {
+	if !granted {
+		return http.StatusForbidden, `model access denied for a "model" inside "tools"`
+	}
+	if !g.cfg.AllowUnpricedWithCostBudget && scopesHaveCostBudget(scopes) {
+		return http.StatusBadRequest, `a "model" inside "tools" is not accepted: a cost budget applies to this caller and the gateway cannot price that model's usage`
+	}
+	return 0, ""
+}
+
 const selectorRefusal = `"models" and "fallbacks" are not accepted: a model restriction or cost budget applies to this caller`
 
 // runMeteredCall is the shared implementation from model resolution
@@ -471,6 +505,17 @@ func (g *Gateway) runMeteredCall(sw *statusTrackingWriter, r *http.Request, scop
 		}
 		if refused {
 			envelope(sw, http.StatusBadRequest, "invalid_request_error", selectorRefusal)
+			return
+		}
+	}
+
+	for _, m := range toolModels(req) {
+		granted := true
+		for _, c := range candidates {
+			granted = granted && g.allowsPassthroughModel(grp, c.providerName, m)
+		}
+		if status, msg := g.toolModelRefusal(granted, scopes); status != 0 {
+			envelope(sw, status, "invalid_request_error", msg)
 			return
 		}
 	}

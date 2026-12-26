@@ -1776,7 +1776,7 @@ func billsPrompt(rest string) bool {
 // caller may not send, and writes the error itself. The body is restored for
 // forwarding. A body it cannot read whole is refused. A path billed by token
 // takes only a JSON object, whatever its Content-Type says.
-func (g *Gateway) checkPassthroughFields(w http.ResponseWriter, r *http.Request, userName, rest string, selectors, background bool) bool {
+func (g *Gateway) checkPassthroughFields(w http.ResponseWriter, r *http.Request, userName, rest string, selectors, background bool, tool toolCheck) bool {
 	billed := billsPrompt(normalPath(rest))
 	if r.Body == nil || (!billed && isPassthroughBinaryContentType(r.Header.Get("Content-Type"))) {
 		return true
@@ -1806,7 +1806,41 @@ func (g *Gateway) checkPassthroughFields(w http.ResponseWriter, r *http.Request,
 		writeOAIError(w, http.StatusBadRequest, "invalid_request_error", "cannot read request body")
 		return false
 	}
-	return checkBodyFields(w, bytes.TrimPrefix(head, utf8BOM), billed, selectors, background)
+	return checkBodyFields(w, bytes.TrimPrefix(head, utf8BOM), billed, selectors, background, tool)
+}
+
+// toolCheck returns the status and message that refuse a tool's model, or 0.
+type toolCheck func(model string) (int, string)
+
+// rawToolModels is toolModels on raw bytes: every occurrence of a repeated key
+// counts.
+func rawToolModels(raw json.RawMessage) []string {
+	var tools []json.RawMessage
+	if json.Unmarshal(raw, &tools) != nil {
+		return nil
+	}
+	var models []string
+	for _, tool := range tools {
+		dec := json.NewDecoder(bytes.NewReader(tool))
+		if open, err := dec.Token(); err != nil || open != json.Delim('{') {
+			continue
+		}
+		for dec.More() {
+			keyTok, err := dec.Token()
+			if err != nil {
+				break
+			}
+			var val any
+			if dec.Decode(&val) != nil {
+				break
+			}
+			key, _ := keyTok.(string)
+			if m, ok := val.(string); ok && strings.EqualFold(key, "model") {
+				models = append(models, m)
+			}
+		}
+	}
+	return models
 }
 
 // peekBody reads up to one byte past limit and puts the bytes back.
@@ -1822,7 +1856,7 @@ func peekBody(r *http.Request, limit int64) ([]byte, error) {
 // checkBodyFields walks the top-level keys of a JSON object body. Every
 // occurrence counts, whichever a parser would keep. objectOnly also refuses a
 // non-empty body that is not an object, such as a UTF-16 one.
-func checkBodyFields(w http.ResponseWriter, body []byte, objectOnly, selectors, background bool) bool {
+func checkBodyFields(w http.ResponseWriter, body []byte, objectOnly, selectors, background bool, tool toolCheck) bool {
 	trimmed := bytes.TrimLeft(body, " \t\r\n")
 	if !bytes.HasPrefix(trimmed, []byte("{")) {
 		if objectOnly && len(trimmed) > 0 {
@@ -1847,6 +1881,14 @@ func checkBodyFields(w http.ResponseWriter, body []byte, objectOnly, selectors, 
 		if selectors && isSelectorKey(key) && string(raw) != "null" {
 			writeOAIError(w, http.StatusBadRequest, "invalid_request_error", selectorRefusal)
 			return false
+		}
+		if tool != nil && strings.EqualFold(key, "tools") {
+			for _, m := range rawToolModels(raw) {
+				if status, msg := tool(m); status != 0 {
+					writeOAIError(w, status, "invalid_request_error", msg)
+					return false
+				}
+			}
 		}
 		if background && strings.EqualFold(key, "background") && string(raw) != "false" && string(raw) != "null" {
 			writeOAIError(w, http.StatusBadRequest, "invalid_request_error", `"background" responses are not accepted: a token or cost limit applies to this caller`)
@@ -2176,7 +2218,22 @@ func (g *Gateway) handlePassthrough(w http.ResponseWriter, r *http.Request, u *u
 	selectors := adapter.typeName() != providerTypeGemini && (restricted || scopesHaveCostBudget(scopes))
 	// A background response replies before it runs, so its tokens are never seen.
 	background := adapter.typeName() == providerTypeOpenAI && isResponsesPath(rest) && scopesHaveTokenOrCostLimit(scopes)
-	if (selectors || background) && !g.checkPassthroughFields(w, r, u.name, rest, selectors, background) {
+	var tool toolCheck
+	if selectors {
+		tool = func(model string) (int, string) {
+			granted := true
+			switch {
+			case !restricted:
+			case grp.grantCount() > 1:
+				granted = g.allowsPassthroughModelForPath(grp, providerName, rest, model)
+			default:
+				granted = g.allowsPassthroughModel(grp, providerName, model)
+			}
+			status, msg := g.toolModelRefusal(granted, scopes)
+			return status, msg
+		}
+	}
+	if (selectors || background) && !g.checkPassthroughFields(w, r, u.name, rest, selectors, background, tool) {
 		return
 	}
 
