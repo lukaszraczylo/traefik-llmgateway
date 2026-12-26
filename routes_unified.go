@@ -284,7 +284,8 @@ func checkGatewayKeys(req map[string]any) error {
 // isSelectorKey reports a field with which an upstream picks a model other
 // than "model".
 func isSelectorKey(key string) bool {
-	return strings.EqualFold(key, "models") || strings.EqualFold(key, "fallbacks")
+	return strings.EqualFold(key, "models") || strings.EqualFold(key, "fallbacks") ||
+		strings.EqualFold(key, "context_window_fallbacks") || strings.EqualFold(key, "content_policy_fallbacks")
 }
 
 func selectorField(req map[string]any) string {
@@ -350,7 +351,7 @@ func (g *Gateway) toolModelRefusal(granted bool, scopes []limitScope) (int, stri
 	return 0, ""
 }
 
-const selectorRefusal = `"models" and "fallbacks" are not accepted: a model restriction or cost budget applies to this caller`
+const selectorRefusal = `"models", "fallbacks", "context_window_fallbacks" and "content_policy_fallbacks" are not accepted: a model restriction or cost budget applies to this caller`
 
 // runMeteredCall is the shared implementation from model resolution
 // through response caching, usage accounting, and adapter-error handling

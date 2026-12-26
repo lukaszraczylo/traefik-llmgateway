@@ -235,3 +235,29 @@ func TestReviewCRLinesParseLinearly(t *testing.T) {
 	}
 	assert.Less(t, time.Since(start), 2*time.Second)
 }
+
+func TestReviewFallbackSelectorsAndOverrideHeaders(t *testing.T) {
+	srv, seen := reviewUpstream(t)
+	cost := &LimitsConfig{CostPerDayUSD: 5}
+	for _, key := range []string{"context_window_fallbacks", "content_policy_fallbacks", "Context_Window_Fallbacks"} {
+		for _, path := range []string{"/v1/chat/completions", "/p/v1/chat/completions"} {
+			t.Run(key+path, func(t *testing.T) {
+				*seen = nil
+				g := billingGateway(t, "openai", srv.URL, &GroupConfig{}, cost)
+				rec := reviewDo(g, path, "application/json", `{"model":"m1","messages":[],"`+key+`":["big"]}`, nil)
+				assert.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+				assert.Empty(t, *seen)
+			})
+		}
+	}
+	t.Run("override headers", func(t *testing.T) {
+		*seen = nil
+		g := billingGateway(t, "openai", srv.URL, &GroupConfig{}, nil)
+		rec := reviewDo(g, "/p/v1/files", "application/json", `{}`, http.Header{"X-Http-Method": {"DELETE"}, "X-Method-Override": {"DELETE"}})
+		assert.Equal(t, http.StatusOK, rec.Code)
+		if assert.Len(t, *seen, 1) {
+			assert.Empty(t, (*seen)[0].Get("X-Http-Method"))
+			assert.Empty(t, (*seen)[0].Get("X-Method-Override"))
+		}
+	})
+}

@@ -194,6 +194,8 @@ var dangerousClientHeaders = map[string]bool{
 	"Remote-Name":     true,
 	// An upstream or its router can act on these instead of the real request line.
 	"X-Http-Method-Override": true,
+	"X-Http-Method":          true,
+	"X-Method-Override":      true,
 	"X-Original-Url":         true,
 	"X-Rewrite-Url":          true,
 }
