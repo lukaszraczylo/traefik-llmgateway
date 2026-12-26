@@ -1610,7 +1610,7 @@ func (m *modelRegistry) maybeRefresh(ctx context.Context) {
 			continue
 		}
 		adapter := m.adapters[name]
-		go m.refreshProvider(name, st, adapter) //nolint:gosec // G118: refreshProvider intentionally uses its own context.Background()-derived timeout, not r.Context(), per this function's doc comment above — the request context is canceled once ServeHTTP returns and would abort the background fetch moments after it starts
+		go m.refreshProvider(name, st, adapter) // #nosec G118 -- refreshProvider intentionally uses its own context.Background()-derived timeout, not r.Context(), per this function's doc comment above — the request context is canceled once ServeHTTP returns and would abort the background fetch moments after it starts
 	}
 }
 

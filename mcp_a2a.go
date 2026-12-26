@@ -307,7 +307,7 @@ func buildUpstreamTargetURL(targetURL, rest, requestRawQuery string) (string, er
 	}
 	joined := base
 	if rest != "" {
-		joined = base.JoinPath(rest)
+		joined = base.JoinPath(rest) // #nosec G125 -- handleTargetProxy refuses a traversal segment first (hasTraversalSegment)
 	}
 	joined.RawQuery = mergeQueryStrings(joined.RawQuery, requestRawQuery)
 	return joined.String(), nil
