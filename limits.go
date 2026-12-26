@@ -540,7 +540,9 @@ func (m *memoryStore) incrMulti(entries []counterIncr) ([]int64, error) {
 	m.sweepLocked(now)
 	for i := range entries {
 		e := &entries[i]
-		cur, ok := m.data[e.key]
+		var cur *memoryEntry
+		var ok bool
+		cur, ok = m.data[e.key]
 		if !ok {
 			m.keys = append(m.keys, e.key)
 		}
@@ -1926,17 +1928,19 @@ func buildBudgetProbes(scopes []limitScope, now time.Time) ([]budgetProbe, []str
 			continue
 		}
 		lim := sc.limits
+		// Yaegi shares one loop variable between closures, so the closure reads copies.
+		idx, kind, id := i, sc.kind, sc.id
 		add := func(name, window string, limit int64, tokens bool) {
 			if limit <= 0 {
 				return
 			}
-			probes = append(probes, budgetProbe{scopeIdx: i, name: name, window: window, limit: limit, tokens: tokens, keyStart: len(reads)})
+			probes = append(probes, budgetProbe{scopeIdx: idx, name: name, window: window, limit: limit, tokens: tokens, keyStart: len(reads)})
 			if tokens {
 				reads = append(reads,
-					windowKey(sc.kind, sc.id, metricTokIn, window, now),
-					windowKey(sc.kind, sc.id, metricTokOut, window, now))
+					windowKey(kind, id, metricTokIn, window, now),
+					windowKey(kind, id, metricTokOut, window, now))
 			} else {
-				reads = append(reads, windowKey(sc.kind, sc.id, metricCost, window, now))
+				reads = append(reads, windowKey(kind, id, metricCost, window, now))
 			}
 		}
 		add("tokens-per-minute", windowMin, lim.TokensPerMinute, true)
@@ -3586,13 +3590,13 @@ func historyStepBack(now time.Time, window string, i int) time.Time {
 // associative with calling it once for their sum, since historyStepBack's
 // own month case always anchors on the 1st of whatever month it is
 // applied to, and its result here is always itself a 1st-of-month date.
-func historyBucketKeysAt(kind, id, metric, window string, now time.Time, span, offset int) (keys, buckets []string) {
+func historyBucketKeysAt(kind, id, metric, window string, now time.Time, span, offset int) ([]string, []string) {
 	base := now
 	if offset > 0 {
 		base = historyStepBack(now, window, offset)
 	}
-	keys = make([]string, span)
-	buckets = make([]string, span)
+	keys := make([]string, span)
+	buckets := make([]string, span)
 	for i := 0; i < span; i++ {
 		t := historyStepBack(base, window, span-1-i)
 		keys[i] = windowKey(kind, id, metric, window, t)

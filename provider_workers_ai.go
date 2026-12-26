@@ -133,7 +133,9 @@ func rerankDocumentTexts(docs []any) ([]string, error) {
 		case string:
 			out[i] = v
 		case map[string]any:
-			text, ok := v["text"].(string)
+			var text string
+			var ok bool
+			text, ok = v["text"].(string)
 			if !ok {
 				return nil, &translateError{msg: fmt.Sprintf("documents[%d] has no text field", i)}
 			}

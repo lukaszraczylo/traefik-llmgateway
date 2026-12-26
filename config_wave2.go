@@ -165,11 +165,11 @@ func (t *TargetConfig) resolvedHeaders() (map[string]string, error) {
 
 // mcpToolGlobs returns the tool globs for server. restricted false means all
 // tools are allowed.
-func (g *GroupConfig) mcpToolGlobs(server string) (globs []string, restricted bool) {
+func (g *GroupConfig) mcpToolGlobs(server string) ([]string, bool) {
 	if g == nil {
 		return nil, false
 	}
-	globs, restricted = g.MCPTools[server]
+	globs, restricted := g.MCPTools[server]
 	return globs, restricted
 }
 

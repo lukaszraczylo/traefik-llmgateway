@@ -153,10 +153,14 @@ func mergeToolRuns(msgs []any) []any {
 	var run map[string]any
 	for _, m := range msgs {
 		if n := len(out); n > 0 {
-			prev, _ := out[n-1].(map[string]any)
-			next, _ := m.(map[string]any)
-			head, _ := prev["content"].([]any)
-			tail, _ := next["content"].([]any)
+			var prev map[string]any
+			prev, _ = out[n-1].(map[string]any)
+			var next map[string]any
+			next, _ = m.(map[string]any)
+			var head []any
+			head, _ = prev["content"].([]any)
+			var tail []any
+			tail, _ = next["content"].([]any)
 			if prev["role"] == "user" && next["role"] == "user" &&
 				len(head) > 0 && len(tail) > 0 && isToolResult(head[len(head)-1]) && isToolResult(tail[0]) {
 				if run == nil {
@@ -165,7 +169,8 @@ func mergeToolRuns(msgs []any) []any {
 					out[n-1] = run
 				}
 				// One copy per run: a copy per message is quadratic.
-				content, _ := run["content"].([]any)
+				var content []any
+				content, _ = run["content"].([]any)
 				run["content"] = append(content, tail...)
 				continue
 			}
@@ -189,13 +194,16 @@ func withoutToolResultImages(req map[string]any) (map[string]any, int) {
 	sent := 0
 	for i, m := range msgs {
 		outMsgs[i] = m
-		msg, _ := m.(map[string]any)
-		blocks, _ := msg["content"].([]any)
+		var msg map[string]any
+		msg, _ = m.(map[string]any)
+		var blocks []any
+		blocks, _ = msg["content"].([]any)
 		outBlocks := make([]any, len(blocks))
 		changed := false
 		for j, b := range blocks {
 			outBlocks[j] = b
-			block, _ := b.(map[string]any)
+			var block map[string]any
+			block, _ = b.(map[string]any)
 			if block["type"] != "tool_result" {
 				continue
 			}
@@ -222,7 +230,8 @@ func omitResultImages(block map[string]any) (map[string]any, int, bool) {
 	sent := 0
 	found, text := false, false
 	for _, c := range content {
-		part, _ := c.(map[string]any)
+		var part map[string]any
+		part, _ = c.(map[string]any)
 		if part["type"] != "image" {
 			if _, ok := part["text"].(string); ok {
 				text = true
@@ -231,7 +240,9 @@ func omitResultImages(block map[string]any) (map[string]any, int, bool) {
 			continue
 		}
 		found = true
-		if src, _ := part["source"].(map[string]any); src["type"] == "base64" {
+		var src map[string]any
+		src, _ = part["source"].(map[string]any)
+		if src["type"] == "base64" {
 			sent++
 		}
 	}

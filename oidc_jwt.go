@@ -387,7 +387,10 @@ func audienceAccepted(claims map[string]any, accepted map[string]bool, acceptAzp
 		}
 	case []any:
 		for _, a := range aud {
-			if s, ok := a.(string); ok && accepted[s] {
+			var s string
+			var ok bool
+			s, ok = a.(string)
+			if ok && accepted[s] {
 				return true
 			}
 		}

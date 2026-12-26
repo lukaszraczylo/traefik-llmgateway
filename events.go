@@ -277,7 +277,9 @@ func (el *eventLog) read(limit int, storeLatched bool) (events []gatewayEvent, s
 	}
 	out := make([]gatewayEvent, 0, len(arr))
 	for _, item := range arr {
-		b, ok := item.([]byte)
+		var b []byte
+		var ok bool
+		b, ok = item.([]byte)
 		if !ok {
 			continue // a malformed or error-typed entry — skip it, never fail the whole read for one bad element
 		}

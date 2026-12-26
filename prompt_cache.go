@@ -176,7 +176,10 @@ func injectCacheControl(req map[string]any) (map[string]any, int) {
 	if messages, ok := req["messages"].([]any); ok {
 		users := make([]int, 0, 2)
 		for i := len(messages) - 1; i >= 0 && len(users) < 2; i-- {
-			if m, isMap := messages[i].(map[string]any); isMap && m["role"] == "user" {
+			var m map[string]any
+			var isMap bool
+			m, isMap = messages[i].(map[string]any)
+			if isMap && m["role"] == "user" {
 				users = append(users, i)
 			}
 		}
@@ -213,11 +216,14 @@ func promptCacheSystemText(req map[string]any) string {
 	}
 	msgs, _ := req["messages"].([]any)
 	for i := 0; i < len(msgs); i++ {
-		msg, ok := msgs[i].(map[string]any)
+		var msg map[string]any
+		var ok bool
+		msg, ok = msgs[i].(map[string]any)
 		if !ok {
 			continue
 		}
-		role, _ := msg["role"].(string)
+		var role string
+		role, _ = msg["role"].(string)
 		if role != "system" && role != "developer" {
 			continue
 		}

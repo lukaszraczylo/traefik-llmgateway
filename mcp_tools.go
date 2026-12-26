@@ -15,7 +15,9 @@ import (
 // tool. Lists are never merged across groups.
 func (g *Gateway) mcpToolAllowed(grp *group, server, tool string) bool {
 	for _, member := range grp.memberScopeGroups() {
-		gc, known := g.cfg.Groups[member.name]
+		var gc *GroupConfig
+		var known bool
+		gc, known = g.cfg.Groups[member.name]
 		if !known || !member.allowsMCP(server) {
 			continue
 		}
@@ -35,7 +37,9 @@ func (g *Gateway) mcpToolAllowed(grp *group, server, tool string) bool {
 // mcpToolsRestricted reports whether grp reaches server only with a tool list.
 func (g *Gateway) mcpToolsRestricted(grp *group, server string) bool {
 	for _, member := range grp.memberScopeGroups() {
-		gc, known := g.cfg.Groups[member.name]
+		var gc *GroupConfig
+		var known bool
+		gc, known = g.cfg.Groups[member.name]
 		if !known || !member.allowsMCP(server) {
 			continue
 		}
@@ -79,7 +83,9 @@ func strictObject(raw []byte, known ...string) (map[string]json.RawMessage, erro
 		if err != nil {
 			return nil, errMCPNotOneObject
 		}
-		key, ok := token.(string)
+		var key string
+		var ok bool
+		key, ok = token.(string)
 		if !ok {
 			return nil, errMCPNotOneObject
 		}
@@ -142,7 +148,10 @@ func parseRestrictedMessage(raw []byte) (mcpMessage, error) {
 	msg.id = top["id"]
 	clean := make(map[string]json.RawMessage, len(top))
 	for _, key := range []string{"jsonrpc", "id", "method", "params", "result", "error"} {
-		if value, present := top[key]; present {
+		var value json.RawMessage
+		var present bool
+		value, present = top[key]
+		if present {
 			clean[key] = value
 		}
 	}
@@ -283,7 +292,7 @@ func (g *Gateway) restrictedMCPRequest(w http.ResponseWriter, r *http.Request, g
 
 // filterToolsMessage drops every tool that allow refuses from one server
 // message. ok false means that the message cannot be checked.
-func filterToolsMessage(data []byte, allow func(string) bool) (out []byte, ok bool) {
+func filterToolsMessage(data []byte, allow func(string) bool) ([]byte, bool) {
 	var msg map[string]json.RawMessage
 	if err := json.Unmarshal(data, &msg); err != nil || msg == nil {
 		return nil, false
@@ -291,7 +300,10 @@ func filterToolsMessage(data []byte, allow func(string) bool) (out []byte, ok bo
 	// Only exact keys survive: a case-insensitive client reads "Result" too.
 	clean := make(map[string]json.RawMessage, len(msg))
 	for _, key := range []string{"jsonrpc", "id", "method", "params", "result", "error"} {
-		if value, present := msg[key]; present {
+		var value json.RawMessage
+		var present bool
+		value, present = msg[key]
+		if present {
 			clean[key] = value
 		}
 	}

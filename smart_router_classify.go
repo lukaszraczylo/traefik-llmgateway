@@ -421,16 +421,22 @@ func extractSmartRequestStrip(req map[string]any, endpoint string, strip []strin
 		stop = 0
 	}
 	for i := len(msgs) - 1; i >= stop; i-- {
-		msg, ok := msgs[i].(map[string]any)
+		var msg map[string]any
+		var ok bool
+		msg, ok = msgs[i].(map[string]any)
 		if !ok {
 			continue
 		}
-		role, _ := msg["role"].(string)
+		var role string
+		role, _ = msg["role"].(string)
 		text, _, toolParts := smartContentText(msg["content"])
 		if toolParts || role == "tool" || role == "function" {
 			ex.toolHist = true
 		}
-		if calls, isList := msg["tool_calls"].([]any); isList && len(calls) > 0 {
+		var calls []any
+		var isList bool
+		calls, isList = msg["tool_calls"].([]any)
+		if isList && len(calls) > 0 {
 			ex.toolHist = true
 		}
 		switch role {
@@ -453,23 +459,28 @@ func extractSmartRequestStrip(req map[string]any, endpoint string, strip []strin
 // smartContentText flattens a message content value (a string, or a list of
 // typed parts) into its text, counting image parts and reporting whether any
 // part is a tool call or tool result.
-func smartContentText(content any) (text string, images int, toolParts bool) {
-	// yaegi v0.16.1 keeps named results from the previous call, so reset them.
-	images, toolParts = 0, false
+func smartContentText(content any) (string, int, bool) {
+	images, toolParts := 0, false
 	switch c := content.(type) {
 	case string:
 		return c, 0, false
 	case []any:
 		var parts []string
 		for i := 0; i < len(c); i++ {
-			part, ok := c[i].(map[string]any)
+			var part map[string]any
+			var ok bool
+			part, ok = c[i].(map[string]any)
 			if !ok {
 				continue
 			}
-			typ, _ := part["type"].(string)
+			var typ string
+			typ, _ = part["type"].(string)
 			switch typ {
 			case "text", "input_text":
-				if s, isStr := part["text"].(string); isStr && s != "" {
+				var s string
+				var isStr bool
+				s, isStr = part["text"].(string)
+				if isStr && s != "" {
 					parts = append(parts, s)
 				}
 			case "image_url", "image", "input_image":
@@ -485,8 +496,8 @@ func smartContentText(content any) (text string, images int, toolParts bool) {
 
 // smartPromptSize returns the prompt's text length and image-part count:
 // messages plus the tools schema, whose bytes count toward the context window.
-func smartPromptSize(req map[string]any, endpoint string) (chars, images int) {
-	chars, images = smartMessagesSize(req, endpoint)
+func smartPromptSize(req map[string]any, endpoint string) (int, int) {
+	chars, images := smartMessagesSize(req, endpoint)
 	if tools, ok := req["tools"].([]any); ok && len(tools) > 0 {
 		chars += smartValueSize(tools)
 	}
@@ -496,15 +507,17 @@ func smartPromptSize(req map[string]any, endpoint string) (chars, images int) {
 // smartMessagesSize walks every message, plus the Anthropic system field, and
 // returns the text and tool-argument length and the image-part count. Images
 // inside tool_result content are included.
-func smartMessagesSize(req map[string]any, endpoint string) (chars, images int) {
-	chars, images = 0, 0
+func smartMessagesSize(req map[string]any, endpoint string) (int, int) {
+	chars, images := 0, 0
 	if endpoint == cacheEndpointMessages {
 		c, i := smartContentSize(req["system"], 0)
 		chars, images = chars+c, images+i
 	}
 	msgs, _ := req["messages"].([]any)
 	for _, m := range msgs {
-		msg, ok := m.(map[string]any)
+		var msg map[string]any
+		var ok bool
+		msg, ok = m.(map[string]any)
 		if !ok {
 			continue
 		}
@@ -516,21 +529,27 @@ func smartMessagesSize(req map[string]any, endpoint string) (chars, images int) 
 
 // smartContentSize measures a content value; nested tool_result content is
 // followed one level deep.
-func smartContentSize(content any, depth int) (chars, images int) {
-	chars, images = 0, 0
+func smartContentSize(content any, depth int) (int, int) {
+	chars, images := 0, 0
 	switch c := content.(type) {
 	case string:
 		return len(c), 0
 	case []any:
 		for i := 0; i < len(c); i++ {
-			part, ok := c[i].(map[string]any)
+			var part map[string]any
+			var ok bool
+			part, ok = c[i].(map[string]any)
 			if !ok {
 				continue
 			}
-			typ, _ := part["type"].(string)
+			var typ string
+			typ, _ = part["type"].(string)
 			switch typ {
 			case "text", "input_text":
-				if s, isStr := part["text"].(string); isStr {
+				var s string
+				var isStr bool
+				s, isStr = part["text"].(string)
+				if isStr {
 					chars += len(s)
 				}
 			case "image_url", "image", "input_image":

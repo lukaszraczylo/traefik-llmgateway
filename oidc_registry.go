@@ -121,15 +121,24 @@ func (r *oidcRegistry) scan() ([]any, error) {
 		if err != nil {
 			return nil, err
 		}
-		if rerr, ok := reply.(error); ok {
+		var rerr error
+		var isErr bool
+		rerr, isErr = reply.(error)
+		if isErr {
 			return nil, rerr
 		}
-		arr, ok := reply.([]any)
+		var arr []any
+		var ok bool
+		arr, ok = reply.([]any)
 		if !ok || len(arr) != 2 {
 			return nil, fmt.Errorf("oidc registry: malformed HSCAN reply")
 		}
-		next, ok1 := arr[0].([]byte)
-		items, ok2 := arr[1].([]any)
+		var next []byte
+		var ok1 bool
+		next, ok1 = arr[0].([]byte)
+		var items []any
+		var ok2 bool
+		items, ok2 = arr[1].([]any)
 		if !ok1 || !ok2 {
 			return nil, fmt.Errorf("oidc registry: malformed HSCAN reply")
 		}
@@ -172,8 +181,12 @@ func decodeRegistry(reply any) map[string]oidcRegistryRecord {
 	arr, _ := reply.([]any)
 	out := make(map[string]oidcRegistryRecord, len(arr)/2)
 	for i := 0; i+1 < len(arr); i += 2 {
-		name, ok1 := arr[i].([]byte)
-		val, ok2 := arr[i+1].([]byte)
+		var name []byte
+		var ok1 bool
+		name, ok1 = arr[i].([]byte)
+		var val []byte
+		var ok2 bool
+		val, ok2 = arr[i+1].([]byte)
 		if !ok1 || !ok2 {
 			continue
 		}
@@ -229,7 +242,10 @@ func (a *authStore) oidcSummaries(skip map[string]bool) []userSummary {
 		var members []*group
 		var names []string
 		for _, gn := range rec.Groups {
-			if g, ok := a.groups[gn]; ok {
+			var g *group
+			var ok bool
+			g, ok = a.groups[gn]
+			if ok {
 				members = append(members, g)
 				names = append(names, gn)
 			}

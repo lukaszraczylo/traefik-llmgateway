@@ -892,10 +892,15 @@ func (c *respClient) getBatch(keys []string) ([]int64, error) {
 		if reply == nil {
 			continue // missing key -> 0, matching getBytes/get's convention
 		}
-		if e, ok := reply.(respErr); ok {
+		var e respErr
+		var isErr bool
+		e, isErr = reply.(respErr)
+		if isErr {
 			return nil, fmt.Errorf("resp: getBatch %q: %w", keys[i], e)
 		}
-		b, ok := reply.([]byte)
+		var b []byte
+		var ok bool
+		b, ok = reply.([]byte)
 		if !ok {
 			return nil, fmt.Errorf("resp: getBatch %q: unexpected reply type %T", keys[i], reply)
 		}

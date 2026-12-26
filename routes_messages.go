@@ -341,7 +341,9 @@ func rewriteModelField(raw []byte, newModel string) ([]byte, error) {
 		if err != nil {
 			return nil, fmt.Errorf("read field key: %w", err)
 		}
-		key, ok := keyTok.(string)
+		var key string
+		var ok bool
+		key, ok = keyTok.(string)
 		if !ok {
 			return nil, fmt.Errorf("unexpected non-string object key")
 		}

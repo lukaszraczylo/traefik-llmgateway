@@ -149,7 +149,9 @@ func stopSequencesFrom(v any) ([]string, error) {
 	case []any:
 		seqs := make([]string, 0, len(s))
 		for _, e := range s {
-			str, ok := e.(string)
+			var str string
+			var ok bool
+			str, ok = e.(string)
 			if !ok {
 				return nil, &translateError{msg: "stop[] entries must be strings"}
 			}
@@ -266,7 +268,9 @@ func anthropicMessageFromOpenAI(msg map[string]any, role string) (map[string]any
 		}
 	case []any:
 		for _, part := range c {
-			pm, ok := part.(map[string]any)
+			var pm map[string]any
+			var ok bool
+			pm, ok = part.(map[string]any)
 			if !ok {
 				continue
 			}
@@ -327,15 +331,19 @@ func anthropicToolResultBlock(msg map[string]any) map[string]any {
 func systemTextFromContentParts(parts []any) (string, error) {
 	texts := make([]string, 0, len(parts))
 	for _, part := range parts {
-		pm, ok := part.(map[string]any)
+		var pm map[string]any
+		var ok bool
+		pm, ok = part.(map[string]any)
 		if !ok {
 			return "", &translateError{msg: "system message content[] entries must be objects"}
 		}
-		ptype, _ := pm["type"].(string)
+		var ptype string
+		ptype, _ = pm["type"].(string)
 		if ptype != "text" {
 			return "", &translateError{msg: fmt.Sprintf("system message content part type %q is not supported for anthropic models", ptype)}
 		}
-		text, _ := pm["text"].(string)
+		var text string
+		text, _ = pm["text"].(string)
 		texts = append(texts, text)
 	}
 	return strings.Join(texts, "\n"), nil
@@ -399,16 +407,21 @@ func objectSchemaOr(schema any) any {
 func anthropicToolsFromOpenAI(toolsRaw []any) []any {
 	out := make([]any, 0, len(toolsRaw))
 	for _, t := range toolsRaw {
-		tm, ok := t.(map[string]any)
+		var tm map[string]any
+		var ok bool
+		tm, ok = t.(map[string]any)
 		if !ok {
 			continue
 		}
-		fn, _ := tm["function"].(map[string]any)
+		var fn map[string]any
+		fn, _ = tm["function"].(map[string]any)
 		entry := map[string]any{
 			"name":         fn["name"],
 			"input_schema": objectSchemaOr(fn["parameters"]),
 		}
-		if desc, ok := fn["description"]; ok {
+		var desc any
+		desc, ok = fn["description"]
+		if ok {
 			entry["description"] = desc
 		}
 		out = append(out, entry)
@@ -521,11 +534,15 @@ func anthropicRequestFromOpenAI(req map[string]any) (map[string]any, error) {
 		pendingToolResults = nil
 	}
 	for _, m := range msgsRaw {
-		msg, ok := m.(map[string]any)
+		var msg map[string]any
+		var ok bool
+		msg, ok = m.(map[string]any)
 		if !ok {
 			continue
 		}
-		switch role, _ := msg["role"].(string); role {
+		var role string
+		role, _ = msg["role"].(string)
+		switch role {
 		case "system", "developer":
 			// "developer" is the OpenAI o-series/gpt-5 replacement for
 			// "system" — Anthropic has no separate developer role, so it
@@ -543,7 +560,8 @@ func anthropicRequestFromOpenAI(req map[string]any) (map[string]any, error) {
 				}
 				systemParts = append(systemParts, text)
 				for _, part := range c {
-					pm, _ := part.(map[string]any)
+					var pm map[string]any
+					pm, _ = part.(map[string]any)
 					block, marked := systemBlockFromPart(pm)
 					if block["text"] != "" {
 						if marked {
@@ -556,7 +574,9 @@ func anthropicRequestFromOpenAI(req map[string]any) (map[string]any, error) {
 		case "user", "assistant":
 			flushPendingToolResults()
 			if role == "assistant" {
-				if tc, _ := msg["tool_calls"].([]any); len(tc) > 0 {
+				var tc []any
+				tc, _ = msg["tool_calls"].([]any)
+				if len(tc) > 0 {
 					historyHasToolBlocks = true
 				}
 			}
@@ -1360,11 +1380,15 @@ func openAIToolResultContentString(content any) string {
 	case []any:
 		var parts []string
 		for _, block := range c {
-			bm, ok := block.(map[string]any)
+			var bm map[string]any
+			var ok bool
+			bm, ok = block.(map[string]any)
 			if !ok {
 				continue
 			}
-			if text, ok := bm["text"].(string); ok {
+			var text string
+			text, ok = bm["text"].(string)
+			if ok {
 				parts = append(parts, text)
 			}
 		}
@@ -1381,7 +1405,9 @@ func openAIImagesFromToolResult(content any) ([]any, []string) {
 	var dropped []string
 	blocks, _ := content.([]any)
 	for _, block := range blocks {
-		bm, ok := block.(map[string]any)
+		var bm map[string]any
+		var ok bool
+		bm, ok = block.(map[string]any)
 		if !ok || bm["type"] != "image" {
 			continue
 		}
@@ -1408,7 +1434,9 @@ func insertToolResultImages(msgs, images []any) []any {
 	}
 	at := len(msgs)
 	for at > 0 {
-		if m, _ := msgs[at-1].(map[string]any); m["role"] == "tool" {
+		var m map[string]any
+		m, _ = msgs[at-1].(map[string]any)
+		if m["role"] == "tool" {
 			break
 		}
 		at--
@@ -1493,13 +1521,18 @@ func openAIMessagesFromAnthropic(role string, content any) ([]any, []string, err
 	}
 
 	for _, b := range blocksRaw {
-		bm, ok := b.(map[string]any)
+		var bm map[string]any
+		var ok bool
+		bm, ok = b.(map[string]any)
 		if !ok {
 			continue
 		}
-		switch bt, _ := bm["type"].(string); bt {
+		var bt string
+		bt, _ = bm["type"].(string)
+		switch bt {
 		case "text":
-			text, _ := bm["text"].(string)
+			var text string
+			text, _ = bm["text"].(string)
 			pendingContent = append(pendingContent, map[string]any{"type": "text", "text": text})
 		case "image":
 			part, err := openAIContentPartFromAnthropicImage(bm)
@@ -1544,7 +1577,9 @@ func openAIToolsFromAnthropic(toolsRaw []any) ([]any, []string) {
 	out := make([]any, 0, len(toolsRaw))
 	var dropped []string
 	for _, t := range toolsRaw {
-		tm, ok := t.(map[string]any)
+		var tm map[string]any
+		var ok bool
+		tm, ok = t.(map[string]any)
 		if !ok {
 			continue
 		}
@@ -1557,7 +1592,9 @@ func openAIToolsFromAnthropic(toolsRaw []any) ([]any, []string) {
 			continue
 		}
 		fn := map[string]any{"name": tm["name"], "parameters": objectSchemaOr(tm["input_schema"])}
-		if desc, ok := tm["description"]; ok {
+		var desc any
+		desc, ok = tm["description"]
+		if ok {
 			fn["description"] = desc
 		}
 		out = append(out, map[string]any{"type": "function", "function": fn})
@@ -1586,9 +1623,14 @@ func openAIToolsHaveName(tools []any, name any) bool {
 		return false
 	}
 	for _, t := range tools {
-		tm, _ := t.(map[string]any)
-		fn, _ := tm["function"].(map[string]any)
-		if got, ok := fn["name"].(string); ok && got == want {
+		var tm map[string]any
+		tm, _ = t.(map[string]any)
+		var fn map[string]any
+		fn, _ = tm["function"].(map[string]any)
+		var got string
+		var ok bool
+		got, ok = fn["name"].(string)
+		if ok && got == want {
 			return true
 		}
 	}
@@ -1700,11 +1742,14 @@ func openAIRequestFromAnthropic(req map[string]any) (map[string]any, []string, e
 
 	msgsRaw, _ := req["messages"].([]any)
 	for _, m := range mergeToolRuns(msgsRaw) {
-		msg, ok := m.(map[string]any)
+		var msg map[string]any
+		var ok bool
+		msg, ok = m.(map[string]any)
 		if !ok {
 			continue
 		}
-		role, _ := msg["role"].(string)
+		var role string
+		role, _ = msg["role"].(string)
 		converted, droppedBlocks, err := openAIMessagesFromAnthropic(role, msg["content"])
 		if err != nil {
 			return nil, nil, err

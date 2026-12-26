@@ -1064,7 +1064,9 @@ func (a *authStore) buildEntry(uc *UserConfig) (*authEntry, error) {
 	}
 	members := make([]*group, len(groupNames))
 	for i, name := range groupNames {
-		grp, ok := a.groups[name]
+		var grp *group
+		var ok bool
+		grp, ok = a.groups[name]
 		if !ok {
 			return nil, fmt.Errorf("llmgateway: user %q references unknown group %q", uc.Name, name)
 		}

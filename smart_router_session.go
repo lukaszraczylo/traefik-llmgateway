@@ -276,11 +276,15 @@ func smartSessionClientID(req map[string]any, hdr http.Header, header string) st
 func smartFirstUserText(req map[string]any, strip []string) string {
 	msgs, _ := req["messages"].([]any)
 	for i := 0; i < len(msgs); i++ {
-		msg, ok := msgs[i].(map[string]any)
+		var msg map[string]any
+		var ok bool
+		msg, ok = msgs[i].(map[string]any)
 		if !ok {
 			continue
 		}
-		if role, _ := msg["role"].(string); role != "user" {
+		var role string
+		role, _ = msg["role"].(string)
+		if role != "user" {
 			continue
 		}
 		text, _, _ := smartContentText(msg["content"])
@@ -477,7 +481,8 @@ func (l *sessionLRU) put(key string, st smartSession) {
 	l.items[key] = l.order.PushFront(&sessionEntry{key: key, st: st})
 	for l.order.Len() > sessionLRUSize {
 		oldest := l.order.Back()
-		entry, _ := oldest.Value.(*sessionEntry)
+		var entry *sessionEntry
+		entry, _ = oldest.Value.(*sessionEntry)
 		delete(l.items, entry.key)
 		l.order.Remove(oldest)
 	}
@@ -489,7 +494,8 @@ func (l *sessionLRU) snapshot() map[string]smartSession {
 	defer l.mu.Unlock()
 	out := make(map[string]smartSession, len(l.items))
 	for k, el := range l.items {
-		entry, _ := el.Value.(*sessionEntry)
+		var entry *sessionEntry
+		entry, _ = el.Value.(*sessionEntry)
 		out[k] = entry.st
 	}
 	return out

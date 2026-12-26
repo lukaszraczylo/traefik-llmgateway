@@ -430,9 +430,11 @@ func (s *anthropicStreamWriter) replayJSON() error {
 	}
 	blocks, _ := out["content"].([]any)
 	for _, b := range blocks {
-		block, _ := b.(map[string]any)
+		var block map[string]any
+		block, _ = b.(map[string]any)
 		if block["type"] == "text" {
-			text, _ := block["text"].(string)
+			var text string
+			text, _ = block["text"].(string)
 			if err := s.openBlock(map[string]any{"type": "text", "text": ""}); err != nil {
 				return err
 			}

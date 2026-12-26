@@ -207,15 +207,21 @@ func (f *smartFeatures) findAsk(msgs []any, strip []string) string {
 		stop = 0
 	}
 	for i := len(msgs) - 1; i >= stop; i-- {
-		msg, ok := msgs[i].(map[string]any)
+		var msg map[string]any
+		var ok bool
+		msg, ok = msgs[i].(map[string]any)
 		if !ok {
 			continue
 		}
 		newest := i == len(msgs)-1
-		if calls, isList := msg["tool_calls"].([]any); isList && len(calls) > 0 {
+		var calls []any
+		var isList bool
+		calls, isList = msg["tool_calls"].([]any)
+		if isList && len(calls) > 0 {
 			f.toolHist = true
 		}
-		role, _ := msg["role"].(string)
+		var role string
+		role, _ = msg["role"].(string)
 		switch role {
 		case "tool", "function":
 			f.toolHist = true
@@ -305,14 +311,20 @@ func smartToolResultFailed(content any) bool {
 		return smartEdgeHasLog(c)
 	case []any:
 		for i := 0; i < len(c); i++ {
-			part, ok := c[i].(map[string]any)
+			var part map[string]any
+			var ok bool
+			part, ok = c[i].(map[string]any)
 			if !ok {
 				continue
 			}
-			if typ, _ := part["type"].(string); typ != "tool_result" {
+			var typ string
+			typ, _ = part["type"].(string)
+			if typ != "tool_result" {
 				continue
 			}
-			if bad, _ := part["is_error"].(bool); bad {
+			var bad bool
+			bad, _ = part["is_error"].(bool)
+			if bad {
 				return true
 			}
 			if smartToolResultFailed(part["content"]) {

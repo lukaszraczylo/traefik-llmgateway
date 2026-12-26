@@ -117,15 +117,22 @@ func redactValue(v any) {
 	switch t := v.(type) {
 	case map[string]any:
 		for k, val := range t {
-			if m, ok := val.(map[string]any); ok && secretMapConfigKeys[k] {
+			var m map[string]any
+			var ok bool
+			m, ok = val.(map[string]any)
+			if ok && secretMapConfigKeys[k] {
 				redactAllStrings(m)
 				continue
 			}
-			if list, ok := val.([]any); ok && k == apiKeyListConfigKey {
+			var list []any
+			list, ok = val.([]any)
+			if ok && k == apiKeyListConfigKey {
 				redactAPIKeyList(list)
 				continue
 			}
-			s, isString := val.(string)
+			var s string
+			var isString bool
+			s, isString = val.(string)
 			switch {
 			case redactedConfigKeys[k] && isString:
 				t[k] = redactSecretString(s)
@@ -150,11 +157,16 @@ func redactValue(v any) {
 // shares its name with a secret map (a server called "headers") leaks nothing.
 func redactAllStrings(m map[string]any) {
 	for k, val := range m {
-		if s, ok := val.(string); ok {
+		var s string
+		var ok bool
+		s, ok = val.(string)
+		if ok {
 			m[k] = redactSecretString(s)
 			continue
 		}
-		if child, ok := val.(map[string]any); ok {
+		var child map[string]any
+		child, ok = val.(map[string]any)
+		if ok {
 			redactAllStrings(child)
 		}
 	}
@@ -162,11 +174,15 @@ func redactAllStrings(m map[string]any) {
 
 func redactAPIKeyList(list []any) {
 	for _, item := range list {
-		entry, ok := item.(map[string]any)
+		var entry map[string]any
+		var ok bool
+		entry, ok = item.(map[string]any)
 		if !ok {
 			continue
 		}
-		if s, ok := entry["key"].(string); ok {
+		var s string
+		s, ok = entry["key"].(string)
+		if ok {
 			entry["key"] = redactSecretString(s)
 		}
 	}

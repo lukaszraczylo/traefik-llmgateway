@@ -42,6 +42,15 @@ func rsRouter(extra string, mins ...string) string {
 	return `{"classifier":"v2",` + extra + `"tiers":[` + strings.Join(tiers, ",") + `]}`
 }
 
+func rsRaw(handler http.Handler, router, messages string) *httptest.ResponseRecorder {
+	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(`{"model":"`+router+`","messages":`+messages+`}`))
+	req.Header.Set("Authorization", "Bearer "+rsKey)
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	return rec
+}
+
 func exerciseRouterSessionKeys(i *interp.Interpreter, pkgName string) error {
 	up := rv2Upstream(rv2GoodBody)
 	defer up.Close()
@@ -63,6 +72,14 @@ func exerciseRouterSessionKeys(i *interp.Interpreter, pkgName string) error {
 		if got, then := first.Header().Get("X-Llmgw-Router-Tier"), next.Header().Get("X-Llmgw-Router-Tier"); got != "t2" || then != want {
 			return fmt.Errorf("router %q: tiers %q then %q (status %d %d, body %s), want t2 then %s", router, got, then, first.Code, next.Code, next.Body.String(), want)
 		}
+	}
+
+	// A message without a role must not inherit "user" from the one before it, or this conversation takes
+	// the session key, and with it the pin, of the conversation that starts with rsLong.
+	rsRaw(handler, "rs-pin", `[{"role":"user","content":"`+rsLong+`"}]`)
+	own := rsRaw(handler, "rs-pin", `[{"role":"user","content":""},{"content":"`+rsLong+`"},{"role":"user","content":"thanks"}]`)
+	if got := own.Header().Get("X-Llmgw-Router-Tier"); got != "t0" {
+		return fmt.Errorf("session key: a message without a role gave tier %q (status %d, body %s), want t0", got, own.Code, own.Body.String())
 	}
 
 	ask := strings.Repeat("The meeting moved to the second floor room. ", 80) + "\n\nProve that the recurrence has a closed form."

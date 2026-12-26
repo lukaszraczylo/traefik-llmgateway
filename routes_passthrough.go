@@ -370,12 +370,12 @@ func connectionNamedHeaders(h http.Header) map[string]bool {
 // passthroughRoute makes no claim the returned providerName is actually
 // configured; the caller checks that against g.adapters before treating
 // the request as passthrough.
-func passthroughRoute(path string) (providerName, rest string, ok bool) {
+func passthroughRoute(path string) (string, string, bool) {
 	trimmed := strings.TrimPrefix(path, "/")
 	if trimmed == "" {
 		return "", "", false
 	}
-	providerName, rest, _ = strings.Cut(trimmed, "/")
+	providerName, rest, _ := strings.Cut(trimmed, "/")
 	if providerName == "" {
 		return "", "", false
 	}
@@ -1038,7 +1038,9 @@ func usageFromDoc(typeName, providerName string, doc []byte, array bool, usageKe
 	zeroVersion := ""
 	zeroFound := false
 	for i := len(elems) - 1; i >= 0; i-- {
-		raw, has := elems[i][usageKey]
+		var raw json.RawMessage
+		var has bool
+		raw, has = elems[i][usageKey]
 		if !has {
 			continue
 		}
@@ -1047,7 +1049,10 @@ func usageFromDoc(typeName, providerName string, doc []byte, array bool, usageKe
 			continue
 		}
 		version := ""
-		if rawVersion, hasVersion := elems[i]["modelVersion"]; hasVersion {
+		var rawVersion json.RawMessage
+		var hasVersion bool
+		rawVersion, hasVersion = elems[i]["modelVersion"]
+		if hasVersion {
 			_ = json.Unmarshal(rawVersion, &version)
 		}
 		if u.total() > 0 || !array {
@@ -1122,7 +1127,9 @@ func walkUsageObject(dec *json.Decoder, typeName, providerName, usageKey string)
 		if keyErr != nil {
 			return found, version, ok, false
 		}
-		key, isString := keyTok.(string)
+		var key string
+		var isString bool
+		key, isString = keyTok.(string)
 		if !isString {
 			return found, version, ok, false
 		}
@@ -1176,7 +1183,10 @@ func headTopLevelUsage(typeName, providerName string, head []byte, usageKey stri
 		if elemErr != nil {
 			break
 		}
-		if d, isOpen := elemTok.(json.Delim); !isOpen || d != '{' {
+		var d json.Delim
+		var isOpen bool
+		d, isOpen = elemTok.(json.Delim)
+		if !isOpen || d != '{' {
 			break
 		}
 		u, v, elemOK, clean := walkUsageObject(dec, typeName, providerName, usageKey)
@@ -1252,7 +1262,10 @@ var relayHardeningHeaderNames = []string{"X-Content-Type-Options", "Content-Secu
 func saveRelayHardeningHeaders(h http.Header) http.Header {
 	saved := http.Header{}
 	for _, name := range relayHardeningHeaderNames {
-		if v, ok := h[name]; ok {
+		var v []string
+		var ok bool
+		v, ok = h[name]
+		if ok {
 			saved[name] = append([]string(nil), v...)
 		}
 	}
@@ -1264,7 +1277,10 @@ func saveRelayHardeningHeaders(h http.Header) http.Header {
 func restoreRelayHardeningHeaders(h, saved http.Header) {
 	for _, name := range relayHardeningHeaderNames {
 		h.Del(name)
-		if v, ok := saved[name]; ok {
+		var v []string
+		var ok bool
+		v, ok = saved[name]
+		if ok {
 			h[name] = v
 		}
 	}
@@ -1557,7 +1573,9 @@ func scanTopLevelModel(head []byte) (string, bool, bool, bool) {
 		if keyErr != nil {
 			return model, found, false, false
 		}
-		key, ok := keyTok.(string)
+		var key string
+		var ok bool
+		key, ok = keyTok.(string)
 		if !ok {
 			return model, found, false, false // malformed: expected an object key
 		}
@@ -1834,8 +1852,12 @@ func rawToolModels(raw json.RawMessage) []string {
 			if dec.Decode(&val) != nil {
 				break
 			}
-			key, _ := keyTok.(string)
-			if m, ok := val.(string); ok && strings.EqualFold(key, "model") {
+			var key string
+			key, _ = keyTok.(string)
+			var m string
+			var ok bool
+			m, ok = val.(string)
+			if ok && strings.EqualFold(key, "model") {
 				models = append(models, m)
 			}
 		}
@@ -1878,7 +1900,8 @@ func checkBodyFields(w http.ResponseWriter, body []byte, objectOnly, selectors, 
 		if err = dec.Decode(&raw); err != nil {
 			break
 		}
-		key, _ := keyTok.(string)
+		var key string
+		key, _ = keyTok.(string)
 		if key == "model" {
 			var m string
 			if json.Unmarshal(raw, &m) == nil {

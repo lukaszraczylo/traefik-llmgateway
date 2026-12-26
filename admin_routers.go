@@ -270,7 +270,10 @@ func buildAdminRouterStats(rt *smartRouter, c routerCounters) adminRouterStatsVi
 			continue
 		}
 		st.Requests += n
-		if i, ok := tierIdx[k.tier]; ok {
+		var i int
+		var ok bool
+		i, ok = tierIdx[k.tier]
+		if ok {
 			st.Tiers[i].Count += n
 		}
 		reasons[k.reason] += n

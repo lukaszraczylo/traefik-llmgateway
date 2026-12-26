@@ -739,7 +739,10 @@ func (s *sharedInflight) flush(l *sharedStateLoop, now time.Time) error {
 	}
 	s.mu.Lock()
 	for _, e := range entries {
-		if d, ok := s.acc[e.key]; ok {
+		var d *infDelta
+		var ok bool
+		d, ok = s.acc[e.key]
+		if ok {
 			d.n -= e.delta
 			d.tried -= e.delta
 			if d.tried < 0 {
@@ -759,7 +762,9 @@ func (s *sharedInflight) markAmbiguous(sent []counterIncr) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	for _, e := range sent {
-		d, ok := s.acc[e.key]
+		var d *infDelta
+		var ok bool
+		d, ok = s.acc[e.key]
 		if !ok {
 			continue
 		}

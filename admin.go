@@ -1933,7 +1933,7 @@ func adminUsageModelFree(canonical, bare string, overrides map[string]*ModelPric
 // was never kept that long — the returned span is capped at that
 // retention purely to avoid building a key list for months of days none
 // of which could possibly hold live data.
-func monthRangeToDayBuckets(now time.Time, span, offset int) (daySpan, dayOffset int) {
+func monthRangeToDayBuckets(now time.Time, span, offset int) (int, int) {
 	u := now.UTC()
 	today := time.Date(u.Year(), u.Month(), u.Day(), 0, 0, 0, 0, time.UTC)
 	monthAnchor := time.Date(u.Year(), u.Month(), 1, 0, 0, 0, 0, time.UTC)
@@ -1943,8 +1943,8 @@ func monthRangeToDayBuckets(now time.Time, span, offset int) (daySpan, dayOffset
 	if offset > 0 {
 		lastDay = lastMonth.AddDate(0, 1, -1) // last calendar day of lastMonth
 	}
-	dayOffset = int(today.Sub(lastDay).Hours() / 24)
-	daySpan = int(lastDay.Sub(firstMonth).Hours()/24) + 1
+	dayOffset := int(today.Sub(lastDay).Hours() / 24)
+	daySpan := int(lastDay.Sub(firstMonth).Hours()/24) + 1
 	if max := historyMaxSpan(windowDay) - dayOffset; daySpan > max {
 		if max < 1 {
 			max = 1

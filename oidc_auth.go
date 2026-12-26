@@ -314,7 +314,9 @@ func (o *oidcAuthenticator) mapGroups(values []string) []string {
 	seen := make(map[string]bool, len(values))
 	var out []string
 	for _, v := range values {
-		g, ok := o.settings.groupMap[v]
+		var g string
+		var ok bool
+		g, ok = o.settings.groupMap[v]
 		if !ok || seen[g] {
 			continue
 		}
@@ -397,13 +399,18 @@ func oidcErrorReason(err error) string {
 func claimValue(claims map[string]any, path []string) (any, bool) {
 	var cur any = claims
 	for _, seg := range path {
-		m, ok := cur.(map[string]any)
+		var m map[string]any
+		var ok bool
+		m, ok = cur.(map[string]any)
 		if !ok {
 			return nil, false
 		}
-		if cur, ok = m[seg]; !ok {
+		var next any
+		next, ok = m[seg]
+		if !ok {
 			return nil, false
 		}
+		cur = next
 	}
 	return cur, true
 }
@@ -437,7 +444,10 @@ func claimStrings(claims map[string]any, path []string) []string {
 	case []any:
 		var out []string
 		for _, e := range t {
-			if s, ok := e.(string); ok {
+			var s string
+			var ok bool
+			s, ok = e.(string)
+			if ok {
 				out = append(out, s)
 			}
 		}

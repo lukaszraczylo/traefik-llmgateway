@@ -1330,11 +1330,16 @@ func newGateway(ctx context.Context, next http.Handler, config *Config, name str
 	g.adapters = adapters
 	warn := func(msg string) { g.warnf("%s", msg) }
 	for _, adapter := range adapters {
-		if a, ok := adapter.(*anthropicAdapter); ok {
+		var a *anthropicAdapter
+		var ok bool
+		a, ok = adapter.(*anthropicAdapter)
+		if ok {
 			a.warn = warn
 		}
-		if a, ok := adapter.(*geminiAdapter); ok {
-			a.warn = warn
+		var gem *geminiAdapter
+		gem, ok = adapter.(*geminiAdapter)
+		if ok {
+			gem.warn = warn
 		}
 	}
 

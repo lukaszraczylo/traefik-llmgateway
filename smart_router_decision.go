@@ -144,7 +144,9 @@ func validateRouterDecisions(routers map[string]*smartRouter, cfg *Config) error
 			continue
 		}
 		d := rt.decision
-		pc, ok := cfg.Providers[d.provider]
+		var pc *ProviderConfig
+		var ok bool
+		pc, ok = cfg.Providers[d.provider]
 		if !ok || pc == nil {
 			return fmt.Errorf("llmgateway: smartRouters: router %q: decision.provider %q is not a configured provider", name, d.provider)
 		}
@@ -220,7 +222,8 @@ func (d *smartDecider) cachePut(key uint64, rank, prob int) {
 	d.items[key] = d.order.PushFront(&decisionCacheEntry{key: key, rank: rank, prob: prob, expires: exp})
 	for d.order.Len() > decisionCacheSize {
 		oldest := d.order.Back()
-		entry, _ := oldest.Value.(*decisionCacheEntry)
+		var entry *decisionCacheEntry
+		entry, _ = oldest.Value.(*decisionCacheEntry)
 		delete(d.items, entry.key)
 		d.order.Remove(oldest)
 	}
@@ -328,7 +331,9 @@ func decodeDecisionAnswer(body []byte, tiers int) (int, int, bool) {
 	}
 	best, bestP := -1, -1.0
 	for i := 0; i < tiers; i++ {
-		p, present := probs[strconv.Itoa(i)]
+		var p float64
+		var present bool
+		p, present = probs[strconv.Itoa(i)]
 		if !present {
 			continue
 		}

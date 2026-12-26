@@ -32,11 +32,14 @@ func smartCapAsk(prose string, limit int, tail bool) string {
 func smartIsNewAsk(req map[string]any, strip []string) bool {
 	msgs, _ := req["messages"].([]any)
 	for i := len(msgs) - 1; i >= 0; i-- {
-		msg, ok := msgs[i].(map[string]any)
+		var msg map[string]any
+		var ok bool
+		msg, ok = msgs[i].(map[string]any)
 		if !ok {
 			return false
 		}
-		role, _ := msg["role"].(string)
+		var role string
+		role, _ = msg["role"].(string)
 		if role != "system" && role != "developer" {
 			text, _, toolParts := smartContentText(msg["content"])
 			return role == "user" && !toolParts && smartStripTags(text, strip) != ""

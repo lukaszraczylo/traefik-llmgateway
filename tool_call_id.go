@@ -71,7 +71,9 @@ func stripIDField(m map[string]any, key string) (map[string]any, bool) {
 func stripEach(list []any, strip func(map[string]any) (map[string]any, bool)) ([]any, bool) {
 	var out []any
 	for i := 0; i < len(list); i++ {
-		m, ok := list[i].(map[string]any)
+		var m map[string]any
+		var ok bool
+		m, ok = list[i].(map[string]any)
 		if !ok {
 			continue
 		}

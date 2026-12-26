@@ -709,7 +709,7 @@ func mergeMCPTools(perServer [][]mcpMergedTool) ([]mcpMergedTool, bool) {
 // — none a valid MCP tool object, skipped by the caller like any other
 // malformed entry from that server, without failing the whole server's
 // contribution.
-func prefixMCPTool(serverName string, tool map[string]json.RawMessage) (out map[string]json.RawMessage, fullName string, ok bool) {
+func prefixMCPTool(serverName string, tool map[string]json.RawMessage) (map[string]json.RawMessage, string, bool) {
 	rawName, present := tool["name"]
 	if !present {
 		return nil, "", false
@@ -727,12 +727,12 @@ func prefixMCPTool(serverName string, tool map[string]json.RawMessage) (out map[
 	if toolName == "" {
 		return nil, "", false
 	}
-	fullName = serverName + "_" + toolName
+	fullName := serverName + "_" + toolName
 	prefixedRaw, err := json.Marshal(fullName)
 	if err != nil {
 		return nil, "", false
 	}
-	out = make(map[string]json.RawMessage, len(tool))
+	out := make(map[string]json.RawMessage, len(tool))
 	for k, v := range tool {
 		out[k] = v
 	}

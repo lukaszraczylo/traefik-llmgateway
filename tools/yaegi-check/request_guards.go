@@ -285,6 +285,12 @@ func rgRefusedFields(handler http.Handler, up *rgUpstream) error {
 			return fmt.Errorf("%s: status=%d body=%s upstream calls=%d, want a 400 that names %q and none", c.name, rec.Code, rec.Body.String(), up.hits.Load()-before, c.says)
 		}
 	}
+	// Entries that miss each assertion surround the tool model, which must still be seen.
+	const tools = `{"model":"rg/m","messages":[],"tools":[{"type":"function"},5,{"model":"rg/other"},"x",{"model":7}]}`
+	before := up.hits.Load()
+	if rec := rgJSON(handler, "/v1/chat/completions", rgCapped, tools); rec.Code < http.StatusBadRequest || up.hits.Load() != before {
+		return fmt.Errorf("tool model: status=%d body=%s upstream calls=%d, want a refusal and none", rec.Code, rec.Body.String(), up.hits.Load()-before)
+	}
 	if rec := rgJSON(handler, "/rg/v1/responses", rgCapped, `{"model":"m","input":"x","background":false}`); rec.Code != http.StatusOK {
 		return fmt.Errorf("background false: status=%d body=%s, want 200", rec.Code, rec.Body.String())
 	}

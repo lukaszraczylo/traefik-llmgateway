@@ -325,11 +325,16 @@ func toolModels(req map[string]any) []string {
 		if !strings.EqualFold(key, "tools") {
 			continue
 		}
-		tools, _ := v.([]any)
+		var tools []any
+		tools, _ = v.([]any)
 		for _, tool := range tools {
-			entry, _ := tool.(map[string]any)
+			var entry map[string]any
+			entry, _ = tool.(map[string]any)
 			for k, val := range entry {
-				if m, ok := val.(string); ok && strings.EqualFold(k, "model") {
+				var m string
+				var ok bool
+				m, ok = val.(string)
+				if ok && strings.EqualFold(k, "model") {
 					models = append(models, m)
 				}
 			}

@@ -221,7 +221,10 @@ func (s *redisStore) repairRecreatedExpires(entries []counterIncr, recreated []b
 		return
 	}
 	for i, k := range keys {
-		if n, ok := replies[i].(int64); ok && n == 1 {
+		var n int64
+		var ok bool
+		n, ok = replies[i].(int64)
+		if ok && n == 1 {
 			s.commitExpire(k)
 		}
 	}
@@ -271,7 +274,10 @@ func wrapStoreErr(op string, err error) error {
 func (s *redisStore) applyIncrReplies(method string, entries []counterIncr, replies []any, incrReplyIdx []int, sent []bool, out []int64, confirmed, firstWrite []bool) (processed int, err error) {
 	for i, e := range entries {
 		reply := replies[incrReplyIdx[i]]
-		if re, ok := reply.(error); ok {
+		var re error
+		var isErr bool
+		re, isErr = reply.(error)
+		if isErr {
 			// P11 fix (admin dashboard redesign verify round): an
 			// absolute entry's own command is SET, not INCRBY (below) —
 			// this error text used to say "INCRBY failed" even for a
@@ -297,20 +303,26 @@ func (s *redisStore) applyIncrReplies(method string, entries []counterIncr, repl
 		// absolute branch), so confirmed[i]/firstWrite[i] stay at their
 		// zero value — nothing here needs expire bookkeeping.
 		if e.absolute {
-			s, ok := reply.(string)
+			var s string
+			var ok bool
+			s, ok = reply.(string)
 			if !ok || s != "OK" {
 				return i, fmt.Errorf("redisStore: %s %q: unexpected SET reply %v (%T)", method, e.key, reply, reply)
 			}
 			out[i] = e.delta
 			continue
 		}
-		v, ok := reply.(int64)
+		var v int64
+		var ok bool
+		v, ok = reply.(int64)
 		if !ok {
 			return i, fmt.Errorf("redisStore: %s %q: unexpected INCRBY reply type %T", method, e.key, reply)
 		}
 		out[i] = v
 		if sent[i] {
-			expireReply, isInt := replies[incrReplyIdx[i]+1].(int64)
+			var expireReply int64
+			var isInt bool
+			expireReply, isInt = replies[incrReplyIdx[i]+1].(int64)
 			confirmed[i] = isInt && expireReply == 1
 		} else {
 			firstWrite[i] = v == e.delta
@@ -492,10 +504,15 @@ func (s *redisStore) incrAndGetMulti(entries []counterIncr, reads []string) ([]i
 		if reply == nil {
 			continue // missing key -> 0, matching getBatch's own convention
 		}
-		if re, ok := reply.(error); ok {
+		var re error
+		var isErr bool
+		re, isErr = reply.(error)
+		if isErr {
 			return nil, nil, fmt.Errorf("redisStore: incrAndGetMulti %q: GET failed: %w", k, re)
 		}
-		b, ok := reply.([]byte)
+		var b []byte
+		var ok bool
+		b, ok = reply.([]byte)
 		if !ok {
 			return nil, nil, fmt.Errorf("redisStore: incrAndGetMulti %q: unexpected GET reply type %T", k, reply)
 		}

@@ -46,7 +46,8 @@ const maxMultipartModelFieldBytes = 4096
 // readAndDecodeUnifiedBody's identical fix, routes_unified.go, for why
 // readCapped replaces a plain io.LimitReader-and-decode here too), both
 // already written to sw; ok reports whether the caller may proceed.
-func (g *Gateway) decodeMediaJSONRequest(sw *statusTrackingWriter, r *http.Request) (req map[string]any, model string, ok bool) {
+func (g *Gateway) decodeMediaJSONRequest(sw *statusTrackingWriter, r *http.Request) (map[string]any, string, bool) {
+	var req map[string]any
 	release, admitted := g.acquireBodyAdmission(r.Context(), sw, writeOAIError)
 	defer release()
 	if !admitted {
@@ -70,7 +71,7 @@ func (g *Gateway) decodeMediaJSONRequest(sw *statusTrackingWriter, r *http.Reque
 		writeOAIError(sw, http.StatusBadRequest, "invalid_request_error", err.Error())
 		return nil, "", false
 	}
-	model, _ = req["model"].(string)
+	model, _ := req["model"].(string)
 	if model == "" {
 		writeOAIError(sw, http.StatusBadRequest, "invalid_request_error", "model is required")
 		return nil, "", false
@@ -448,8 +449,8 @@ func (g *Gateway) readAdmittedCapped(ctx context.Context, sw *statusTrackingWrit
 // would forward truncated audio upstream instead of failing loudly — so
 // this endpoint alone reports the cap explicitly (spec §3's "bodies above
 // maxRequestBytes (10MB) → 413").
-func readCapped(r io.Reader, limit int64) (body []byte, oversize bool, err error) {
-	body, err = io.ReadAll(io.LimitReader(r, limit+1))
+func readCapped(r io.Reader, limit int64) ([]byte, bool, error) {
+	body, err := io.ReadAll(io.LimitReader(r, limit+1))
 	if err != nil {
 		return nil, false, err
 	}

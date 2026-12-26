@@ -58,15 +58,22 @@ func smartToolCallsSize(calls any) int {
 	}
 	n := 0
 	for i := 0; i < len(list); i++ {
-		call, isMap := list[i].(map[string]any)
+		var call map[string]any
+		var isMap bool
+		call, isMap = list[i].(map[string]any)
 		if !isMap {
 			continue
 		}
-		fn, hasFn := call["function"].(map[string]any)
+		var fn map[string]any
+		var hasFn bool
+		fn, hasFn = call["function"].(map[string]any)
 		if !hasFn {
 			continue
 		}
-		if args, isStr := fn["arguments"].(string); isStr {
+		var args string
+		var isStr bool
+		args, isStr = fn["arguments"].(string)
+		if isStr {
 			n += len(args)
 		} else {
 			n += smartValueSize(fn["arguments"])

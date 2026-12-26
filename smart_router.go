@@ -303,7 +303,10 @@ func validateSmartRouters(raw map[string]*SmartRouterConfig, providerNames []str
 func validateRouterModelMeta(routers map[string]*smartRouter, meta map[string]*ModelMetaConfig) error {
 	var bad []string
 	for name := range routers {
-		if v, ok := meta[name]; ok && v != nil && v.ContextTokens <= 0 {
+		var v *ModelMetaConfig
+		var ok bool
+		v, ok = meta[name]
+		if ok && v != nil && v.ContextTokens <= 0 {
 			bad = append(bad, name)
 		}
 	}
@@ -580,18 +583,21 @@ func compileSmartClassifier(router string, cfg *SmartRouterConfig) (string, bool
 // compileSmartIntentBases maps each intent to a score on this router's own ladder, so
 // the same intent lands on the same relative tier for any minScore layout. A tier
 // named in intentTiers pins the intent to that tier's boundary instead.
-func compileSmartIntentBases(router string, pins map[string]string, tiers []smartTier, tierRank map[string]int) (bases [smartIntentCount]int, foreign int, err error) {
+func compileSmartIntentBases(router string, pins map[string]string, tiers []smartTier, tierRank map[string]int) ([smartIntentCount]int, int, error) {
+	var bases [smartIntentCount]int
 	for i := 0; i < smartIntentCount; i++ {
 		bases[i] = smartLadderScore(tiers, smartIntentPos[i])
 	}
-	foreign = smartLadderScore(tiers, smartForeignPos)
+	foreign := smartLadderScore(tiers, smartForeignPos)
 	keys := make([]string, 0, len(pins))
 	for k := range pins {
 		keys = append(keys, k)
 	}
 	sort.Strings(keys)
 	for _, key := range keys {
-		rank, ok := tierRank[pins[key]]
+		var rank int
+		var ok bool
+		rank, ok = tierRank[pins[key]]
 		if !ok {
 			return bases, 0, fmt.Errorf("llmgateway: smartRouters: router %q: intentTiers[%q] tier %q is not a tier of this router", router, key, pins[key])
 		}
@@ -646,7 +652,10 @@ func compileSmartTiers(router string, raw []SmartRouterTier, routers map[string]
 			if _, isRouter := routers[model]; isRouter {
 				return nil, nil, fmt.Errorf("llmgateway: smartRouters: router %q: tier %q targets %q, which is itself a router", router, t.Name, model)
 			}
-			if prevTier, dup := seenModel[model]; dup {
+			var prevTier string
+			var dup bool
+			prevTier, dup = seenModel[model]
+			if dup {
 				return nil, nil, fmt.Errorf("llmgateway: smartRouters: router %q: model %q appears in tier %q and tier %q; tiers must be disjoint", router, model, prevTier, t.Name)
 			}
 			seenModel[model] = t.Name
@@ -661,7 +670,9 @@ func compileSmartKeywordRules(router string, raw []SmartRouterKeywordRule, tierR
 	rules := make([]smartKeywordRule, 0, len(raw))
 	total := 0
 	for i, r := range raw {
-		rank, ok := tierRank[r.Tier]
+		var rank int
+		var ok bool
+		rank, ok = tierRank[r.Tier]
 		if !ok {
 			return nil, fmt.Errorf("llmgateway: smartRouters: router %q: keywordRules[%d] tier %q is not a tier of this router", router, i, r.Tier)
 		}

@@ -32,15 +32,19 @@ func geminiUnsupportedFieldError(field string) *translateError {
 func geminiSystemTextFromContentParts(parts []any) (string, error) {
 	texts := make([]string, 0, len(parts))
 	for _, part := range parts {
-		pm, ok := part.(map[string]any)
+		var pm map[string]any
+		var ok bool
+		pm, ok = part.(map[string]any)
 		if !ok {
 			return "", &translateError{msg: "system message content[] entries must be objects"}
 		}
-		ptype, _ := pm["type"].(string)
+		var ptype string
+		ptype, _ = pm["type"].(string)
 		if ptype != "text" {
 			return "", &translateError{msg: fmt.Sprintf("system message content part type %q is not supported for gemini models", ptype)}
 		}
-		text, _ := pm["text"].(string)
+		var text string
+		text, _ = pm["text"].(string)
 		texts = append(texts, text)
 	}
 	return strings.Join(texts, "\n"), nil
@@ -128,14 +132,14 @@ func geminiPartFromOpenAI(pm map[string]any) (map[string]any, error) {
 // needs (Gemini's functionResponse has no id field to correlate by; this
 // translator resolves "name" instead, per the request mapping table's
 // role:tool row).
-func geminiFunctionCallPartFromOpenAI(tc any) (part map[string]any, id, name string, err error) {
+func geminiFunctionCallPartFromOpenAI(tc any) (map[string]any, string, string, error) {
 	tm, ok := tc.(map[string]any)
 	if !ok {
 		return nil, "", "", &translateError{msg: "assistant tool_calls[] entry is malformed"}
 	}
-	id, _ = tm["id"].(string)
+	id, _ := tm["id"].(string)
 	fn, _ := tm["function"].(map[string]any)
-	name, _ = fn["name"].(string)
+	name, _ := fn["name"].(string)
 	argsStr, _ := fn["arguments"].(string)
 
 	args := any(map[string]any{})
@@ -144,7 +148,7 @@ func geminiFunctionCallPartFromOpenAI(tc any) (part map[string]any, id, name str
 			return nil, "", "", &translateError{msg: "assistant tool_calls[].function.arguments is not valid JSON"}
 		}
 	}
-	part = map[string]any{"functionCall": map[string]any{"name": name, "args": args}}
+	part := map[string]any{"functionCall": map[string]any{"name": name, "args": args}}
 	if _, signature := decodeToolCallID(id); signature != "" {
 		part["thoughtSignature"] = signature
 	}
@@ -166,7 +170,9 @@ func geminiMessageFromOpenAI(msg map[string]any, geminiRole string, toolNameByID
 		}
 	case []any:
 		for _, p := range c {
-			pm, ok := p.(map[string]any)
+			var pm map[string]any
+			var ok bool
+			pm, ok = p.(map[string]any)
 			if !ok {
 				continue
 			}
@@ -234,8 +240,10 @@ const geminiSkipSignature = "skip_thought_signature_validator"
 // skipMissingSignatures marks unsigned calls of the current turn. Gemini validates the first call of each step only.
 func skipMissingSignatures(contents []any) {
 	for i := len(contents) - 1; i >= 0; i-- {
-		content, _ := contents[i].(map[string]any)
-		parts, _ := content["parts"].([]any)
+		var content map[string]any
+		content, _ = contents[i].(map[string]any)
+		var parts []any
+		parts, _ = content["parts"].([]any)
 		if content["role"] == "user" {
 			if !isFunctionResponseContent(parts) {
 				return
@@ -257,7 +265,8 @@ func isFunctionResponseContent(parts []any) bool {
 
 func signFirstCall(parts []any) {
 	for i := 0; i < len(parts); i++ {
-		part, _ := parts[i].(map[string]any)
+		var part map[string]any
+		part, _ = parts[i].(map[string]any)
 		if _, ok := part["functionCall"]; !ok {
 			continue
 		}
@@ -274,13 +283,18 @@ func signFirstCall(parts []any) {
 func geminiToolsFromOpenAI(toolsRaw []any) []any {
 	decls := make([]any, 0, len(toolsRaw))
 	for _, t := range toolsRaw {
-		tm, ok := t.(map[string]any)
+		var tm map[string]any
+		var ok bool
+		tm, ok = t.(map[string]any)
 		if !ok {
 			continue
 		}
-		fn, _ := tm["function"].(map[string]any)
+		var fn map[string]any
+		fn, _ = tm["function"].(map[string]any)
 		entry := map[string]any{"name": fn["name"]}
-		if desc, ok := fn["description"]; ok {
+		var desc any
+		desc, ok = fn["description"]
+		if ok {
 			entry["description"] = desc
 		}
 		// parametersJsonSchema takes plain JSON Schema. A function without parameters omits it.
@@ -372,11 +386,15 @@ func geminiRequestFromOpenAI(req map[string]any) (map[string]any, error) {
 	}
 
 	for _, m := range msgsRaw {
-		msg, ok := m.(map[string]any)
+		var msg map[string]any
+		var ok bool
+		msg, ok = m.(map[string]any)
 		if !ok {
 			continue
 		}
-		switch role, _ := msg["role"].(string); role {
+		var role string
+		role, _ = msg["role"].(string)
+		switch role {
 		case "system", "developer":
 			// "developer" is the OpenAI o-series/gpt-5 replacement for
 			// "system" — Gemini has no separate developer role, so it
@@ -1015,14 +1033,16 @@ func geminiBatchEmbedContentsRequest(model string, texts []string) map[string]an
 // whether the original input was a single string — selecting the
 // :embedContent endpoint — rather than an array, which selects
 // :batchEmbedContents.
-func geminiEmbeddingInputTexts(input any) (texts []string, single bool, err error) {
+func geminiEmbeddingInputTexts(input any) ([]string, bool, error) {
 	switch v := input.(type) {
 	case string:
 		return []string{v}, true, nil
 	case []any:
-		texts = make([]string, 0, len(v))
+		texts := make([]string, 0, len(v))
 		for _, e := range v {
-			s, ok := e.(string)
+			var s string
+			var ok bool
+			s, ok = e.(string)
 			if !ok {
 				return nil, false, &translateError{msg: "input[] entries must be strings"}
 			}
