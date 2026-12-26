@@ -876,11 +876,18 @@ to serve those requests as `anonymous` too:
 - The admin API and the metrics key fallback still need a valid admin key.
 
 A web page can send requests to a gateway that needs no key. The gateway
-refuses (403) a request that runs as `anonymous` and has an `Origin` header
-on `/mcp`, `/mcp/{name}/...` and `/a2a/{name}/...`. A request with no
-`Origin` header, or with the key of a configured user, does not change. A
-browser application on these routes must send a user key. There is no list
-of permitted origins.
+refuses (403) a request that runs as `anonymous` and has an `Origin` header,
+on every route: `/v1/...`, native passthrough, `/mcp`, `/mcp/{name}/...` and
+`/a2a/{name}/...`. The value of `Origin` does not matter, and there is no list
+of permitted origins. `/v1/messages` and `/v1/messages/count_tokens` answer in
+the Anthropic error shape.
+
+One request is excepted: a CORS preflight (`OPTIONS` with
+`Access-Control-Request-Method`) on a native passthrough path, because it
+carries no key. A preflight on an MCP or A2A route gets 403.
+
+A request with no `Origin` header, or with the key of a configured user, does
+not change. A browser application must send a user key.
 
 Anyone who can reach the gateway can spend the providers this group allows.
 An empty `mcpServers`, `agents` or `passthroughPaths` list on this group
@@ -4669,6 +4676,29 @@ plugin's config.
   - An SSE event above 10 MiB ends the stream. In its place, the gateway
     sends one JSON-RPC error event with the id of the request. The id is `null`
     only when the request has no id. It sends no part of the refused event.
+- <a id="mcp-session-ids"></a>**MCP session ids** (`/mcp/{name}/...`):
+  - An MCP server that gets a shared credential cannot tell gateway users
+    apart. The gateway therefore binds each session id to the user and the
+    server. It returns `<id>.<hmac>` in the `Mcp-Session-Id` header, where
+    `<hmac>` is 64 hexadecimal characters. It removes the tag before it
+    forwards the request, so the server sees its own id.
+  - An id that the gateway did not issue to this user for this server gets
+    404 on each method. An unsigned id and a request with two
+    `Mcp-Session-Id` values get 404 too. A Streamable HTTP client then starts
+    a new session. A refused request does not count against a rate limit.
+  - The legacy SSE transport carries the session id in the query. The gateway
+    signs it in the `endpoint` event and checks each query parameter named
+    `sessionId` or `session_id` (letter case, `_` and `-` do not matter). It
+    also gives 404 for a query that it cannot read in one way only, for
+    example a badly escaped parameter name.
+  - The gateway derives the HMAC key at startup from the provider `apiKey`
+    values and the MCP server credentials (`headers`, and userinfo and query
+    of the `url`). Replicas with the same configuration accept the same ids.
+    When one of these secrets changes, open sessions get 404 after the
+    restart or reload.
+  - With no such secret, ids pass unchanged and are not bound to a user. The
+    gateway logs a warning at startup when MCP servers are configured.
+  - A2A agents are not affected.
 - **Federated `POST /mcp`**: a single JSON-RPC 2.0 endpoint aggregating
   every MCP server the caller's group can reach — for clients built
   against a single aggregated endpoint (the earlier, pre-plugin gateway
@@ -4876,6 +4906,10 @@ plugin's config.
   `X-Http-Method`, `X-Method-Override`, `X-HTTP-Method-Override`,
   `X-Original-URL` or `X-Rewrite-URL`. An upstream
   can act on these headers instead of the real request line.
+- A request that runs as `anonymous` and has an `Origin` header gets 403, except
+  a passthrough CORS preflight (see [Anonymous access](#anonymous-access)).
+- The per-server MCP proxy binds each session id to its user and server (see
+  [MCP session ids](#mcp-session-ids)).
 - A client upload that the gateway cannot read to the end gets 400. It does
   not count as a failure of the provider or target.
 - Neither kind of key is ever written to a log line — the logging helpers

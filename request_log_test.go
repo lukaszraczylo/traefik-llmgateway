@@ -449,7 +449,7 @@ func TestRequestLog_UpstreamError(t *testing.T) {
 				body := `{"model":"openai/m1","stream":` + stream + `,"messages":[{"role":"user","content":"hi"}]}`
 				gw.ServeHTTP(httptest.NewRecorder(), logRequest("POST", "/v1/chat/completions", "sk-alice-secret", body))
 				assert.Equal(t, tc.want, sink.one(t)["upstreamError"])
-				for _, secret := range []string{"SECRET", "sk-alice", "4111"} {
+				for _, secret := range []string{"SECRET", "sk-alice", "111111111111"} {
 					assert.NotContains(t, sink.String(), secret)
 				}
 			})

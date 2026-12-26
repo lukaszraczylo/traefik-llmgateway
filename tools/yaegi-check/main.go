@@ -1146,6 +1146,9 @@ func run() error {
 	if err := exerciseRequestGuards(i, pkgName); err != nil {
 		return err
 	}
+	if err := exerciseOpenSession(i, pkgName); err != nil {
+		return err
+	}
 	return exerciseAdminRedesignStats(i, pkgName)
 }
 
