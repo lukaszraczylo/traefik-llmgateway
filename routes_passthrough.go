@@ -191,6 +191,10 @@ var dangerousClientHeaders = map[string]bool{
 	"Remote-Groups":   true,
 	"Remote-Email":    true,
 	"Remote-Name":     true,
+	// An upstream or its router can act on these instead of the real request line.
+	"X-Http-Method-Override": true,
+	"X-Original-Url":         true,
+	"X-Rewrite-Url":          true,
 }
 
 // dangerousClientHeaderPrefixes lists header-name PREFIXES (canonical

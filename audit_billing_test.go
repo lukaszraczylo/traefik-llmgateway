@@ -265,3 +265,25 @@ func TestAuditBackgroundResponses(t *testing.T) {
 		})
 	}
 }
+
+func TestAuditProxyStripsRewriteHeaders(t *testing.T) {
+	var seen http.Header
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		seen = r.Header.Clone()
+	}))
+	defer srv.Close()
+	g := billingGateway(t, providerTypeOpenAI, srv.URL, &GroupConfig{}, nil)
+	req := httptest.NewRequest(http.MethodGet, "/p/v1/models", nil)
+	req.Header.Set("Authorization", "Bearer "+billingKey)
+	stripped := []string{"X-HTTP-Method-Override", "X-Original-URL", "X-Rewrite-URL"}
+	for _, name := range stripped {
+		req.Header.Set(name, "x")
+	}
+
+	g.ServeHTTP(httptest.NewRecorder(), req)
+
+	require.NotNil(t, seen)
+	for _, name := range stripped {
+		assert.Empty(t, seen.Get(name), name)
+	}
+}
