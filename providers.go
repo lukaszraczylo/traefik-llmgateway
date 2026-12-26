@@ -480,7 +480,8 @@ func upstreamBytes(ctx context.Context, client *http.Client, method, url string,
 		// proxyUpstream for the one adapter call path where a request-
 		// derived path segment genuinely reaches the outgoing URL, and its
 		// own comment for why that case is safe.
-		req, err := http.NewRequestWithContext(reqCtx, method, url, r) //nolint:gosec // operator-configured host; see comment above
+		// #nosec G704 -- operator-configured base plus a fixed path, see above
+		req, err := http.NewRequestWithContext(reqCtx, method, url, r) //nolint:gosec // see above
 		if err != nil {
 			cancel()
 			return nil, fmt.Errorf("%w: %w: build request: %w", errUpstream, errRequestBuildFailed, err)
@@ -501,7 +502,8 @@ func upstreamBytes(ctx context.Context, client *http.Client, method, url string,
 		// newWatchdogBody happens to run at (which is already after
 		// headers arrived).
 		start := time.Now()
-		resp, err := client.Do(req) //nolint:bodyclose,gosec // caller closes resp.Body; upstreamBytes hands the response, not its lifecycle, back — same operator-configured URL as above
+		// #nosec G704 -- same operator-configured URL as above
+		resp, err := client.Do(req) //nolint:bodyclose,gosec // caller closes resp.Body; upstreamBytes hands the response, not its lifecycle, back
 		if err != nil {
 			cancel()
 			return nil, fmt.Errorf("%w: %w", errUpstream, err)

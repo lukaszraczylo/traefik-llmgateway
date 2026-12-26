@@ -2623,7 +2623,8 @@ func (g *Gateway) proxyUpstream(w http.ResponseWriter, r *http.Request, upstream
 	// released either by watchdogBody (once resp.Body exists) or directly
 	// below, on a build/send failure that never produced a body to wrap.
 	reqCtx, cancel := context.WithCancel(r.Context())
-	upstreamReq, err := http.NewRequestWithContext(reqCtx, r.Method, upstreamURL, body) //nolint:gosec // operator-fixed host, rest is traversal-checked and forwarded escaped; see comment above
+	// #nosec G704 -- operator-fixed host; rest is traversal-checked and forwarded escaped, see above
+	upstreamReq, err := http.NewRequestWithContext(reqCtx, r.Method, upstreamURL, body) //nolint:gosec // see above
 	if err != nil {
 		cancel()
 		g.errorf("%s: build upstream request: %v", logPrefix, sanitizeProviderErr(err.Error(), configuredURL))
@@ -2654,7 +2655,8 @@ func (g *Gateway) proxyUpstream(w http.ResponseWriter, r *http.Request, upstream
 	// not whatever moment newWatchdogBody itself runs at, is what "just
 	// before the upstream request is sent" (task brief) means here.
 	start := time.Now()
-	resp, err := client.Do(upstreamReq) //nolint:gosec // same upstreamReq built above; operator-fixed host, traversal-checked, see its construction comment
+	// #nosec G704 -- the request built above, on an operator-fixed host
+	resp, err := client.Do(upstreamReq) //nolint:gosec // see above
 	// Feature A (v0.22): proxyUpstream makes exactly one attempt (no
 	// retry.go policy wraps this path), so this fires once per call,
 	// whichever way it resolves. Only handlePassthrough's own context ever

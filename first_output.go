@@ -300,7 +300,8 @@ func (h *holdWriter) releaseLocked() {
 		h.dst.WriteHeader(h.status)
 	}
 	// A failed write reaches the route through the status writer that dst is.
-	_, _ = h.dst.Write(h.buf) //nolint:gosec // #nosec G705 -- these are the adapter's own response bytes, sent late, not markup built from input
+	// #nosec G705 -- the adapter's own response bytes, sent late, not markup built from input
+	_, _ = h.dst.Write(h.buf) //nolint:gosec // see above
 	h.buf = nil
 	if f, ok := h.dst.(http.Flusher); ok {
 		f.Flush()
