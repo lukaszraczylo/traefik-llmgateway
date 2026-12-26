@@ -677,13 +677,9 @@ func (b *sseAccountingBuffer) parse(p []byte) {
 			continue
 		}
 		b.afterCR = false
-		i := bytes.IndexByte(p, '\n')
-		head := p
-		if i >= 0 {
-			head = p[:i]
-		}
-		if cr := bytes.IndexByte(head, '\r'); cr >= 0 {
-			i = cr
+		// One search for both: a search per byte value rescans CR-ended lines.
+		i := bytes.IndexAny(p, "\r\n")
+		if i >= 0 && p[i] == '\r' {
 			b.afterCR = true
 		}
 		if i < 0 {

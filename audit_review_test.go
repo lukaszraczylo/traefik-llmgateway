@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"testing"
+	"time"
 	"unicode/utf16"
 
 	"github.com/stretchr/testify/assert"
@@ -220,4 +221,17 @@ func TestReviewAbandonedCostUnpricedAllowed(t *testing.T) {
 			assert.Positive(t, billingDay(g, "cost"))
 		})
 	}
+}
+
+func TestReviewCRLinesParseLinearly(t *testing.T) {
+	if testing.Short() {
+		t.Skip("timing")
+	}
+	chunk := []byte(strings.Repeat("\r", 256<<10))
+	b := &sseAccountingBuffer{typeName: "openai"}
+	start := time.Now()
+	for range 8 {
+		b.Write(chunk) // #nosec G104 -- Write never fails
+	}
+	assert.Less(t, time.Since(start), 2*time.Second)
 }
