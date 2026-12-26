@@ -1143,6 +1143,9 @@ func run() error {
 	if err := exercisePathModel(i, pkgName); err != nil {
 		return err
 	}
+	if err := exerciseRequestGuards(i, pkgName); err != nil {
+		return err
+	}
 	return exerciseAdminRedesignStats(i, pkgName)
 }
 

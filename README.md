@@ -335,6 +335,12 @@ must be positive.
   warning and returns a clean OpenAI-shaped 404 for unknown routes. Route
   non-gateway paths in Traefik instead.
 
+- **The binary closes the connection after an early refusal.** This applies to
+  an HTTP/1 request with a body. The reply can come before the gateway reads
+  the whole body. If that reply is a refusal (`400` or above), the connection
+  closes. It also closes after any such reply to `GET` or `HEAD`. The rest of
+  the body has 5 seconds to arrive.
+
 ### Health, readiness and shutdown
 
 The binary adds `GET /healthz` and `GET /readyz`; the gateway package
@@ -2319,6 +2325,16 @@ model id) and per alias (`aliases[].modelMeta`) — see
   reasoning text once; when none is counted, one token per forwarded output chunk;
   anthropic-type: text, thinking and partial tool JSON only)
   and is marked `estimated`.
+- **A client that leaves before the reply still pays for the prompt.** The
+  gateway records `ceil(request-body-bytes / 4)` prompt tokens, marked
+  `estimated`. All these conditions apply:
+  - The gateway sent the whole request to the upstream.
+  - The upstream did not answer with a status outside `2xx`.
+  - The client got no reply.
+
+  This applies to chat, `/v1/messages`, embeddings and rerank. On native
+  passthrough it applies only to a `POST` for generation, embeddings or
+  rerank. A connection failure or a gateway deadline records no tokens here.
 - **Tokens are tracked in two directions**: every prompt token increments
   a `tokin` counter, every completion token a separate `tokout` counter —
   the same split the admin usage API and usage-history API both expose
@@ -2437,20 +2453,19 @@ model id) and per alias (`aliases[].modelMeta`) — see
   counter, only the provider-level ones above.
 - **Native passthrough usage accounting covers streaming too.** A
   streamed (SSE) passthrough response is parsed for usage the same as a
-  non-streaming one: the OpenAI-shaped final `usage` chunk (present when
-  the client itself set `stream_options.include_usage`), or Anthropic's
-  `message_start`/`message_delta` events. When neither yields usage —
-  Gemini's own SSE convention is left unhandled, or the stream never
-  reports one — the request-body-size estimate (`ceil(request-bytes / 4)`
-  prompt tokens, `estimated`) covers it instead, so a streamed or
-  malformed passthrough response is never billed zero just for never
-  finishing cleanly. A 2xx stream that delivered `data:` events but no
-  completion usage — no `include_usage`, or a client that hung up before
-  the final usage event — is also billed an estimated completion of one
-  token per `data:` event (capped at 1048576), marked `estimated`.
-  This applies to every configuration, not only cost-budgeted ones: the
-  estimate counts toward `tokout` and any token budget, so a passthrough
-  stream without usage can no longer record zero output tokens.
+  non-streaming one: the OpenAI-shaped `usage` object (chat sends it only
+  when the client sets `stream_options.include_usage`), Anthropic's
+  `message_start`/`message_delta` events, or Gemini's `usageMetadata`.
+  The gateway reads usage from each event as it passes. For an event above
+  4MiB, it reads only the last 64KiB or more of that event. It does the same
+  when the shared accounting memory is full.
+- **A passthrough stream without usage gets an estimate.** The prompt
+  estimate is `ceil(request-bytes / 4)`. A `2xx` stream with `data:` events
+  but no completion usage also gets a completion estimate. For an Anthropic
+  stream that ends before `message_delta`, the estimate is one token for each
+  4 bytes of delta text. Otherwise it is one token for each `data:` event.
+  The completion estimate has a limit of 1048576. These figures are marked
+  `estimated` and count toward `tokout` and each token budget.
 - **Native passthrough meters three usage shapes only.** A non-streaming
   JSON reply over 4MiB is billed the usage it reports when the usage
   object lies in the first 4MiB or the last 64KiB of the body (the last
@@ -2483,6 +2498,11 @@ model id) and per alias (`aliases[].modelMeta`) — see
   `allowUnpricedWithCostBudget` is set.
 
 ### Body-admission limit
+
+Two MCP routes use the same slots and the same limit for each user. They are
+`POST /mcp` and `/mcp/{name}` with a [tool list](#mcp-tool-lists). They hold
+a slot only while they read and decode the body. A request without a slot gets
+`503`. A body above 10MiB gets `413`.
 
 The unified `chat/completions`/`embeddings` routes and the three media
 routes (`images/generations`, `audio/speech`, `audio/transcriptions`)
@@ -2536,7 +2556,9 @@ released, so this never becomes a ceiling on total concurrent requests.
   authorization](#native-passthrough-model-authorization)). Under a cost
   budget, when the first 64KiB does not settle the top-level `model`,
   the gate buffers the body up to the smaller of `maxRequestBytes` (4MiB
-  by default) and this 32MiB cap, then restores it for forwarding.)
+  by default) and this 32MiB cap, then restores it for forwarding.) The
+  check of [refused request fields](#refused-request-fields) also takes a slot
+  when the body is above 64KiB.
 
 ## Retry
 
@@ -2624,8 +2646,10 @@ never a second candidate to try.
   blocking synchronous write on every request; the 404 line is exempt
   from that limit.
 - **Cost guard (not optional)**: failover never routes to a candidate
-  priced higher than the provider it is failing over FROM (the first
-  candidate actually attempted, never the cheapest in the list), checked
+  priced higher than the resolve winner, which is the provider that the model
+  resolves to before health ordering. The winner stays the baseline while it is
+  unhealthy. If no other candidate passes the guard, the gateway still tries
+  the winner. The guard checks
   on BOTH input and output cost per token — a candidate cheaper on input
   but dearer on output is still rejected. Pricing is resolved exactly the
   way real billing resolves it: the canonical `provider/model` id in
@@ -3164,6 +3188,30 @@ one.
 | Unsupported parameters | A semantically meaningful field the target provider cannot express (for example `n > 1`, `logit_bias` or `logprobs` on Anthropic) is a **400**, never silently dropped. [Translation details](#translation-details) lists the exceptions, which the gateway drops with a warning. | Not applicable — the request reaches the provider exactly as sent. |
 | Non-2xx upstream response | Wrapped in the gateway's own error envelope, with the provider's own body embedded under `error.upstream`. | Forwarded to the client exactly as the upstream sent it — status, headers, and body. |
 
+### Refused request fields
+
+The gateway answers `400` to a field that it cannot account for correctly. It
+does so before it calls the upstream.
+
+- On chat, embeddings, rerank and `/v1/messages`, spell `model`, `stream` and
+  `stream_options` exactly. A key such as `Model` or `Stream` gets `400`.
+- On `/v1/chat/completions`, `stream` must be a boolean or `null`.
+- Embeddings and rerank never stream. The gateway ignores a client `stream`
+  field there for the cache and for accounting.
+- `models` and `fallbacks` (in any case) get `400` if the caller has a model
+  restriction or a cost budget. A `null` value is permitted.
+- On an `openai`-type passthrough path that ends in `/responses`, `background`
+  must be `false` or `null` if the caller has a token or cost limit.
+
+On native passthrough, the rule for `models` and `fallbacks` does not apply to
+`gemini` providers. The two passthrough rules check the body as follows:
+
+- A compressed body gets `400`.
+- A body that starts with `{` must be one complete JSON object. If not, the
+  request gets `400`.
+- A body above `maxRequestBytes` (32MiB at most) gets `413`.
+- The gateway does not check a binary body, for example multipart or audio.
+
 ### Translation details
 
 These rules apply to translated chat requests.
@@ -3351,6 +3399,10 @@ A few translation specifics worth knowing:
   `bash_*`, `text_editor_*`, `computer_*` or `memory_*`, goes to the model
   by name with an object schema. So does a tool of an unknown type. The
   gateway drops a typed tool without a name, such as `computer_toolset_*`.
+- **A forced tool that does not exist.** A `tool_choice` of type `tool` can
+  name no tool in `tools`. A `name` that is not a string also names no tool.
+  The gateway drops that `tool_choice` and logs a warning. The log cuts each
+  dropped field name to 128 bytes.
 - **Stop reasons.** A `content_filter` finish gives `refusal`. A `length`
   finish with incomplete tool arguments gives `max_tokens` without that
   tool call.
@@ -3506,6 +3558,9 @@ adapter call — minus response caching and token/cost accounting (below).
   multipart request's `model` form field instead — the field can appear
   in any position among the request's parts, and a body with more than
   one `model` field is a **400**.
+- **Multipart part headers**: each part must have exactly one
+  `Content-Disposition` header of type `form-data`. It must have a non-empty
+  `name` and no `name*` parameter. If not, the request gets **400**.
 - **Multipart forwarding**: when the client's `model` field already
   equals the resolved upstream model id (a bare id, the common case), the
   original multipart body is replayed byte-for-byte, unchanged. When it
@@ -4582,6 +4637,10 @@ plugin's config.
     batches, duplicate keys, keys in the wrong case, unknown methods, a
     subpath and a query string. The gateway forwards the body in its own
     encoding.
+  - The JSON-RPC object and the `params` of `tools/call` can each have 64
+    members at most. More members get `400`.
+  - The route holds a [body-admission slot](#body-admission-limit) while it
+    reads the body.
   - `GET` and `DELETE` get a 405, so the client receives no server stream
     and cannot end a session. A server with the legacy `/sse` transport is
     not available to that user.
@@ -4604,6 +4663,11 @@ plugin's config.
   (below) lives entirely inside the one client request that triggered it.
   Any other HTTP method on exactly `/mcp` is a `405` with an
   `Allow: POST` header, checked before authentication.
+  - The route holds a [body-admission slot](#body-admission-limit) while it
+    reads the body. A body above 10MiB gets `413`.
+  - `tools/list` keeps at most 2000 tools and 8MiB of results for each server.
+    The same two limits apply to the merged reply. The merge takes one tool
+    from each server in turn. The gateway logs each cut.
   - `tools/list` fans out to every allowed server concurrently — the
     WHOLE fan-out shares ONE 20s budget, not 20s per server, so a server
     dialed later in the fan-out inherits whatever budget remains rather
@@ -4788,6 +4852,9 @@ plugin's config.
   applies. When a response `Connection` header contains `close`, Go removes
   that header before the gateway reads it, so the headers that it names pass
   through.
+- Native passthrough and the MCP/A2A proxy also do not forward
+  `X-HTTP-Method-Override`, `X-Original-URL` or `X-Rewrite-URL`. An upstream
+  can act on these headers instead of the real request line.
 - A client upload that the gateway cannot read to the end gets 400. It does
   not count as a failure of the provider or target.
 - Neither kind of key is ever written to a log line — the logging helpers
