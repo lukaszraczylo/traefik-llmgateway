@@ -616,24 +616,24 @@ func lastTailBytes(tail []byte) []byte {
 // copy fail just because this accounting side-buffer discarded bytes
 // outside its two windows.
 type sseAccountingBuffer struct {
+	budget *teeBudget
+	// The fields below parse usage as the stream passes, so that a final event
+	// of any size is read. typeName selects the provider's shapes.
+	typeName string
+	model    string
+	event    string
+	// line is the unfinished line, data the open event's joined data lines.
+	line []byte
+	data []byte
 	tail []byte
 	head bytes.Buffer
 	// events counts "data:" markers across all writes, for a completion
 	// estimate when no usage arrives. A marker split across two writes is
 	// missed; that is acceptable for an estimate.
-	events int64
-	// The rest parses usage as the stream passes, so that a final event of any
-	// size is read. typeName selects the provider's shapes.
-	budget   *teeBudget
-	typeName string
-	model    string
-	event    string
-	// line is the unfinished line, data the open event's joined data lines.
-	line     []byte
-	data     []byte
-	u        usage
+	events   int64
 	outBytes int64
 	reserved int64
+	u        usage
 	// over marks an event past the bound: data then holds only its tail.
 	over    bool
 	hasData bool
@@ -1733,6 +1733,92 @@ func (g *Gateway) refuseUnpriced(w http.ResponseWriter, scopes []limitScope, pro
 	return true
 }
 
+// checkPassthroughFields refuses a JSON body with a top-level field the
+// caller may not send, and writes the error itself. The body is restored for
+// forwarding. A body it cannot read whole is refused.
+func (g *Gateway) checkPassthroughFields(w http.ResponseWriter, r *http.Request, userName string, selectors bool) bool {
+	if r.Body == nil || isPassthroughBinaryContentType(r.Header.Get("Content-Type")) {
+		return true
+	}
+	if enc := r.Header.Get("Content-Encoding"); enc != "" && !strings.EqualFold(enc, "identity") {
+		writeOAIError(w, http.StatusBadRequest, "invalid_request_error", "a compressed request body cannot be checked against this caller's limits")
+		return false
+	}
+	head, err := peekBody(r, maxModelPeekBytes)
+	if err == nil && len(head) > maxModelPeekBytes {
+		bound := g.unifiedRequestBytes
+		if bound <= 0 || bound > maxPassthroughBytes {
+			bound = maxPassthroughBytes
+		}
+		release, admitted := g.acquireBodyAdmission(r.Context(), &statusTrackingWriter{ResponseWriter: w}, writeOAIError)
+		if !admitted {
+			return false
+		}
+		defer release()
+		guarded := g.guardBody(r, userName)
+		head, err = peekBody(r, bound)
+		guarded.finish()
+		if err == nil && int64(len(head)) > bound {
+			writeOAIError(w, http.StatusRequestEntityTooLarge, "invalid_request_error", "request body exceeds maxRequestBytes, so its fields cannot be checked against this caller's limits")
+			return false
+		}
+	}
+	if err != nil {
+		writeOAIError(w, http.StatusBadRequest, "invalid_request_error", "cannot read request body")
+		return false
+	}
+	return checkBodyFields(w, bytes.TrimPrefix(head, utf8BOM), selectors)
+}
+
+// peekBody reads up to one byte past limit and puts the bytes back.
+func peekBody(r *http.Request, limit int64) ([]byte, error) {
+	head, err := io.ReadAll(io.LimitReader(r.Body, limit+1))
+	if err != nil {
+		return nil, err
+	}
+	r.Body = io.NopCloser(io.MultiReader(bytes.NewReader(head), r.Body))
+	return head, nil
+}
+
+// checkBodyFields walks the top-level keys of a JSON object body. Every
+// occurrence counts, whichever a parser would keep.
+func checkBodyFields(w http.ResponseWriter, body []byte, selectors bool) bool {
+	if !bytes.HasPrefix(bytes.TrimLeft(body, " \t\r\n"), []byte("{")) {
+		return true
+	}
+	dec := json.NewDecoder(bytes.NewReader(body))
+	_, err := dec.Token()
+	for err == nil && dec.More() {
+		var keyTok json.Token
+		keyTok, err = dec.Token()
+		if err != nil {
+			break
+		}
+		var raw json.RawMessage
+		if err = dec.Decode(&raw); err != nil {
+			break
+		}
+		key, _ := keyTok.(string)
+		if selectors && isSelectorKey(key) && string(raw) != "null" {
+			writeOAIError(w, http.StatusBadRequest, "invalid_request_error", selectorRefusal)
+			return false
+		}
+	}
+	if err == nil {
+		_, err = dec.Token()
+	}
+	if err == nil {
+		if _, trailing := dec.Token(); trailing != io.EOF {
+			err = errors.New("data after the object")
+		}
+	}
+	if err != nil {
+		writeOAIError(w, http.StatusBadRequest, "invalid_request_error", "the request body is not one JSON object, so its fields cannot be checked")
+		return false
+	}
+	return true
+}
+
 // handlePassthrough implements the native provider passthrough route:
 // "/{providerName}/{rest...}" reverse-proxies rest, verbatim, to
 // providerName's configured upstream, with the client's gateway
@@ -2031,6 +2117,16 @@ func (g *Gateway) handlePassthrough(w http.ResponseWriter, r *http.Request, u *u
 				return
 			}
 		}
+	}
+
+	restricted := grp.hasModelRestriction()
+	if grp.grantCount() > 1 {
+		restricted = grp.hasModelRestrictionForProviderPath(providerName, rest)
+	}
+	// Gemini names the model in the URL and has no selector field.
+	selectors := adapter.typeName() != providerTypeGemini && (restricted || scopesHaveCostBudget(scopes))
+	if selectors && !g.checkPassthroughFields(w, r, u.name, selectors) {
+		return
 	}
 
 	upstreamURL := upstreamBase + "/" + rest

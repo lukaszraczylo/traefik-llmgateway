@@ -279,6 +279,37 @@ func checkGatewayKeys(req map[string]any) error {
 	return nil
 }
 
+// isSelectorKey reports a field with which an upstream picks a model other
+// than "model".
+func isSelectorKey(key string) bool {
+	return strings.EqualFold(key, "models") || strings.EqualFold(key, "fallbacks")
+}
+
+func selectorField(req map[string]any) string {
+	for key, v := range req {
+		if v != nil && isSelectorKey(key) {
+			return key
+		}
+	}
+	return ""
+}
+
+// restrictsModels reports whether no grant of grp allows every model of
+// provider.
+func (grp *group) restrictsModels(provider string) bool {
+	if grp.grants == nil {
+		return grp.hasModelRestriction()
+	}
+	for _, gr := range grp.grants {
+		if len(gr.models) == 0 && matchesGlob(gr.providers, provider) {
+			return false
+		}
+	}
+	return true
+}
+
+const selectorRefusal = `"models" and "fallbacks" are not accepted: a model restriction or cost budget applies to this caller`
+
 // runMeteredCall is the shared implementation from model resolution
 // through response caching, usage accounting, and adapter-error handling
 // — the part of every metered LLM route (this file's runUnified, above;
@@ -424,6 +455,17 @@ func (g *Gateway) runMeteredCall(sw *statusTrackingWriter, r *http.Request, scop
 	// mutations of sw.Header() by this loop can never retroactively
 	// change what gets restored.
 	preFailoverHeaders := sw.Header().Clone()
+
+	if selectorField(req) != "" {
+		refused := scopesHaveCostBudget(scopes)
+		for _, c := range candidates {
+			refused = refused || grp.restrictsModels(c.providerName)
+		}
+		if refused {
+			envelope(sw, http.StatusBadRequest, "invalid_request_error", selectorRefusal)
+			return
+		}
+	}
 
 	var lastErr error
 	// One budget for the whole request: a proxy in front counts the wait from its start.

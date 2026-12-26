@@ -173,3 +173,66 @@ func TestAuditPassthroughHugeFinalEventIsBilled(t *testing.T) {
 		})
 	}
 }
+
+func billingUpstream(t *testing.T, calls *atomic.Int64) *httptest.Server {
+	t.Helper()
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.ReadAll(r.Body)
+		calls.Add(1)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"model":"m1","choices":[],"usage":{"prompt_tokens":1,"completion_tokens":1}}`)
+	}))
+	t.Cleanup(srv.Close)
+	return srv
+}
+
+func TestAuditModelSelectorFields(t *testing.T) {
+	var calls atomic.Int64
+	srv := billingUpstream(t, &calls)
+	restricted := &GroupConfig{Models: []string{billingModel, "p/" + billingModel}}
+	budget := &LimitsConfig{CostPerDayUSD: 100}
+	callers := []struct {
+		group  *GroupConfig
+		limits *LimitsConfig
+		name   string
+		want   int
+	}{
+		{restricted, nil, "model restriction", http.StatusBadRequest},
+		{&GroupConfig{}, budget, "cost budget", http.StatusBadRequest},
+		{&GroupConfig{}, nil, "unrestricted", http.StatusOK},
+	}
+	paths := []string{"/v1/chat/completions", "/v1/messages", "/p/v1/chat/completions"}
+	fields := []string{`"models":["big"]`, `"fallbacks":[{"model":"big"}]`, `"Fallbacks":["big"]`, `"model\u017f":["big"]`}
+	for _, c := range callers {
+		for _, path := range paths {
+			for _, field := range fields {
+				t.Run(c.name+path+field, func(t *testing.T) {
+					g := billingGateway(t, providerTypeOpenAI, srv.URL, c.group, c.limits)
+					before := calls.Load()
+					rec := billingPost(g, path, `{"model":"m1","max_tokens":1,"messages":[{"role":"user","content":"hi"}],`+field+`}`)
+					if c.want == http.StatusOK {
+						// The translated messages reply of this fake is not the point here.
+						assert.Equal(t, before+1, calls.Load(), rec.Body.String())
+						return
+					}
+					assert.Equal(t, c.want, rec.Code, rec.Body.String())
+					assert.Equal(t, before, calls.Load(), "upstream must not be called")
+				})
+			}
+		}
+	}
+	t.Run("null selector is allowed", func(t *testing.T) {
+		g := billingGateway(t, providerTypeOpenAI, srv.URL, restricted, budget)
+		for _, path := range paths {
+			rec := billingPost(g, path, `{"model":"m1","messages":[{"role":"user","content":"hi"}],"models":null}`)
+			assert.Equal(t, http.StatusOK, rec.Code, path+rec.Body.String())
+		}
+	})
+	t.Run("past the first peek window", func(t *testing.T) {
+		g := billingGateway(t, providerTypeOpenAI, srv.URL, &GroupConfig{}, budget)
+		before := calls.Load()
+		rec := billingPost(g, "/p/v1/chat/completions", `{"model":"m1","x":"`+strings.Repeat("a", maxModelPeekBytes)+`","models":["big"]}`)
+		assert.Equal(t, http.StatusBadRequest, rec.Code, rec.Body.String())
+		assert.Equal(t, before, calls.Load())
+	})
+}
