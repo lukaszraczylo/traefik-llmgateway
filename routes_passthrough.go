@@ -1781,6 +1781,20 @@ func scopesHaveTokenOrCostLimit(scopes []limitScope) bool {
 	return scopesHaveCostBudget(scopes)
 }
 
+const asyncCreateRefusal = "asynchronous batch jobs are not accepted: a token or cost limit applies to this caller, and their usage cannot be metered"
+
+// isAsyncCreatePath reports a path whose POST starts a job that reports no
+// usage in its reply. The base path counts: it can hold part of the endpoint.
+func isAsyncCreatePath(base, rest string) bool {
+	full := "/" + rest
+	if u, err := url.Parse(base); err == nil {
+		full = u.EscapedPath() + full
+	}
+	p := normalPath(strings.ReplaceAll(unescapeSegment(full), `\`, "/"))
+	return strings.HasSuffix(p, "/batches") || strings.HasSuffix(p, ":batchgeneratecontent") ||
+		strings.HasSuffix(p, ":asyncbatchembedcontent")
+}
+
 // billsPrompt reports a passthrough path that a provider bills by token.
 func billsPrompt(rest string) bool {
 	rest = "/" + unescapeSegment(rest)
@@ -2166,6 +2180,11 @@ func (g *Gateway) handlePassthrough(w http.ResponseWriter, r *http.Request, u *u
 	upstreamBase, baseErr := passthroughUpstreamBase(r, adapter, rest)
 	if baseErr != nil {
 		writeOAIError(w, http.StatusBadRequest, "invalid_request_error", "cannot read request body")
+		return
+	}
+	if strings.EqualFold(r.Method, http.MethodPost) && isAsyncCreatePath(upstreamBase, rest) && scopesHaveTokenOrCostLimit(scopes) {
+		g.logf("passthrough: refusing an asynchronous batch create for provider %q: a token or cost limit applies to this caller", providerName)
+		writeOAIError(w, http.StatusPaymentRequired, "invalid_request_error", asyncCreateRefusal)
 		return
 	}
 	pathModel, pathSource := upstreamPathModel(adapter.typeName(), upstreamBase, rest)
