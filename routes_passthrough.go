@@ -622,6 +622,54 @@ type sseAccountingBuffer struct {
 	// estimate when no usage arrives. A marker split across two writes is
 	// missed; that is acceptable for an estimate.
 	events int64
+	// line holds the unfinished line, outBytes the Anthropic delta text seen.
+	line     []byte
+	outBytes int64
+}
+
+// countDeltas adds the delta text of each complete line, for the completion
+// estimate of a stream that ends before message_delta.
+func (b *sseAccountingBuffer) countDeltas(p []byte) {
+	for {
+		i := bytes.IndexByte(p, '\n')
+		if i < 0 {
+			break
+		}
+		line := p[:i]
+		if len(b.line) > 0 {
+			b.line = append(b.line, line...)
+			line = b.line
+		}
+		b.outBytes += anthropicDeltaBytes(line)
+		b.line = b.line[:0]
+		p = p[i+1:]
+	}
+	if len(b.line)+len(p) > sseScannerMaxLineSize {
+		b.outBytes += int64(len(b.line) + len(p))
+		b.line = b.line[:0]
+		return
+	}
+	b.line = append(b.line, p...)
+}
+
+var anthropicDeltaMarker = []byte(`"content_block_delta"`)
+
+func anthropicDeltaBytes(line []byte) int64 {
+	if !bytes.HasPrefix(line, sseDataMarker) || !bytes.Contains(line, anthropicDeltaMarker) {
+		return 0
+	}
+	var ev struct {
+		Type  string `json:"type"`
+		Delta struct {
+			Text        string `json:"text"`
+			Thinking    string `json:"thinking"`
+			PartialJSON string `json:"partial_json"`
+		} `json:"delta"`
+	}
+	if json.Unmarshal(line[len(sseDataMarker):], &ev) != nil || ev.Type != "content_block_delta" {
+		return 0
+	}
+	return int64(len(ev.Delta.Text) + len(ev.Delta.Thinking) + len(ev.Delta.PartialJSON))
 }
 
 // Write implements io.Writer. head fills once, like
@@ -643,6 +691,7 @@ func (b *sseAccountingBuffer) Write(p []byte) (int, error) {
 		b.head.Write(head) //nolint:errcheck // bytes.Buffer.Write never errors
 	}
 	b.appendTail(p)
+	b.countDeltas(p)
 	return n, nil
 }
 
@@ -1178,9 +1227,6 @@ func parseSSEUsageChunk(typeName string, raw []byte) (usage, string) {
 				u.cached = payload.Message.Usage.CacheReadInputTokens
 				u.cacheWrite = payload.Message.Usage.CacheCreationInputTokens
 				u.cacheWrite1h = payload.Message.Usage.CacheCreation.Ephemeral1h
-				if payload.Message.Usage.OutputTokens > 0 {
-					u.completion = payload.Message.Usage.OutputTokens
-				}
 				if payload.Message.Model != "" {
 					model = payload.Message.Model
 				}
@@ -1894,7 +1940,8 @@ func (g *Gateway) handlePassthrough(w http.ResponseWriter, r *http.Request, u *u
 	is2xx := result.status >= 200 && result.status < 300
 	// An SSE reply that delivered events but no completion usage (no
 	// include_usage, or a hang-up before the final usage event) must not
-	// record zero output tokens: one token per data event is the floor.
+	// record zero output tokens: Anthropic delta text is sized, else one
+	// token per data event is the floor.
 	sseNoCompletion := is2xx && result.isSSE && respUsage.completion == 0 && result.sseTee.events > 0
 	if respUsage.total() == 0 || sseNoCompletion {
 		// Verify-core fix (round 4): the estimate below is only a valid
@@ -1918,11 +1965,16 @@ func (g *Gateway) handlePassthrough(w http.ResponseWriter, r *http.Request, u *u
 			return
 		}
 		promptEstimated := respUsage.prompt == 0
+		completionSource := "the stream event count"
 		if promptEstimated {
 			respUsage.prompt = estimatePromptTokens(int64(result.requestBytes))
 		}
 		if sseNoCompletion {
 			respUsage.completion = result.sseTee.events
+			if adapter.typeName() == providerTypeAnthropic && result.sseTee.outBytes > 0 {
+				respUsage.completion = estimateCompletionTokens(result.sseTee.outBytes)
+				completionSource = "the streamed delta text"
+			}
 			if respUsage.completion > maxEstimatedPromptTokens {
 				respUsage.completion = maxEstimatedPromptTokens
 			}
@@ -1939,7 +1991,7 @@ func (g *Gateway) handlePassthrough(w http.ResponseWriter, r *http.Request, u *u
 			if estimatedParts != "" {
 				estimatedParts += ", "
 			}
-			estimatedParts += "completion tokens estimated from the stream event count"
+			estimatedParts += "completion tokens estimated from " + completionSource
 		}
 		g.logf("passthrough: usage for provider %q logged as estimated (%s)", providerName, estimatedParts)
 	}
