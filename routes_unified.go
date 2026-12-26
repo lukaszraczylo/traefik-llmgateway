@@ -7,8 +7,10 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"net/http/httptrace"
 	"strconv"
 	"strings"
+	"sync/atomic"
 	"time"
 )
 
@@ -788,6 +790,7 @@ func (g *Gateway) runMeteredCall(sw *statusTrackingWriter, r *http.Request, scop
 			lease = g.failoverHealth.claimProbe(providerName)
 		}
 		rec.setAttempt(providerName, upstreamModel)
+		ctx, sent := trackSent(ctx)
 		timers := attemptTimers{hold: hold, guard: fbGuard, cancel: fbCancel, end: endUpstream}
 		result, callErr := timers.run(call, cand.adapter, ctx, respWriter, attemptReq)
 		if fbGuard != nil {
@@ -898,6 +901,11 @@ func (g *Gateway) runMeteredCall(sw *statusTrackingWriter, r *http.Request, scop
 		if result.total() == 0 {
 			switch {
 			case dropped:
+			case !sw.wroteHeader && sent.owed() && clientLeft(r.Context(), rec, billErr):
+				// The provider has the request and bills the prompt, so leaving early is not free.
+				result.prompt = estimatePromptTokens(int64(len(body)))
+				result.estimated = true
+				promptEstimated = true
 			case streaming && billErr != nil && sw.wroteHeader:
 				// Finding 1 fix (review-routes.md): a streaming response
 				// that fails or is canceled before its usage chunk
@@ -1115,6 +1123,38 @@ func (g *Gateway) runMeteredCall(sw *statusTrackingWriter, r *http.Request, scop
 		}
 		// Falls through to the next candidate.
 	}
+}
+
+// sentState tracks whether the upstream holds a request it has not rejected,
+// which is what a client that leaves early still costs.
+type sentState struct{ state int32 }
+
+func (s *sentState) owed() bool { return atomic.LoadInt32(&s.state) == 1 }
+
+func trackSent(ctx context.Context) (context.Context, *sentState) {
+	s := &sentState{}
+	ctx = httptrace.WithClientTrace(ctx, &httptrace.ClientTrace{WroteRequest: func(info httptrace.WroteRequestInfo) {
+		if info.Err == nil {
+			atomic.StoreInt32(&s.state, 1)
+		}
+	}})
+	next := attemptRecorderFromContext(ctx)
+	ctx = withAttemptRecorder(ctx, func(resp *http.Response, err error) {
+		// A rejected attempt costs nothing, also when the client leaves during the retry backoff.
+		if resp != nil && (resp.StatusCode < 200 || resp.StatusCode >= 300) {
+			atomic.StoreInt32(&s.state, 0)
+		}
+		if next != nil {
+			next(resp, err)
+		}
+	})
+	return ctx, s
+}
+
+// clientLeft reports that err comes from the client ending its own request,
+// not from a gateway deadline.
+func clientLeft(ctx context.Context, rec *requestRecord, err error) bool {
+	return errors.Is(ctx.Err(), context.Canceled) && errors.Is(rec.nameDeadline(err), context.Canceled)
 }
 
 // attemptTimers is what one upstream attempt must end on every way out, a panic included.

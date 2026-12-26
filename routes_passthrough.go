@@ -1754,6 +1754,14 @@ func scopesHaveTokenOrCostLimit(scopes []limitScope) bool {
 	return scopesHaveCostBudget(scopes)
 }
 
+// billsPrompt reports a passthrough path that a provider bills by token.
+func billsPrompt(rest string) bool {
+	rest = "/" + unescapeSegment(rest)
+	lower := strings.ToLower(rest)
+	return isGenerationPath(rest) || builtinPathKind(lower) != "" ||
+		strings.HasSuffix(lower, ":embedcontent") || strings.HasSuffix(lower, ":batchembedcontents")
+}
+
 // checkPassthroughFields refuses a JSON body with a top-level field the
 // caller may not send, and writes the error itself. The body is restored for
 // forwarding. A body it cannot read whole is refused.
@@ -2166,8 +2174,10 @@ func (g *Gateway) handlePassthrough(w http.ResponseWriter, r *http.Request, u *u
 	// (extractPassthroughUsage, below), read only after this attempt
 	// already resolved, so there is no model to attribute it to yet. See
 	// recordProviderAttempt's own doc comment (limits.go).
-	trackedCtx, endUpstream := g.trackUpstream(r.Context(), w, providerName, "")
+	clientCtx := r.Context()
+	trackedCtx, endUpstream := g.trackUpstream(clientCtx, w, providerName, "")
 	defer endUpstream()
+	trackedCtx, sent := trackSent(trackedCtx)
 	r = r.WithContext(trackedCtx)
 	// feat: instrument upstream latency — gated on metricsEnabled OR
 	// admin.stats.latency (admin-redesign WP-A), same reasoning as
@@ -2213,13 +2223,19 @@ func (g *Gateway) handlePassthrough(w http.ResponseWriter, r *http.Request, u *u
 	// content type this gateway does not parse at all) is unchanged from
 	// before this finding: it never carries a token-shaped usage object
 	// and this gateway has no basis to estimate one for it.
-	if result.status == 0 || (!result.isJSON && !result.isSSE) {
+	// The client left before the reply to a model call: the prompt is still owed.
+	abandoned := result.status == 0 && result.clientCanceled && result.requestBytes > 0 && sent.owed() &&
+		r.Method == http.MethodPost && billsPrompt(rest) && clientLeft(clientCtx, record, context.Canceled)
+	if !abandoned && (result.status == 0 || (!result.isJSON && !result.isSSE)) {
 		return
 	}
 
 	var respUsage usage
 	var respModel string
 	switch {
+	case abandoned:
+		respUsage = usage{prompt: estimatePromptTokens(result.requestBytes), estimated: true}
+		g.logf("passthrough: usage for provider %q logged as estimated (prompt tokens estimated from the request size, the client left before the reply)", providerName)
 	case result.isJSON && !result.tee.truncated:
 		// respModel: the RESPONSE body's own reported model id
 		// (extractPassthroughUsage reads it, when present, from the
@@ -2666,7 +2682,7 @@ func (g *Gateway) proxyUpstream(w http.ResponseWriter, r *http.Request, upstream
 		cancel()
 		if errors.Is(err, context.Canceled) {
 			g.logf("%s: %s: %v", logPrefix, recordOf(r.Context()).cancelCause(), scrub(err))
-			return proxyResult{clientCanceled: true}, false
+			return proxyResult{clientCanceled: true, requestBytes: requestBytes}, false
 		}
 		if bodyTooLarge {
 			// Finding 8 fix (review-routes.md): the client's body exceeded

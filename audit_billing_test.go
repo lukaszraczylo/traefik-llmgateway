@@ -287,3 +287,83 @@ func TestAuditProxyStripsRewriteHeaders(t *testing.T) {
 		assert.Empty(t, seen.Get(name), name)
 	}
 }
+
+// billingAbandon sends body and leaves once the upstream has read it.
+func billingAbandon(t *testing.T, ptype, path, body string) *Gateway {
+	t.Helper()
+	got := make(chan struct{})
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.ReadAll(r.Body)
+		close(got)
+		<-release
+	}))
+	t.Cleanup(srv.Close)
+	t.Cleanup(func() { close(release) })
+	g := billingGateway(t, ptype, srv.URL, &GroupConfig{}, &LimitsConfig{TokensPerDay: 1 << 30})
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go func() {
+		<-got
+		cancel()
+	}()
+	req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body)).WithContext(ctx)
+	req.Header.Set("Authorization", "Bearer "+billingKey)
+	req.Header.Set("Content-Type", "application/json")
+	g.ServeHTTP(httptest.NewRecorder(), req)
+	return g
+}
+
+func TestAuditAbandonedRequestBillsThePrompt(t *testing.T) {
+	const body = `{"model":"m1","max_tokens":10,"messages":[{"role":"user","content":"hello there"}]}`
+	const streamed = `{"model":"m1","stream":true,"max_tokens":10,"messages":[{"role":"user","content":"hello there"}]}`
+	tests := []struct {
+		ptype, path, body string
+	}{
+		{providerTypeOpenAI, "/v1/chat/completions", body},
+		{providerTypeOpenAI, "/v1/chat/completions", streamed},
+		{providerTypeAnthropic, "/v1/chat/completions", body},
+		{providerTypeGemini, "/v1/chat/completions", body},
+		{providerTypeAnthropic, "/v1/messages", body},
+		{providerTypeOpenAI, "/v1/messages", streamed},
+		{providerTypeOpenAI, "/v1/embeddings", `{"model":"m1","input":"hello there"}`},
+		{providerTypeOpenAI, "/p/v1/chat/completions", body},
+		{providerTypeAnthropic, "/p/v1/messages", streamed},
+	}
+	for _, tt := range tests {
+		t.Run(tt.ptype+tt.path+tt.body, func(t *testing.T) {
+			g := billingAbandon(t, tt.ptype, tt.path, tt.body)
+			assert.Equal(t, estimatePromptTokens(int64(len(tt.body))), billingDay(g, "tokin"))
+			assert.Zero(t, billingDay(g, "tokout"))
+		})
+	}
+	t.Run("a path that runs no model is free", func(t *testing.T) {
+		g := billingAbandon(t, providerTypeOpenAI, "/p/v1/moderations", body)
+		assert.Zero(t, billingDay(g, "tokin"))
+	})
+}
+
+func TestAuditNothingBilledWhenNotSent(t *testing.T) {
+	var calls atomic.Int64
+	srv := billingUpstream(t, &calls)
+	for _, path := range []string{"/v1/chat/completions", "/p/v1/chat/completions"} {
+		t.Run(path, func(t *testing.T) {
+			g := billingGateway(t, providerTypeOpenAI, srv.URL, &GroupConfig{}, &LimitsConfig{TokensPerDay: 1 << 30})
+			ctx, cancel := context.WithCancel(context.Background())
+			cancel()
+			req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(`{"model":"m1","messages":[]}`)).WithContext(ctx)
+			req.Header.Set("Authorization", "Bearer "+billingKey)
+
+			g.ServeHTTP(httptest.NewRecorder(), req)
+
+			assert.Zero(t, billingDay(g, "tokin"))
+		})
+	}
+}
+
+func TestAuditRejectedAttemptIsNotOwed(t *testing.T) {
+	ctx, sent := trackSent(context.Background())
+	sent.state = 1
+	attemptRecorderFromContext(ctx)(&http.Response{StatusCode: http.StatusInternalServerError}, nil)
+	assert.False(t, sent.owed())
+}
