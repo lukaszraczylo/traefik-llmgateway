@@ -301,7 +301,10 @@ func (g *Gateway) runMeteredCall(sw *statusTrackingWriter, r *http.Request, scop
 	// never use.
 	rec := recordOf(r.Context())
 	// Set before resolution, so that a refused or unknown model is in the log line.
+	// Vector routes never stream: a client "stream" flag must not change how they are billed.
+	vectorLike := endpoint == cacheEndpointEmbeddings || endpoint == cacheEndpointRerank
 	asksStream, _ := req["stream"].(bool)
+	asksStream = asksStream && !vectorLike
 	rec.setModel(requestedModel, asksStream)
 	var plan *routerPlan
 	var candidates []resolveCandidate
@@ -346,13 +349,12 @@ func (g *Gateway) runMeteredCall(sw *statusTrackingWriter, r *http.Request, scop
 	// opted out (groupCacheEnabled). Computed once, outside the loop: it
 	// depends only on req["stream"]/grp, neither of which a failover
 	// attempt changes.
-	streaming, _ := req["stream"].(bool)
+	streaming := asksStream
 	// cacheEmbeddings is the embeddings routes' own opt-in (both embeddings
 	// and rerank: neither is priced per token, and a vector or a score list
 	// repeats far more often than a completion). A rerank request reusing
 	// that flag adds no config key and leaves every existing deployment's
 	// caching behaviour unchanged.
-	vectorLike := endpoint == cacheEndpointEmbeddings || endpoint == cacheEndpointRerank
 	cacheable := !streaming && g.cache != nil && groupCacheEnabled(grp) &&
 		(!vectorLike || g.cache.embeddings)
 

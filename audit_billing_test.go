@@ -84,3 +84,24 @@ func TestAuditSSEDeltaBytesAcrossWrites(t *testing.T) {
 	}
 	assert.Equal(t, int64(9), b.outBytes)
 }
+
+func TestAuditVectorRoutesIgnoreStream(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		_, _ = io.ReadAll(r.Body)
+		w.Header().Set("Content-Type", "application/json")
+		_, _ = io.WriteString(w, `{"results":[{"index":0,"relevance_score":0.9}],"data":[]}`)
+	}))
+	defer srv.Close()
+
+	bodies := map[string]string{
+		"/v1/rerank":     `{"model":"m1","query":"q","documents":["abcdefgh"],"stream":true}`,
+		"/v1/embeddings": `{"model":"m1","input":"abcdefgh","stream":true}`,
+	}
+	for path, body := range bodies {
+		t.Run(path, func(t *testing.T) {
+			g := billingGateway(t, providerTypeOpenAI, srv.URL, &GroupConfig{}, &LimitsConfig{TokensPerDay: 1 << 30})
+			require.Equal(t, http.StatusOK, billingPost(g, path, body).Code)
+			assert.Equal(t, estimatePromptTokens(int64(len(body))), billingDay(g, "tokin"))
+		})
+	}
+}
