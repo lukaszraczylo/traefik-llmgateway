@@ -1661,7 +1661,8 @@ func isAsyncCreatePath(base, rest string) bool {
 		full = u.EscapedPath() + full
 	}
 	p := normalPath(strings.ReplaceAll(unescapeSegment(full), `\`, "/"))
-	return strings.HasSuffix(p, "/batches") || strings.HasSuffix(p, ":batchgeneratecontent") ||
+	return strings.HasSuffix(p, "/batches") || strings.HasSuffix(p, "/batch/jobs") ||
+		strings.HasSuffix(p, ":batchgeneratecontent") ||
 		strings.HasSuffix(p, ":asyncbatchembedcontent")
 }
 
@@ -2757,8 +2758,8 @@ func (g *Gateway) proxyUpstream(w http.ResponseWriter, r *http.Request, upstream
 	defer resp.Body.Close() //nolint:errcheck // read-side close; nothing actionable on failure
 
 	// With the gateway's own key, a 401 or 403 describes the operator's account:
-	// none of its headers or body reaches the client. A target proxy (no
-	// injectAuth) relays it.
+	// none of its headers or body reaches the client. A target proxy with
+	// no injected header (no injectAuth) relays it.
 	refused := injectAuth != nil && isUpstreamAuthStatus(resp.StatusCode)
 	relayHeader := resp.Header
 	if refused {

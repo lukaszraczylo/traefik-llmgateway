@@ -38,7 +38,7 @@ func TestAuditAsyncCreateRefusedForLimitedCallers(t *testing.T) {
 			"/v1/batches", "/batches", "/v1/batches/", "/v1//batches", "/v1/Batches", "/v1/batches;a=1",
 			"/v1/%62atches", "/v1%2Fbatches", "/v1%5Cbatches", "/openai/v1/batches",
 		},
-		"anthropic": {"/v1/messages/batches"},
+		"anthropic": {"/v1/messages/batches", "/v1/batch/jobs"},
 		"gemini": {
 			"/v1beta/models/m:batchGenerateContent", "/v1beta/models/m%3AbatchGenerateContent",
 			"/v1beta/models/m:asyncBatchEmbedContent",
