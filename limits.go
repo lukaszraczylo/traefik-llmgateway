@@ -1918,7 +1918,9 @@ type budgetProbe struct {
 // cost-per-month within each scope, scopes themselves in their own given
 // order — so a caller that walks probes in order after the round trip
 // completes reproduces the identical violation precedence.
-func buildBudgetProbes(scopes []limitScope, now time.Time) (probes []budgetProbe, reads []string) {
+func buildBudgetProbes(scopes []limitScope, now time.Time) ([]budgetProbe, []string) {
+	var probes []budgetProbe
+	var reads []string
 	for i, sc := range scopes {
 		if sc.limits == nil {
 			continue

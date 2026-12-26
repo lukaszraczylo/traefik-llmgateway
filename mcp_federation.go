@@ -670,7 +670,9 @@ const (
 
 // mergeMCPTools takes one tool from each server in turn until a call cap is
 // reached, so that one large server cannot push out the others.
-func mergeMCPTools(perServer [][]mcpMergedTool) (merged []mcpMergedTool, truncated bool) {
+func mergeMCPTools(perServer [][]mcpMergedTool) ([]mcpMergedTool, bool) {
+	var merged []mcpMergedTool
+	truncated := false
 	size := 0
 	for k, more := 0, true; more; k++ {
 		more = false

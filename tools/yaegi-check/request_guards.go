@@ -221,13 +221,20 @@ func rgToolRun(handler http.Handler, up *rgUpstream) error {
 		return `{"role":"user","content":[{"type":"tool_result","tool_use_id":"` + id + `","content":[{"type":"image","source":{"type":"base64","media_type":"image/png","data":"AAAA"}}]}]}`
 	}
 	use := func(id string) string { return `{"type":"tool_use","id":"` + id + `","name":"shot","input":{}}` }
-	rec := rgJSON(handler, "/v1/messages", rgUser, `{"model":"rg/m","max_tokens":8,"messages":[{"role":"user","content":"look"},`+
+	rec := rgJSON(handler, "/v1/messages", rgUser, `{"model":"rg/m","max_tokens":8,`+
+		`"tools":[{"type":"web_search_20250305","name":"web_search"},{"name":"shot","input_schema":{"type":"object"}}],`+
+		`"messages":[{"role":"user","content":"look"},`+
 		`{"role":"assistant","content":[`+use("t1")+`,`+use("t2")+`,`+use("t3")+`]},`+result("t1")+`,`+result("t2")+`,`+result("t3")+`]}`)
 	var sent struct {
 		Messages []struct {
 			Role string `json:"role"`
 			ID   string `json:"tool_call_id"`
 		} `json:"messages"`
+		Tools []struct {
+			Function struct {
+				Name string `json:"name"`
+			} `json:"function"`
+		} `json:"tools"`
 	}
 	if err := json.Unmarshal(up.lastBody(), &sent); err != nil {
 		return fmt.Errorf("tool run: status=%d, decode upstream body: %w", rec.Code, err)
@@ -243,6 +250,10 @@ func rgToolRun(handler http.Handler, up *rgUpstream) error {
 	}
 	if n := bytes.Count(up.lastBody(), []byte(`"image_url":{`)); n != 3 {
 		return fmt.Errorf("tool run: upstream got %d images, want 3: %s", n, up.lastBody())
+	}
+	// The client tool has no "type", so it must not inherit the one of the server tool before it.
+	if len(sent.Tools) != 1 || sent.Tools[0].Function.Name != "shot" {
+		return fmt.Errorf("tool run: upstream tools=%+v, want only shot: %s", sent.Tools, up.lastBody())
 	}
 	return nil
 }

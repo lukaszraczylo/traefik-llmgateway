@@ -547,8 +547,8 @@ func (rt *smartRouter) shadowEnabled() bool {
 	return rt.shadow != nil || rt.shadowV2 || rt.shadowV3
 }
 
-func compileSmartClassifier(router string, cfg *SmartRouterConfig) (classifier string, shadowV2 bool, riskZ int, err error) {
-	classifier = cfg.Classifier
+func compileSmartClassifier(router string, cfg *SmartRouterConfig) (string, bool, int, error) {
+	classifier := cfg.Classifier
 	switch classifier {
 	case "":
 		classifier = smartClassifierV1
@@ -556,6 +556,7 @@ func compileSmartClassifier(router string, cfg *SmartRouterConfig) (classifier s
 	default:
 		return "", false, 0, fmt.Errorf("llmgateway: smartRouters: router %q: classifier %q must be %q, %q or %q", router, cfg.Classifier, smartClassifierV1, smartClassifierV2, smartClassifierV3)
 	}
+	shadowV2 := false
 	switch cfg.ShadowClassifier {
 	case "", smartShadowOff:
 	case smartClassifierV2, smartClassifierV3:
@@ -566,7 +567,7 @@ func compileSmartClassifier(router string, cfg *SmartRouterConfig) (classifier s
 	default:
 		return "", false, 0, fmt.Errorf("llmgateway: smartRouters: router %q: shadowClassifier %q must be empty, %q, %q or %q", router, cfg.ShadowClassifier, smartShadowOff, smartClassifierV2, smartClassifierV3)
 	}
-	riskZ = defaultSmartRiskZ
+	riskZ := defaultSmartRiskZ
 	if cfg.RiskZ != nil {
 		riskZ = *cfg.RiskZ
 		if riskZ < 0 || riskZ > maxSmartRiskZ {

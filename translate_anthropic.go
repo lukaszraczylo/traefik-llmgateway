@@ -1376,17 +1376,22 @@ func openAIToolResultContentString(content any) string {
 
 // openAIImagesFromToolResult returns a tool_result's images, which an OpenAI tool message cannot carry.
 // An image that is not base64 is left out and named in dropped.
-func openAIImagesFromToolResult(content any) (images []any, dropped []string) {
+func openAIImagesFromToolResult(content any) ([]any, []string) {
+	var images []any
+	var dropped []string
 	blocks, _ := content.([]any)
 	for _, block := range blocks {
-		bm, _ := block.(map[string]any)
-		if bm["type"] != "image" {
+		bm, ok := block.(map[string]any)
+		if !ok || bm["type"] != "image" {
 			continue
 		}
 		part, err := openAIContentPartFromAnthropicImage(bm)
 		if err != nil {
-			src, _ := bm["source"].(map[string]any)
-			srcType, _ := src["type"].(string)
+			// Yaegi keeps the last value when := misses in a loop, so declare first.
+			var src map[string]any
+			var srcType string
+			src, _ = bm["source"].(map[string]any)
+			srcType, _ = src["type"].(string)
 			dropped = append(dropped, "tool_result image source "+srcType)
 			continue
 		}
@@ -1535,15 +1540,19 @@ func openAIMessagesFromAnthropic(role string, content any) ([]any, []string, err
 // parameters}, the mirror of anthropicToolsFromOpenAI above. A server tool
 // runs inside Anthropic's API, and a tool without a name cannot be a
 // function, so both are skipped and reported.
-func openAIToolsFromAnthropic(toolsRaw []any) (out []any, dropped []string) {
-	out = make([]any, 0, len(toolsRaw))
+func openAIToolsFromAnthropic(toolsRaw []any) ([]any, []string) {
+	out := make([]any, 0, len(toolsRaw))
+	var dropped []string
 	for _, t := range toolsRaw {
 		tm, ok := t.(map[string]any)
 		if !ok {
 			continue
 		}
-		name, _ := tm["name"].(string)
-		if kind, _ := tm["type"].(string); kind != "" && kind != "custom" && (isAnthropicServerTool(kind) || name == "") {
+		// Yaegi keeps the last value when := misses in a loop, so declare first.
+		var name, kind string
+		name, _ = tm["name"].(string)
+		kind, _ = tm["type"].(string)
+		if kind != "" && kind != "custom" && (isAnthropicServerTool(kind) || name == "") {
 			dropped = append(dropped, "tool type "+kind)
 			continue
 		}
