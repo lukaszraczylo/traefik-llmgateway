@@ -458,14 +458,14 @@ func TestExtractPassthroughUsage_AnthropicShapeUnchanged(t *testing.T) {
 }
 
 func TestParseSSEUsageChunk_OpenAIResponsesCompleted(t *testing.T) {
-	u, model := parseSSEUsageChunk(providerTypeOpenAI, []byte(responsesSSEBody))
+	u, model := readSSEUsage(providerTypeOpenAI, "p", responsesSSEBody)
 	if u.prompt != 1000 || u.completion != 50000 || u.cached != 200 || model != "gpt-5" {
 		t.Errorf("got %+v model %q, want 1000/50000 cached 200 gpt-5", u, model)
 	}
 }
 
 func TestParseSSEUsageChunk_GeminiUsageMetadata(t *testing.T) {
-	u, model := parseSSEUsageChunk(providerTypeGemini, []byte(geminiSSEBody))
+	u, model := readSSEUsage(providerTypeGemini, "p", geminiSSEBody)
 	if u.prompt != 1000 || u.completion != 50000 || u.cached != 200 || model != "gemini-2.5" {
 		t.Errorf("got %+v model %q, want last chunk 1000/50000 cached 200 gemini-2.5", u, model)
 	}
@@ -555,27 +555,6 @@ func TestExtractTruncatedJSONUsage_PicksLastUsageKeyOutsideStrings(t *testing.T)
 	}
 	if u, _ := extractTruncatedJSONUsage(providerTypeOpenAI, "up", []byte(`{"a":"b"`), nil, true); u.total() != 0 {
 		t.Errorf("usage without a usage key = %+v, want zero", u)
-	}
-}
-
-func TestPassthroughSSE_TailBufferUnchanged(t *testing.T) {
-	b := &sseAccountingBuffer{}
-	chunk := bytes.Repeat([]byte("y"), 10<<10)
-	for i := 0; i < 40; i++ {
-		_, _ = b.Write(chunk)
-	}
-	_, _ = b.Write([]byte("LAST"))
-	tail := b.tailBytes()
-	if len(tail) != sseAccountingTailBytes || !bytes.HasSuffix(tail, []byte("LAST")) {
-		t.Fatalf("tail len = %d suffix ok = %v, want %d bytes ending LAST", len(tail), bytes.HasSuffix(tail, []byte("LAST")), sseAccountingTailBytes)
-	}
-	if b.head.Len() != sseAccountingHeadBytes {
-		t.Errorf("head len = %d, want %d", b.head.Len(), sseAccountingHeadBytes)
-	}
-	big := &sseAccountingBuffer{}
-	_, _ = big.Write(bytes.Repeat([]byte("z"), 3*sseAccountingTailBytes))
-	if len(big.tailBytes()) != sseAccountingTailBytes {
-		t.Errorf("single oversized write tail len = %d, want %d", len(big.tailBytes()), sseAccountingTailBytes)
 	}
 }
 

@@ -1239,6 +1239,14 @@ func TestHandlePassthrough_BodyOverLimit_ChunkedContentLength_Returns413(t *test
 	}
 }
 
+// readSSEUsage feeds raw through the tee's parser, as a passthrough stream does.
+func readSSEUsage(typeName, providerName, raw string) (usage, string) {
+	b := &sseAccountingBuffer{typeName: typeName}
+	_, _ = b.Write([]byte(raw))
+	u, model := b.finish(providerName)
+	return u, model
+}
+
 // TestExtractPassthroughSSEUsage covers finding 2's own documented
 // provider shapes directly: OpenAI's final-chunk "usage" object,
 // Anthropic's message_start + message_delta pair (folding in prompt-
@@ -1308,7 +1316,7 @@ func TestExtractPassthroughSSEUsage(t *testing.T) {
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			gotUsage, gotModel := extractPassthroughSSEUsage(tt.typeName, tt.providerName, []byte(tt.raw), []byte(tt.raw))
+			gotUsage, gotModel := readSSEUsage(tt.typeName, tt.providerName, tt.raw)
 			if gotUsage != tt.wantUsage {
 				t.Errorf("usage = %+v, want %+v", gotUsage, tt.wantUsage)
 			}
@@ -3246,31 +3254,27 @@ func TestHandlePassthrough_UnrestrictedGroup_PaddedDuplicateModel_NeverPeeked(t 
 	}
 }
 
-// TestSSEAccountingBuffer_TailBoundedAndExact: many small writes keep the
-// tail buffer under 2x its cap, and tailBytes always returns exactly the
-// last sseAccountingTailBytes written.
-func TestSSEAccountingBuffer_TailBoundedAndExact(t *testing.T) {
-	b := &sseAccountingBuffer{}
-	var all []byte
+// TestRollingTail_BoundedAndExact: many small writes keep the tail under 2x
+// its cap, and it always ends with the last sseAccountingTailBytes written.
+func TestRollingTail_BoundedAndExact(t *testing.T) {
+	var tail, all []byte
 	chunk := make([]byte, 58)
 	for i := 0; i < 20000; i++ {
 		for j := range chunk {
 			chunk[j] = byte((i + j) % 256)
 		}
-		if _, err := b.Write(chunk); err != nil {
-			t.Fatalf("Write: %v", err)
-		}
+		tail = appendRollingTail(tail, chunk)
 		all = append(all, chunk...)
-		if len(b.tail) >= 2*sseAccountingTailBytes {
-			t.Fatalf("tail grew to %d bytes, want < %d", len(b.tail), 2*sseAccountingTailBytes)
+		if len(tail) >= 2*sseAccountingTailBytes {
+			t.Fatalf("tail grew to %d bytes, want < %d", len(tail), 2*sseAccountingTailBytes)
 		}
 	}
-	want := all[len(all)-sseAccountingTailBytes:]
-	if !bytes.Equal(b.tailBytes(), want) {
-		t.Fatal("tailBytes() != last sseAccountingTailBytes written")
+	if !bytes.Equal(lastTailBytes(tail), all[len(all)-sseAccountingTailBytes:]) {
+		t.Fatal("tail != last sseAccountingTailBytes written")
 	}
-	if !bytes.Equal(b.head.Bytes(), all[:sseAccountingHeadBytes]) {
-		t.Fatal("head != first sseAccountingHeadBytes written")
+	big := appendRollingTail(nil, bytes.Repeat([]byte("z"), 3*sseAccountingTailBytes))
+	if len(big) != sseAccountingTailBytes {
+		t.Errorf("single oversized write tail len = %d, want %d", len(big), sseAccountingTailBytes)
 	}
 }
 

@@ -34,22 +34,9 @@ const maxAccountingTeeBytes = 4 << 20
 // from the truncated-body estimate instead of its parsed usage.
 const maxAccountingTeeTotalBytes = 256 << 20
 
-// sseAccountingHeadBytes/sseAccountingTailBytes cap sseAccountingBuffer
-// (verify-core fix, round 4): an SSE stream used to be teed through the
-// same 4MiB-capped cappedAccountingBuffer as a JSON body, which held
-// every stream's first 4MiB in memory for its whole life AND — the worse
-// half of the same bug — silently lost usage entirely for any stream
-// whose final event (OpenAI's trailing usage chunk, Anthropic's last
-// message_delta) arrived past that cap, which a long completion reaches
-// easily. 64KiB of head is far more than message_start or the first
-// content-bearing chunk ever needs; 64KiB of tail is far more than the
-// one small trailing usage event ever needs — together, ~128KiB per
-// concurrent SSE stream instead of up to 4MiB, and the final usage event
-// is never dropped no matter how long the stream runs in between.
-const (
-	sseAccountingHeadBytes = 64 << 10
-	sseAccountingTailBytes = 64 << 10
-)
+// sseAccountingTailBytes is the rolling tail kept of a reply or event that is
+// too large to decode whole, so that a trailing usage object stays readable.
+const sseAccountingTailBytes = 64 << 10
 
 var sseDataMarker = []byte("data:")
 
@@ -610,18 +597,9 @@ func lastTailBytes(tail []byte) []byte {
 	return tail
 }
 
-// sseAccountingBuffer is an io.Writer that keeps a bounded HEAD (the
-// first sseAccountingHeadBytes, never overwritten once full — mirrors
-// cappedAccountingBuffer's own cap-then-discard behavior) alongside a
-// bounded, rolling TAIL (the last sseAccountingTailBytes seen so far,
-// updated on every write for as long as the stream runs) of an SSE
-// response body (verify-core fix, round 4 — see sseAccountingHeadBytes'
-// own doc comment for why a stream needs both ends kept, not just a
-// single front-loaded cap). Like cappedAccountingBuffer, Write always
-// reports success for the full input length: it drives an io.TeeReader
-// wrapped around the real, client-facing copy, and must never make that
-// copy fail just because this accounting side-buffer discarded bytes
-// outside its two windows.
+// sseAccountingBuffer is an io.Writer that reads usage from an SSE response
+// body as it passes. It drives an io.TeeReader around the client-facing copy,
+// so Write always reports success for the full input.
 type sseAccountingBuffer struct {
 	budget *teeBudget
 	// The fields below parse usage as the stream passes, so that a final event
@@ -632,8 +610,6 @@ type sseAccountingBuffer struct {
 	// line is the unfinished line, data the open event's joined data lines.
 	line []byte
 	data []byte
-	tail []byte
-	head bytes.Buffer
 	// events counts "data:" markers across all writes, for a completion
 	// estimate when no usage arrives. A marker split across two writes is
 	// missed; that is acceptable for an estimate.
@@ -647,27 +623,11 @@ type sseAccountingBuffer struct {
 	afterCR bool
 }
 
-// Write implements io.Writer. head fills once, like
-// cappedAccountingBuffer.Write; tail is maintained as a plain rolling
-// window — appended to, then trimmed back down to sseAccountingTailBytes
-// from the front only once it reaches twice that cap, so each byte is
-// copied O(1) times amortized (a trim moves at most
-// sseAccountingTailBytes bytes and happens once per
-// sseAccountingTailBytes appended) rather than on every small write.
-// Chosen over a circular-index ring buffer for simplicity.
+// Write implements io.Writer.
 func (b *sseAccountingBuffer) Write(p []byte) (int, error) {
-	n := len(p)
 	b.events += int64(bytes.Count(p, sseDataMarker))
-	if remaining := sseAccountingHeadBytes - b.head.Len(); remaining > 0 {
-		head := p
-		if len(head) > remaining {
-			head = head[:remaining]
-		}
-		b.head.Write(head) //nolint:errcheck // bytes.Buffer.Write never errors
-	}
-	b.appendTail(p)
 	b.parse(p)
-	return n, nil
+	return len(p), nil
 }
 
 // parse splits p into lines, ending on CR, LF or CRLF as readSSE does.
@@ -878,11 +838,6 @@ func tailEventUsage(typeName string, tail []byte) (usage, bool) {
 	}
 	return usage{}, false
 }
-
-func (b *sseAccountingBuffer) appendTail(p []byte) { b.tail = appendRollingTail(b.tail, p) }
-
-// tailBytes returns the last (at most) sseAccountingTailBytes written.
-func (b *sseAccountingBuffer) tailBytes() []byte { return lastTailBytes(b.tail) }
 
 // passthroughUsagePayload captures every shape the three provider types'
 // native non-streaming JSON responses report token usage in, plus the
@@ -1284,91 +1239,6 @@ func restoreRelayHardeningHeaders(h, saved http.Header) {
 			h[name] = v
 		}
 	}
-}
-
-// extractPassthroughSSEUsage best-effort parses head and tail — the
-// bounded first/last windows an sseAccountingBuffer captured, teed
-// alongside the client-facing copy (verify-core fix, round 4: a single
-// front-loaded 4MiB cap, the previous shape, silently lost the trailing
-// usage event on any stream longer than that — see sseAccountingHeadBytes'
-// own doc comment) — for one of the two documented native streaming usage
-// shapes (finding 2 fix, review-routes.md): OpenAI's own final chunk (the
-// identical top-level "usage" object extractPassthroughUsage already
-// parses out of a non-streaming OpenAI response, just carried on the LAST
-// SSE data event instead of the whole body — present only when the client
-// itself asked for it via stream_options.include_usage, which native
-// passthrough never forces the way the unified route's own
-// chatCompletion does) and Anthropic's own two-event shape:
-// message_start.message.usage for the prompt side (folding in its own
-// prompt-cache counters, matching extractPassthroughUsage's
-// providerTypeAnthropic case) and the LAST message_delta.usage.
-// output_tokens for the completion side. Gemini's usageMetadata is read from every
-// data event (last wins), and the Responses API's response.completed
-// event carries usage under "response". Any other unrecognized or empty
-// stream stays zero and the caller's own estimate covers the rest. model falls back to "unknown/"+providerName when neither
-// window named one, matching extractPassthroughUsage's own convention.
-//
-// head and tail are parsed independently (parseSSEUsageChunk, below),
-// then merged field-by-field: prompt/completion each take the tail's own
-// value when it is non-zero, otherwise the head's — tail wins because it
-// is closer to the stream's actual end (OpenAI's one usage chunk and
-// Anthropic's last message_delta both land there), while Anthropic's
-// prompt tokens (message_start, always the first event) still come from
-// head on any stream long enough that message_start has already scrolled
-// out of the tail window. model prefers tail, then head, over the
-// "unknown/"+providerName fallback, applied once here rather than inside
-// parseSSEUsageChunk so a real model name found in EITHER window is never
-// masked by the other window's own fallback.
-func extractPassthroughSSEUsage(typeName, providerName string, head, tail []byte) (usage, string) {
-	headUsage, headModel := parseSSEUsageChunk(typeName, head)
-	tailUsage, tailModel := parseSSEUsageChunk(typeName, tail)
-
-	u := headUsage
-	if tailUsage.prompt > 0 {
-		u.prompt = tailUsage.prompt
-		u.cached = tailUsage.cached
-		u.cacheWrite = tailUsage.cacheWrite
-		u.cacheWrite1h = tailUsage.cacheWrite1h
-	}
-	if tailUsage.completion > 0 {
-		u.completion = tailUsage.completion
-	}
-
-	model := tailModel
-	if model == "" {
-		model = headModel
-	}
-	if model == "" {
-		model = "unknown/" + providerName
-	}
-	return u, model
-}
-
-// parseSSEUsageChunk best-effort parses raw — one captured window (head
-// or tail) of a text/event-stream byte buffer — for the usage/model
-// shapes extractPassthroughSSEUsage documents above. It returns a bare
-// (usage, model) pair with no "unknown/"+providerName fallback applied:
-// that fallback is the caller's job, once, after merging both windows.
-//
-// readSSE (sse.go) is reused verbatim rather than re-implemented: this is
-// the identical event-stream framing the unified route's own
-// forwardStream implementations already parse, so any CR-handling or
-// injection-safety fix to readSSE (finding 3, review-routes.md) covers
-// this path automatically, with nothing to keep in sync by hand. Every
-// readSSE/json.Unmarshal error is swallowed deliberately — best-effort
-// parsing of a possibly-truncated buffer (raw's own leading or trailing
-// bytes may cut an event in half at the window boundary), not a hard
-// requirement.
-func parseSSEUsageChunk(typeName string, raw []byte) (usage, string) {
-	var u usage
-	var model string
-
-	_ = readSSE(bytes.NewReader(raw), func(ev sseEvent) error {
-		applySSEUsage(typeName, ev, &u, &model)
-		return nil
-	})
-
-	return u, model
 }
 
 // applySSEUsage folds one event's usage and model into u and model.

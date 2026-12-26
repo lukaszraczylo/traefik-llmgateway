@@ -112,13 +112,13 @@ func TestPassthroughUsageCacheFields(t *testing.T) {
 func TestPassthroughSSEUsageCacheFields(t *testing.T) {
 	t.Parallel()
 	raw := "event: message_start\ndata: {\"message\":{\"model\":\"m\",\"usage\":{" + anthropicCacheUsage + "}}}\n\n"
-	u, _ := extractPassthroughSSEUsage(providerTypeAnthropic, "p", []byte(raw), nil)
+	u, _ := readSSEUsage(providerTypeAnthropic, "p", raw)
 	require.EqualValues(t, 1000, u.prompt)
 	require.EqualValues(t, 800, u.cached)
 	require.EqualValues(t, 100, u.cacheWrite)
 
 	oa := "data: {\"model\":\"m\"," + deepSeekUsageJSON + "}\n\n"
-	u, _ = extractPassthroughSSEUsage(providerTypeOpenAI, "p", nil, []byte(oa))
+	u, _ = readSSEUsage(providerTypeOpenAI, "p", oa)
 	require.EqualValues(t, 900, u.cached)
 }
 
