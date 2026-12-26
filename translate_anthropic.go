@@ -1571,10 +1571,15 @@ func isAnthropicServerTool(kind string) bool {
 
 // openAIToolsHaveName reports whether tools defines the function name.
 func openAIToolsHaveName(tools []any, name any) bool {
+	// Comparing two any values that both hold an object panics.
+	want, ok := name.(string)
+	if !ok {
+		return false
+	}
 	for _, t := range tools {
 		tm, _ := t.(map[string]any)
 		fn, _ := tm["function"].(map[string]any)
-		if fn["name"] == name {
+		if got, ok := fn["name"].(string); ok && got == want {
 			return true
 		}
 	}
@@ -1665,6 +1670,8 @@ func openAIRequestFromAnthropic(req map[string]any) (map[string]any, []string, e
 	var dropped []string
 	droppedSeen := map[string]bool{}
 	addDropped := func(name string) {
+		// Most names carry client text, and each one is logged.
+		name = shortenRefusedText(name)
 		if !droppedSeen[name] {
 			droppedSeen[name] = true
 			dropped = append(dropped, name)

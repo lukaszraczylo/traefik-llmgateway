@@ -69,7 +69,7 @@ type sseEvent struct {
 	data  []byte
 }
 
-// scanSSELines is readSSE's bufio.Scanner split function (finding 3 fix,
+// scanSSELines returns readSSE's bufio.Scanner split function (finding 3 fix,
 // review-routes.md): it recognizes every line terminator the WHATWG
 // EventSource specification does — CRLF, a lone LF, and a lone CR — where
 // bufio.ScanLines (the previous, default split function; in regexp
@@ -91,26 +91,36 @@ type sseEvent struct {
 //     CR followed by a separate, spurious empty line.
 //   - data[i] == '\r' followed by '\n': CRLF, one terminator, not two.
 //   - data[i] == '\r' otherwise: a lone CR, its own terminator.
-func scanSSELines(data []byte, atEOF bool) (advance int, token []byte, err error) {
-	if atEOF && len(data) == 0 {
-		return 0, nil, nil
-	}
-	if i := bytes.IndexAny(data, "\r\n"); i >= 0 {
-		if data[i] == '\n' {
-			return i + 1, data[:i], nil
-		}
-		if i+1 == len(data) && !atEOF {
+//
+// The returned function holds state, so each scanner needs its own.
+func scanSSELines() bufio.SplitFunc {
+	// scanned counts the bytes at the start of data that hold no line ending. Without
+	// it, a long line that arrives in small reads is searched again on every read.
+	scanned := 0
+	return func(data []byte, atEOF bool) (int, []byte, error) {
+		if atEOF && len(data) == 0 {
 			return 0, nil, nil
 		}
-		if i+1 < len(data) && data[i+1] == '\n' {
+		i := bytes.IndexAny(data[scanned:], "\r\n")
+		if i < 0 {
+			if atEOF {
+				scanned = 0
+				return len(data), data, nil
+			}
+			scanned = len(data)
+			return 0, nil, nil
+		}
+		i += scanned
+		if data[i] == '\r' && i+1 == len(data) && !atEOF {
+			scanned = i
+			return 0, nil, nil
+		}
+		scanned = 0
+		if data[i] == '\r' && i+1 < len(data) && data[i+1] == '\n' {
 			return i + 2, data[:i], nil
 		}
 		return i + 1, data[:i], nil
 	}
-	if atEOF {
-		return len(data), data, nil
-	}
-	return 0, nil, nil
 }
 
 // readSSE parses r as a text/event-stream body and calls fn once per
@@ -139,7 +149,7 @@ func scanSSELines(data []byte, atEOF bool) (advance int, token []byte, err error
 func readSSE(r io.Reader, fn func(sseEvent) error) error {
 	scanner := bufio.NewScanner(r)
 	scanner.Buffer(make([]byte, sseScannerInitialBufSize), sseScannerMaxLineSize)
-	scanner.Split(scanSSELines)
+	scanner.Split(scanSSELines())
 
 	var (
 		event     string

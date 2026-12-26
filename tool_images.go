@@ -148,6 +148,9 @@ func refusedImageInput(perr *providerHTTPError) bool {
 // that starts with one, so the images of the run follow all its tool messages.
 func mergeToolRuns(msgs []any) []any {
 	out := make([]any, 0, len(msgs))
+	// run is the gateway's own copy of the last message. Only its content is appended to,
+	// because the client's request is used again on failover and on an image retry.
+	var run map[string]any
 	for _, m := range msgs {
 		if n := len(out); n > 0 {
 			prev, _ := out[n-1].(map[string]any)
@@ -156,12 +159,18 @@ func mergeToolRuns(msgs []any) []any {
 			tail, _ := next["content"].([]any)
 			if prev["role"] == "user" && next["role"] == "user" &&
 				len(head) > 0 && len(tail) > 0 && isToolResult(head[len(head)-1]) && isToolResult(tail[0]) {
-				merged := copyMap(prev)
-				merged["content"] = append(append([]any{}, head...), tail...)
-				out[n-1] = merged
+				if run == nil {
+					run = copyMap(prev)
+					run["content"] = append([]any{}, head...)
+					out[n-1] = run
+				}
+				// One copy per run: a copy per message is quadratic.
+				content, _ := run["content"].([]any)
+				run["content"] = append(content, tail...)
 				continue
 			}
 		}
+		run = nil
 		out = append(out, m)
 	}
 	return out
