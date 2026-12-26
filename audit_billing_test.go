@@ -236,3 +236,32 @@ func TestAuditModelSelectorFields(t *testing.T) {
 		assert.Equal(t, before, calls.Load())
 	})
 }
+
+func TestAuditBackgroundResponses(t *testing.T) {
+	var calls atomic.Int64
+	srv := billingUpstream(t, &calls)
+	tests := []struct {
+		limits            *LimitsConfig
+		name, path, field string
+		want              int
+	}{
+		{&LimitsConfig{TokensPerDay: 1000}, "token limit", "/p/v1/responses", `"background":true`, http.StatusBadRequest},
+		{&LimitsConfig{CostPerMonthUSD: 10}, "cost limit", "/p/v1/responses/", `"background":true`, http.StatusBadRequest},
+		{&LimitsConfig{TokensPerMinute: 1000}, "case and string", "/p/v1/respon%73es", `"BackGround":"true"`, http.StatusBadRequest},
+		{&LimitsConfig{TokensPerDay: 1000}, "false", "/p/v1/responses", `"background":false`, http.StatusOK},
+		{nil, "no limit", "/p/v1/responses", `"background":true`, http.StatusOK},
+		{&LimitsConfig{RequestsPerDay: 10}, "request limit only", "/p/v1/responses", `"background":true`, http.StatusOK},
+		{&LimitsConfig{TokensPerDay: 1000}, "other path", "/p/v1/images/generations", `"background":"transparent"`, http.StatusOK},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			g := billingGateway(t, providerTypeOpenAI, srv.URL, &GroupConfig{}, tt.limits)
+			before := calls.Load()
+			rec := billingPost(g, tt.path, `{"model":"m1","input":"x",`+tt.field+`}`)
+			assert.Equal(t, tt.want, rec.Code, rec.Body.String())
+			if tt.want != http.StatusOK {
+				assert.Equal(t, before, calls.Load(), "upstream must not be called")
+			}
+		})
+	}
+}

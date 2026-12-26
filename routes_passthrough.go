@@ -1733,10 +1733,27 @@ func (g *Gateway) refuseUnpriced(w http.ResponseWriter, scopes []limitScope, pro
 	return true
 }
 
+// isResponsesPath reports the Responses API create path, in its decoded form.
+func isResponsesPath(rest string) bool {
+	if decoded, err := url.PathUnescape(rest); err == nil {
+		rest = decoded
+	}
+	return strings.HasSuffix("/"+strings.TrimRight(rest, "/"), "/responses")
+}
+
+func scopesHaveTokenOrCostLimit(scopes []limitScope) bool {
+	for _, sc := range scopes {
+		if l := sc.limits; l != nil && (l.TokensPerMinute > 0 || l.TokensPerDay > 0 || l.TokensPerMonth > 0) {
+			return true
+		}
+	}
+	return scopesHaveCostBudget(scopes)
+}
+
 // checkPassthroughFields refuses a JSON body with a top-level field the
 // caller may not send, and writes the error itself. The body is restored for
 // forwarding. A body it cannot read whole is refused.
-func (g *Gateway) checkPassthroughFields(w http.ResponseWriter, r *http.Request, userName string, selectors bool) bool {
+func (g *Gateway) checkPassthroughFields(w http.ResponseWriter, r *http.Request, userName string, selectors, background bool) bool {
 	if r.Body == nil || isPassthroughBinaryContentType(r.Header.Get("Content-Type")) {
 		return true
 	}
@@ -1767,7 +1784,7 @@ func (g *Gateway) checkPassthroughFields(w http.ResponseWriter, r *http.Request,
 		writeOAIError(w, http.StatusBadRequest, "invalid_request_error", "cannot read request body")
 		return false
 	}
-	return checkBodyFields(w, bytes.TrimPrefix(head, utf8BOM), selectors)
+	return checkBodyFields(w, bytes.TrimPrefix(head, utf8BOM), selectors, background)
 }
 
 // peekBody reads up to one byte past limit and puts the bytes back.
@@ -1782,7 +1799,7 @@ func peekBody(r *http.Request, limit int64) ([]byte, error) {
 
 // checkBodyFields walks the top-level keys of a JSON object body. Every
 // occurrence counts, whichever a parser would keep.
-func checkBodyFields(w http.ResponseWriter, body []byte, selectors bool) bool {
+func checkBodyFields(w http.ResponseWriter, body []byte, selectors, background bool) bool {
 	if !bytes.HasPrefix(bytes.TrimLeft(body, " \t\r\n"), []byte("{")) {
 		return true
 	}
@@ -1801,6 +1818,10 @@ func checkBodyFields(w http.ResponseWriter, body []byte, selectors bool) bool {
 		key, _ := keyTok.(string)
 		if selectors && isSelectorKey(key) && string(raw) != "null" {
 			writeOAIError(w, http.StatusBadRequest, "invalid_request_error", selectorRefusal)
+			return false
+		}
+		if background && strings.EqualFold(key, "background") && string(raw) != "false" && string(raw) != "null" {
+			writeOAIError(w, http.StatusBadRequest, "invalid_request_error", `"background" responses are not accepted: a token or cost limit applies to this caller`)
 			return false
 		}
 	}
@@ -2125,7 +2146,9 @@ func (g *Gateway) handlePassthrough(w http.ResponseWriter, r *http.Request, u *u
 	}
 	// Gemini names the model in the URL and has no selector field.
 	selectors := adapter.typeName() != providerTypeGemini && (restricted || scopesHaveCostBudget(scopes))
-	if selectors && !g.checkPassthroughFields(w, r, u.name, selectors) {
+	// A background response replies before it runs, so its tokens are never seen.
+	background := adapter.typeName() == providerTypeOpenAI && isResponsesPath(rest) && scopesHaveTokenOrCostLimit(scopes)
+	if (selectors || background) && !g.checkPassthroughFields(w, r, u.name, selectors, background) {
 		return
 	}
 
