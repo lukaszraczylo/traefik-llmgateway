@@ -329,6 +329,8 @@ func TestAuditAbandonedRequestBillsThePrompt(t *testing.T) {
 		{providerTypeOpenAI, "/v1/embeddings", `{"model":"m1","input":"hello there"}`},
 		{providerTypeOpenAI, "/p/v1/chat/completions", body},
 		{providerTypeAnthropic, "/p/v1/messages", streamed},
+		{providerTypeOpenAI, "/p/v1/embeddings/", `{"model":"m1","input":"hello there"}`},
+		{providerTypeOpenAI, "/p/v1/embeddings;x", `{"model":"m1","input":"hello there"}`},
 	}
 	for _, tt := range tests {
 		t.Run(tt.ptype+tt.path+tt.body, func(t *testing.T) {

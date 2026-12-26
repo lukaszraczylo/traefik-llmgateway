@@ -2337,7 +2337,7 @@ func (g *Gateway) handlePassthrough(w http.ResponseWriter, r *http.Request, u *u
 	// and this gateway has no basis to estimate one for it.
 	// The client left before the reply to a model call: the prompt is still owed.
 	abandoned := result.status == 0 && result.clientCanceled && result.requestBytes > 0 && sent.owed() &&
-		r.Method == http.MethodPost && billsPrompt(rest) && clientLeft(clientCtx, record, context.Canceled)
+		r.Method == http.MethodPost && billsPrompt(normalPath(rest)) && clientLeft(clientCtx, record, context.Canceled)
 	if !abandoned && (result.status == 0 || (!result.isJSON && !result.isSSE)) {
 		return
 	}
