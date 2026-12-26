@@ -209,6 +209,19 @@ func (g *Gateway) handleTargetProxy(w http.ResponseWriter, r *http.Request, u *u
 		return
 	}
 
+	// Before admission: a refused session id costs no quota.
+	var session *mcpSessionBinding
+	if kind == targetKindMCP && len(g.mcpSessionKey) > 0 {
+		session = &mcpSessionBinding{key: g.mcpSessionKey, server: name, user: u.name}
+		opened, ok := session.openRequest(r)
+		if !ok {
+			// 404 makes a Streamable HTTP client start a new session.
+			writeOAIError(w, http.StatusNotFound, "invalid_request_error", "session not found")
+			return
+		}
+		r = opened
+	}
+
 	var headers map[string]string
 	var allow func(string) bool
 	if kind == targetKindMCP {
@@ -270,14 +283,22 @@ func (g *Gateway) handleTargetProxy(w http.ResponseWriter, r *http.Request, u *u
 	// The reply is wrapped only for a configured key, so that the bytes stay
 	// untouched otherwise.
 	out := w
+	var tagged *mcpSessionWriter
+	if session != nil {
+		tagged = &mcpSessionWriter{w: w, binding: session, isGet: r.Method == http.MethodGet}
+		out = tagged
+	}
 	var reply *mcpReply
 	if allow != nil || len(headers) > 0 {
-		reply = &mcpReply{w: w, allow: allow, secrets: mcpSecrets(headers), id: mcpRequestID(r)}
+		reply = &mcpReply{w: out, allow: allow, secrets: mcpSecrets(headers), id: mcpRequestID(r)}
 		out = reply
 	}
 	result, ok := g.proxyUpstream(out, withConfiguredURL(r, targetURL), upstreamURL, g.targetClient, inject, nil, false, kind+" target (name "+name+")", g.targetTimeout, kind == targetKindMCP)
 	if reply != nil {
 		reply.finish()
+	}
+	if tagged != nil {
+		tagged.finish()
 	}
 	g.recordTargetProxyHealth(kind, name, targetURL, result, ok, time.Since(start))
 	g.recordProxyEvent(scopes, name, kind, result) // F3 hook 3 (v0.3 dashboard task)

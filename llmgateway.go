@@ -922,6 +922,7 @@ type Gateway struct {
 	limiter             *limiter
 	registry            *modelRegistry
 	adapters            map[string]providerAdapter
+	mcpSessionKey       []byte
 	cfg                 *Config
 	auth                *authStore
 	cache               *responseCache
@@ -1328,6 +1329,14 @@ func newGateway(ctx context.Context, next http.Handler, config *Config, name str
 		return nil, err
 	}
 	g.adapters = adapters
+	sessionKey, err := deriveMCPSessionKey(config)
+	if err != nil {
+		return nil, fmt.Errorf("llmgateway: mcp session key: %w", err)
+	}
+	g.mcpSessionKey = sessionKey
+	if sessionKey == nil && len(config.MCPServers) > 0 {
+		g.warnf("mcp session ids are not bound to a user: no provider apiKey or MCP server credential is configured")
+	}
 	warn := func(msg string) { g.warnf("%s", msg) }
 	for _, adapter := range adapters {
 		var a *anthropicAdapter
