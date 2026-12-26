@@ -2478,7 +2478,7 @@ model id) and per alias (`aliases[].modelMeta`) — see
   completion. The gateway reads OpenAI, Anthropic and Gemini usage in
   JSON or SSE only. Other shapes are not metered: other usage field
   names, Ollama-native replies, NDJSON streams, other content types, and
-  asynchronous APIs such as batches. A Gemini request whose model is in
+  asynchronous jobs. A `POST` that creates a batch gets **402** for a caller with a token or cost limit. This covers a path that ends in `/batches` (OpenAI, `/messages/batches`), `:batchGenerateContent` or `:asyncBatchEmbedContent`, in any spelling, also with `allowUnpricedWithCostBudget`. `GET` and cancel calls still pass. A caller without such a limit can create batches, and the gateway does not meter them. The gateway does not check other job APIs, such as fine-tuning or video generation. A Gemini request whose model is in
   the URL is not gated by the cost check either. The same applies to a
   binary `Content-Type` request body on a path that is not billed by token.
   Keep such endpoints out of `passthroughPaths`.
@@ -2787,7 +2787,7 @@ The gateway writes one JSON line to stderr for each request that it answers. It 
 | `promptTokens`, `completionTokens`, `costMicroUsd` | Usage that the gateway accounted |
 | `firstByteMs`, `durationMs` | Time to the first response byte, and total time |
 | `reason` | Why the gateway refused the request, when it has one |
-| `upstreamError` | The last attempt that a provider refused, on the chat completions, messages, embeddings and rerank routes. See [Upstream errors](#upstream-errors) |
+| `upstreamError` | The last attempt that a provider refused, on the chat completions, messages, embeddings, rerank and media routes, and a 401 or 403 on native passthrough. See [Upstream errors](#upstream-errors) |
 | `headers` | The request headers that `requestLog.headers` names |
 | `router` | Routing facts of a smart router request, only with `requestLog.router: true` |
 
@@ -3187,7 +3187,11 @@ one.
 | Embeddings | `openai`-type: passthrough. `gemini`: mapped to `:embedContent`/`:batchEmbedContents`. `anthropic`: **501** — Anthropic's API has no embeddings endpoint. | Whatever the provider itself supports at that path, subject to the same `models`/`passthroughPaths` authorization as every other native passthrough request. |
 | Rerank | `openai`-type: passthrough to `/v1/rerank`, or translated to Workers AI's run endpoint when `rerankDialect: workers-ai`. `anthropic` and `gemini`: **501** — neither has a rerank API. | Whatever the provider itself supports at that path, subject to the same `models`/`passthroughPaths` authorization as every other native passthrough request. |
 | Unsupported parameters | A semantically meaningful field the target provider cannot express (for example `n > 1`, `logit_bias` or `logprobs` on Anthropic) is a **400**, never silently dropped. [Translation details](#translation-details) lists the exceptions, which the gateway drops with a warning. | Not applicable — the request reaches the provider exactly as sent. |
-| Non-2xx upstream response | Wrapped in the gateway's own error envelope, with the provider's own body embedded under `error.upstream`. | Forwarded to the client exactly as the upstream sent it — status, headers, and body. |
+| Non-2xx upstream response | Wrapped in the gateway's own error envelope, with the provider's own body embedded under `error.upstream`. A 401 or 403 keeps its status but has no `error.upstream`. | Forwarded to the client with the upstream's status, headers, and body. A 401 or 403 keeps only its status: the gateway replaces the body with its own error and relays no upstream header. See [Upstream 401 and 403](#upstream-401-and-403). |
+
+### Upstream 401 and 403
+
+The gateway calls a provider with its own key. Thus a 401 or 403 from a provider describes the operator's key or account. The gateway keeps the status and does not relay what the provider said. This applies to the unified routes, `/v1/messages`, `/v1/messages/count_tokens`, the media routes and native passthrough, with and without streaming. The request log keeps the allowlisted fields of the provider's error in [`upstreamError`](#upstream-errors), except for `count_tokens`. The `/mcp` and `/a2a` target proxies still relay these replies.
 
 ### Refused request fields
 
@@ -3207,7 +3211,10 @@ does so before it calls the upstream.
 - A `model` inside a `tools` entry must be a model that the caller can use. If
   not, the request gets `403`. A caller with a cost budget cannot name a tool
   model (`400`) unless `allowUnpricedWithCostBudget` is set. This applies to
-  chat, `/v1/messages` and native passthrough.
+  chat, `/v1/messages` and native passthrough. On the unified routes the check
+  covers only the providers whose request keeps the entry's `model`:
+  `openai`-type on chat, embeddings and rerank, and `anthropic`-type on
+  `/v1/messages`. A translation drops it.
 - On an `openai`-type passthrough path that ends in `/responses`, `background`
   must be `false` or `null` if the caller has a token or cost limit.
 
