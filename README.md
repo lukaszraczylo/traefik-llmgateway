@@ -3199,19 +3199,31 @@ does so before it calls the upstream.
 - On `/v1/chat/completions`, `stream` must be a boolean or `null`.
 - Embeddings and rerank never stream. The gateway ignores a client `stream`
   field there for the cache and for accounting.
-- `models` and `fallbacks` (in any case) get `400` if the caller has a model
-  restriction or a cost budget. A `null` value is permitted.
+- `models`, `fallbacks`, `context_window_fallbacks` and
+  `content_policy_fallbacks` (in any case) get `400` if the caller has a model
+  restriction or a cost budget. A `null` value is permitted. This includes the
+  media routes and `count_tokens`. In a multipart upload the names with `[]`
+  count too.
+- A `model` inside a `tools` entry must be a model that the caller can use. If
+  not, the request gets `403`. A caller with a cost budget cannot name a tool
+  model (`400`) unless `allowUnpricedWithCostBudget` is set. This applies to
+  chat, `/v1/messages` and native passthrough.
 - On an `openai`-type passthrough path that ends in `/responses`, `background`
   must be `false` or `null` if the caller has a token or cost limit.
 
-On native passthrough, the rule for `models` and `fallbacks` does not apply to
-`gemini` providers. The two passthrough rules check the body as follows:
+On native passthrough, the rules for the fallback fields and for tool models do
+not apply to `gemini` providers. The passthrough rules check the body as follows:
 
 - A compressed body gets `400`.
 - A body that starts with `{` must be one complete JSON object. If not, the
   request gets `400`.
-- A body above `maxRequestBytes` (32MiB at most) gets `413`.
-- The gateway does not check a binary body, for example multipart or audio.
+- The check reads up to the 32MiB passthrough cap. It holds the buffer until
+  the gateway forwards the request. A body above the cap gets `413`.
+- On a path billed by token (generation, embeddings, rerank), the body must be
+  empty or one JSON object, whatever its `Content-Type` says. If not, the
+  request gets `400`.
+- On other paths, the gateway does not check a binary body, for example
+  multipart or audio.
 
 ### Translation details
 
@@ -4854,7 +4866,8 @@ plugin's config.
   that header before the gateway reads it, so the headers that it names pass
   through.
 - Native passthrough and the MCP/A2A proxy also do not forward
-  `X-HTTP-Method-Override`, `X-Original-URL` or `X-Rewrite-URL`. An upstream
+  `X-Http-Method`, `X-Method-Override`, `X-HTTP-Method-Override`,
+  `X-Original-URL` or `X-Rewrite-URL`. An upstream
   can act on these headers instead of the real request line.
 - A client upload that the gateway cannot read to the end gets 400. It does
   not count as a failure of the provider or target.
@@ -4967,15 +4980,10 @@ the plugin's only non-standard-library runtime dependency.
 - **A request rejected before it reaches a provider never consumes
   request-rate quota.** On the unified routes, a malformed body, a missing
   `model` field, or an unknown/denied model (404/403) is rejected before
-  `limiter.checkAndCount` runs. `/v1/messages` goes further for one
-  specific field: it decodes the body and rejects a streaming request
-  (400) *before* the rate limiter runs too, the opposite relative order
-  from the unified routes' own admission-before-decode default — a
-  deliberate, route-scoped exception (see [Anthropic Messages
-  API](#anthropic-messages-api-v1messages)), since Anthropic SDKs retry
-  any 5xx and would otherwise burn multiple requests of budget per
-  logical streaming call against a route that does not support streaming
-  yet. On native passthrough and the MCP/A2A proxy, denied provider/target
+  `limiter.checkAndCount` runs. `/v1/messages` also decodes the body before
+  the rate limiter runs, the opposite order from the admission-before-decode
+  default of the unified routes (see [Anthropic Messages
+  API](#anthropic-messages-api-v1messages)). On native passthrough and the MCP/A2A proxy, denied provider/target
   access (403), an unsupported `Upgrade` request (501), and a
   path-traversal attempt (400) are all checked before the limiter too.
   Once a request *does* reach a provider adapter,
