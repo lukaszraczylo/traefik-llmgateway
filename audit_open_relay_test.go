@@ -1,10 +1,12 @@
 package traefikllmgateway
 
 import (
+	"context"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"testing"
 
@@ -168,5 +170,131 @@ func TestAuditOtherUpstreamErrorsStillRelayed(t *testing.T) {
 		w := relayRequest(g, http.MethodPost, path, `{"model":"p/m1","messages":[]}`)
 		assert.Equal(t, http.StatusBadRequest, w.Code)
 		assert.Contains(t, w.Body.String(), relaySecret, path)
+	}
+}
+
+type relayToolUpstream struct {
+	srv  *httptest.Server
+	body string
+	hits int
+	mu   sync.Mutex
+}
+
+func newRelayToolUpstream(t *testing.T, status int) *relayToolUpstream {
+	t.Helper()
+	up := &relayToolUpstream{}
+	up.srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		up.mu.Lock()
+		up.hits++
+		up.body = string(b)
+		up.mu.Unlock()
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(status)
+		_, _ = w.Write([]byte(`{}`))
+	}))
+	t.Cleanup(up.srv.Close)
+	return up
+}
+
+func (u *relayToolUpstream) seen() (int, string) {
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	return u.hits, u.body
+}
+
+// Model "m" is served by primary then backup, both granted; the tool names a model only granted on primary.
+func relayFailoverGateway(t *testing.T, primaryType, backupType string, primary, backup *relayToolUpstream) http.Handler {
+	t.Helper()
+	cfg := CreateConfig()
+	cfg.Providers = map[string]*ProviderConfig{
+		"alpha": {Type: primaryType, BaseURL: primary.srv.URL, APIKey: "k", Models: []string{"m"}},
+		"beta":  {Type: backupType, BaseURL: backup.srv.URL, APIKey: "k", Models: []string{"m"}},
+	}
+	cfg.Failover = FailoverConfig{Enabled: boolPtr(true)}
+	cfg.Groups = map[string]*GroupConfig{"g": {Models: []string{"m", "alpha/advisor"}}}
+	cfg.Users = &UsersConfig{Inline: []*UserConfig{{Name: "u", APIKey: billingKey, Group: "g"}}}
+	h, err := New(context.Background(), http.NotFoundHandler(), cfg, "x")
+	require.NoError(t, err)
+	return h
+}
+
+func TestAuditToolModelCheckedOnlyWhereForwarded(t *testing.T) {
+	t.Parallel()
+	chat := `{"model":"m","messages":[{"role":"user","content":"hi"}],"tools":[{"type":"advisor","model":"advisor"}]}`
+	message := `{"model":"m","max_tokens":5,"messages":[{"role":"user","content":"hi"}],"tools":[{"type":"advisor_20260301","name":"advisor","model":"advisor"}]}`
+	cases := []struct {
+		name, primary, backup, path, body string
+		refused                           bool
+	}{
+		{"chat drops on anthropic backup", "openai", "anthropic", "/v1/chat/completions", chat, false},
+		{"chat drops on gemini backup", "openai", "gemini", "/v1/chat/completions", chat, false},
+		{"chat forwards on openai backup", "openai", "openai", "/v1/chat/completions", chat, true},
+		{"messages drops on openai backup", "anthropic", "openai", "/v1/messages", message, false},
+		{"messages forwards on anthropic backup", "anthropic", "anthropic", "/v1/messages", message, true},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			primary, backup := newRelayToolUpstream(t, http.StatusInternalServerError), newRelayToolUpstream(t, http.StatusInternalServerError)
+			w := relayRequest(relayFailoverGateway(t, c.primary, c.backup, primary, backup), http.MethodPost, c.path, c.body)
+			hits, _ := primary.seen()
+			backupHits, backupBody := backup.seen()
+			if c.refused {
+				assert.Equal(t, http.StatusForbidden, w.Code, w.Body.String())
+				assert.Zero(t, hits+backupHits)
+				return
+			}
+			assert.NotEqual(t, http.StatusForbidden, w.Code, w.Body.String())
+			require.Positive(t, backupHits, "no failover: %s", w.Body)
+			assert.NotContains(t, backupBody, "advisor")
+		})
+	}
+}
+
+// The group reaches every router target but may use the tool's model on grantedOn only.
+func relayToolGroup(grantedOn string) func(*Config) {
+	return func(cfg *Config) {
+		cfg.Groups["default"].Models = []string{routerName, "a1", "a2", "b1", "c1", grantedOn + "/advisor"}
+	}
+}
+
+func relayToolChat(t *testing.T, h http.Handler, content string) *httptest.ResponseRecorder {
+	t.Helper()
+	return routerChat(t, h, routerName, content, map[string]any{"tools": []any{map[string]any{"type": "advisor", "model": "advisor"}}})
+}
+
+func TestAuditToolModelCheckedOnRouterCandidates(t *testing.T) {
+	t.Parallel()
+	a, b, c := newRouterBackend(200, successRespBody), newRouterBackend(200, successRespBody), newRouterBackend(200, successRespBody)
+	defer closeBackends(a, b, c)
+	cfg := routerTestConfig(a, b, c, threeTiers())
+	relayToolGroup("alpha")(cfg)
+	h, _ := buildRouterGateway(t, cfg)
+
+	w := relayToolChat(t, h, "hi")
+
+	assert.Equal(t, http.StatusForbidden, w.Code, w.Body.String())
+	assert.Zero(t, a.count()+b.count()+c.count())
+}
+
+func TestAuditToolModelCheckedOnRouterFallback(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		grantedOn string
+		status    int
+		fallback  int64
+	}{
+		{"gamma", http.StatusGatewayTimeout, 0},
+		{"*", http.StatusOK, 1},
+	} {
+		a, b := newRouterBackend(200, successRespBody), newRouterBackend(200, successRespBody)
+		c := fbBackend(fbSlowJSON, fbSlow)
+		h, _ := tfGateway(t, a, b, c, relayToolGroup(tt.grantedOn))
+
+		w := relayToolChat(t, h, routerKeyword)
+
+		assert.Equal(t, tt.status, w.Code, "%s: %s", tt.grantedOn, w.Body)
+		assert.Equal(t, tt.fallback, b.count(), tt.grantedOn)
+		closeBackends(a, b, c)
 	}
 }

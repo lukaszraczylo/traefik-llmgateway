@@ -356,6 +356,48 @@ func (g *Gateway) toolModelRefusal(granted bool, scopes []limitScope) (int, stri
 	return 0, ""
 }
 
+// forwardsToolModel reports whether the request that a candidate of
+// providerType receives keeps a tool's "model". A translation rebuilds each
+// tool without it.
+func forwardsToolModel(providerType, endpoint string) bool {
+	if endpoint == cacheEndpointMessages {
+		return providerType == providerTypeAnthropic
+	}
+	return providerType != providerTypeAnthropic && providerType != providerTypeGemini
+}
+
+// candidatesRefusal returns the status and message that refuse req for one of
+// candidates, or 0.
+func (g *Gateway) candidatesRefusal(req map[string]any, candidates []resolveCandidate, grp *group, scopes []limitScope, endpoint string) (int, string) {
+	if selectorField(req) != "" {
+		refused := scopesHaveCostBudget(scopes)
+		for _, c := range candidates {
+			refused = refused || grp.restrictsModels(c.providerName)
+		}
+		if refused {
+			return http.StatusBadRequest, selectorRefusal
+		}
+	}
+	for _, m := range toolModels(req) {
+		forwarded := false
+		granted := true
+		for _, c := range candidates {
+			if forwardsToolModel(c.adapter.typeName(), endpoint) {
+				forwarded = true
+				granted = granted && g.allowsPassthroughModel(grp, c.providerName, m)
+			}
+		}
+		if !forwarded {
+			continue
+		}
+		status, msg := g.toolModelRefusal(granted, scopes)
+		if status != 0 {
+			return status, msg
+		}
+	}
+	return 0, ""
+}
+
 const selectorRefusal = `"models", "fallbacks", "context_window_fallbacks" and "content_policy_fallbacks" are not accepted: a model restriction or cost budget applies to this caller`
 
 // runMeteredCall is the shared implementation from model resolution
@@ -504,26 +546,9 @@ func (g *Gateway) runMeteredCall(sw *statusTrackingWriter, r *http.Request, scop
 	// change what gets restored.
 	preFailoverHeaders := sw.Header().Clone()
 
-	if selectorField(req) != "" {
-		refused := scopesHaveCostBudget(scopes)
-		for _, c := range candidates {
-			refused = refused || grp.restrictsModels(c.providerName)
-		}
-		if refused {
-			envelope(sw, http.StatusBadRequest, "invalid_request_error", selectorRefusal)
-			return
-		}
-	}
-
-	for _, m := range toolModels(req) {
-		granted := true
-		for _, c := range candidates {
-			granted = granted && g.allowsPassthroughModel(grp, c.providerName, m)
-		}
-		if status, msg := g.toolModelRefusal(granted, scopes); status != 0 {
-			envelope(sw, status, "invalid_request_error", msg)
-			return
-		}
+	if status, msg := g.candidatesRefusal(req, candidates, grp, scopes, endpoint); status != 0 {
+		envelope(sw, status, "invalid_request_error", msg)
+		return
 	}
 
 	var lastErr error
@@ -1164,8 +1189,14 @@ func (g *Gateway) runMeteredCall(sw *statusTrackingWriter, r *http.Request, scop
 			g.errorf("%s: provider %q returned 404 for model %q; failing over to %q — this usually means a real provider/model configuration mistake, not a transient outage", logPrefix, providerName, requestedModel, candidates[i+1].providerName)
 		}
 		if !hasNext && plan != nil && i == len(candidates)-1 && g.addTimeoutFallback(plan, r, i, endpoint, scopes, callErr) {
-			candidates = plan.candidates()
-			continue
+			// The added candidate passes the same checks as the first ones.
+			extended := plan.candidates()
+			status, _ := g.candidatesRefusal(req, extended[len(candidates):], grp, scopes, endpoint)
+			if status == 0 {
+				candidates = extended
+				continue
+			}
+			g.logf("%s: not falling back to %q: this caller's request is not accepted there", logPrefix, extended[len(candidates)].canonical)
 		}
 		if !hasNext {
 			if plan != nil {
