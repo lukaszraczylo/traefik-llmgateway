@@ -58,7 +58,12 @@ var (
 	errMCPNotOneObject = errors.New("the body must be one JSON-RPC object")
 	errMCPAmbiguous    = errors.New("the body has a duplicate key or a key in the wrong case")
 	errMCPBadMessage   = errors.New("unsupported JSON-RPC message")
+	errMCPTooManyKeys  = errors.New("the JSON-RPC object has too many members")
 )
+
+// mcpMaxObjectMembers bounds strictObject's pairwise key comparison. A real
+// envelope or tools/call params object has fewer than ten members.
+const mcpMaxObjectMembers = 64
 
 // strictObject decodes raw as an object that every JSON decoder reads alike:
 // no two keys that differ only in case, and no case variant of a known key.
@@ -81,6 +86,9 @@ func strictObject(raw []byte, known ...string) (map[string]json.RawMessage, erro
 		var value json.RawMessage
 		if err := dec.Decode(&value); err != nil {
 			return nil, errMCPNotOneObject
+		}
+		if len(keys) == mcpMaxObjectMembers {
+			return nil, errMCPTooManyKeys
 		}
 		for _, seen := range keys {
 			if strings.EqualFold(seen, key) {
@@ -181,6 +189,44 @@ func parseRestrictedMessage(raw []byte) (mcpMessage, error) {
 	return msg, nil
 }
 
+// readRestrictedMessage reads and checks the body under a body-admission
+// slot. ok false means that a refusal is already written.
+func (g *Gateway) readRestrictedMessage(w http.ResponseWriter, r *http.Request, userName string) (mcpMessage, bool) {
+	var msg mcpMessage
+	release, admitted := g.acquireBodyAdmission(r.Context(), &statusTrackingWriter{ResponseWriter: w}, writeOAIError)
+	defer release()
+	if !admitted {
+		recordOf(r.Context()).deny(serverFullReason)
+		return msg, false
+	}
+	guarded := g.guardBody(r, userName)
+	defer guarded.finish()
+	raw, ok := readMCPBody(w, r)
+	if !ok {
+		return msg, false
+	}
+	msg, err := parseRestrictedMessage(raw)
+	if err != nil {
+		writeOAIError(w, http.StatusBadRequest, "invalid_request_error", err.Error())
+		return msg, false
+	}
+	return msg, true
+}
+
+// readMCPBody reads a body that the gateway must hold in full.
+func readMCPBody(w http.ResponseWriter, r *http.Request) ([]byte, bool) {
+	raw, oversize, err := readCapped(r.Body, maxRequestBytes)
+	if err != nil {
+		writeOAIError(w, http.StatusBadRequest, "invalid_request_error", "cannot read request body")
+		return nil, false
+	}
+	if oversize {
+		writeOAIError(w, http.StatusRequestEntityTooLarge, "invalid_request_error", "request body exceeds the maximum allowed size")
+		return nil, false
+	}
+	return raw, true
+}
+
 // Sized on purpose: Yaegi treats distinct empty struct types as one context key.
 type mcpRequestIDKey struct{ _ [6]byte }
 
@@ -192,7 +238,7 @@ func mcpRequestID(r *http.Request) json.RawMessage {
 
 // restrictedMCPRequest returns the request to forward for a principal with a
 // tool list on server. ok false means that a refusal is already written.
-func (g *Gateway) restrictedMCPRequest(w http.ResponseWriter, r *http.Request, grp *group, server, targetURL, rest string) (*http.Request, bool) {
+func (g *Gateway) restrictedMCPRequest(w http.ResponseWriter, r *http.Request, grp *group, userName, server, targetURL, rest string) (*http.Request, bool) {
 	if r.Method != http.MethodPost {
 		w.Header().Set("Allow", http.MethodPost)
 		writeOAIError(w, http.StatusMethodNotAllowed, "invalid_request_error", "only POST is allowed: a tool list applies to this server")
@@ -204,18 +250,8 @@ func (g *Gateway) restrictedMCPRequest(w http.ResponseWriter, r *http.Request, g
 		writeOAIError(w, http.StatusForbidden, "invalid_request_error", "this path is not available: a tool list applies to this server")
 		return nil, false
 	}
-	raw, err := io.ReadAll(io.LimitReader(r.Body, maxRequestBytes+1))
-	if err != nil {
-		writeOAIError(w, http.StatusBadRequest, "invalid_request_error", "cannot read request body")
-		return nil, false
-	}
-	if int64(len(raw)) > maxRequestBytes {
-		writeOAIError(w, http.StatusRequestEntityTooLarge, "invalid_request_error", "request body exceeds the maximum allowed size")
-		return nil, false
-	}
-	msg, err := parseRestrictedMessage(raw)
-	if err != nil {
-		writeOAIError(w, http.StatusBadRequest, "invalid_request_error", err.Error())
+	msg, ok := g.readRestrictedMessage(w, r, userName)
+	if !ok {
 		return nil, false
 	}
 	if msg.method == "tools/call" && !g.mcpToolAllowed(grp, server, msg.tool) {

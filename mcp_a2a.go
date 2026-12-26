@@ -219,7 +219,7 @@ func (g *Gateway) handleTargetProxy(w http.ResponseWriter, r *http.Request, u *u
 			return
 		}
 		if g.mcpToolsRestricted(grp, name) {
-			filtered, ok := g.restrictedMCPRequest(w, r, grp, name, targetURL, rest)
+			filtered, ok := g.restrictedMCPRequest(w, r, grp, u.name, name, targetURL, rest)
 			if !ok {
 				return
 			}

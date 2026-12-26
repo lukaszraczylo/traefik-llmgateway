@@ -398,9 +398,9 @@ func TestRestrictedDirectRoute_OversizeEvent(t *testing.T) {
 }
 
 func TestRestrictedMCPRequestKeepsID(t *testing.T) {
-	g := &Gateway{}
+	g := &Gateway{bodyAdmission: make(chan struct{}, 1)}
 	req := httptest.NewRequest(http.MethodPost, "/mcp/alpha", strings.NewReader(listBody))
-	out, ok := g.restrictedMCPRequest(httptest.NewRecorder(), req, &group{}, "alpha", "http://alpha.invalid", "")
+	out, ok := g.restrictedMCPRequest(httptest.NewRecorder(), req, &group{}, "alice", "alpha", "http://alpha.invalid", "")
 	if !ok || string(mcpRequestID(out)) != "1" {
 		t.Errorf("id = %q, ok = %v", mcpRequestID(out), ok)
 	}

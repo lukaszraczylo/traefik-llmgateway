@@ -447,18 +447,8 @@ func (g *Gateway) handleMCPFederated(w http.ResponseWriter, r *http.Request, u *
 	// comment for why those stay out of scope.
 	format := mcpNegotiateFormat(r)
 
-	body, err := io.ReadAll(io.LimitReader(r.Body, maxRequestBytes))
-	if err != nil {
-		writeOAIError(w, http.StatusBadRequest, "invalid_request_error", "cannot read request body")
-		return
-	}
-
-	var req jsonrpcRequest
-	if err := json.Unmarshal(body, &req); err != nil {
-		// A malformed envelope carries no reliable id at all — JSON-RPC
-		// 2.0 §5.1 requires "id":null for exactly this case, not an
-		// omitted key (jsonrpcResponse.ID's own doc comment).
-		writeJSONRPCErrorResponse(w, format, json.RawMessage("null"), jsonrpcParseError, "parse error")
+	req, ok := g.readFederatedRequest(w, r, u.name, format)
+	if !ok {
 		return
 	}
 
@@ -496,6 +486,32 @@ func (g *Gateway) handleMCPFederated(w http.ResponseWriter, r *http.Request, u *
 	default:
 		writeJSONRPCErrorResponse(w, format, req.ID, jsonrpcMethodNotFound, "method not found: "+req.Method)
 	}
+}
+
+// readFederatedRequest reads and decodes the body under a body-admission
+// slot. ok false means that a refusal is already written.
+func (g *Gateway) readFederatedRequest(w http.ResponseWriter, r *http.Request, userName string, format mcpResponseFormat) (jsonrpcRequest, bool) {
+	var req jsonrpcRequest
+	release, admitted := g.acquireBodyAdmission(r.Context(), &statusTrackingWriter{ResponseWriter: w}, writeOAIError)
+	defer release()
+	if !admitted {
+		recordOf(r.Context()).deny(serverFullReason)
+		return req, false
+	}
+	guarded := g.guardBody(r, userName)
+	defer guarded.finish()
+	body, ok := readMCPBody(w, r)
+	if !ok {
+		return req, false
+	}
+	if err := json.Unmarshal(body, &req); err != nil {
+		// A malformed envelope carries no reliable id at all — JSON-RPC
+		// 2.0 §5.1 requires "id":null for exactly this case, not an
+		// omitted key (jsonrpcResponse.ID's own doc comment).
+		writeJSONRPCErrorResponse(w, format, json.RawMessage("null"), jsonrpcParseError, "parse error")
+		return req, false
+	}
+	return req, true
 }
 
 // mcpInitializeParams is the one field of MCP's "initialize" request
@@ -610,6 +626,13 @@ type mcpToolsListResult struct {
 	Tools      []map[string]json.RawMessage `json:"tools"`
 }
 
+// mcpToolsListPage is one backend page. Its tools stay raw until the count cap
+// cuts them: a tiny tool costs far more as a map than as bytes.
+type mcpToolsListPage struct {
+	NextCursor string            `json:"nextCursor,omitempty"`
+	Tools      []json.RawMessage `json:"tools"`
+}
+
 // mcpToolsListParams is one "tools/list" request's own params. Cursor is
 // omitted (its zero value, "") for a server's first page; a non-empty
 // value echoes back exactly the nextCursor that same server's own
@@ -636,6 +659,39 @@ type mcpToolsListParams struct {
 // server plus a logged note, the same "partial, not a hard failure"
 // shape the fan-out's own timeout budget already uses.
 const mcpToolsListMaxPagesPerServer = 20
+
+// mcpToolsListMaxTools and mcpToolsListMaxBytes bound what one server's pages
+// hold together, and also what one tools/list call merges. One page always fits
+// the byte cap.
+const (
+	mcpToolsListMaxTools = 2000
+	mcpToolsListMaxBytes = 2 * mcpBackendResponseMaxBytes
+)
+
+// mergeMCPTools takes one tool from each server in turn until a call cap is
+// reached, so that one large server cannot push out the others.
+func mergeMCPTools(perServer [][]mcpMergedTool) (merged []mcpMergedTool, truncated bool) {
+	size := 0
+	for k, more := 0, true; more; k++ {
+		more = false
+		for _, tools := range perServer {
+			if k >= len(tools) {
+				continue
+			}
+			more = true
+			if len(merged) == mcpToolsListMaxTools {
+				return merged, true
+			}
+			if size+tools[k].size > mcpToolsListMaxBytes {
+				truncated = true
+				continue
+			}
+			size += tools[k].size
+			merged = append(merged, tools[k])
+		}
+	}
+	return merged, truncated
+}
 
 // prefixMCPTool returns a shallow copy of tool (F2, review round 3,
 // 2026-09) with only its "name" field rewritten to
@@ -693,6 +749,7 @@ type mcpMergedTool struct {
 	raw    map[string]json.RawMessage
 	name   string
 	server string
+	size   int
 }
 
 // doBackendJSONRPC issues one JSON-RPC 2.0 POST to targetURL — an MCP
@@ -1189,10 +1246,11 @@ const mcpFederatedFanoutGlobalConcurrency = 32
 func (g *Gateway) mcpFederatedToolsList(w http.ResponseWriter, format mcpResponseFormat, r *http.Request, req jsonrpcRequest, grp *group, caller string) {
 	names := allowedMCPServerNames(g.cfg, grp)
 	var (
-		mu     sync.Mutex
-		wg     sync.WaitGroup
-		merged = make([]mcpMergedTool, 0, len(names))
-		failed []string
+		mu sync.Mutex
+		wg sync.WaitGroup
+		// One entry per server, in names order.
+		perServer = make([][]mcpMergedTool, len(names))
+		failed    []string
 		// dialed is the F10 fix's own accounting list — every name a
 		// goroutine actually won the semaphore for (and so is about to
 		// call mcpBackendCall for), kept separate from failed: a server
@@ -1232,9 +1290,9 @@ func (g *Gateway) mcpFederatedToolsList(w http.ResponseWriter, format mcpRespons
 	defer fanoutCancel()
 
 	sem := make(chan struct{}, mcpFederatedFanoutConcurrency)
-	for _, name := range names {
+	for i, name := range names {
 		wg.Add(1)
-		go func(name string) {
+		go func(i int, name string) {
 			defer wg.Done()
 			// Unrecovered-panic guard (security audit finding 2,
 			// 2026-08-22): this goroutine runs off the request's own
@@ -1330,6 +1388,7 @@ func (g *Gateway) mcpFederatedToolsList(w http.ResponseWriter, format mcpRespons
 			// marks a server unhealthy.
 			var (
 				pageTools    []map[string]json.RawMessage
+				pageSizes    []int
 				cursor       string
 				transportErr error
 				appFailed    bool
@@ -1342,7 +1401,7 @@ func (g *Gateway) mcpFederatedToolsList(w http.ResponseWriter, format mcpRespons
 				// sanitizeProviderErr treatment transportErr gets below.
 				appFailedErr error
 			)
-			page := 0
+			page, listBytes := 0, 0
 			for ; page < mcpToolsListMaxPagesPerServer; page++ {
 				resp, err := g.mcpBackendCall(callCtx, targetURL, "tools/list", mcpToolsListParams{Cursor: cursor}, mcpBackendResponseMaxBytes)
 				if err != nil {
@@ -1354,13 +1413,41 @@ func (g *Gateway) mcpFederatedToolsList(w http.ResponseWriter, format mcpRespons
 					appFailedErr = fmt.Errorf("%s (code %d)", resp.Error.Message, resp.Error.Code)
 					break
 				}
-				var result mcpToolsListResult
+				if listBytes += len(resp.Result); listBytes > mcpToolsListMaxBytes {
+					g.logf("federated tools/list: server %q hit the %d-byte cap; results truncated", name, mcpToolsListMaxBytes)
+					cursor = ""
+					break
+				}
+				var result mcpToolsListPage
 				if err := json.Unmarshal(resp.Result, &result); err != nil {
 					appFailed = true
 					appFailedErr = err
 					break
 				}
-				pageTools = append(pageTools, result.Tools...)
+				raws := result.Tools
+				cut := false
+				if room := mcpToolsListMaxTools - len(pageTools); len(raws) > room {
+					raws, cut = raws[:room], true
+				}
+				tools := make([]map[string]json.RawMessage, len(raws))
+				var toolErr error
+				for j := 0; j < len(raws) && toolErr == nil; j++ {
+					toolErr = json.Unmarshal(raws[j], &tools[j])
+				}
+				if toolErr != nil {
+					appFailed = true
+					appFailedErr = toolErr
+					break
+				}
+				pageTools = append(pageTools, tools...)
+				for _, raw := range raws {
+					pageSizes = append(pageSizes, len(raw)+len(name)+1)
+				}
+				if cut || (len(pageTools) == mcpToolsListMaxTools && result.NextCursor != "") {
+					g.logf("federated tools/list: server %q hit the %d-tool cap; results truncated", name, mcpToolsListMaxTools)
+					cursor = ""
+					break
+				}
 				if result.NextCursor == "" {
 					cursor = ""
 					break
@@ -1425,14 +1512,14 @@ func (g *Gateway) mcpFederatedToolsList(w http.ResponseWriter, format mcpRespons
 				}
 				g.logf("federated tools/list: server %q: page %d failed: %v; keeping %d tool(s) already fetched from earlier pages", name, page, failErr, len(pageTools))
 			}
-			for _, tool := range pageTools {
+			for j, tool := range pageTools {
 				prefixed, fullName, ok := prefixMCPTool(name, tool)
 				if !ok {
 					continue // malformed tool entry from this server; skip just that one, not the whole server
 				}
-				merged = append(merged, mcpMergedTool{name: fullName, server: name, raw: prefixed})
+				perServer[i] = append(perServer[i], mcpMergedTool{name: fullName, server: name, raw: prefixed, size: pageSizes[j]})
 			}
-		}(name)
+		}(i, name)
 	}
 	wg.Wait()
 
@@ -1463,6 +1550,11 @@ func (g *Gateway) mcpFederatedToolsList(w http.ResponseWriter, format mcpRespons
 	if len(names) > 0 && len(failed) == len(names) {
 		writeJSONRPCErrorResponse(w, format, req.ID, jsonrpcInternalError, "no MCP server reachable")
 		return
+	}
+
+	merged, truncated := mergeMCPTools(perServer)
+	if truncated {
+		g.logf("federated tools/list: the call hit the %d-tool or %d-byte cap; results truncated", mcpToolsListMaxTools, mcpToolsListMaxBytes)
 	}
 
 	// Sorted by (name, server), so the output does not depend on goroutine order.
