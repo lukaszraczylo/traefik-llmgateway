@@ -1775,23 +1775,24 @@ func billsPrompt(rest string) bool {
 // checkPassthroughFields refuses a JSON body with a top-level field the
 // caller may not send, and writes the error itself. The body is restored for
 // forwarding. A body it cannot read whole is refused. A path billed by token
-// takes only a JSON object, whatever its Content-Type says.
-func (g *Gateway) checkPassthroughFields(w http.ResponseWriter, r *http.Request, userName, rest string, selectors, background bool, tool toolCheck) bool {
+// takes only a JSON object, whatever its Content-Type says. It returns the
+// body's top-level "model".
+func (g *Gateway) checkPassthroughFields(w http.ResponseWriter, r *http.Request, userName, rest string, selectors, background bool, tool toolCheck) (string, bool) {
 	billed := billsPrompt(normalPath(rest))
 	if r.Body == nil || (!billed && isPassthroughBinaryContentType(r.Header.Get("Content-Type"))) {
-		return true
+		return "", true
 	}
 	for _, enc := range r.Header.Values("Content-Encoding") {
 		if enc != "" && !strings.EqualFold(strings.TrimSpace(enc), "identity") {
 			writeOAIError(w, http.StatusBadRequest, "invalid_request_error", "a compressed request body cannot be checked against this caller's limits")
-			return false
+			return "", false
 		}
 	}
 	head, err := peekBody(r, maxModelPeekBytes)
 	if err == nil && len(head) > maxModelPeekBytes {
 		release, admitted := g.acquireBodyAdmission(r.Context(), &statusTrackingWriter{ResponseWriter: w}, writeOAIError)
 		if !admitted {
-			return false
+			return "", false
 		}
 		defer release()
 		guarded := g.guardBody(r, userName)
@@ -1799,14 +1800,15 @@ func (g *Gateway) checkPassthroughFields(w http.ResponseWriter, r *http.Request,
 		guarded.finish()
 		if err == nil && len(head) > maxPassthroughBytes {
 			writeOAIError(w, http.StatusRequestEntityTooLarge, "invalid_request_error", "request body exceeds the maximum allowed size")
-			return false
+			return "", false
 		}
 	}
 	if err != nil {
 		writeOAIError(w, http.StatusBadRequest, "invalid_request_error", "cannot read request body")
-		return false
+		return "", false
 	}
-	return checkBodyFields(w, bytes.TrimPrefix(head, utf8BOM), billed, selectors, background, tool)
+	model, ok := checkBodyFields(w, bytes.TrimPrefix(head, utf8BOM), billed, selectors, background, tool)
+	return model, ok
 }
 
 // toolCheck returns the status and message that refuse a tool's model, or 0.
@@ -1856,15 +1858,16 @@ func peekBody(r *http.Request, limit int64) ([]byte, error) {
 // checkBodyFields walks the top-level keys of a JSON object body. Every
 // occurrence counts, whichever a parser would keep. objectOnly also refuses a
 // non-empty body that is not an object, such as a UTF-16 one.
-func checkBodyFields(w http.ResponseWriter, body []byte, objectOnly, selectors, background bool, tool toolCheck) bool {
+func checkBodyFields(w http.ResponseWriter, body []byte, objectOnly, selectors, background bool, tool toolCheck) (string, bool) {
 	trimmed := bytes.TrimLeft(body, " \t\r\n")
 	if !bytes.HasPrefix(trimmed, []byte("{")) {
 		if objectOnly && len(trimmed) > 0 {
 			writeOAIError(w, http.StatusBadRequest, "invalid_request_error", "the request body is not one JSON object, so its fields cannot be checked")
-			return false
+			return "", false
 		}
-		return true
+		return "", true
 	}
+	var model string
 	dec := json.NewDecoder(bytes.NewReader(body))
 	_, err := dec.Token()
 	for err == nil && dec.More() {
@@ -1878,21 +1881,27 @@ func checkBodyFields(w http.ResponseWriter, body []byte, objectOnly, selectors, 
 			break
 		}
 		key, _ := keyTok.(string)
+		if key == "model" {
+			var m string
+			if json.Unmarshal(raw, &m) == nil {
+				model = m
+			}
+		}
 		if selectors && isSelectorKey(key) && string(raw) != "null" {
 			writeOAIError(w, http.StatusBadRequest, "invalid_request_error", selectorRefusal)
-			return false
+			return "", false
 		}
 		if tool != nil && strings.EqualFold(key, "tools") {
 			for _, m := range rawToolModels(raw) {
 				if status, msg := tool(m); status != 0 {
 					writeOAIError(w, status, "invalid_request_error", msg)
-					return false
+					return "", false
 				}
 			}
 		}
 		if background && strings.EqualFold(key, "background") && string(raw) != "false" && string(raw) != "null" {
 			writeOAIError(w, http.StatusBadRequest, "invalid_request_error", `"background" responses are not accepted: a token or cost limit applies to this caller`)
-			return false
+			return "", false
 		}
 	}
 	if err == nil {
@@ -1905,9 +1914,9 @@ func checkBodyFields(w http.ResponseWriter, body []byte, objectOnly, selectors, 
 	}
 	if err != nil {
 		writeOAIError(w, http.StatusBadRequest, "invalid_request_error", "the request body is not one JSON object, so its fields cannot be checked")
-		return false
+		return "", false
 	}
-	return true
+	return model, true
 }
 
 // handlePassthrough implements the native provider passthrough route:
@@ -2233,8 +2242,15 @@ func (g *Gateway) handlePassthrough(w http.ResponseWriter, r *http.Request, u *u
 			return status, msg
 		}
 	}
-	if (selectors || background) && !g.checkPassthroughFields(w, r, u.name, rest, selectors, background, tool) {
-		return
+	// The model of a call whose reply never arrives: without it an ungated
+	// cost budget is billed nothing.
+	var bodyModel string
+	if selectors || background {
+		var fieldsOK bool
+		bodyModel, fieldsOK = g.checkPassthroughFields(w, r, u.name, rest, selectors, background, tool)
+		if !fieldsOK {
+			return
+		}
 	}
 
 	upstreamURL := upstreamBase + "/" + rest
@@ -2389,6 +2405,9 @@ func (g *Gateway) handlePassthrough(w http.ResponseWriter, r *http.Request, u *u
 		g.logf("passthrough: usage for provider %q logged as estimated (%s)", providerName, estimatedParts)
 	}
 
+	if abandoned && gatedModel == "" && bodyModel != "" {
+		respModel = ownBareModel(providerName, bodyModel)
+	}
 	if respModel == "" && pathSource == modelInPath {
 		respModel = gatedModel
 	}

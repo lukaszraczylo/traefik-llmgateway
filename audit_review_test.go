@@ -1,10 +1,12 @@
 package traefikllmgateway
 
 import (
+	"context"
 	"encoding/binary"
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"unicode/utf16"
@@ -192,6 +194,30 @@ func TestReviewToolModels(t *testing.T) {
 			if c.status != http.StatusOK {
 				assert.Empty(t, *seen)
 			}
+		})
+	}
+}
+
+func TestReviewAbandonedCostUnpricedAllowed(t *testing.T) {
+	for _, pad := range []int{4000, 100 << 10} {
+		t.Run(strconv.Itoa(pad), func(t *testing.T) {
+			got, release := make(chan struct{}), make(chan struct{})
+			srv := httptest.NewServer(http.HandlerFunc(func(_ http.ResponseWriter, r *http.Request) {
+				_, _ = io.Copy(io.Discard, r.Body)
+				close(got)
+				<-release
+			}))
+			t.Cleanup(srv.Close)
+			t.Cleanup(func() { close(release) })
+			g := billingGateway(t, "openai", srv.URL, &GroupConfig{}, &LimitsConfig{CostPerDayUSD: 5})
+			g.cfg.AllowUnpricedWithCostBudget = true
+			ctx, cancel := context.WithCancel(context.Background())
+			go func() { <-got; cancel() }()
+			body := `{"messages":[{"role":"user","content":"` + strings.Repeat("a", pad) + `"}],"model":"m1"}`
+			req := httptest.NewRequest(http.MethodPost, "/p/v1/chat/completions", strings.NewReader(body)).WithContext(ctx)
+			req.Header.Set("Authorization", "Bearer "+billingKey)
+			g.ServeHTTP(httptest.NewRecorder(), req)
+			assert.Positive(t, billingDay(g, "cost"))
 		})
 	}
 }
