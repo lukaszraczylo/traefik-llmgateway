@@ -29,6 +29,7 @@ const (
 	rgCRLF    = "sk-rg-crlf"    // #nosec G101 -- test fixture literal, not a real credential
 	rgLimited = "sk-rg-limited" // #nosec G101 -- test fixture literal, not a real credential
 	rgAdmin   = "sk-rg-admin"   // #nosec G101 -- test fixture literal, not a real credential
+	rgTokened = "sk-rg-tokened" // #nosec G101 -- test fixture literal, not a real credential
 
 	// rgPause makes each upstream write arrive in its own read.
 	rgPause = 20 * time.Millisecond
@@ -108,6 +109,11 @@ func (u *rgUpstream) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	u.last = raw
 	u.mu.Unlock()
 	switch {
+	case bytes.Contains(raw, []byte("rg-auth")):
+		w.Header().Set("Www-Authenticate", "Bearer realm=rg-secret")
+		w.Header().Set("Content-Type", "application/json")
+		w.WriteHeader(http.StatusUnauthorized)
+		_, _ = io.WriteString(w, `{"error":{"type":"authentication_error","message":"rg-secret"}}`)
 	case bytes.Contains(raw, []byte("rg-hang")):
 		u.arrived <- struct{}{}
 		<-r.Context().Done()
@@ -144,6 +150,7 @@ func rgGateway(i *interp.Interpreter, pkgName, upstreamURL string) (http.Handler
 		user("rg-user", rgUser, ""), user("rg-capped", rgCapped, capped),
 		user("rg-uni", rgUni, ""), user("rg-pass", rgPass, ""), user("rg-crlf", rgCRLF, ""),
 		user("rg-admin", rgAdmin, `,"admin":true`),
+		user("rg-tokened", rgTokened, `,"limits":{"tokensPerDay":1000000}`),
 	}
 	return newRouterV2Handler(i, pkgName, `{"providers":{`+rv2ProviderJSON("rg", upstreamURL)+`},`+
 		`"pricing":{"rg/m":{"inputPerM":1,"outputPerM":2}},"admin":{"enabled":true},`+
@@ -160,6 +167,7 @@ func exerciseRequestGuards(i *interp.Interpreter, pkgName string) error {
 	}
 	for _, probe := range []func(http.Handler, *rgUpstream) error{
 		rgMultipart, rgSplitStream, rgToolRun, rgResponsesUsage, rgRefusedFields, rgClientCancel,
+		rgAsyncCreate, rgUpstreamAuth, rgDroppedToolModel,
 	} {
 		if err = probe(handler, up); err != nil {
 			return err
@@ -337,6 +345,52 @@ func rgClientCancel(handler http.Handler, up *rgUpstream) error {
 		if want := int64(len(body)+3) / 4; in != want || out != 0 {
 			return fmt.Errorf("client cancel %s: tokens in=%d out=%d, want %d and 0", c.path, in, out, want)
 		}
+	}
+	return nil
+}
+
+func rgAsyncCreate(handler http.Handler, up *rgUpstream) error {
+	for _, c := range []struct {
+		path, key string
+		want      int
+		hits      int64
+	}{
+		{"/rg/v1/batches", rgTokened, http.StatusPaymentRequired, 0},
+		{"/rg/v1/messages/%62atches/", rgCapped, http.StatusPaymentRequired, 0},
+		{"/rg/v1beta/models/m:batchGenerateContent", rgTokened, http.StatusPaymentRequired, 0},
+		{"/rg/v1/batches/b/cancel", rgTokened, http.StatusOK, 1},
+		{"/rg/v1/batches", rgUser, http.StatusOK, 1},
+	} {
+		before := up.hits.Load()
+		rec := rgJSON(handler, c.path, c.key, `{"input_file_id":"f"}`)
+		if rec.Code != c.want || up.hits.Load()-before != c.hits {
+			return fmt.Errorf("async create %s: status=%d upstream calls=%d body=%s, want %d and %d", c.path, rec.Code, up.hits.Load()-before, rec.Body.String(), c.want, c.hits)
+		}
+	}
+	return nil
+}
+
+func rgUpstreamAuth(handler http.Handler, _ *rgUpstream) error {
+	for _, c := range []struct{ path, body string }{
+		{"/v1/chat/completions", `{"model":"rg/m","messages":[{"role":"user","content":"rg-auth"}]}`},
+		{"/v1/chat/completions", `{"model":"rg/m","stream":true,"messages":[{"role":"user","content":"rg-auth"}]}`},
+		{"/v1/messages", `{"model":"rg/m","max_tokens":8,"messages":[{"role":"user","content":"rg-auth"}]}`},
+		{"/rg/v1/chat/completions", `{"model":"m","messages":[{"role":"user","content":"rg-auth"}]}`},
+	} {
+		rec := rgJSON(handler, c.path, rgUser, c.body)
+		body := rec.Body.String()
+		if rec.Code != http.StatusUnauthorized || strings.Contains(body, "rg-secret") || !strings.Contains(body, "gateway's credentials") || rec.Header().Get("Www-Authenticate") != "" {
+			return fmt.Errorf("upstream 401 on %s: status=%d headers=%v body=%s, want a gateway 401 with no upstream detail", c.path, rec.Code, rec.Header(), body)
+		}
+	}
+	return nil
+}
+
+// rgDroppedToolModel sends a tool model that the translation removes, so the cost budget does not refuse it.
+func rgDroppedToolModel(handler http.Handler, up *rgUpstream) error {
+	rec := rgJSON(handler, "/v1/messages", rgCapped, `{"model":"rg/m","max_tokens":8,"tools":[{"name":"t","model":"rg/other","input_schema":{"type":"object"}}],"messages":[{"role":"user","content":"hi"}]}`)
+	if rec.Code != http.StatusOK || bytes.Contains(up.lastBody(), []byte("rg/other")) {
+		return fmt.Errorf("dropped tool model: status=%d body=%s upstream=%s, want 200 and no tool model sent", rec.Code, rec.Body.String(), up.lastBody())
 	}
 	return nil
 }
