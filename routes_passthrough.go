@@ -1775,20 +1775,16 @@ func (g *Gateway) checkPassthroughFields(w http.ResponseWriter, r *http.Request,
 	}
 	head, err := peekBody(r, maxModelPeekBytes)
 	if err == nil && len(head) > maxModelPeekBytes {
-		bound := g.unifiedRequestBytes
-		if bound <= 0 || bound > maxPassthroughBytes {
-			bound = maxPassthroughBytes
-		}
 		release, admitted := g.acquireBodyAdmission(r.Context(), &statusTrackingWriter{ResponseWriter: w}, writeOAIError)
 		if !admitted {
 			return false
 		}
 		defer release()
 		guarded := g.guardBody(r, userName)
-		head, err = peekBody(r, bound)
+		head, err = peekBody(r, maxPassthroughBytes)
 		guarded.finish()
-		if err == nil && int64(len(head)) > bound {
-			writeOAIError(w, http.StatusRequestEntityTooLarge, "invalid_request_error", "request body exceeds maxRequestBytes, so its fields cannot be checked against this caller's limits")
+		if err == nil && len(head) > maxPassthroughBytes {
+			writeOAIError(w, http.StatusRequestEntityTooLarge, "invalid_request_error", "request body exceeds the maximum allowed size")
 			return false
 		}
 	}
