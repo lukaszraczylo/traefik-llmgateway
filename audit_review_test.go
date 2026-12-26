@@ -1,11 +1,13 @@
 package traefikllmgateway
 
 import (
+	"encoding/binary"
 	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"unicode/utf16"
 
 	"github.com/stretchr/testify/assert"
 )
@@ -61,4 +63,52 @@ func TestReviewLargeCheckedBodies(t *testing.T) {
 		rec := reviewDo(g, "/p/v1/responses", "application/json", `{"input":"`+strings.Repeat("a", maxPassthroughBytes)+`"}`, nil)
 		assert.Equal(t, http.StatusRequestEntityTooLarge, rec.Code)
 	})
+}
+
+func utf16LE(s string) string {
+	var b strings.Builder
+	b.WriteString("\xff\xfe")
+	for _, c := range utf16.Encode([]rune(s)) {
+		b.Write(binary.LittleEndian.AppendUint16(nil, c))
+	}
+	return b.String()
+}
+
+func TestReviewFieldCheckBypasses(t *testing.T) {
+	srv, seen := reviewUpstream(t)
+	bg := `{"model":"m1","input":"x","background":true}`
+	const js = "application/json"
+	tokens := &LimitsConfig{TokensPerDay: 1000}
+	cost := &LimitsConfig{CostPerDayUSD: 5}
+	cases := []struct {
+		limits                        *LimitsConfig
+		header                        http.Header
+		name, path, contentType, body string
+		status                        int
+	}{
+		{tokens, nil, "octet stream", "/p/v1/responses", "application/octet-stream", bg, 400},
+		{tokens, nil, "multipart type", "/p/v1/responses", "multipart/form-data; boundary=b", bg, 400},
+		{tokens, nil, "utf16", "/p/v1/responses", js, utf16LE(bg), 400},
+		{tokens, nil, "dot segment", "/p/v1/responses/.", js, bg, 400},
+		{tokens, nil, "encoded dot", "/p/v1/responses/%2e", js, bg, 400},
+		{tokens, nil, "case", "/p/v1/Responses", js, bg, 400},
+		{tokens, nil, "path parameter", "/p/v1/responses;x", js, bg, 400},
+		{tokens, http.Header{"Content-Encoding": {"identity", "gzip"}}, "second encoding", "/p/v1/responses", js, "{}", 400},
+		{cost, nil, "utf16 selector", "/p/v1/chat/completions", js, utf16LE(`{"model":"m1","models":["big"]}`), 400},
+		{cost, nil, "octet selector", "/p/v1/chat/completions", "application/octet-stream", `{"model":"m1","models":["big"]}`, 400},
+		{tokens, nil, "empty body", "/p/v1/responses", js, "", 200},
+		{cost, nil, "binary upload elsewhere", "/p/v1/files", "application/octet-stream", "\x00\x01", 200},
+		{cost, nil, "multipart upload elsewhere", "/p/v1/audio/transcriptions", "multipart/form-data; boundary=b", "--b\r\n\r\nx\r\n--b--\r\n", 200},
+	}
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			*seen = nil
+			g := billingGateway(t, "openai", srv.URL, &GroupConfig{}, c.limits)
+			rec := reviewDo(g, c.path, c.contentType, c.body, c.header)
+			assert.Equal(t, c.status, rec.Code, rec.Body.String())
+			if c.status != http.StatusOK {
+				assert.Empty(t, *seen)
+			}
+		})
+	}
 }
