@@ -116,13 +116,8 @@ func TestValidateBreakerConfig_Table(t *testing.T) {
 	}
 }
 
-// newHealthTestState builds a providerState with the breaker fields set
-// directly (no newModelRegistry round trip needed — the state machine
-// under test is pure providerState methods), and every other field at a
-// harmless zero/empty value. interval is set deliberately SHORT relative
-// to openBase in the tests below so a passing assertion can only be
-// explained by the breaker's own backoff window, never by the ordinary
-// per-interval throttle it lives alongside.
+// newHealthTestState builds a providerState with only the breaker fields set. The tests keep interval
+// far below openBase, so only the backoff can explain a block.
 func newHealthTestState(interval time.Duration, threshold int, openBase, openMax time.Duration) *providerState {
 	return &providerState{
 		explicit:         make(map[string]bool),
@@ -155,10 +150,7 @@ func TestProviderState_Breaker_OpensAfterThreshold(t *testing.T) {
 	}
 }
 
-// TestProviderState_Breaker_ASuccessResetsTheFailureCounter proves the
-// counter is CONSECUTIVE, not cumulative: two failures, a success, then two
-// more failures must not open a threshold-3 breaker, because the success
-// in between reset the count back to zero.
+// The count is of consecutive failures: a success resets it.
 func TestProviderState_Breaker_ASuccessResetsTheFailureCounter(t *testing.T) {
 	t.Parallel()
 	st := newHealthTestState(time.Hour, 3, time.Minute, 10*time.Minute)
@@ -176,8 +168,8 @@ func TestProviderState_Breaker_ASuccessResetsTheFailureCounter(t *testing.T) {
 	}
 }
 
-// TestProviderState_Breaker_ErrRequestBuildFailed_CountsAsFailure: retry.go treats it as not transient, but
-// for health a malformed baseURL fails every cycle and must open the breaker.
+// The retry policy does not retry errRequestBuildFailed, but a bad baseURL fails every cycle, so it
+// must open the breaker.
 func TestProviderState_Breaker_ErrRequestBuildFailed_CountsAsFailure(t *testing.T) {
 	t.Parallel()
 	st := newHealthTestState(time.Hour, 3, time.Minute, 10*time.Minute)
@@ -192,8 +184,7 @@ func TestProviderState_Breaker_ErrRequestBuildFailed_CountsAsFailure(t *testing.
 	}
 }
 
-// TestProviderState_Breaker_ContextDeadlineExceeded_CountsAsFailure: the gateway's own deadline passing is a
-// provider failure, unlike a caller's cancel.
+// The gateway's own deadline is a provider failure, unlike a caller's cancel.
 func TestProviderState_Breaker_ContextDeadlineExceeded_CountsAsFailure(t *testing.T) {
 	t.Parallel()
 	st := newHealthTestState(time.Hour, 3, time.Minute, 10*time.Minute)
@@ -212,11 +203,7 @@ func TestProviderState_Breaker_ContextDeadlineExceeded_CountsAsFailure(t *testin
 
 func TestProviderState_Breaker_ZeroThreshold_NeverOpens(t *testing.T) {
 	t.Parallel()
-	// A providerState assembled directly (bypassing newModelRegistry,
-	// which always resolves breakerThreshold to >= 1 via
-	// validateBreakerConfig — every test in this file up to here does
-	// exactly that, through newHealthTestState) leaves every breaker
-	// field at its Go zero value: this is that case, deliberately.
+	// Built without newModelRegistry, so every breaker field is zero.
 	st := &providerState{
 		explicit:   make(map[string]bool),
 		discovered: make(map[string]bool),
@@ -239,10 +226,8 @@ func TestProviderState_Breaker_ZeroThreshold_NeverOpens(t *testing.T) {
 
 // --- breaker: under default config the backoff must strictly reduce probing ---
 
-// TestProviderState_Breaker_DefaultCadence_StrictlyFewerThanPreFeatureBaseline counts admitted refreshes of a
-// dead provider over 24h at default settings. It must be below the 24 of the plain interval gate: the
-// interval gate always applies, and defaultBreakerMaxOpenDuration (6h) exceeds the interval so the backoff
-// can bind.
+// A dead provider must get fewer than 24 refreshes per day at default settings. That needs
+// defaultBreakerMaxOpenDuration to exceed the discovery interval.
 func TestProviderState_Breaker_DefaultCadence_StrictlyFewerThanPreFeatureBaseline(t *testing.T) {
 	t.Parallel()
 	st := newHealthTestState(defaultDiscoveryInterval, defaultBreakerFailureThreshold, defaultBreakerOpenDuration, defaultBreakerMaxOpenDuration)
@@ -258,9 +243,7 @@ func TestProviderState_Breaker_DefaultCadence_StrictlyFewerThanPreFeatureBaselin
 		}
 	}
 
-	// The pre-feature baseline: a plain interval-only gate (no breaker at
-	// all) admits exactly one attempt per defaultDiscoveryInterval (1h)
-	// over a 24h window for a provider that never succeeds.
+	// The interval gate alone admits one attempt per hour.
 	const preFeatureBaseline = 24
 	if admits >= preFeatureBaseline {
 		t.Errorf("admitted %d discovery attempts over 24h with default config and a permanently failing provider, want STRICTLY FEWER than %d (the pre-feature, interval-only baseline) — the breaker must actually suppress re-probing under stock config, not merely match plain interval throttling", admits, preFeatureBaseline)
@@ -269,20 +252,11 @@ func TestProviderState_Breaker_DefaultCadence_StrictlyFewerThanPreFeatureBaselin
 
 // --- breaker: the admin openUntil accounts for the interval floor ---
 
-// TestProviderState_Snapshot_OpenUntil_ReflectsIntervalFloor proves
-// snapshot()'s emitted openUntil is the REAL next probe time —
-// max(raw openUntil, lastRefresh+interval) — not the raw backoff-only
-// value. Since tryBeginRefresh's interval gate applies unconditionally,
-// a fresh trip's raw openUntil (lastRefresh + breakerOpenBase) can be far
-// EARLIER than the actual next admitted attempt whenever breakerOpenBase
-// is shorter than interval — measured on pure defaults, a 59-minute skew
-// (raw +1m versus the real +1h). An operator watching the dashboard would
-// otherwise see "open (in 60s)", nothing happen, and then the countdown
-// silently vanish once formatUntil (webui) reads the now-past raw value.
+// snapshot's openUntil is the real next probe time, max(openUntil, lastRefresh+interval), because the
+// interval gate always applies. The raw value would make the dashboard countdown end early.
 func TestProviderState_Snapshot_OpenUntil_ReflectsIntervalFloor(t *testing.T) {
 	t.Parallel()
-	// interval (1h) far longer than the backoff base (1m) — the exact
-	// shape of the shipped defaults on a fresh trip.
+	// The shape of the default config on a first trip.
 	st := newHealthTestState(time.Hour, 1, time.Minute, 10*time.Minute)
 	base := time.Now()
 	st.tryBeginRefresh(base)
@@ -298,15 +272,10 @@ func TestProviderState_Snapshot_OpenUntil_ReflectsIntervalFloor(t *testing.T) {
 	}
 }
 
-// TestProviderState_Snapshot_OpenUntil_UnchangedWhenBackoffExceedsInterval
-// is the complementary case: once backoff is the LONGER of the two (the
-// steady state this feature is designed to reach — see
-// defaultBreakerMaxOpenDuration's own doc comment), snapshot's openUntil
-// is exactly the raw value, with no floor adjustment needed.
+// When the backoff is longer than the interval, openUntil is the raw value.
 func TestProviderState_Snapshot_OpenUntil_UnchangedWhenBackoffExceedsInterval(t *testing.T) {
 	t.Parallel()
-	// interval (1m) far shorter than the backoff base (1h) — backoff is
-	// already the binding constraint from the very first trip.
+	// The backoff binds from the first trip.
 	st := newHealthTestState(time.Minute, 1, time.Hour, 10*time.Hour)
 	base := time.Now()
 	st.tryBeginRefresh(base)
@@ -326,9 +295,7 @@ func TestProviderState_Snapshot_OpenUntil_UnchangedWhenBackoffExceedsInterval(t 
 
 func TestProviderState_Breaker_StaysOpenForBackoffWindow(t *testing.T) {
 	t.Parallel()
-	// interval is deliberately much shorter than openBase: a bare pass
-	// through tryBeginRefresh would allow a retry after 5s. Only the
-	// breaker's own backoff should be blocking it past that point.
+	// Only the backoff blocks past the 5s interval.
 	st := newHealthTestState(5*time.Second, 1, time.Minute, 10*time.Minute)
 	base := time.Now()
 
@@ -376,9 +343,7 @@ func TestProviderState_Breaker_HalfOpenProbe_SuccessCloses(t *testing.T) {
 		t.Error("hasModel(m1) = false after a successful probe, want true — discovery still updates the model set normally")
 	}
 
-	// Closed again means ORDINARY interval gating resumed, not a fresh
-	// backoff window: immediately after the probe, another attempt must
-	// still wait out the plain 5s interval, and no longer than that.
+	// A successful probe restores plain interval gating.
 	if ok := st.tryBeginRefresh(probeAt); ok {
 		t.Error("tryBeginRefresh at the same instant as the closing probe = true, want false (interval not yet elapsed)")
 	}
@@ -413,8 +378,6 @@ func TestProviderState_Breaker_HalfOpenProbe_FailureReopens_Escalates(t *testing
 	}
 }
 
-// TestProviderState_Breaker_BackoffCapsAtOpenMax proves repeated failed
-// probes double the backoff only up to breakerOpenMax, never past it.
 func TestProviderState_Breaker_BackoffCapsAtOpenMax(t *testing.T) {
 	t.Parallel()
 	st := newHealthTestState(time.Second, 1, time.Minute, 3*time.Minute) // base 1m, cap 3m: 1m -> 2m -> capped at 3m (not 4m)
@@ -440,13 +403,7 @@ func TestProviderState_Breaker_BackoffCapsAtOpenMax(t *testing.T) {
 
 // --- breaker: context.Canceled is neither failure nor success ---
 
-// TestProviderState_Breaker_ContextCanceled_IsNeutral_NotSuccess replaces
-// a vacuous predecessor that only asserted discoveryHealthy()==true after
-// ONE Canceled outcome on a threshold-1 breaker — true identically whether
-// Canceled is ignored (correct) or treated as a success (the bug). This
-// sequence distinguishes the two: fail, fail, Canceled, fail on a
-// threshold-3 breaker opens it only if Canceled did NOT reset the
-// consecutive-failure streak.
+// Canceled must not reset the failure streak: fail, fail, Canceled, fail opens a threshold-3 breaker.
 func TestProviderState_Breaker_ContextCanceled_IsNeutral_NotSuccess(t *testing.T) {
 	t.Parallel()
 	st := newHealthTestState(time.Second, 3, time.Minute, 10*time.Minute)
@@ -463,15 +420,7 @@ func TestProviderState_Breaker_ContextCanceled_IsNeutral_NotSuccess(t *testing.T
 	}
 }
 
-// TestProviderState_Breaker_ContextCanceled_IsNeutral_NotFailure is the
-// other direction of the bidirectional check (round 3 finding): its
-// _NotSuccess sibling above proves Canceled does not reset the streak,
-// but says nothing about whether Canceled ITSELF is wrongly counted as a
-// failure — a mutant that classified Canceled as a failure would still
-// pass that test unchanged, since either way the threshold is reached by
-// the trailing plain failure. A LONE Canceled call on a threshold-1
-// breaker settles it directly: if Canceled counted as a failure, one call
-// would be enough to trip a threshold of 1.
+// A lone Canceled on a threshold-1 breaker must not open it.
 func TestProviderState_Breaker_ContextCanceled_IsNeutral_NotFailure(t *testing.T) {
 	t.Parallel()
 	st := newHealthTestState(time.Hour, 1, time.Minute, 10*time.Minute)
@@ -484,8 +433,7 @@ func TestProviderState_Breaker_ContextCanceled_IsNeutral_NotFailure(t *testing.T
 	}
 }
 
-// TestProviderState_Breaker_ContextCanceled_DuringHalfOpen_PreservesBackoff: a canceled half-open probe
-// returns to open with its backoff, so the next real failure escalates from there.
+// A canceled half-open probe returns to open with its backoff unchanged.
 func TestProviderState_Breaker_ContextCanceled_DuringHalfOpen_PreservesBackoff(t *testing.T) {
 	t.Parallel()
 	st := newHealthTestState(time.Second, 1, time.Minute, 10*time.Minute)
@@ -503,10 +451,7 @@ func TestProviderState_Breaker_ContextCanceled_DuringHalfOpen_PreservesBackoff(t
 		t.Fatal("discoveryHealthy() = true immediately after a canceled half-open probe, want false — a still-broken provider must not read healthy just because its re-probe was interrupted")
 	}
 
-	// The next real attempt must see the ORIGINAL backoff still in
-	// force, not a wiped/reset one: if Canceled had (incorrectly) closed
-	// the breaker, this next failure would re-open it FRESH at the 1m
-	// base instead of escalating to 2m.
+	// A wiped backoff would reopen at 1m here, not 2m.
 	retryAt := probeAt.Add(2 * time.Second)
 	if !st.tryBeginRefresh(retryAt) {
 		t.Fatal("tryBeginRefresh right after a canceled probe = false, want true (interval elapsed, not blocked by the cancel)")
@@ -521,8 +466,7 @@ func TestProviderState_Breaker_ContextCanceled_DuringHalfOpen_PreservesBackoff(t
 	}
 }
 
-// --- breaker: a provider that never fails is unaffected (default-
-// preserving: today's interval-only gating, unchanged) ---
+// --- breaker: a healthy provider keeps plain interval gating ---
 
 func TestProviderState_Breaker_HealthyProviderNeverAffected(t *testing.T) {
 	t.Parallel()
@@ -538,12 +482,8 @@ func TestProviderState_Breaker_HealthyProviderNeverAffected(t *testing.T) {
 		if !st.discoveryHealthy() {
 			t.Fatalf("cycle %d: discoveryHealthy() = false, want true — a never-failing provider must never trip its breaker", i)
 		}
-		// Behavioral proxy for "the breaker never opened" (assert
-		// behavior, not the internal openUntil field, per the brief):
-		// an opened breaker would admit again as soon as its own
-		// (likely shorter) backoff elapsed. Checking one instant BEFORE
-		// the plain interval elapses proves nothing shorter is gating
-		// this provider.
+		// An open breaker could admit again earlier than the interval, so check one instant before it
+		// elapses.
 		if ok := st.tryBeginRefresh(now.Add(interval - time.Nanosecond)); ok {
 			t.Fatalf("cycle %d: tryBeginRefresh one nanosecond before the interval elapses = true, want false", i)
 		}
@@ -556,17 +496,8 @@ func TestProviderState_Breaker_HealthyProviderNeverAffected(t *testing.T) {
 
 // --- breaker: concurrent access, for the race detector ---
 
-// TestProviderState_Breaker_ConcurrentRefreshes_RaceFree is primarily a
-// -race and panic net (round 2), but round 3 found it carried ZERO
-// assertions and so survived every one of the seven fix-reversion
-// mutations tried against this file — useful for what it catches, but not
-// a behavioral test of its own. It now asserts two invariants on every
-// iteration, under the SAME lock discoveryHealthy/tryBeginRefresh already
-// take, so the read is race-free too: backoff never exceeds breakerOpenMax
-// (the overflow-ceiling property, round 2 finding 7, checked here under
-// real concurrent mutation rather than only sequentially), and health is
-// always one of the three declared states — breakerState is a bare int32
-// under the hood, so nothing enforces that at compile time.
+// Concurrent refreshes, checked under the lock: backoff never exceeds breakerOpenMax, and breakerState
+// is one of the declared values. The type is a bare int32, so only a test enforces that.
 func TestProviderState_Breaker_ConcurrentRefreshes_RaceFree(t *testing.T) {
 	t.Parallel()
 	st := newHealthTestState(time.Millisecond, 3, 2*time.Millisecond, 20*time.Millisecond)
@@ -607,8 +538,7 @@ func TestProviderState_Breaker_ConcurrentRefreshes_RaceFree(t *testing.T) {
 	wg.Wait()
 }
 
-// --- modelRegistry.discoveryHealthy: the exported predicate feat/failover
-// consumes ---
+// --- modelRegistry.discoveryHealthy, which failover uses ---
 
 func TestModelRegistry_DiscoveryHealthy(t *testing.T) {
 	t.Parallel()

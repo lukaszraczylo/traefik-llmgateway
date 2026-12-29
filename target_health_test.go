@@ -15,18 +15,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// stateOf reports (kind, name)'s current targetHealthState — see
-// targetHealthState's own doc comment (target_health.go) for the exact
-// unknown/healthy/unhealthy rule. Test-only (finding 18 fix, review-
-// routes.md): it has zero production call sites — every production
-// reader goes through snapshot (admin.go's targets view, metrics.go),
-// which already applies the identical stateForLocked rule this helper
-// reuses — so it was moved here from target_health.go rather than kept
-// as unused production API surface. Every test in this package that
-// wants a bare state value (not snapshot's fuller struct) uses this,
-// including mcp_a2a_test.go and mcp_federation_test.go, which reach it
-// as an ordinary package-scoped method the same way they would if it
-// still lived in the non-test file.
+// stateOf reports one target's health state. Only tests use it: production code reads snapshot, which
+// applies the same stateForLocked rule.
 func (t *targetHealthTracker) stateOf(kind, name string) targetHealthState {
 	if t == nil {
 		return targetHealthUnknown
@@ -66,10 +56,7 @@ func TestTargetHealthTracker_SingleSuccess_ReadsHealthy(t *testing.T) {
 	assert.Equal(t, targetHealthHealthy, tr.stateOf(targetKindMCP, "alpha"))
 }
 
-// TestTargetHealthTracker_BelowThreshold_StaysHealthy proves the
-// documented exception: 1 or 2 recent failures after a success still
-// reads "healthy" until consecutiveFailures actually reaches the
-// configured threshold (targetHealthTracker's own doc comment).
+// Failures below the threshold after a success still read "healthy".
 func TestTargetHealthTracker_BelowThreshold_StaysHealthy(t *testing.T) {
 	t.Parallel()
 	tr := newTargetHealthTracker(3)
@@ -89,13 +76,8 @@ func TestTargetHealthTracker_ReachesThreshold_ReadsUnhealthy(t *testing.T) {
 	assert.Equal(t, targetHealthUnhealthy, tr.stateOf(targetKindMCP, "alpha"))
 }
 
-// TestTargetHealthTracker_FirstObservationFailure_ReadsUnknown proves F4:
-// a target whose only observations so far are failures below
-// failureThreshold reads "unknown", not "healthy" — the tracker has
-// never actually seen it succeed, so "healthy" would be a false claim
-// even though the failure-threshold gate has not fired. The threshold
-// still protects against a transient first failure: this stays
-// "unknown", it does not jump straight to "unhealthy".
+// A target that never succeeded reads "unknown" below the threshold, not "healthy" and not
+// "unhealthy".
 func TestTargetHealthTracker_FirstObservationFailure_ReadsUnknown(t *testing.T) {
 	t.Parallel()
 	tr := newTargetHealthTracker(3)
@@ -106,11 +88,6 @@ func TestTargetHealthTracker_FirstObservationFailure_ReadsUnknown(t *testing.T) 
 	assert.Equal(t, targetHealthUnknown, tr.stateOf(targetKindMCP, "alpha"), "still unknown after a second failure, still below threshold")
 }
 
-// TestTargetHealthTracker_SuccessThenFewFailures_ReadsHealthy re-proves
-// TestTargetHealthTracker_BelowThreshold_StaysHealthy's claim in F4
-// terms: once a target HAS succeeded at least once, 1-2 subsequent
-// failures below threshold still read "healthy" — F4 only changes the
-// NEVER-succeeded case.
 func TestTargetHealthTracker_SuccessThenFewFailures_ReadsHealthy(t *testing.T) {
 	t.Parallel()
 	tr := newTargetHealthTracker(3)
@@ -152,11 +129,7 @@ func TestTargetHealthTracker_ShortError_Unchanged(t *testing.T) {
 	assert.Equal(t, "dial tcp: connection refused", snap.lastError)
 }
 
-// TestTargetHealthTracker_Record_ScrubsCredentialsFromLastError proves F1:
-// record scrubs an error's embedded target URL through sanitizeProviderErr
-// before storing lastError, so a target URL configured with an embedded
-// credential (an "api-key" query parameter, or userinfo) never survives
-// into GET /admin/api/targets.
+// record must scrub URL credentials from lastError (sanitizeProviderErr), which the admin API shows.
 func TestTargetHealthTracker_Record_ScrubsCredentialsFromLastError(t *testing.T) {
 	t.Parallel()
 
@@ -182,8 +155,8 @@ func TestTargetHealthTracker_Record_ScrubsCredentialsFromLastError(t *testing.T)
 	})
 }
 
-// TestTargetHealthTracker_Record_ScrubsBeforeTruncate: scrub before truncating. The secret itself must
-// straddle the 200-rune cut, else the test passes in either order.
+// Scrub before truncating. The secret must straddle the 200-rune cut, or the test passes in either
+// order.
 func TestTargetHealthTracker_Record_ScrubsBeforeTruncate(t *testing.T) {
 	t.Parallel()
 	tr := newTargetHealthTracker(3)
@@ -200,17 +173,10 @@ func TestTargetHealthTracker_Record_ScrubsBeforeTruncate(t *testing.T) {
 	assert.NotContains(t, snap.lastError, "api-key=")
 }
 
-// TestTargetHealthTracker_Record_ScrubsPasswordMaskedURLForm: net/http masks a URL password as "***" in
-// *url.Error, so the raw URL does not match; record scrubs both forms. Uses real Do errors against
-// 127.0.0.1:1.
+// net/http masks a URL password as "***", so record scrubs the raw and the masked form.
 func TestTargetHealthTracker_Record_ScrubsPasswordMaskedURLForm(t *testing.T) {
 	t.Parallel()
-	// secretPart is the synthetic password these fixtures plant in a target
-	// URL, and credFixtureURL assembles the URL around it at run time. The
-	// parts stay separate in the source deliberately: a whole URL literal
-	// carrying userinfo credentials trips this repository's own pre-commit
-	// secret scan, and these fixtures exist to prove exactly such a URL
-	// never reaches lastError.
+	// The URL is assembled from secretPart: a literal with userinfo trips the pre-commit secret scan.
 	const secretPart = "sup3rsecret"
 	credFixtureURL := func(userinfo, hostPath string) string {
 		return "http://" + userinfo + "@" + hostPath
@@ -236,16 +202,13 @@ func TestTargetHealthTracker_Record_ScrubsPasswordMaskedURLForm(t *testing.T) {
 			mustNotHave: []string{"user:" + secretPart + "@", "user:***@", secretPart, "SECRETVALUE", "api-key="},
 		},
 		{
-			// Existing case (F1): userinfo with NO password has nothing for
-			// net/http to mask, so the raw URL survives into the error
-			// verbatim — must keep working unchanged by the G1 fix.
+			// No password, so net/http masks nothing and the raw URL appears.
 			name:        "token as username, no password separator",
 			rawURL:      "http://tok3n@127.0.0.1:1/mcp",
 			mustNotHave: []string{"tok3n"},
 		},
 		{
-			// Existing case (F1): no userinfo at all, so there is nothing
-			// for net/http to mask — must keep working unchanged.
+			// No userinfo.
 			name:        "bare api-key query, no userinfo",
 			rawURL:      "http://127.0.0.1:1/mcp?api-key=SECRETVALUE",
 			mustNotHave: []string{"SECRETVALUE", "api-key="},
@@ -400,11 +363,7 @@ func newTargetHealthSweepGateway(t *testing.T, enabled bool, probeInterval time.
 
 func TestMaybeSweepTargetHealth_Disabled_NoOutboundRequests(t *testing.T) {
 	t.Parallel()
-	// F6, feat/target-health review: atomic even though a disabled sweep
-	// must never actually invoke this handler — a regression that DID
-	// invoke it would otherwise race this counter's read below under
-	// -race, obscuring the real bug (an unexpected outbound probe) behind
-	// a data-race report instead of the intended assert.Equal failure.
+	// Atomic, so a probe that wrongly runs fails the assertion and not the race detector.
 	var hits int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		atomic.AddInt32(&hits, 1)
@@ -414,10 +373,7 @@ func TestMaybeSweepTargetHealth_Disabled_NoOutboundRequests(t *testing.T) {
 
 	gw := newTargetHealthSweepGateway(t, false, 10*time.Millisecond, srv.URL)
 	gw.maybeSweepTargetHealth()
-	// maybeSweepTargetHealth spawns a goroutine when it decides to sweep;
-	// since it must return immediately when disabled, there is nothing to
-	// wait on — a brief sleep would only prove absence of a signal we
-	// never expect to see.
+	// A disabled sweep returns at once, so this short sleep only gives a wrong probe time to arrive.
 	time.Sleep(20 * time.Millisecond)
 	assert.Equal(t, int32(0), atomic.LoadInt32(&hits), "a disabled targetHealth must never send an outbound probe")
 	assert.Equal(t, targetHealthUnknown, gw.targetHealth.stateOf(targetKindMCP, "alpha"))
@@ -452,16 +408,8 @@ func TestMaybeSweepTargetHealth_ConcurrentTriggers_SingleFlight(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":"federated","result":{}}`))
 	}))
-	// F6, feat/target-health review: registered in this order so
-	// t.Cleanup's LIFO order unblocks the handler (closing release)
-	// BEFORE srv.Close runs — httptest.Server.Close blocks until
-	// outstanding requests complete, and the assertions below can
-	// t.Fatalf/t.Errorf before ever reaching the explicit close(release)
-	// further down; without this a failing assertion left the handler
-	// permanently blocked and srv.Close hung until the whole test
-	// binary's 10-minute timeout, rather than failing fast. unblock is
-	// idempotent (sync.Once) since the happy path below also calls it
-	// directly, before waiting on the sweep's resulting state.
+	// Cleanups run in reverse order: unblock the handler before srv.Close, which waits for outstanding
+	// requests. unblock is idempotent because the happy path also calls it.
 	var unblockOnce sync.Once
 	unblock := func() { unblockOnce.Do(func() { close(release) }) }
 	t.Cleanup(srv.Close)
@@ -479,19 +427,15 @@ func TestMaybeSweepTargetHealth_ConcurrentTriggers_SingleFlight(t *testing.T) {
 	}
 	wg.Wait()
 
-	// Give the single in-flight probe time to actually reach the server,
-	// then release it — regardless of how many goroutines called
-	// maybeSweepTargetHealth concurrently, at most one outbound request
-	// must have been sent.
+	// However many callers, at most one probe is in flight.
 	waitForCondition(t, func() bool { return atomic.LoadInt32(&hits) > 0 }, time.Second)
 	unblock()
 	waitForCondition(t, func() bool { return gw.targetHealth.stateOf(targetKindMCP, "alpha") != targetHealthUnknown }, time.Second)
 	assert.Equal(t, int32(1), atomic.LoadInt32(&hits), "concurrent triggers within one interval must produce exactly one sweep")
 }
 
-// TestMaybeSweepTargetHealth_IntervalEnforcedAcrossRapidCalls: the interval is re-checked after winning the
-// CAS, else a late caller starts a second sweep. No sleeps: the interval is one hour and the elapsed case is
-// forced through targetHealthLastSweepUnixNano.
+// The interval is checked again after the CAS, so a late caller cannot start a second sweep. No
+// sleeps: the elapsed case sets targetHealthLastSweepUnixNano.
 func TestMaybeSweepTargetHealth_IntervalEnforcedAcrossRapidCalls(t *testing.T) {
 	t.Parallel()
 	var hits int32
@@ -504,15 +448,12 @@ func TestMaybeSweepTargetHealth_IntervalEnforcedAcrossRapidCalls(t *testing.T) {
 
 	gw := newTargetHealthSweepGateway(t, true, time.Hour, srv.URL)
 
-	// First sweep: the probe answers immediately, so this completes fast
-	// and clears targetHealthSweeping well inside probeInterval.
+	// The first sweep ends well inside probeInterval.
 	gw.maybeSweepTargetHealth()
 	waitForCondition(t, func() bool { return atomic.LoadInt32(&hits) > 0 }, time.Second)
 	waitForCondition(t, func() bool { return gw.targetHealth.stateOf(targetKindMCP, "alpha") != targetHealthUnknown }, time.Second)
 
-	// A burst of concurrent callers immediately after — real elapsed time
-	// is milliseconds against a one-hour probeInterval — must not start a
-	// second sweep.
+	// A burst within the interval must not start a second sweep.
 	var wg sync.WaitGroup
 	for i := 0; i < 50; i++ {
 		wg.Add(1)
@@ -529,17 +470,13 @@ func TestMaybeSweepTargetHealth_IntervalEnforcedAcrossRapidCalls(t *testing.T) {
 	// The sweep records state before it releases the single-flight flag.
 	waitForCondition(t, func() bool { return atomic.LoadInt32(&gw.targetHealthSweeping) == 0 }, time.Second)
 
-	// Force the interval to read as elapsed directly, rather than
-	// sleeping for real: a call after that must start a second sweep.
 	atomic.StoreInt64(&gw.targetHealthLastSweepUnixNano, time.Now().Add(-2*time.Hour).UnixNano())
 	gw.maybeSweepTargetHealth()
 	waitForCondition(t, func() bool { return atomic.LoadInt32(&hits) == 2 }, time.Second)
 }
 
-// TestMaybeSweepTargetHealth_LegacySSE_ClosesBodyWithoutReading proves a
-// legacy "/sse" MCP server's probe uses a plain GET and closes the body
-// immediately: a test server that never closes its stream must not hang
-// the probe.
+// A legacy "/sse" probe uses GET and closes the body unread, so a stream that never ends does not hang
+// it.
 func TestMaybeSweepTargetHealth_LegacySSE_ClosesBodyWithoutReading(t *testing.T) {
 	t.Parallel()
 	headersSent := make(chan struct{})
@@ -635,11 +572,8 @@ func TestMaybeSweepTargetHealth_AgentReturns503_RecordsFailure(t *testing.T) {
 	assert.Equal(t, targetHealthUnhealthy, gw.targetHealth.stateOf(targetKindAgent, "beta"))
 }
 
-// waitForCondition polls cond until it returns true or deadline elapses,
-// failing the test on timeout — used throughout this file's sweep tests
-// since the sweep itself runs in a background goroutine with no
-// synchronous completion signal (maybeSweepTargetHealth's own doc
-// comment: no timers, no long-lived goroutines, fire-and-forget).
+// waitForCondition polls until cond is true or the timeout passes, because the sweep has no completion
+// signal.
 func waitForCondition(t *testing.T, cond func() bool, timeout time.Duration) {
 	t.Helper()
 	deadline := time.Now().Add(timeout)
