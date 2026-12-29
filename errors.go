@@ -10,12 +10,9 @@ import (
 	"strconv"
 )
 
-// statusTrackingWriter wraps an http.ResponseWriter to record whether a
-// response has already been committed (header written, or body bytes
-// written under the net/http implicit-200 rule). recoverPanic uses this to
-// avoid writing a second, conflicting response after a handler panics
-// mid-stream. Flush delegates to the underlying http.Flusher when present —
-// later tasks' SSE streaming depends on Flush passing through.
+// statusTrackingWriter records whether the response is committed (header or
+// body bytes written), so recoverPanic never appends a second response
+// mid-stream. SSE needs Flush to pass through.
 type statusTrackingWriter struct {
 	http.ResponseWriter
 	// sseError, when set, writes a mid-stream failure in the route's own SSE
@@ -79,10 +76,8 @@ func writeOAIError(w http.ResponseWriter, status int, errType, msg string) {
 	})
 }
 
-// recoverPanic recovers a panic from a handler and logs it. It writes a 500
-// error envelope only if the response has not already been committed — a
-// handler that panics after writing headers or body bytes (mid-stream) must
-// not get a second, conflicting response appended.
+// recoverPanic recovers and logs a handler panic. It writes a 500 envelope only
+// if nothing is committed yet.
 func recoverPanic(w *statusTrackingWriter, g *Gateway) {
 	if rec := recover(); rec != nil {
 		g.errorf("panic recovered: %v\n%s", rec, debug.Stack())
