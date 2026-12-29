@@ -6,16 +6,9 @@ import (
 	"strings"
 )
 
-// resolveSecret resolves a config string value to its underlying secret. An
-// empty value returns empty with no error. A "env:NAME" value returns
-// os.Getenv(NAME), erroring if the variable is unset or empty. A
-// "file:/path" value returns the file's contents with surrounding
-// whitespace trimmed, erroring if the file cannot be read or its trimmed
-// contents are empty — symmetric with the env: case. Any other value is
-// returned unchanged as a literal.
-//
-// Error messages never include a resolved secret value — only the env var
-// name or file path, which are config, not secrets.
+// resolveSecret resolves "env:NAME" or "file:/path" (trimmed); other values are
+// literals and empty stays empty. An unset or empty target is an error. Errors
+// name the variable or path, never the value.
 func resolveSecret(v string) (string, error) {
 	if v == "" {
 		return "", nil
