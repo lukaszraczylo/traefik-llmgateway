@@ -15,30 +15,20 @@ import (
 // geminiAdapter is the providerAdapter for provider type "gemini".
 type geminiAdapter struct {
 	client *http.Client
-	// retry is nil for every adapter built by a bare newGeminiAdapter call
-	// (every v0.1 test, and any caller that never wires one) — nil-safe,
-	// per retryPolicy.do's own contract, so leaving it unset is exactly
-	// v0.1's one-attempt behavior. buildAdapters (providers.go) sets it
-	// from cfg.Retry for production use.
+	// A nil retry means one attempt; buildAdapters sets it from cfg.Retry.
 	retry *retryPolicy
 	// warn logs a request field that translation left out; nil logs nothing.
 	warn        func(msg string)
 	adapterName string
 	baseURL     string
 	apiKey      string
-	// timeout is this adapter's resolved per-request timeout —
-	// resolveProviderTimeout, timeout.go; see openaiAdapter.timeout's own
-	// doc comment (provider_openai.go) for why this is set to
-	// defaultRequestTimeout at construction rather than left at its zero
-	// value the way retry is.
+	// As openaiAdapter.timeout: never zero, which would fire the watchdog at
+	// once.
 	timeout time.Duration
 }
 
-// newGeminiAdapter returns a geminiAdapter for provider name, with base as
-// its already-defaulted, trailing-slash-trimmed base URL and apiKey as
-// already resolved by resolveSecret. Like anthropic and unlike openai-type
-// providers, Gemini's API requires an API key on every request — a
-// resolved-empty apiKey is a constructor error here, mirroring ruling (c).
+// newGeminiAdapter returns a Gemini adapter. An empty apiKey is an error:
+// Gemini requires one.
 func newGeminiAdapter(name, base, apiKey string) (*geminiAdapter, error) {
 	if apiKey == "" {
 		return nil, fmt.Errorf("llmgateway: provider %q: gemini requires an API key", name)
@@ -67,8 +57,7 @@ func (a *geminiAdapter) httpClient() *http.Client { return a.client }
 // requestTimeout implements providerAdapter.
 func (a *geminiAdapter) requestTimeout() time.Duration { return a.timeout }
 
-// injectAuth implements providerAdapter: Gemini's x-goog-api-key header
-// scheme. Never a no-op — the constructor already rejected an empty apiKey.
+// injectAuth sets x-goog-api-key.
 func (a *geminiAdapter) injectAuth(r *http.Request) {
 	r.Header.Set("x-goog-api-key", a.apiKey)
 }
@@ -85,44 +74,29 @@ func (a *geminiAdapter) requestHeaders(hasBody bool) http.Header {
 	return h
 }
 
-// geminiModelFromRequest reads req["model"] — already rewritten to the
-// provider's own model id by the caller, per the providerAdapter interface
-// doc — and strips a leading "models/" prefix if present, so a client (or
-// an upstream config) that already qualified the id doesn't produce a
-// doubled "models/models/..." URL.
+// geminiModelFromRequest returns req["model"] without a "models/" prefix, so
+// the URL does not double it.
 func geminiModelFromRequest(req map[string]any) string {
 	raw, _ := req["model"].(string)
 	return strings.TrimPrefix(raw, "models/")
 }
 
-// chatCompletion implements providerAdapter: translates req to a Gemini
-// generateContent/streamGenerateContent request via geminiRequestFromOpenAI,
-// then forwards the (possibly streamed) response back translated to
-// OpenAI's shape. Unlike anthropic and openai-type, the model id is never
-// part of the JSON body — Gemini puts it in the URL path — so it is read
-// once here and threaded through to both URL construction and the response
-// translation's "model" field. A translation failure — a *translateError
-// from geminiRequestFromOpenAI — is returned as-is, before any upstream
-// request is made.
+// chatCompletion translates req to generateContent or streamGenerateContent and
+// the reply back. The model goes in the URL. A translation error returns before
+// any upstream call.
 func (a *geminiAdapter) chatCompletion(ctx context.Context, w http.ResponseWriter, req map[string]any) (usage, error) {
 	model := geminiModelFromRequest(req)
-	// responseModel (ruling a, ALIAS ECHO): gatewayAliasKey, when present,
-	// is the exact id the client requested — echoed into the translated
-	// response's "model" field, distinct from model (the bare upstream id),
-	// which must keep driving the URL below unchanged. Deleted from req so
-	// it cannot leak into the upstream request body.
+	// responseModel is the client's alias, echoed in the reply; model, the
+	// upstream id, builds the URL. Delete the alias key so it does not go
+	// upstream.
 	responseModel := model
 	if alias, ok := req[gatewayAliasKey].(string); ok && alias != "" {
 		responseModel = alias
 	}
 	delete(req, gatewayAliasKey)
 	streaming, _ := req["stream"].(bool)
-	// clientAskedUsage (M1 fix): stream_options.include_usage is an
-	// OpenAI-wire field with no Gemini equivalent, so
-	// geminiRequestFromOpenAI never forwards it upstream — it must be read
-	// here, before translation, so forwardStream knows whether to
-	// synthesize the final usage-only chunk OpenAI-compatible clients
-	// expect.
+	// Gemini has no include_usage, so read it before translation, to add the
+	// usage chunk later.
 	clientAskedUsage := false
 	if streaming {
 		if so, ok := req["stream_options"].(map[string]any); ok {
@@ -137,11 +111,7 @@ func (a *geminiAdapter) chatCompletion(ctx context.Context, w http.ResponseWrite
 	warnDropped(a.warn, a.adapterName, geminiDroppedFields(req))
 
 	hdr := a.requestHeaders(true)
-	// escapedModel guards against a model id smuggling extra path segments
-	// or query syntax ("/", "?", "..") into the upstream URL — url.PathEscape
-	// leaves ordinary ids (letters, digits, ":", ".", "-") untouched, per
-	// RFC 3986's pchar grammar, so a normal model id is byte-identical after
-	// escaping.
+	// PathEscape stops a model id adding path segments or a query.
 	escapedModel := url.PathEscape(model)
 	endpoint := a.baseURL + geminiAPIPrefix + escapedModel + ":generateContent"
 	if streaming {
@@ -169,12 +139,8 @@ func (a *geminiAdapter) chatCompletion(ctx context.Context, w http.ResponseWrite
 	return a.forwardJSON(w, resp, responseModel)
 }
 
-// forwardJSON reads resp's full body (capped at maxResponseBytes),
-// translates it to an OpenAI chat.completion response via
-// openAIResponseFromGemini, and writes the translated JSON to w.
-// gatewayModel becomes the translated response's "model" field, and the
-// response's "created" timestamp is generated here — Gemini's response
-// carries neither.
+// forwardJSON translates the body to an OpenAI chat.completion with
+// gatewayModel and a local "created", and writes it.
 func (a *geminiAdapter) forwardJSON(w http.ResponseWriter, resp *http.Response, gatewayModel string) (usage, error) {
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes))
 	if err != nil {
@@ -197,24 +163,9 @@ func (a *geminiAdapter) forwardJSON(w http.ResponseWriter, resp *http.Response, 
 	return u, nil
 }
 
-// forwardStream reads body as an upstream Gemini text/event-stream,
-// translating each event via a geminiStreamState and forwarding every
-// resulting OpenAI-shaped chunk to w through a fresh sseWriter, flushing
-// per event. gatewayModel and the stream's start time become every chunk's
-// "model"/"created" fields. The terminal "[DONE]" is written once readSSE
-// returns without error, mirroring ruling (b) — Gemini's stream has no
-// distinct terminal event of its own to key off of; a clean EOF is what
-// signals the stream ended. On a translate error (a malformed chunk, or a
-// genuine stream read error), forwardStream returns without writing
-// "[DONE]".
-//
-// clientAskedUsage (M1 fix), when true, makes forwardStream write one
-// extra chunk — st.usageChunk(), empty "choices" plus the accumulated
-// usage — right before "[DONE]", the same final shape an OpenAI-type
-// upstream sends when stream_options.include_usage is set
-// (provider_openai.go's forwardStream). Gemini's own stream never carries
-// such a chunk, so this adapter synthesizes it instead of relying on
-// anything upstream.
+// forwardStream translates each event to OpenAI chunks. [DONE] is written only
+// after readSSE ends cleanly: Gemini has no terminal event. With
+// clientAskedUsage it writes the synthesized usage chunk first.
 func (a *geminiAdapter) forwardStream(w http.ResponseWriter, body io.Reader, gatewayModel string, clientAskedUsage bool) (usage, error) {
 	st := newGeminiStreamState(gatewayModel, time.Now().Unix())
 	sw := newSSEWriter(w)
@@ -243,15 +194,11 @@ func (a *geminiAdapter) forwardStream(w http.ResponseWriter, body io.Reader, gat
 	return st.usage(), nil
 }
 
-// embeddings implements providerAdapter: translates req's OpenAI "input"
-// (a string or an array of strings) to a Gemini :embedContent or
-// :batchEmbedContents request, per the embeddings mapping table, and
-// translates the response back to an OpenAI embeddings list response.
-// Embeddings never stream.
+// embeddings translates "input" to :embedContent or :batchEmbedContents and the
+// reply back.
 func (a *geminiAdapter) embeddings(ctx context.Context, w http.ResponseWriter, req map[string]any) (usage, error) {
 	model := geminiModelFromRequest(req)
-	// responseModel (ruling a, ALIAS ECHO): see chatCompletion's identical
-	// pattern above.
+	// Alias echo, as in chatCompletion.
 	responseModel := model
 	if alias, ok := req[gatewayAliasKey].(string); ok && alias != "" {
 		responseModel = alias
@@ -270,8 +217,7 @@ func (a *geminiAdapter) embeddings(ctx context.Context, w http.ResponseWriter, r
 		body = geminiEmbedContentRequest(texts[0])
 		endpoint = a.baseURL + geminiAPIPrefix + escapedModel + ":embedContent"
 	} else {
-		// geminiBatchEmbedContentsRequest still takes the unescaped bare
-		// model — it writes "models/{model}" into the JSON body, not a URL.
+		// The batch body takes the unescaped model; it is not in a URL.
 		body = geminiBatchEmbedContentsRequest(model, texts)
 		endpoint = a.baseURL + geminiAPIPrefix + escapedModel + ":batchEmbedContents"
 	}
@@ -307,15 +253,8 @@ func (a *geminiAdapter) embeddings(ctx context.Context, w http.ResponseWriter, r
 	return u, nil
 }
 
-// imagesGeneration implements providerAdapter: translates req to an Imagen
-// :predict request via geminiImagesRequestFromOpenAI, POSTs it, and
-// translates the response back to OpenAI's images.generations shape
-// (translate_gemini_images.go). Images never stream. Like
-// chatCompletion/embeddings, the model id is read from req (already
-// rewritten to the provider's own model id by the caller) and drives the
-// URL directly; an OpenAI images.generations response carries no "model"
-// field at all, so there is no alias to echo back the way chat/embeddings
-// do.
+// imagesGeneration translates to Imagen :predict and back. The reply has no
+// "model", so no alias is echoed.
 func (a *geminiAdapter) imagesGeneration(ctx context.Context, w http.ResponseWriter, req map[string]any) (usage, error) {
 	model := geminiModelFromRequest(req)
 	delete(req, gatewayAliasKey)
@@ -359,24 +298,17 @@ func (a *geminiAdapter) imagesGeneration(ctx context.Context, w http.ResponseWri
 	return usage{}, nil
 }
 
-// audioSpeech implements providerAdapter: Gemini has no OpenAI-compatible
-// text-to-speech API (spec §3, v0.2), so this never makes an upstream
-// request.
+// audioSpeech: Gemini has no compatible API; no upstream request.
 func (a *geminiAdapter) audioSpeech(_ context.Context, _ http.ResponseWriter, _ []byte, _ string) (usage, error) {
 	return usage{}, &translateError{msg: "audio speech not supported for gemini models", notSupported: true}
 }
 
-// audioTranscription implements providerAdapter: Gemini has no
-// OpenAI-compatible speech-to-text API (spec §3, v0.2), so this never
-// makes an upstream request.
+// audioTranscription: Gemini has no compatible API; no upstream request.
 func (a *geminiAdapter) audioTranscription(_ context.Context, _ http.ResponseWriter, _ []byte, _ string) (usage, error) {
 	return usage{}, &translateError{msg: "audio transcription not supported for gemini models", notSupported: true}
 }
 
-// rerank implements providerAdapter. Gemini has no rerank endpoint, so this
-// never makes an upstream request — it always returns a *translateError with
-// notSupported set, mapped to HTTP 501, the same as its other unsupported
-// operations below.
+// rerank: Gemini has none; returns a notSupported *translateError (501).
 func (a *geminiAdapter) rerank(_ context.Context, _ http.ResponseWriter, _ map[string]any) (usage, error) {
 	return usage{}, &translateError{msg: "rerank not supported for gemini models", notSupported: true}
 }
@@ -394,26 +326,16 @@ type geminiModelsListPayload struct {
 	} `json:"models"`
 }
 
-// geminiListModelsPageCap bounds how many pages listModels follows (M7
-// fix): a misbehaving upstream that always returns a non-empty
-// nextPageToken would otherwise page forever. 20 pages covers a large
-// catalog without risking an unbounded discovery loop against a single
-// provider.
+// geminiListModelsPageCap stops an upstream that always returns nextPageToken.
 const geminiListModelsPageCap = 20
 
-// geminiListModelsPageSize is the pageSize sent on every models.list page:
-// the documented maximum (default 50, at most 1000 per page). Gemini
-// requires the same parameters on every page of one listing, so it is sent
-// with the pageToken too. One request at the maximum returns the whole
-// catalog within registry.go's warmFillTimeout.
+// geminiListModelsPageSize is the documented maximum, sent on every page
+// (Gemini requires the same parameters), so one request normally fits
+// warmFillTimeout.
 const geminiListModelsPageSize = 1000
 
-// listModels implements providerAdapter: GET {base}/v1beta/models,
-// stripping the "models/" prefix off each entry's "name" to return bare
-// model ids, matching the shape openai-type and anthropic-type adapters
-// both return, following Gemini's nextPageToken cursor pagination (M7
-// fix) via the pageToken query parameter, up to geminiListModelsPageCap
-// pages.
+// listModels returns bare model ids from /v1beta/models, following
+// nextPageToken up to the page cap.
 func (a *geminiAdapter) listModels(ctx context.Context) ([]string, error) {
 	var ids []string
 	pageToken := ""
