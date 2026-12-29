@@ -16,24 +16,13 @@ import (
 	"time"
 )
 
-// dynamicConfigPath returns the path (relative to this package's directory,
-// also `go test`'s working directory) to the rendered dynamic config
-// Traefik's directory-based file provider watches — the whole directory
-// docker-compose.yml bind-mounts into both traefik1 and traefik2 at
-// /etc/traefik/dynamic (traefik.yml's providers.file.directory), rendered
-// from dynamic.yml.tmpl by `make integration-up`/`integration-keep`.
+// dynamicConfigPath is the rendered config in the directory that both Traefik containers watch
+// (traefik.yml providers.file.directory).
 func dynamicConfigPath() string {
 	return filepath.Join("traefik", "dynamic", "dynamic.yml")
 }
 
-// doJSONNonFatal is doJSON's non-fatal counterpart: every error (marshal,
-// request construction, transport, or body read) is returned to the
-// caller instead of calling t.Fatalf. It exists for the two places in this
-// file that poll in a loop — waitForModelAliasBounded and
-// settleToBaseline — where a single transient failure (a request landing
-// mid-rebuild, a dropped connection) must reset that poll's own retry
-// state and try again, never abort the whole test. A non-JSON or empty
-// body decodes to a nil map, matching doJSON's own contract.
+// doJSONNonFatal returns errors instead of failing the test, so a poll loop can retry.
 func doJSONNonFatal(method, url, apiKey string, body any) (*http.Response, map[string]any, error) {
 	var reader io.Reader
 	if body != nil {
@@ -72,10 +61,7 @@ func doJSONNonFatal(method, url, apiKey string, body any) (*http.Response, map[s
 	return resp, out, nil
 }
 
-// modelIDSet extracts the set of model ids from a GET /v1/models response
-// body's "data" array. A body that does not decode as expected yields an
-// empty set, never a panic — callers compare sets, so a malformed body
-// simply fails to match rather than crashing the poll loop it runs inside.
+// modelIDSet returns the model ids of a /v1/models body, empty for a malformed one.
 func modelIDSet(body map[string]any) map[string]bool {
 	ids := make(map[string]bool)
 	data, ok := body["data"].([]any)
@@ -92,7 +78,6 @@ func modelIDSet(body map[string]any) map[string]bool {
 	return ids
 }
 
-// sameModelIDSet reports whether a and b contain exactly the same ids.
 func sameModelIDSet(a, b map[string]bool) bool {
 	if len(a) != len(b) {
 		return false
@@ -105,16 +90,13 @@ func sameModelIDSet(a, b map[string]bool) bool {
 	return true
 }
 
-// settleConsecutivePolls is how many consecutive matching polls
-// settleToBaseline requires before declaring the live config settled —
-// one lucky poll landing between two still-in-flight rebuilds is not
-// enough evidence the config has actually stopped changing.
+// One matching poll can fall between two rebuilds, so several in a row are required.
 const settleConsecutivePolls = 3
 
-// settleToBaseline polls GET /v1/models until the baseline model set shows on settleConsecutivePolls polls in
-// a row, or the bound passes. Cleanup must wait like this: waiting only for the alias to disappear succeeds
-// at once if it never appeared, and a late rebuild can then read a half-written users.json and break the
-// plugin for every route. If the first rebuild is still pending, this only lowers the risk.
+// settleToBaseline waits until the baseline model set shows on settleConsecutivePolls polls in a row.
+// Waiting only for the alias to disappear passes at once if it never appeared, and a late rebuild can
+// then read a half-written users.json and break the plugin for every route. This only lowers that risk
+// if the first rebuild is still pending.
 func settleToBaseline(baseURL, apiKey string, baseline map[string]bool, bound time.Duration) bool {
 	consecutive := 0
 	deadline := time.Now().Add(bound)
@@ -133,17 +115,8 @@ func settleToBaseline(baseURL, apiKey string, baseline map[string]bool, bound ti
 	return false
 }
 
-// runChatLoop issues a POST /v1/chat/completions against baseURL for model
-// every interval, from goroutine start until stop is closed, then closes
-// done. Every response whose status is not 200, and every request-level
-// error, is appended to *failures under mu's protection.
-//
-// This never calls any *testing.T method: it runs on its own goroutine, and
-// testing.T.Fatal/FailNow "must be called from the goroutine running the
-// test... not from other goroutines created during the test" (testing
-// package doc) — a violation silently corrupts the test result rather than
-// failing loudly. Every outcome is instead recorded into failures and
-// asserted from the test's own goroutine after the loop stops.
+// runChatLoop posts a chat request every interval until stop closes, and records non-200s and errors.
+// It runs on its own goroutine, so it must not call testing.T methods.
 func runChatLoop(baseURL, apiKey, model string, interval time.Duration, stop <-chan struct{}, done chan<- struct{}, mu *sync.Mutex, failures *[]string) {
 	defer close(done)
 
@@ -195,15 +168,7 @@ func runChatLoop(baseURL, apiKey, model string, interval time.Duration, stop <-c
 	}
 }
 
-// waitForModelAliasBounded polls GET /v1/models on baseURL with apiKey
-// until an entry with id wantID appears, returning true — or false once
-// timeout elapses without ever seeing it. Unlike waitForModelAlias
-// (integration_test.go), a timeout here is not itself a test failure:
-// TestConfigHotReload uses the bool to choose between asserting success and
-// t.Skipf-ing a known, host-dependent limitation (the directory watch not
-// firing within this bound). Uses doJSONNonFatal, not doJSON: a transient
-// transport error during this poll must be treated as "try again", not as
-// an immediate hard failure of the whole test.
+// waitForModelAliasBounded returns false on timeout, so the caller can skip instead of fail.
 func waitForModelAliasBounded(t *testing.T, baseURL, apiKey, wantID string, timeout time.Duration) bool {
 	t.Helper()
 	deadline := time.Now().Add(timeout)
@@ -223,52 +188,11 @@ func waitForModelAliasBounded(t *testing.T, baseURL, apiKey, wantID string, time
 	return false
 }
 
-// TestConfigHotReload is item A's proof-and-parity test: Traefik's
-// directory-based file provider (traefik.yml's providers.file.directory,
-// switched from a single-file .filename specifically because a single
-// file's fsnotify watch never fires under Docker Desktop's VirtioFS bind
-// mount) must pick up a config change with no blip in service, and — when
-// it does — the newly added config must actually be live.
-//
-// Every request this test issues — the baseline chat, the sustained probe
-// loop, both /v1/models polls, and the final aliased-model chat — uses
-// hotReloadProbeKey, a dedicated user in its own "hotreload" group with a
-// 100000/min limit (dynamic.yml.tmpl), never aliceKey/"eng". "eng" is
-// shared by most of this suite's other tests and carries a much lower
-// limit (1000/min); this test's own loop alone can burn several hundred
-// requests in one run, and a 429 from that shared budget being exhausted
-// would be indistinguishable, to this test's own "zero non-200s"
-// assertion, from a genuine reload-caused blip.
-//
-// Sequence:
-//  1. Baseline: an existing model answers 200, and the live /v1/models
-//     listing is captured as the "baseline" model id set — the value
-//     step 6 below polls for once the config is restored.
-//  2. A sustained ~20rps request loop against that same model starts,
-//     recording every non-200 (runChatLoop above).
-//  3. While the loop runs, the rendered dynamic config is rewritten to add
-//     a new model alias ("aliased/hot": "gpt-mock"), written to a temp
-//     file in the same directory then os.Rename'd over the target — an
-//     atomic swap mirroring a Kubernetes ConfigMap mount's symlink swap,
-//     never an in-place truncate+rewrite a watcher could observe
-//     half-written.
-//  4. GET /v1/models is polled (bounded 30s) for "aliased/hot" to appear —
-//     this is the directory watch actually firing.
-//  5. The loop stops. The no-blip property — zero non-200s across the
-//     entire rewrite/propagation window — is asserted unconditionally,
-//     whether or not the watch fired within 30s. On the fired path this is
-//     a genuine no-blip-under-reload result; on the skip path it proves
-//     only that the stack survived an unreloaded rewrite attempt (see the
-//     Skip message below for why that distinction matters).
-//  6. Only if the watch fired: a chat request through the newly live
-//     "aliased/hot" alias must succeed (200) — proving the config that
-//     actually landed is usable, not just present in the listing.
-//
-// t.Cleanup restores the original rendered config content atomically, the
-// same way step 3 writes it, then unconditionally polls (settleToBaseline)
-// until the live /v1/models listing matches the captured baseline again —
-// see settleToBaseline's own doc comment for the outage this specifically
-// prevents.
+// TestConfigHotReload: a config change in the watched directory must apply without a failed request. A
+// directory watch is used because a single-file watch never fires on Docker Desktop VirtioFS. A
+// request loop runs while a new alias is written by atomic rename, as a Kubernetes ConfigMap swap
+// does. Zero non-200s is asserted even when the watch does not fire within 30s (the test then skips).
+// Cleanup restores the file and waits with settleToBaseline.
 func TestConfigHotReload(t *testing.T) {
 	baseReq := map[string]any{
 		"model":    "openai/gpt-mock",
@@ -308,9 +232,7 @@ func TestConfigHotReload(t *testing.T) {
 		}
 	})
 
-	// Sustained request loop: started before the config mutation below and
-	// stopped only after the poll resolves, so it spans the entire
-	// rewrite/propagation window, not just the moment of the rename.
+	// The loop spans the whole rewrite and propagation window.
 	stop := make(chan struct{})
 	done := make(chan struct{})
 	var mu sync.Mutex

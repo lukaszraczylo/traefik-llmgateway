@@ -1,20 +1,10 @@
 //go:build integration
 
-// Package integration exercises the llmgateway Traefik plugin against a
-// real Traefik v3.5 binary loading the plugin via localPlugins, real mock
-// upstreams, and a real shared Redis, all orchestrated by
-// integration/docker-compose.yml. It assumes the compose stack is already
-// up and healthy — the `integration` Makefile target starts it, waits for
-// traefik1 to answer, runs this package, then tears the stack down. To keep
-// the stack alive between runs for debugging, use `make integration-keep`
-// (or `make integration-up` followed directly by
-// `go test -tags integration ./...` from this directory), not a bare
-// `docker compose up -d --build`: integration-up first renders
-// integration/traefik/dynamic.yml from dynamic.yml.tmpl (substituting
-// INTEGRATION_REAL_BASEURL), and that generated dynamic.yml is
-// git-ignored — running docker compose directly reuses whatever stale or
-// absent dynamic.yml happens to be on disk instead of a freshly rendered
-// one.
+// Package integration tests the plugin inside a real Traefik v3.5 (localPlugins) with mock upstreams
+// and a shared Redis from docker-compose.yml. The stack must be up: `make integration` starts it, runs
+// the suite and tears it down, and `make integration-keep` leaves it up. Do not start it with `docker
+// compose up` alone: integration-up renders the git-ignored traefik/dynamic/dynamic.yml from
+// dynamic.yml.tmpl first.
 package integration
 
 import (
@@ -41,40 +31,22 @@ const (
 	bobKey   = "sk-int-bob"   // limited group (requestsPerMinute: 3), file-sourced user
 	carolKey = "sk-int-carol" // added to users.json mid-run by TestUsersFileHotReload
 	adminKey = "sk-int-admin" // eng group, inline user, admin: true (spec §4, v0.2)
-	// hotReloadProbeKey belongs to a dedicated "hotreload" group
-	// (requestsPerMinute: 100000, dynamic.yml.tmpl) — used only by
-	// TestConfigHotReload's sustained request loop and its /v1/models
-	// polls (config_hot_reload_test.go), isolated from "eng"'s shared,
-	// much lower per-minute bucket so that loop's volume can never
-	// masquerade as a reload-caused failure via a budget-exhaustion 429.
+	// hotReloadProbeKey belongs to its own "hotreload" group (100000 requests/min), so
+	// TestConfigHotReload's request loop never gets a budget 429 from "eng".
 	hotReloadProbeKey = "sk-int-hotreload"
-	// daveKey is the one user of the "restricted" group (models and passthroughPaths set), used to exercise both
-	// passthrough checks under Yaegi.
+	// daveKey is the user of the "restricted" group (models and passthroughPaths set).
 	daveKey = "sk-int-dave"
-	// erinKey belongs to "eng" like alice, but is used ONLY by
-	// TestLastSeenVisibleAcrossReplicas: last-seen writes are throttled
-	// to once per 60s per (scope, replica) IN-PROCESS (lastSeenGate,
-	// limits.go) — state flushRedis's own Redis FLUSHALL never touches,
-	// since it lives in the plugin process's own memory, not Redis. This
-	// whole suite runs in well under 60s, and alice already makes many
-	// requests through replica 1 in earlier tests, so a second alice
-	// request there would find the gate already "due" from one of those
-	// and skip the write entirely — a false negative that has nothing to
-	// do with whether last-seen itself works. A dedicated identity no
-	// other test ever touches guarantees this test's own request is
-	// genuinely alice-for-erin's first ever on replica 1.
+	// Only TestLastSeenVisibleAcrossReplicas uses erinKey: last-seen writes are throttled in process
+	// memory, which flushRedis does not clear, so a key already used on replica 1 would skip the
+	// write.
 	erinKey = "sk-int-erin"
 )
 
-// composeFile returns the path to docker-compose.yml relative to this
-// package's directory, which is also `go test`'s working directory.
+// composeFile is relative to the package directory, the working directory of `go test`.
 func composeFile() string { return "docker-compose.yml" }
 
-// doJSON issues one JSON request, returning the raw *http.Response
-// (headers and status code still valid — its body has already been read
-// and closed) alongside the decoded JSON body. A non-JSON or empty body
-// decodes to a nil map rather than failing the test; callers that require
-// a body assert on it themselves.
+// doJSON returns the response with its body already read and closed. A non-JSON or empty body decodes
+// to a nil map.
 func doJSON(t *testing.T, method, url, apiKey string, body any) (*http.Response, map[string]any) {
 	t.Helper()
 
@@ -115,11 +87,7 @@ func doJSON(t *testing.T, method, url, apiKey string, body any) (*http.Response,
 	return resp, out
 }
 
-// buildMultipartAudio builds a multipart/form-data body carrying a dummy
-// "file" part and a "model" part set to model, mirroring what an
-// OpenAI-SDK client sends to POST /v1/audio/transcriptions. It returns the
-// encoded body and its matching Content-Type (including the boundary
-// parameter multipart.Writer generated).
+// buildMultipartAudio returns a multipart body with "file" and "model" parts, and its Content-Type.
 func buildMultipartAudio(t *testing.T, model string) ([]byte, string) {
 	t.Helper()
 	var buf bytes.Buffer
@@ -140,9 +108,7 @@ func buildMultipartAudio(t *testing.T, model string) ([]byte, string) {
 	return buf.Bytes(), mw.FormDataContentType()
 }
 
-// doMultipart issues one multipart/form-data POST, mirroring doJSON's
-// contract: the returned *http.Response has already had its body read and
-// closed, and a non-JSON or empty body decodes to a nil map.
+// doMultipart is the multipart form of doJSON.
 func doMultipart(t *testing.T, url, apiKey, contentType string, body []byte) (*http.Response, map[string]any) {
 	t.Helper()
 
@@ -170,9 +136,6 @@ func doMultipart(t *testing.T, url, apiKey, contentType string, body []byte) (*h
 	return resp, out
 }
 
-// firstChoiceContent extracts choices[0].message.content from an
-// OpenAI-shaped chat completion response body, failing the test if the
-// shape doesn't match.
 func firstChoiceContent(t *testing.T, body map[string]any) string {
 	t.Helper()
 	choices, ok := body["choices"].([]any)
@@ -191,8 +154,6 @@ func firstChoiceContent(t *testing.T, body map[string]any) string {
 	return content
 }
 
-// waitForHealthy polls url with apiKey until it answers 200 or timeout
-// elapses.
 func waitForHealthy(t *testing.T, url, apiKey string, timeout time.Duration) {
 	t.Helper()
 	deadline := time.Now().Add(timeout)
@@ -220,8 +181,8 @@ func waitForHealthy(t *testing.T, url, apiKey string, timeout time.Duration) {
 	t.Fatalf("%s did not become healthy within %s (last status=%d, last error=%v)", url, timeout, lastStatus, lastErr)
 }
 
-// waitForModelAlias polls GET /v1/models until wantID is listed. A 200 alone only proves that some generation
-// of dynamic.yml loaded, maybe one without the alias.
+// waitForModelAlias polls until wantID is listed. A 200 alone can come from a dynamic.yml without the
+// alias.
 func waitForModelAlias(t *testing.T, baseURL, apiKey, wantID string, timeout time.Duration) {
 	t.Helper()
 	deadline := time.Now().Add(timeout)
@@ -243,9 +204,8 @@ func waitForModelAlias(t *testing.T, baseURL, apiKey, wantID string, timeout tim
 	t.Fatalf("GET %s/v1/models never listed alias %q within %s, last body=%#v", baseURL, wantID, timeout, lastBody)
 }
 
-// checkNoPluginErrors greps docker compose's captured logs for service,
-// failing if no plugin-loading message appears at all, or if any
-// plugin-related line is logged at error level.
+// checkNoPluginErrors fails when the service log has no plugin-loading line or has a plugin error
+// line.
 func checkNoPluginErrors(t *testing.T, service string) {
 	t.Helper()
 	out, err := exec.Command("docker", "compose", "-f", composeFile(), "logs", service).CombinedOutput()
@@ -266,10 +226,6 @@ func checkNoPluginErrors(t *testing.T, service string) {
 	}
 }
 
-// TestPluginLoads covers integration test 1: the plugin loads inside a
-// real Traefik binary with no plugin errors logged, and an authenticated
-// GET /v1/models returns the models discovery pulled from the mock
-// upstreams at plugin construction.
 func TestPluginLoads(t *testing.T) {
 	waitForHealthy(t, traefik1URL+"/v1/models", aliceKey, 120*time.Second)
 	waitForHealthy(t, traefik2URL+"/v1/models", aliceKey, 120*time.Second)
@@ -287,8 +243,7 @@ func TestPluginLoads(t *testing.T) {
 	}
 }
 
-// TestUnifiedChatAllProviders runs a unified chat completion against each mock upstream. The anthropic and
-// gemini translation paths run under real Yaegi here.
+// The anthropic and gemini translations run under Yaegi here.
 func TestUnifiedChatAllProviders(t *testing.T) {
 	openaiReq := map[string]any{
 		"model":    "openai/gpt-mock",
@@ -319,9 +274,7 @@ func TestUnifiedChatAllProviders(t *testing.T) {
 
 	geminiReq := map[string]any{
 		"model": "gemini/gemini-mock",
-		// max_tokens exercises translate_gemini.go's hasMaxTokens=true
-		// branch (see its comment on the yaegi multi-value-assignment
-		// workaround) under real Traefik + Yaegi, not just go test.
+		// max_tokens exercises the hasMaxTokens branch of translate_gemini.go under Yaegi.
 		"max_tokens": 64,
 		"messages":   []map[string]any{{"role": "user", "content": "hi"}},
 	}
@@ -337,18 +290,12 @@ func TestUnifiedChatAllProviders(t *testing.T) {
 	}
 }
 
-// TestModelAliases proves alias resolution under Traefik and Yaegi, including the different model echo per
-// provider type.
+// TestModelAliases checks alias resolution under Yaegi, with a different model echo per provider type.
 func TestModelAliases(t *testing.T) {
 	// A healthy 200 is not enough; see waitForModelAlias.
 	waitForModelAlias(t, traefik1URL, aliceKey, "aliased/mock", 30*time.Second)
 
-	// openai-type: the upstream response is forwarded verbatim
-	// (provider_openai.go), so its "model" field carries whatever the
-	// mock echoes back — the resolved upstream id "gpt-mock", not the
-	// alias. Correctness here is 200 + real content + the cache header
-	// unified routes always set, not the "model" field (documented v0.1
-	// passthrough asymmetry, unchanged by aliasing).
+	// openai-type responses are forwarded verbatim, so "model" is the upstream id, not the alias.
 	openaiReq := map[string]any{
 		"model":    "aliased/mock",
 		"messages": []map[string]any{{"role": "user", "content": "hi"}},
@@ -364,9 +311,7 @@ func TestModelAliases(t *testing.T) {
 		t.Error("aliased openai chat: X-Llmgw-Cache header missing, want \"miss\" or \"hit\"")
 	}
 
-	// anthropic-type: translate_anthropic.go builds its own response
-	// envelope and echoes the client's exact requested id (the alias)
-	// back into "model" — this DOES surface the alias.
+	// The anthropic translation echoes the requested alias in "model".
 	anthropicReq := map[string]any{
 		"model":    "aliased/claude",
 		"messages": []map[string]any{{"role": "user", "content": "hi"}},
@@ -383,10 +328,9 @@ func TestModelAliases(t *testing.T) {
 	}
 }
 
-// TestStreamingIncrementalityProbe checks streamed content always: all 5 mock chunks in order, then [DONE].
-// The timing check (at least 3 inter-chunk gaps of 100ms or more, over raw TCP) runs only with
-// INTEGRATION_STREAMING=1 and is known to fail: Yaegi cannot see http.Flusher on the compiled ResponseWriter
-// (traefik/traefik#10269, traefik/yaegi#1600), so the plugin cannot force a flush.
+// Content is always checked: 5 chunks, then [DONE]. The timing check runs only with
+// INTEGRATION_STREAMING=1 and is known to fail: Yaegi cannot see http.Flusher on the compiled
+// ResponseWriter (traefik/traefik#10269, traefik/yaegi#1600).
 func TestStreamingIncrementalityProbe(t *testing.T) {
 	assertStreamingContent(t)
 
@@ -401,10 +345,6 @@ func TestStreamingIncrementalityProbe(t *testing.T) {
 	}
 }
 
-// assertStreamingContent issues one streaming chat completion against the
-// mock openai upstream from the host side and verifies its SSE body
-// carries the mock's 5 delta chunks — "Hel", "lo", " wor", "ld", "!" — in
-// order, followed by the terminal "[DONE]" event.
 func assertStreamingContent(t *testing.T) {
 	t.Helper()
 
@@ -453,11 +393,7 @@ func assertStreamingContent(t *testing.T) {
 	}
 }
 
-// flushRedis clears every key in the shared Redis so a rate-limit test
-// starts from a known-empty state. Required for idempotence when re-run
-// against a stack `make integration-keep` left up from a previous run —
-// without this, a stale counter left over from that earlier run could
-// make the very first request of this run already report 429.
+// flushRedis clears Redis, so counters left in a stack from an earlier run cannot cause a 429.
 func flushRedis(t *testing.T) {
 	t.Helper()
 	out, err := exec.Command("docker", "compose", "-f", composeFile(), "exec", "-T", "redis", "redis-cli", "FLUSHALL").CombinedOutput()
@@ -466,11 +402,8 @@ func flushRedis(t *testing.T) {
 	}
 }
 
-// redisKeys returns every key in the shared Redis matching pattern (a
-// redis-cli KEYS glob), via the same docker compose exec pattern
-// flushRedis uses above. KEYS is O(n) and blocks Redis briefly — fine
-// against this suite's tiny keyspace, and used only for a one-off test
-// assertion, never on a hot path.
+// redisKeys returns the keys that match a glob. KEYS blocks Redis, which is fine for this small
+// keyspace.
 func redisKeys(t *testing.T, pattern string) []string {
 	t.Helper()
 	out, err := exec.Command("docker", "compose", "-f", composeFile(), "exec", "-T", "redis", "redis-cli", "KEYS", pattern).CombinedOutput()
@@ -486,10 +419,7 @@ func redisKeys(t *testing.T, pattern string) []string {
 	return keys
 }
 
-// TestCrossReplicaLimits covers integration test 4: bob's limited group
-// (requestsPerMinute: 3) is enforced globally across both Traefik
-// "replicas" via the Redis they share, regardless of which one a given
-// request lands on.
+// bob's group (requestsPerMinute: 3) is enforced across both replicas through Redis.
 func TestCrossReplicaLimits(t *testing.T) {
 	flushRedis(t)
 
@@ -532,18 +462,9 @@ func TestCrossReplicaLimits(t *testing.T) {
 	}
 }
 
-// TestCrossReplicaEventsAndOverview covers plan section 5's own
-// "two-replica" integration bullet (v0.3 dashboard task, F3/F4/F9): a
-// rate-limit rejection recorded on replica 1 must be readable through
-// replica 2's own GET /admin/api/events (source "redis" — proving the
-// shared Redis-backed mirror, not merely replica 1's own local ring,
-// answers replica 2's read), attributed to replica 1's own replica id;
-// each replica's own GET /admin/api/overview reports a DIFFERENT replica
-// id (Q9: os.Hostname() -> $HOSTNAME -> "unknown" — two distinct
-// containers); and the fleet-wide total.rejectionsPerDay counter (F4, Q6:
-// "attribute rejections to total/all too") reads identically through
-// either replica, since both read the SAME shared Redis counter, not a
-// per-process one.
+// A rejection on replica 1 must be readable through replica 2's events API (source "redis"), with
+// replica 1's id. The replicas report different replica ids, and total.rejectionsPerDay reads the same
+// on both.
 func TestCrossReplicaEventsAndOverview(t *testing.T) {
 	flushRedis(t)
 
@@ -568,10 +489,7 @@ func TestCrossReplicaEventsAndOverview(t *testing.T) {
 		t.Fatalf("GET /admin/api/overview: replica1 = %q, replica2 = %q, want two distinct replica ids (two separate containers)", replica1, replica2)
 	}
 
-	// Exhaust bob's shared requestsPerMinute:3 bucket, all four requests
-	// against replica 1 ONLY (unlike TestCrossReplicaLimits, above, which
-	// deliberately alternates), so the resulting rate_limit event is
-	// unambiguously attributed to replica1's own id.
+	// All requests go to replica 1, so the rate_limit event carries its id.
 	reqBody := map[string]any{
 		"model":    "openai/gpt-mock",
 		"messages": []map[string]any{{"role": "user", "content": "hi"}},
@@ -591,9 +509,7 @@ func TestCrossReplicaEventsAndOverview(t *testing.T) {
 		t.Fatal("want at least one 429 among 4 requests against bob's requestsPerMinute:3 bucket on replica 1")
 	}
 
-	// Read GET /admin/api/events THROUGH REPLICA 2 — proving the shared
-	// Redis mirror, not just replica 1's own local ring, carries the
-	// event.
+	// Read through replica 2: the Redis mirror, not replica 1's local ring.
 	eventsResp, eventsBody := doJSON(t, http.MethodGet, traefik2URL+"/admin/api/events?limit=10", adminKey, nil)
 	if eventsResp.StatusCode != http.StatusOK {
 		t.Fatalf("GET %s/admin/api/events: status = %d, body=%#v", traefik2URL, eventsResp.StatusCode, eventsBody)
@@ -616,8 +532,6 @@ func TestCrossReplicaEventsAndOverview(t *testing.T) {
 		t.Fatalf("GET %s/admin/api/events: events[0].replica = %q, want %q (replica 1, where the rejection actually happened)", traefik2URL, eventReplica, replica1)
 	}
 
-	// total.rejectionsPerDay (F4) must read identically through either
-	// replica.
 	usage1Resp, usage1Body := doJSON(t, http.MethodGet, traefik1URL+"/admin/api/usage", adminKey, nil)
 	if usage1Resp.StatusCode != http.StatusOK {
 		t.Fatalf("GET %s/admin/api/usage: status = %d, body=%#v", traefik1URL, usage1Resp.StatusCode, usage1Body)
@@ -638,10 +552,7 @@ func TestCrossReplicaEventsAndOverview(t *testing.T) {
 	}
 }
 
-// TestUsersFileHotReload covers integration test 5: appending a new user
-// to the file-sourced users.json (bind-mounted read-only into both
-// Traefik containers, edited here on the host) makes their key valid
-// within the plugin's reload window, with no restart.
+// A user appended to users.json works within the reload window, without a restart.
 func TestUsersFileHotReload(t *testing.T) {
 	usersPath := filepath.Join("users", "users.json")
 
@@ -655,9 +566,7 @@ func TestUsersFileHotReload(t *testing.T) {
 		}
 	})
 
-	// carol lands in "eng", not bob's "limited" group: TestCrossReplicaLimits
-	// runs earlier and deliberately exhausts "limited"'s shared per-minute
-	// bucket, which would make polling below flake if carol shared it.
+	// carol joins "eng": TestCrossReplicaLimits has exhausted "limited".
 	updated := `{"users":[` +
 		`{"name":"bob","group":"limited","apiKey":"sk-int-bob"},` +
 		`{"name":"carol","group":"eng","apiKey":"sk-int-carol"}` +
@@ -666,23 +575,8 @@ func TestUsersFileHotReload(t *testing.T) {
 		t.Fatalf("write users.json: %v", err)
 	}
 
-	// 60s, not the plugin's 5s reload throttle alone: this is a real docker
-	// compose stack, not an in-process unit test. On Docker Desktop for
-	// macOS, VirtioFS's host-write-to-guest-read propagation for a
-	// bind-mounted file is NOT bounded by the plugin's own reload logic —
-	// direct measurement (writing users.json on the host and polling the
-	// container's view of it via `docker compose exec`, independent of this
-	// plugin entirely) showed convergence times from under 1s up to ~18s,
-	// and one captured real run of this test took ~26s end to end (traefik1
-	// logged repeated "unexpected end of JSON input" reload errors — a torn
-	// read of an in-flight VirtioFS content update — every ~5s until the
-	// guest's view finally caught up). That is a VirtioFS-level cache
-	// staleness/coherency artifact of this host/mount combination, not a
-	// plugin bug: users_file.go already re-opens and re-reads the file by
-	// path on every reload (see its own comment), which is the correct,
-	// production-safe pattern for a Kubernetes ConfigMap/Secret atomic
-	// symlink-swap update too. 60s gives >2x margin over the worst
-	// convergence time observed so far.
+	// 60s, far above reloadEvery: on Docker Desktop for macOS, VirtioFS can take tens of seconds to
+	// show a host write in the container, and a reload can read a torn file until then.
 	start := time.Now()
 	deadline := start.Add(60 * time.Second)
 	var lastStatus int
@@ -698,10 +592,8 @@ func TestUsersFileHotReload(t *testing.T) {
 	t.Fatalf("carol's key did not become valid within 60s of users.json changing (last status=%d)", lastStatus)
 }
 
-// TestPassthroughAndMCPStream covers integration test 6: native passthrough
-// forwards a request with the provider's own configured key injected (the
-// client's gateway key never reaches the upstream), and the MCP target
-// proxy reverse-proxies an SSE stream through unmodified.
+// Passthrough injects the provider key (the client key never reaches the upstream), and the MCP proxy
+// passes an SSE stream unmodified.
 func TestPassthroughAndMCPStream(t *testing.T) {
 	reqBody := map[string]any{
 		"model":    "gpt-mock",
@@ -740,9 +632,7 @@ func TestPassthroughAndMCPStream(t *testing.T) {
 	}
 }
 
-// TestPassthroughModelAndPathRestriction drives the "restricted" group through native passthrough under
-// Yaegi: allowed model on allowed path (200), denied model on that path (403), allowed model on a denied path
-// (403, so only the path check can explain it).
+// The "restricted" group under Yaegi: allowed model and path 200, denied model 403, denied path 403.
 func TestPassthroughModelAndPathRestriction(t *testing.T) {
 	allowedBody := map[string]any{
 		"model":    "gpt-mock",
@@ -762,9 +652,7 @@ func TestPassthroughModelAndPathRestriction(t *testing.T) {
 		t.Fatalf("denied model, allowed path: status = %d, want 403, body=%#v", resp.StatusCode, body)
 	}
 
-	// "v1/embeddings" is not in passthroughPaths (["v1/chat/completions"]);
-	// the model ("gpt-mock") is the allowed one, so a 403 here can only
-	// come from the path check, not the model check.
+	// The model is allowed and the path is not, so only the path check can give this 403.
 	deniedPathBody := map[string]any{"model": "gpt-mock", "input": "hi"}
 	resp, body = doJSON(t, http.MethodPost, traefik1URL+"/openai/v1/embeddings", daveKey, deniedPathBody)
 	if resp.StatusCode != http.StatusForbidden {
@@ -772,9 +660,9 @@ func TestPassthroughModelAndPathRestriction(t *testing.T) {
 	}
 }
 
-// TestFederatedMCP: POST /mcp merges tools/list of the lenient "tool" server and the strict "toolstrict"
-// server (answers only after the handshake retry), then routes tools/call by the "<serverName>_" prefix. It
-// covers the fan-out goroutines under Yaegi.
+// POST /mcp merges tools/list of "tool" and of "toolstrict", which answers only after a handshake
+// retry. tools/call routes by the "<serverName>_" prefix. This covers the fan-out goroutines under
+// Yaegi.
 func TestFederatedMCP(t *testing.T) {
 	listReq := map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/list"}
 	resp, body := doJSON(t, http.MethodPost, traefik1URL+"/mcp", aliceKey, listReq)
@@ -832,12 +720,8 @@ func TestFederatedMCP(t *testing.T) {
 	}
 }
 
-// TestRealUpstreamSmoke covers integration test 7 (optional): a live round
-// trip through a second middleware config carrying a keyless openai-type
-// "uni" provider pointed at the operator's real gateway. Gated on
-// INTEGRATION_REAL=1 and skipped, rather than failed, on any network or
-// upstream problem — this is a smoke test of live infrastructure this
-// suite does not own, not a correctness check on the plugin.
+// Optional live call through a keyless "uni" provider to the operator's real gateway. Runs only with
+// INTEGRATION_REAL=1 and skips on an upstream problem.
 func TestRealUpstreamSmoke(t *testing.T) {
 	if os.Getenv("INTEGRATION_REAL") != "1" {
 		t.Skip("INTEGRATION_REAL not set to 1; skipping real-upstream smoke test")
@@ -883,24 +767,11 @@ func TestRealUpstreamSmoke(t *testing.T) {
 	}
 }
 
-// --- retry, cache, images/audio, admin ---
+// --- retry, cache, images and audio, admin ---
 
-// TestRetryFlakyRecovers covers v0.2 integration coverage: the "flaky"
-// mock provider (dynamic.yml.tmpl) fails its first request with 503 and
-// succeeds on its second; with retry.enabled (dynamic.yml.tmpl's
-// top-level retry block) the client sees a single 200. The mock's own
-// "mock_attempt" response field — forwarded verbatim by the openai-type
-// adapter's passthrough (forwardJSON, provider_openai.go) — proves the
-// retry made exactly two upstream tries, not merely that the mock
-// happened to succeed on a fresh process.
-//
-// Resets the mock's hit counter first via POST /flaky/reset — reachable
-// through the "flaky" provider's own native passthrough route
-// (routes_passthrough.go), which reaches handleFlakyReset
-// (integration/mock/main.go) — so this test reproduces the same
-// forced-503-then-success sequence on every run, including a re-run
-// against an already-up `make integration-keep` stack with no
-// mockopenai restart.
+// The "flaky" mock fails its first request with 503. With retry enabled the client sees one 200, and
+// mock_attempt proves two upstream tries. POST /flaky/reset goes first, through the provider's
+// passthrough route, so a re-run on a kept stack behaves the same.
 func TestRetryFlakyRecovers(t *testing.T) {
 	resetResp, resetBody := doJSON(t, http.MethodPost, traefik1URL+"/flaky/reset", aliceKey, nil)
 	if resetResp.StatusCode != http.StatusOK {
@@ -927,9 +798,7 @@ func TestRetryFlakyRecovers(t *testing.T) {
 	}
 }
 
-// adminUsageEntry issues GET /admin/api/usage as adminKey and returns the
-// named user's or group's raw JSON entry. kind is "users" or "groups" —
-// the top-level keys adminUsageResponse (admin.go) marshals to.
+// adminUsageEntry returns the named entry from GET /admin/api/usage. kind is "users" or "groups".
 func adminUsageEntry(t *testing.T, kind, id string) map[string]any {
 	t.Helper()
 	resp, body := doJSON(t, http.MethodGet, traefik1URL+"/admin/api/usage", adminKey, nil)
@@ -950,10 +819,7 @@ func adminUsageEntry(t *testing.T, kind, id string) map[string]any {
 	return nil
 }
 
-// adminProviderModels finds name's own "models" array within providers (an
-// already-decoded GET /admin/api/overview "providers" list) and returns it
-// as a []string — the provider-model-accordion feature's field
-// (adminProviderView.Models, admin.go).
+// adminProviderModels returns the "models" list of provider name.
 func adminProviderModels(t *testing.T, providers []any, name string) []string {
 	t.Helper()
 	for _, p := range providers {
@@ -978,16 +844,12 @@ func adminProviderModels(t *testing.T, providers []any, name string) []string {
 	return nil
 }
 
-// adminTotalTokensPerDay sums tokensInPerDay and tokensOutPerDay of an admin usage entry.
 func adminTotalTokensPerDay(entry map[string]any) float64 {
 	in, _ := entry["tokensInPerDay"].(float64)
 	out, _ := entry["tokensOutPerDay"].(float64)
 	return in + out
 }
 
-// adminUsageHistory issues GET /admin/api/usage/history as adminKey for
-// scope/metric/window and returns the decoded response body — the v0.2
-// data-layer task's third admin API.
 func adminUsageHistory(t *testing.T, scope, metric, window string) map[string]any {
 	t.Helper()
 	url := traefik1URL + "/admin/api/usage/history?scope=" + scope + "&metric=" + metric + "&window=" + window
@@ -998,13 +860,8 @@ func adminUsageHistory(t *testing.T, scope, metric, window string) map[string]an
 	return body
 }
 
-// TestResponseCache covers v0.2 integration coverage: two identical chat
-// completions get X-Llmgw-Cache: miss then hit, and the admin usage API
-// (spec §4) proves the hit added zero tokens — only the miss's real
-// upstream call did (spec §2's "cached hits increment request counters,
-// never token/cost counters"). The request content is a unique string
-// found nowhere else in this suite, so this test's result never depends
-// on what any other test cached first.
+// Two identical requests give miss then hit, and the hit adds no tokens. The content is unique in this
+// suite, so no other test has cached it.
 func TestResponseCache(t *testing.T) {
 	reqBody := map[string]any{
 		"model":    "openai/gpt-mock",
@@ -1047,10 +904,7 @@ func TestResponseCache(t *testing.T) {
 	}
 }
 
-// TestImagesGenerations covers v0.2 integration coverage: POST
-// /v1/images/generations native-forwards through the mock openai
-// upstream, and translates through Imagen's :predict for a gemini-routed
-// model (translate_gemini_images.go).
+// An openai model forwards natively. A gemini model translates to Imagen :predict.
 func TestImagesGenerations(t *testing.T) {
 	openaiReq := map[string]any{
 		"model":  "openai/gpt-mock",
@@ -1090,9 +944,7 @@ func TestImagesGenerations(t *testing.T) {
 	}
 }
 
-// TestAudioSpeech covers v0.2 integration coverage: POST /v1/audio/speech
-// round-trips a binary response byte-for-byte, with its Content-Type
-// forwarded (audioSpeech, provider_openai.go).
+// The binary response and its Content-Type round-trip unchanged.
 func TestAudioSpeech(t *testing.T) {
 	reqBody := map[string]any{
 		"model": "openai/gpt-mock",
@@ -1131,15 +983,8 @@ func TestAudioSpeech(t *testing.T) {
 	}
 }
 
-// TestAudioTranscriptions covers the review wave's highest-value Yaegi gap:
-// POST /v1/audio/transcriptions' multipart handling under real
-// Traefik+Yaegi. A provider-prefixed model ("openai/gpt-mock") drives
-// rewriteMultipartModel (routes_media.go), which rebuilds the multipart
-// body with the "model" part rewritten to the resolved bare upstream id
-// before it reaches the mock — asserted via mock/main.go's
-// handleOpenAIAudioTranscriptions echoing "model_received" back. A second,
-// already-bare request ("gpt-mock") exercises the byte-identical replay
-// path instead: no rebuild, same bare id reported back verbatim.
+// Multipart handling under Yaegi: a provider-prefixed model makes rewriteMultipartModel rebuild the
+// body, and a bare model is replayed byte for byte. The mock echoes "model_received".
 func TestAudioTranscriptions(t *testing.T) {
 	t.Run("provider-prefixed model is rewritten before upload", func(t *testing.T) {
 		body, contentType := buildMultipartAudio(t, "openai/gpt-mock")
@@ -1164,31 +1009,14 @@ func TestAudioTranscriptions(t *testing.T) {
 	})
 }
 
-// adminCSPHeader mirrors admin.go's adminCSP constant byte-for-byte. This
-// package is a separate Go module (integration/go.mod) and cannot import
-// the plugin's unexported const, so the value is duplicated by hand;
-// TestAdminAssetCSP below compares it against a real header the running
-// plugin sent, so a drift between the two shows up as a test failure
-// immediately, not as a silent divergence.
+// adminCSPHeader copies admin.go's adminCSP, because this separate module cannot import it.
+// TestAdminAssetCSP compares it with the real header.
 const adminCSPHeader = "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; frame-ancestors 'none'; base-uri 'none'; form-action 'none'"
 
-// adminAssetSrcRe extracts the `src` attribute of the first `<script>` tag
-// in the served /admin shell — the built Vue app's own entry-point asset
-// reference.
+// adminAssetSrcRe captures the src of the first script tag.
 var adminAssetSrcRe = regexp.MustCompile(`<script[^>]+src="([^"]+)"`)
 
-// TestAdminAssetCSP proves the Content-Security-Policy header under the
-// REAL, shipped pipeline: a Vite build baked into the plugin binary by
-// webui/generate.mjs, served by a real Traefik v3.5 process interpreting
-// the plugin with Yaegi — not the in-process httptest handler
-// admin_test.go's unit tests use. It fetches GET /admin, extracts the
-// asset URL its own <script src="..."> tag names, fetches that asset, and
-// asserts both responses carry the exact adminCSP string. Combined with
-// generate.mjs's own build-time assertion and admin_test.go's
-// TestAdminIndexHTML_NoInlineAssets (both check the CSP invariant holds —
-// no inline script/style — this test checks the header itself is what
-// actually reaches the wire), the loop from "build" to "real HTTP
-// response" is closed.
+// The page and its script asset, served by Traefik with Yaegi, both carry adminCSP.
 func TestAdminAssetCSP(t *testing.T) {
 	pageResp, err := http.Get(traefik1URL + "/admin")
 	if err != nil {
@@ -1228,16 +1056,8 @@ func TestAdminAssetCSP(t *testing.T) {
 	}
 }
 
-// TestAdminDashboard covers v0.2 integration coverage (spec §4): the
-// unauthenticated HTML shell carries no data, the two JSON routes gate
-// on admin vs. non-admin vs. unauthenticated, and GET /admin/api/usage
-// reflects the REAL LLM traffic this suite has generated by the time this
-// test runs — deliberately placed near the end of the file (Go runs
-// tests in source order with no -shuffle in this suite's Makefile
-// target) so alice's own request counters are already non-zero. It also
-// asserts the stats-exclusion directive's other half: the admin key
-// itself, used throughout this suite only to call /admin/api/* routes,
-// must show exactly 0 requestsPerDay — admin traffic is never counted.
+// The HTML shell needs no auth, the JSON routes are admin only, and usage shows the traffic this suite
+// made. Keep it late in the file: it relies on source order. The admin key must show 0 requestsPerDay.
 func TestAdminDashboard(t *testing.T) {
 	pageReq, err := http.NewRequest(http.MethodGet, traefik1URL+"/admin", nil)
 	if err != nil {
@@ -1273,13 +1093,7 @@ func TestAdminDashboard(t *testing.T) {
 		t.Fatalf("GET /admin/api/overview: expected a non-empty providers list, got %#v", overviewBody)
 	}
 
-	// provider-model-accordion feature: each provider's own "models" array
-	// (registry.go's providerSnapshot.models, admin.go's
-	// adminProviderView.Models) drives the dashboard's expandable provider
-	// row. "openai" (dynamic.yml.tmpl) configures an explicit
-	// models: ["gpt-mock"] — present under real Traefik+Yaegi regardless
-	// of whether discovery has added anything else, unlike a
-	// discovery-only model this suite cannot control the timing of.
+	// "openai" sets models: ["gpt-mock"] explicitly, so it is listed whatever discovery has done.
 	openaiModels := adminProviderModels(t, providers, "openai")
 	if !slices.Contains(openaiModels, "gpt-mock") {
 		t.Errorf("openai provider models = %v, want it to contain %q (dynamic.yml.tmpl's explicit model)", openaiModels, "gpt-mock")
@@ -1294,28 +1108,14 @@ func TestAdminDashboard(t *testing.T) {
 	if reqDay, _ := aliceUsage["requestsPerDay"].(float64); reqDay <= 0 {
 		t.Errorf("alice requestsPerDay = %v, want > 0 (this suite's own earlier real-LLM traffic)", reqDay)
 	}
-	// Stats-exclusion directive (progress ledger, 2026-08-21): admin routes
-	// never call checkAndCount, so the admin key — used throughout this
-	// suite ONLY to call /admin/api/* (adminUsageEntry/adminUsageHistory,
-	// plus this test's own overview/usage calls above) — must show exactly
-	// 0 requestsPerDay despite having issued many requests by this point in
-	// the run. This inverts the pre-directive assertion here, which
-	// expected admin's own admin-API calls to count like any other route.
+	// Admin routes never call checkAndCount, so the admin key has 0 requestsPerDay.
 	adminUsage := adminUsageEntry(t, "users", "admin")
 	if reqDay, _ := adminUsage["requestsPerDay"].(float64); reqDay != 0 {
 		t.Errorf("admin requestsPerDay = %v, want 0 (admin routes never call checkAndCount)", reqDay)
 	}
 
-	// v0.2 data-layer task: GET /admin/api/usage/history's hour series for
-	// alice and for the synthetic total scope both must show non-zero
-	// traffic, reflecting the real requests this suite already generated
-	// (TestRetryFlakyRecovers, TestResponseCache, ...) against a real
-	// Redis-backed limiter, not just a unit-test stub. Summed across every
-	// returned point (review sweep, 2026-08-21), not just the last one: an
-	// hour rollover landing between this suite's earlier traffic and this
-	// very read would otherwise split the count across two buckets and
-	// leave the current (now-empty) one at zero — a real flake this
-	// integration run cannot control the wall-clock timing of.
+	// Hour history for alice and total must be non-zero. Sum all points: an hour rollover can leave
+	// the current bucket empty.
 	for _, scope := range []string{"user:alice", "total"} {
 		hist := adminUsageHistory(t, scope, "req", "hour")
 		if got, _ := hist["scope"].(string); got != scope {
@@ -1340,8 +1140,8 @@ func TestAdminDashboard(t *testing.T) {
 	}
 }
 
-// TestLastSeenVisibleAcrossReplicas: a request on replica 1 must show a non-zero lastSeen through replica 2,
-// so the value comes from the shared Redis.
+// A request on replica 1 must show a non-zero lastSeen through replica 2, so the value comes from
+// Redis.
 func TestLastSeenVisibleAcrossReplicas(t *testing.T) {
 	flushRedis(t)
 
@@ -1376,9 +1176,7 @@ func TestLastSeenVisibleAcrossReplicas(t *testing.T) {
 	}
 }
 
-// performanceRowCount finds id's own "count" field within body's "rows"
-// array (GET /admin/api/performance's response shape) — TestPerformanceLatencyCountsEqualAcrossReplicas'
-// own helper.
+// performanceRowCount returns the "count" of row id from GET /admin/api/performance.
 func performanceRowCount(t *testing.T, body map[string]any, id string) float64 {
 	t.Helper()
 	rows, ok := body["rows"].([]any)
@@ -1396,13 +1194,7 @@ func performanceRowCount(t *testing.T, body map[string]any, id string) float64 {
 	return 0
 }
 
-// TestPerformanceLatencyCountsEqualAcrossReplicas covers plan section 5's
-// "two-replica" bullet for GET /admin/api/performance (admin dashboard
-// redesign): admin.stats.latency is on (dynamic.yml.tmpl), so a real chat
-// completion's accountWith call writes its duration-bucket counters
-// (ld00..ld13, limits.go) to the SAME shared Redis every other counter
-// family already uses — reading them back through either replica must
-// therefore report the IDENTICAL count, not a per-process figure.
+// Latency bucket counters live in Redis, so both replicas must report the same count.
 func TestPerformanceLatencyCountsEqualAcrossReplicas(t *testing.T) {
 	flushRedis(t)
 
@@ -1438,12 +1230,7 @@ func TestPerformanceLatencyCountsEqualAcrossReplicas(t *testing.T) {
 	}
 }
 
-// TestTargetCallerTotalsAfterMCPCall covers plan section 5's "two-replica"
-// bullet for the target x caller counter family (always-on-with-admin,
-// limits.go's countTargetRequestBy): a real MCP target-proxy call made
-// through replica 1 must be visible via GET /admin/api/usage/totals?
-// kind=targetcaller read through replica 2 — the shared Redis counter
-// again, not a per-process figure.
+// An MCP proxy call through replica 1 must show in replica 2's usage/totals?kind=targetcaller.
 func TestTargetCallerTotalsAfterMCPCall(t *testing.T) {
 	flushRedis(t)
 

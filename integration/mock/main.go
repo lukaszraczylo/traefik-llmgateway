@@ -1,19 +1,7 @@
-// Command mock is the integration suite's fake upstream. It runs in two
-// distinct modes, selected by flags:
-//
-//   - Server mode (-mode openai|anthropic|gemini|tool): serves the minimal
-//     subset of one upstream's wire API the corresponding plugin adapter
-//     calls, using canned fixtures shaped like the plugin's own unit-test
-//     fakes (see provider_openai_test.go, provider_anthropic_test.go,
-//     provider_gemini_test.go). "tool" mode serves a bare SSE endpoint,
-//     standing in for an MCP target the gateway's target proxy forwards to
-//     verbatim.
-//   - Probe mode (-probe): a raw-TCP client that dials a running gateway
-//     directly (inside the compose network, never through the Docker
-//     Desktop host port-proxy — that layer buffers and hides true
-//     inter-chunk timing), issues one streaming chat completion by hand,
-//     and reports via its exit code whether the response arrived as
-//     genuinely incremental SSE chunks rather than one buffered write.
+// Command mock is the integration suite's fake upstream. -mode openai, anthropic, gemini or tool
+// serves the subset of that wire API that the plugin calls ("tool" is an MCP target). -probe dials a
+// gateway over raw TCP inside the compose network, because the Docker Desktop port proxy buffers
+// chunks, and reports by exit code whether a streamed reply arrived incrementally.
 package main
 
 import (
@@ -32,10 +20,7 @@ import (
 	"time"
 )
 
-// streamChunkGap is the pause between successive SSE writes in every mode's
-// streaming handler. The probe (see runProbe) requires at least 3 gaps of
-// 100ms or more between arrivals; 150ms per gap leaves comfortable margin
-// against scheduler jitter while keeping the suite fast.
+// streamChunkGap separates SSE writes. runProbe needs 3 gaps of at least 100ms.
 const streamChunkGap = 150 * time.Millisecond
 
 func main() {
@@ -61,7 +46,6 @@ func main() {
 	}
 }
 
-// newServerMux returns the handler set for one server mode.
 func newServerMux(mode string) (*http.ServeMux, error) {
 	mux := http.NewServeMux()
 	mux.HandleFunc("/healthz", func(w http.ResponseWriter, _ *http.Request) {
@@ -73,14 +57,8 @@ func newServerMux(mode string) (*http.ServeMux, error) {
 	case "openai":
 		mux.HandleFunc("/v1/models", handleOpenAIModels)
 		mux.HandleFunc("/v1/chat/completions", handleOpenAIChat)
-		// flaky/v1/chat/completions backs the retry integration test (task
-		// 5): the plugin's "flaky" provider points its baseUrl at this
-		// mode's own address plus "/flaky", so a.baseURL+"/v1/chat/
-		// completions" (provider_openai.go) resolves to exactly this path.
-		// flaky/reset is reachable the same way, through the "flaky"
-		// provider's native passthrough route (adapter.base()+"/"+rest,
-		// routes_passthrough.go) — the test calls it directly, never this
-		// mock process's own network address.
+		// The "flaky" provider's baseUrl is this server plus "/flaky". The test reaches /flaky/reset
+		// through that provider's passthrough route.
 		mux.HandleFunc("/flaky/v1/chat/completions", handleFlakyOpenAIChat)
 		mux.HandleFunc("/flaky/reset", handleFlakyReset)
 		mux.HandleFunc("/v1/images/generations", handleOpenAIImages)
@@ -94,9 +72,8 @@ func newServerMux(mode string) (*http.ServeMux, error) {
 		mux.HandleFunc("/v1beta/models/", handleGeminiGenerate)
 	case "tool":
 		mux.HandleFunc("/sse", handleToolSSE)
-		// "/" is the lenient MCP endpoint: session-less calls succeed. "/strict" rejects every method but
-		// initialize without a valid Mcp-Session-Id, so the suite covers both the bare path and the handshake
-		// retry.
+		// "/" is the lenient MCP endpoint. "/strict" requires a valid Mcp-Session-Id for everything
+		// except initialize.
 		mux.HandleFunc("/", handleToolJSONRPC)
 		mux.HandleFunc("/strict", handleToolJSONRPCStrict)
 	default:
@@ -105,11 +82,8 @@ func newServerMux(mode string) (*http.ServeMux, error) {
 	return mux, nil
 }
 
-// decodeJSONBody reads and parses r's body as a generic JSON object. It
-// returns an empty, non-nil map on any read/parse error — every handler
-// below only reads a couple of optional fields out of it, so a malformed
-// body degrades to default fixture values rather than a 400 the tests
-// don't care about.
+// decodeJSONBody returns an empty map on a read or parse error, so handlers fall back to fixture
+// values.
 func decodeJSONBody(r *http.Request) map[string]any {
 	var body map[string]any
 	defer func() { _ = r.Body.Close() }()
@@ -125,10 +99,7 @@ func writeJSON(w http.ResponseWriter, v any) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 
-// sseFlusher wraps the response writer for one SSE handler, setting the
-// standard streaming headers up front and flushing after every write so a
-// downstream proxy (the gateway, Traefik) observes each event as it is
-// produced rather than buffered until the handler returns.
+// sseFlusher sets the SSE headers and flushes after every write.
 type sseFlusher struct {
 	w http.ResponseWriter
 	f http.Flusher
@@ -165,9 +136,7 @@ func handleOpenAIModels(w http.ResponseWriter, _ *http.Request) {
 	})
 }
 
-// openaiStreamDeltas are the content fragments the streaming handler emits
-// as separate SSE frames, one streamChunkGap apart, mirroring the shape of
-// provider_openai_test.go's streamFrames fixture.
+// openaiStreamDeltas are the content fragments, one frame each.
 var openaiStreamDeltas = []string{"Hel", "lo", " wor", "ld", "!"}
 
 func handleOpenAIChat(w http.ResponseWriter, r *http.Request) {
@@ -220,23 +189,10 @@ func handleOpenAIChat(w http.ResponseWriter, r *http.Request) {
 	sw.write("", "[DONE]")
 }
 
-// flakyHits counts every request handleFlakyOpenAIChat has served since
-// the last reset (handleFlakyReset, below), or since process start if
-// never reset. It is package-level state deliberately, not reset per
-// request: the retry integration test relies on exactly the FIRST
-// request counted this way failing, and every one after succeeding.
-// TestRetryFlakyRecovers calls handleFlakyReset (via the gateway's own
-// "flaky" passthrough provider) at its own start, so a re-run against an
-// already-up stack (`make integration-keep`, no mockopenai restart)
-// reproduces the same forced-503-then-success scenario every time — the
-// same idempotence flushRedis gives the rate-limit counters via
-// TestCrossReplicaLimits.
+// flakyHits counts flaky requests since the last reset. Only the first one fails.
 var flakyHits int32
 
-// handleFlakyReset resets flakyHits to 0, letting the retry integration
-// test reproduce its forced-503-then-success scenario on demand rather
-// than only on this process's true first request. POST only — a GET (or
-// any other method) must never mutate state; it answers 405 instead.
+// handleFlakyReset zeroes flakyHits. Only POST mutates, anything else gets 405.
 func handleFlakyReset(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		w.WriteHeader(http.StatusMethodNotAllowed)
@@ -246,17 +202,8 @@ func handleFlakyReset(w http.ResponseWriter, r *http.Request) {
 	writeJSON(w, map[string]any{"reset": true})
 }
 
-// handleFlakyOpenAIChat answers the first request since the last reset
-// (handleFlakyReset, or process start if never reset) with HTTP 503 (a
-// transient failure retryPolicy.isTransient classifies as retryable,
-// retry.go) and every request after that with a normal chat completion
-// response carrying an extra top-level
-// "mock_attempt" field set to this handler's own call count — the
-// unified route's openai-type adapter forwards a JSON response body
-// verbatim (forwardJSON, provider_openai.go), so this field survives
-// straight through to the client and lets the retry integration test
-// prove the mock was hit exactly twice without needing to inspect
-// response headers forwardJSON never copies.
+// The first call after a reset gets 503, which retryPolicy.isTransient retries. Later calls carry
+// "mock_attempt", which forwardJSON passes to the client, so the test can count upstream hits.
 func handleFlakyOpenAIChat(w http.ResponseWriter, r *http.Request) {
 	n := atomic.AddInt32(&flakyHits, 1)
 	if n == 1 {
@@ -285,10 +232,7 @@ func handleFlakyOpenAIChat(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// handleOpenAIImages answers POST /v1/images/generations with a canned
-// OpenAI images.generations response — the images integration test's
-// openai-type case is a native forward (routes_media.go), so whatever
-// this returns reaches the client unmodified.
+// handleOpenAIImages answers a native forward, so the reply reaches the client unchanged.
 func handleOpenAIImages(w http.ResponseWriter, r *http.Request) {
 	_ = decodeJSONBody(r) // request shape isn't asserted on; draining it is enough
 	writeJSON(w, map[string]any{
@@ -299,16 +243,9 @@ func handleOpenAIImages(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// mockAudioBytes is the fixed binary payload handleOpenAIAudioSpeech
-// returns — deliberately not valid MP3 data, since nothing in the
-// gateway's audioSpeech path (a pure byte-for-byte stream,
-// provider_openai.go) ever parses it; only its content-type and byte
-// equality on round trip matter to the audio integration test.
+// Not valid MP3: the gateway copies the bytes without parsing them.
 var mockAudioBytes = []byte("MOCK-AUDIO-BYTES-0123456789-DISTINCTIVE-PAYLOAD")
 
-// handleOpenAIAudioSpeech answers POST /v1/audio/speech with mockAudioBytes
-// under Content-Type audio/mpeg, mirroring a real TTS endpoint's binary
-// response.
 func handleOpenAIAudioSpeech(w http.ResponseWriter, r *http.Request) {
 	_ = decodeJSONBody(r)
 	w.Header().Set("Content-Type", "audio/mpeg")
@@ -316,16 +253,8 @@ func handleOpenAIAudioSpeech(w http.ResponseWriter, r *http.Request) {
 	_, _ = w.Write(mockAudioBytes)
 }
 
-// handleOpenAIAudioTranscriptions answers POST /v1/audio/transcriptions by
-// parsing the multipart body Traefik forwarded and echoing back the "model"
-// form field it finds — this is the review wave's highest-value Yaegi
-// coverage gap closed: the audio-transcriptions integration test sends a
-// provider-prefixed model ("openai/gpt-mock") and asserts this handler
-// receives the bare, rewritten form ("gpt-mock"), proving
-// rewriteMultipartModel (routes_media.go) actually rebuilds the multipart
-// body under real Traefik+Yaegi, not just in the compiled unit tests. A
-// second, already-bare request exercises the byte-identical replay path
-// instead, so this same field still reads back "gpt-mock" with no rebuild.
+// handleOpenAIAudioTranscriptions echoes the received "model" form field as "model_received", to show
+// the rewrite or the replay.
 func handleOpenAIAudioTranscriptions(w http.ResponseWriter, r *http.Request) {
 	if err := r.ParseMultipartForm(1 << 20); err != nil { //nolint:gosec // G120: maxMemory is set (1MiB) and the whole handler is behind readCapped's 10MiB gateway-side cap (routes_media.go) before this mock ever sees the body; test-only fixture server, not production code
 		http.Error(w, `{"error":{"message":"invalid multipart body","type":"invalid_request_error"}}`, http.StatusBadRequest)
@@ -423,11 +352,7 @@ func handleGeminiGenerate(w http.ResponseWriter, r *http.Request) {
 			time.Sleep(20 * time.Millisecond)
 		}
 	case "predict":
-		// Backs the images integration test's gemini case: the gateway's
-		// geminiAdapter.imagesGeneration (provider_gemini.go) POSTs to
-		// {base}/v1beta/models/{model}:predict and translates this
-		// Imagen-shaped response into OpenAI's images.generations shape
-		// (translate_gemini_images.go) before it ever reaches the client.
+		// The Imagen-shaped :predict reply that geminiAdapter.imagesGeneration translates.
 		writeJSON(w, map[string]any{
 			"predictions": []map[string]any{
 				{"bytesBase64Encoded": "bW9jay1nZW1pbmktaW1hZ2UtYnl0ZXM="},
@@ -451,17 +376,10 @@ func handleToolSSE(w http.ResponseWriter, _ *http.Request) {
 
 // --- tool mode: federated /mcp JSON-RPC endpoints ---
 
-// mcpSessionHeader mirrors the plugin's own constant of the same name
-// (mcp_federation.go) — duplicated here rather than imported, since
-// integration/ is its own Go module (integration/go.mod) and this mock
-// process is a wire-protocol peer of the plugin, not a code dependent on
-// its internals.
+// Copy of the plugin's mcpSessionHeader: integration/ is a separate module.
 const mcpSessionHeader = "Mcp-Session-Id"
 
-// jsonrpcMsg is the minimal JSON-RPC 2.0 envelope this mock's tool-mode
-// handlers read and write — matching the plugin's own wire format
-// (mcp_federation.go's jsonrpcRequest/jsonrpcResponse) field for field,
-// without sharing Go types across the two separate modules.
+// jsonrpcMsg is the JSON-RPC 2.0 envelope, matching the plugin's jsonrpcRequest and jsonrpcResponse.
 type jsonrpcMsg struct {
 	Params  json.RawMessage `json:"params,omitempty"`
 	Result  json.RawMessage `json:"result,omitempty"`
@@ -476,36 +394,25 @@ type jsonrpcMsgErr struct {
 	Code    int    `json:"code"`
 }
 
-// toolMockTools is the fixed "tools/list" result both the lenient ("/")
-// and strict ("/strict") JSON-RPC endpoints answer with, once reachable.
+// The fixed tools/list result of both endpoints.
 var toolMockTools = []map[string]any{
 	{"name": "echo", "description": "echoes its call arguments back"},
 }
 
-// writeJSONRPC writes msg as a JSON-RPC response body at HTTP 200 —
-// JSON-RPC errors are payload-level, matching the plugin's own
-// writeJSONRPCEnvelope convention (mcp_federation.go) this mock mirrors
-// so the integration suite exercises the real wire shape end to end.
+// writeJSONRPC always answers HTTP 200: JSON-RPC errors are in the payload.
 func writeJSONRPC(w http.ResponseWriter, msg jsonrpcMsg) {
 	msg.JSONRPC = "2.0"
 	w.Header().Set("Content-Type", "application/json")
 	_ = json.NewEncoder(w).Encode(msg)
 }
 
-// mcpToolCallParams is the "tools/call" params shape both endpoints below
-// decode — name and (optional) arguments, matching the plugin's own
-// mcpToolCallParams (mcp_federation.go).
 type mcpToolCallParams struct {
 	Name      string          `json:"name"`
 	Arguments json.RawMessage `json:"arguments,omitempty"`
 }
 
-// handleToolJSONRPC answers the LENIENT federated-/mcp endpoint
-// (Config.MCPServers["tool"].URL, dynamic.yml.tmpl): every bare,
-// session-less call succeeds outright — the majority-case behavior the
-// live production probe found (8 of 11 real servers), and the plugin's
-// own "bare-first" fast path (mcp_federation.go's mcpBackendCall) never
-// needs to retry against this server at all.
+// handleToolJSONRPC is the lenient endpoint: session-less calls succeed, so the plugin never needs a
+// handshake.
 func handleToolJSONRPC(w http.ResponseWriter, r *http.Request) {
 	var req jsonrpcMsg
 	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
@@ -529,26 +436,16 @@ func handleToolJSONRPC(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// toolStrictSessions tracks the session ids "/strict" has issued via its
-// own "initialize" — guarded by toolStrictSessionsMu, since the compose
-// stack's traefik1 can serve concurrent requests against this one mock
-// process. toolStrictSessionSeq mints a new id per initialize call.
+// toolStrictSessions holds the session ids that "/strict" has issued.
 var (
 	toolStrictSessionsMu sync.Mutex
 	toolStrictSessions   = map[string]bool{}
 	toolStrictSessionSeq atomic.Int64
 )
 
-// handleToolJSONRPCStrict answers the STRICT federated-/mcp endpoint
-// (Config.MCPServers["toolstrict"].URL, dynamic.yml.tmpl): "initialize"
-// always succeeds and mints a fresh Mcp-Session-Id (returned as a
-// response header); every OTHER method is rejected with a JSON-RPC error
-// unless the request carries a session id this handler itself issued —
-// modeling readitall/fetch's real, live-probed behavior (a JSON-RPC
-// error on a bare call, not an HTTP status) so the integration suite
-// exercises the plugin's bare-first-with-fallback handshake retry
-// (mcp_federation.go's mcpBackendCall) under real Traefik+Yaegi. DELETE
-// ends a session — the plugin's own best-effort cleanup call.
+// handleToolJSONRPCStrict rejects every method but initialize, with a JSON-RPC error and not an HTTP
+// status, unless the request has an issued session id. That drives the plugin's handshake retry
+// (mcpBackendCall). DELETE ends a session.
 func handleToolJSONRPCStrict(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodDelete {
 		toolStrictSessionsMu.Lock()
@@ -602,13 +499,8 @@ func handleToolJSONRPCStrict(w http.ResponseWriter, r *http.Request) {
 
 // --- probe mode ----------------------------------------------------------
 
-// runProbe dials target over a plain net.Conn (never through an http.Client,
-// and never through the Docker Desktop host port-proxy — the caller must
-// pass an in-compose-network address such as "traefik1:80"), hand-writes one
-// streaming chat completion request, and times each raw read that carries
-// SSE "data:" bytes. It returns 0 iff at least 3 distinct inter-arrival gaps
-// of 100ms or more were observed, proving the response arrived as
-// incremental chunks rather than one buffered write; 1 otherwise.
+// runProbe sends one streaming request over a raw net.Conn (use an in-network address such as
+// "traefik1:80") and returns 0 only for at least 3 gaps of 100ms or more between data reads.
 func runProbe(target, apiKey, model string) int {
 	conn, err := net.DialTimeout("tcp", target, 10*time.Second)
 	if err != nil {
@@ -648,11 +540,7 @@ func runProbe(target, apiKey, model string) int {
 		if n > 0 {
 			chunk := buf[:n]
 			if !headerDone {
-				// The "\r\n\r\n" header/body terminator is not guaranteed to
-				// land inside a single Read: accumulate every read into a
-				// rolling buffer and search that, not just the latest
-				// chunk, so a terminator split across two reads is still
-				// found instead of silently discarding both reads' bytes.
+				// The header terminator can be split across reads, so search the accumulated buffer.
 				headerBuf = append(headerBuf, chunk...)
 				idx := bytes.Index(headerBuf, []byte("\r\n\r\n"))
 				if idx < 0 {
