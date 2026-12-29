@@ -12,23 +12,14 @@ import (
 // and embedding-family URL is built under, followed by "{model}:{method}".
 const geminiAPIPrefix = "/v1beta/models/"
 
-// geminiUnsupportedFieldError returns a *translateError for an OpenAI
-// request field Gemini's API has no equivalent for. Deliberately not
-// translate_anthropic.go's unsupportedFieldError: that helper's message
-// hardcodes "not supported for anthropic models", which would misreport the
-// provider on a Gemini request, and this file may only reuse translateError
-// itself, not touch translate_anthropic.go to parameterize it.
+// geminiUnsupportedFieldError is unsupportedFieldError with a message that
+// names Gemini.
 func geminiUnsupportedFieldError(field string) *translateError {
 	return &translateError{msg: fmt.Sprintf("%s is not supported for gemini models", field)}
 }
 
-// geminiSystemTextFromContentParts joins an OpenAI system message's
-// array-form content ([{"type":"text","text":...}, ...]) into plain text,
-// joined with "\n", per lesson (e). Any part that is not {"type":"text"}
-// has no equivalent in Gemini's plain-string systemInstruction text, so it
-// is a *translateError rather than being silently dropped. Deliberately
-// not translate_anthropic.go's systemTextFromContentParts, for the same
-// hardcoded-provider-name reason as geminiUnsupportedFieldError above.
+// geminiSystemTextFromContentParts joins system text parts with "\n". A
+// non-text part is a *translateError, not silently dropped.
 func geminiSystemTextFromContentParts(parts []any) (string, error) {
 	texts := make([]string, 0, len(parts))
 	for _, part := range parts {
@@ -50,12 +41,8 @@ func geminiSystemTextFromContentParts(parts []any) (string, error) {
 	return strings.Join(texts, "\n"), nil
 }
 
-// dataURIHasBase64Param reports whether rawParams — the ";"-joined
-// parameter segment of a data: URI header, after the media type and its
-// leading ";" have been cut away — contains a bare "base64" parameter.
-// Splitting on ";" rather than checking a suffix or prefix means a
-// "base64" token anywhere in the parameter list counts, regardless of
-// what other parameters (";charset=utf-8", say) surround it.
+// dataURIHasBase64Param reports a "base64" parameter anywhere in the
+// ";"-separated parameters of a data: URI.
 func dataURIHasBase64Param(rawParams string) bool {
 	if rawParams == "" {
 		return false
@@ -68,19 +55,10 @@ func dataURIHasBase64Param(rawParams string) bool {
 	return false
 }
 
-// geminiInlineDataFromDataURI parses an OpenAI image_url.url as a
-// "data:<media-type-and-params>,<data>" URI and returns Gemini's inlineData
-// object. Per lesson (d), the media type is everything before the first
-// ";" after "data:" — any parameters after it (";charset=utf-8;base64", for
-// instance) are stripped rather than rejected or included. Gemini's
-// inlineData.data is always base64, so a data: URI whose parameter list
-// does not include a "base64" token is rejected outright — review fix: a
-// non-base64 URI like "data:text/plain,Hello" was previously forwarded
-// with its raw text bytes labeled as base64 data, corrupting the upstream
-// request instead of failing loudly. Any URL that is not a data: URI (an
-// http(s) image URL, which Gemini's generateContent API does not fetch)
-// also returns a *translateError, per the request mapping table's image
-// row.
+// geminiInlineDataFromDataURI turns a data: image URL into inlineData. The
+// media type stops at the first ";". inlineData.data is always base64, so a URI
+// without the base64 parameter is rejected: its raw text would be sent as
+// base64. Other URLs are a *translateError.
 func geminiInlineDataFromDataURI(uri string) (map[string]any, error) {
 	rest, ok := strings.CutPrefix(uri, "data:")
 	if !ok {
@@ -97,11 +75,8 @@ func geminiInlineDataFromDataURI(uri string) (map[string]any, error) {
 	return map[string]any{"mimeType": mimeType, "data": data}, nil
 }
 
-// geminiPartFromOpenAI maps one OpenAI content-array entry ({"type":"text",
-// ...} or {"type":"image_url",...}) to a Gemini content part. An entry of
-// any other type is dropped (nil, nil) rather than erroring — an
-// unrecognized part type is forwarded content this translator does not
-// understand, not necessarily an invalid request.
+// geminiPartFromOpenAI maps one content part. Unknown part types are dropped,
+// not an error.
 func geminiPartFromOpenAI(pm map[string]any) (map[string]any, error) {
 	switch ptype, _ := pm["type"].(string); ptype {
 	case "text":
@@ -123,15 +98,9 @@ func geminiPartFromOpenAI(pm map[string]any) (map[string]any, error) {
 	}
 }
 
-// geminiFunctionCallPartFromOpenAI maps one assistant tool_calls[] entry
-// ({"id","type":"function","function":{"name","arguments"}}) to a Gemini
-// {"functionCall":{"name","args"}} content part, parsing the OpenAI
-// arguments JSON string into Gemini's structured "args" object. It also
-// returns the entry's id and name, so the caller can record them in the
-// pending tool_call id map a later role:"tool" message's functionResponse
-// needs (Gemini's functionResponse has no id field to correlate by; this
-// translator resolves "name" instead, per the request mapping table's
-// role:tool row).
+// geminiFunctionCallPartFromOpenAI maps a tool_calls[] entry to a functionCall
+// part and returns its id and name. The later tool message is matched by name,
+// so the caller records id -> name.
 func geminiFunctionCallPartFromOpenAI(tc any) (map[string]any, string, string, error) {
 	tm, ok := tc.(map[string]any)
 	if !ok {
@@ -155,12 +124,8 @@ func geminiFunctionCallPartFromOpenAI(tc any) (map[string]any, string, string, e
 	return part, id, name, nil
 }
 
-// geminiMessageFromOpenAI maps one OpenAI user/assistant message to a
-// Gemini {"role","parts"} contents entry. geminiRole is "user" or "model"
-// (assistant's Gemini-side role name, per the request mapping table).
-// toolNameByID accumulates id -> name for every tool_calls[] entry seen on
-// an assistant message, so a later role:"tool" message can resolve its
-// functionResponse's "name".
+// geminiMessageFromOpenAI maps a user or assistant message (geminiRole "user"
+// or "model") and records tool call ids in toolNameByID.
 func geminiMessageFromOpenAI(msg map[string]any, geminiRole string, toolNameByID map[string]string) (map[string]any, error) {
 	var parts []any
 	switch c := msg["content"].(type) {
@@ -214,12 +179,8 @@ func geminiMessageFromOpenAI(msg map[string]any, geminiRole string, toolNameByID
 	return map[string]any{"role": geminiRole, "parts": parts}, nil
 }
 
-// geminiFunctionResponsePart maps one OpenAI role:"tool" message to a
-// single Gemini {"functionResponse":{"name","response":{"content"}}}
-// content part, per the request mapping table's role:tool row. name is
-// looked up from toolNameByID — the id -> name map built while converting
-// the assistant message that produced this tool_call_id — and an unknown
-// id is a *translateError rather than a silently empty name.
+// geminiFunctionResponsePart maps a role:"tool" message to a functionResponse
+// part. An unknown tool_call_id is a *translateError.
 func geminiFunctionResponsePart(msg map[string]any, toolNameByID map[string]string) (map[string]any, error) {
 	toolCallID, _ := msg["tool_call_id"].(string)
 	name, ok := toolNameByID[toolCallID]
@@ -277,9 +238,7 @@ func signFirstCall(parts []any) {
 	}
 }
 
-// geminiToolsFromOpenAI maps OpenAI's tools[].function{name, description,
-// parameters} to Gemini's tools:[{functionDeclarations:[{name,description,
-// parametersJsonSchema}]}], per the request mapping table's tools row.
+// geminiToolsFromOpenAI maps tools to functionDeclarations.
 func geminiToolsFromOpenAI(toolsRaw []any) []any {
 	decls := make([]any, 0, len(toolsRaw))
 	for _, t := range toolsRaw {
@@ -306,12 +265,8 @@ func geminiToolsFromOpenAI(toolsRaw []any) []any {
 	return []any{map[string]any{"functionDeclarations": decls}}
 }
 
-// geminiToolConfigFromOpenAI maps OpenAI's "tool_choice" to Gemini's
-// toolConfig.functionCallingConfig object, per the request mapping table's
-// tool_choice rows. Unlike Anthropic, Gemini has a real NONE mode, so
-// "none" needs no special "drop tools" handling. An unrecognized shape
-// returns nil — the caller omits "toolConfig" entirely rather than sending
-// a malformed one.
+// geminiToolConfigFromOpenAI maps tool_choice to functionCallingConfig; Gemini
+// has a real NONE mode. An unknown shape returns nil and the field is omitted.
 func geminiToolConfigFromOpenAI(tc any) map[string]any {
 	switch t := tc.(type) {
 	case string:
@@ -336,20 +291,11 @@ func geminiToolConfigFromOpenAI(tc any) map[string]any {
 	return nil
 }
 
-// geminiRequestFromOpenAI maps an OpenAI chat-completion request body to a
-// Gemini generateContent/streamGenerateContent request body, per this
-// file's request mapping table. It returns a *translateError — never
-// wrapped — for a field Gemini has no equivalent for (n>1, a truthy
-// logit_bias or logprobs — controller ruling: unified with anthropic's
-// same truthy-only semantics, see isTruthy's doc comment) or a content
-// part this translator cannot map (a non-data-URI
-// image URL, a malformed tool_calls argument string, a role:"tool" message
-// whose tool_call_id was never seen on a preceding assistant message).
-// Consecutive role:"tool" messages are merged into one Gemini {"role":
-// "user"} contents entry carrying all of their functionResponse parts, per
-// lesson (f). The request's "model" field is deliberately never read here —
-// Gemini's body carries no model field at all; the adapter reads it
-// separately to build the URL.
+// geminiRequestFromOpenAI maps an OpenAI chat request to Gemini's
+// generateContent body. It returns a bare *translateError for n>1, truthy
+// logit_bias or logprobs, and unmappable content or tool ids. Consecutive tool
+// messages become one "user" entry. It never reads "model": the model goes in
+// the URL.
 func geminiRequestFromOpenAI(req map[string]any) (map[string]any, error) {
 	if v, ok := req["n"]; ok {
 		if n, ok2 := toFloat64(v); ok2 && n > 1 {
@@ -370,12 +316,7 @@ func geminiRequestFromOpenAI(req map[string]any) (map[string]any, error) {
 	contents := make([]any, 0, len(msgsRaw))
 	toolNameByID := map[string]string{}
 
-	// pendingFuncResponses accumulates consecutive role:"tool" messages'
-	// functionResponse parts. Gemini, like Anthropic, expects the N
-	// tool-result messages following a parallel-tool-call assistant turn
-	// to collapse into one contents entry, not N separate ones — see
-	// geminiFunctionResponsePart's doc comment for the id resolution this
-	// depends on.
+	// The results of parallel tool calls go into one contents entry.
 	var pendingFuncResponses []any
 	flushPending := func() {
 		if len(pendingFuncResponses) == 0 {
@@ -396,9 +337,7 @@ func geminiRequestFromOpenAI(req map[string]any) (map[string]any, error) {
 		role, _ = msg["role"].(string)
 		switch role {
 		case "system", "developer":
-			// "developer" is the OpenAI o-series/gpt-5 replacement for
-			// "system" — Gemini has no separate developer role, so it
-			// folds into the same systemInstruction text.
+			// "developer" is the newer name of "system".
 			switch c := msg["content"].(type) {
 			case string:
 				systemParts = append(systemParts, c)
@@ -444,15 +383,8 @@ func geminiRequestFromOpenAI(req map[string]any) (map[string]any, error) {
 	genConfig := map[string]any{}
 	var maxTokens int64
 	var hasMaxTokens bool
-	// maxTokens and hasMaxTokens are set as two separate statements, not one
-	// "maxTokens, hasMaxTokens = n, true" multi-value assignment: yaegi
-	// v0.16.1 panics interpreting a multi-value assignment mixing a
-	// variable and a literal in one statement on this exact live path (the
-	// same class of bug as sse.go's readSSE dispatch and registry.go's
-	// resolveAgainst — see those files' comments). The hasMaxTokens=true
-	// branch below is exercised by the integration suite's gemini chat
-	// request (integration/integration_test.go, TestUnifiedChatAllProviders,
-	// which sets "max_tokens") under real Traefik + Yaegi.
+	// Two statements, not one multi-value assignment: Yaegi panics on mixing a
+	// variable and a literal in one.
 	if n, ok := toInt64(req["max_completion_tokens"]); ok {
 		maxTokens = n
 		hasMaxTokens = true
@@ -506,12 +438,8 @@ func geminiRequestFromOpenAI(req map[string]any) (map[string]any, error) {
 	return out, nil
 }
 
-// geminiFunctionCall is the subset of a Gemini "functionCall" content
-// part's JSON this translator reads. ID is optional on Gemini's side (the
-// "Unique identifier of the function call" field, populated only when the
-// model chooses to set it); openAIResponseFromGemini and geminiStreamState
-// both fall back to a synthesized id when it is empty, since OpenAI's
-// tool_calls[].id is required.
+// geminiFunctionCall is a "functionCall" part. ID is optional in Gemini, so one
+// is synthesized: OpenAI requires it.
 type geminiFunctionCall struct {
 	ID   string          `json:"id,omitempty"`
 	Name string          `json:"name"`
@@ -539,12 +467,8 @@ type geminiCandidate struct {
 	Content      geminiContent `json:"content"`
 }
 
-// geminiUsageMetadata is the "usageMetadata" object on a Gemini
-// GenerateContentResponse, non-streaming or streaming alike.
-// ThoughtsTokenCount is Gemini's reasoning/thinking token spend (2.5+
-// thinking models) — it is billed as output but is not included in
-// CandidatesTokenCount, so safeCompletion folds it into the completion
-// total rather than leaving it undercounted.
+// geminiUsageMetadata is "usageMetadata". ThoughtsTokenCount is billed as
+// output but not included in CandidatesTokenCount.
 type geminiUsageMetadata struct {
 	PromptTokenCount     int64 `json:"promptTokenCount"`
 	CandidatesTokenCount int64 `json:"candidatesTokenCount"`
@@ -553,14 +477,8 @@ type geminiUsageMetadata struct {
 	CachedContentTokenCount int64 `json:"cachedContentTokenCount"`
 }
 
-// geminiGenerateContentResponse is the subset of a Gemini
-// GenerateContentResponse this translator reads — the shape of both a
-// non-streaming response body and every streaming chunk (each chunk is a
-// full GenerateContentResponse increment, per the stream mapping table).
-// UsageMetadata is a pointer so the translator can tell "this chunk carries
-// no usage" (nil) apart from "this chunk reports zero tokens" (non-nil,
-// zero fields) — the stream mapping table's "last usageMetadata wins" rule
-// depends on that distinction.
+// geminiGenerateContentResponse is a reply or one stream chunk. UsageMetadata
+// is a pointer to tell no usage from zero usage.
 type geminiGenerateContentResponse struct {
 	ResponseID string `json:"responseId"`
 	// Error is set when a stream fails after it started.
@@ -570,12 +488,8 @@ type geminiGenerateContentResponse struct {
 	Candidates     []geminiCandidate    `json:"candidates"`
 }
 
-// geminiPromptFeedback is the "promptFeedback" object Gemini sets when the
-// prompt itself — not any generated candidate — was blocked. BlockReason
-// non-empty and Candidates empty together mean the model never produced
-// any output at all: review fix — this case was previously reported to the
-// client as an ordinary empty "stop" completion instead of a content-filter
-// rejection.
+// geminiPromptFeedback reports a blocked prompt: BlockReason set and no
+// candidates.
 type geminiPromptFeedback struct {
 	BlockReason string `json:"blockReason"`
 }
@@ -589,15 +503,9 @@ func geminiDroppedFields(req map[string]any) []string {
 	return nil
 }
 
-// geminiFinishReason maps a Gemini finishReason to an OpenAI finish_reason,
-// per the response mapping table: MAX_TOKENS -> "length"; SAFETY,
-// RECITATION, BLOCKLIST, PROHIBITED_CONTENT, and SPII -> "content_filter";
-// STOP and any unrecognized value -> "stop", unless hasFunctionCall is set,
-// in which case that default branch reports "tool_calls" instead — Gemini
-// has no distinct finishReason value for a function-calling turn the way
-// Anthropic's "tool_use" stop_reason does, so the caller's own knowledge of
-// whether the candidate carried a functionCall part is what this
-// translator uses instead.
+// geminiFinishReason maps finishReason to finish_reason; safety reasons are
+// "content_filter". Gemini has no tool-call reason, so "stop" becomes
+// "tool_calls" when hasFunctionCall.
 func geminiFinishReason(reason string, hasFunctionCall bool) string {
 	switch reason {
 	case "MAX_TOKENS", "CONTINUATION":
@@ -645,13 +553,8 @@ func geminiClientToolCallID(p geminiPart, tag string, ordinal int) string {
 	return encodeToolCallID(id, p.ThoughtSignature)
 }
 
-// geminiResponseIDOrFallback returns responseID when non-empty, or else a
-// stable id derived from created — review fix (folded minor): Gemini does
-// not always set "responseId", and chatCompletionIDPrefix alone (yielding
-// a bare "chatcmpl-" with nothing after it) is not a usable per-response
-// id. created is always available (the adapter fixes it once, before any
-// upstream bytes arrive), so it is deterministic and collision-free across
-// requests issued in different seconds.
+// geminiResponseIDOrFallback returns responseID, else an id from created,
+// because Gemini does not always send one.
 func geminiResponseIDOrFallback(responseID string, created int64) string {
 	if responseID != "" {
 		return responseID
@@ -659,19 +562,9 @@ func geminiResponseIDOrFallback(responseID string, created int64) string {
 	return fmt.Sprintf("gemini-%d", created)
 }
 
-// openAIResponseFromGemini maps a non-streaming Gemini
-// GenerateContentResponse body to an OpenAI chat.completion response, per
-// this file's response mapping table. Only candidates[0] is read, matching
-// the table. model and created are supplied by the caller — the gateway-
-// facing model id and a response timestamp, since Gemini's own response
-// carries neither.
-//
-// A prompt-level safety block — Candidates empty and promptFeedback.
-// blockReason set — is reported as finish_reason "content_filter" with a
-// null message content, rather than falling through to the "no candidates,
-// no finishReason" default of an ordinary "stop" completion (review fix:
-// that default previously misreported a blocked prompt as a normal empty
-// success).
+// openAIResponseFromGemini maps candidates[0] of a non-streaming reply; the
+// caller supplies model and created. A blocked prompt is "content_filter" with
+// null content, not an empty "stop".
 func openAIResponseFromGemini(body []byte, model string, created int64) (map[string]any, usage, error) {
 	var resp geminiGenerateContentResponse
 	if err := json.Unmarshal(body, &resp); err != nil {
@@ -764,9 +657,7 @@ func (m *geminiUsageMetadata) safeCached() int64 {
 	return m.CachedContentTokenCount
 }
 
-// safeCompletion returns m.CandidatesTokenCount plus m.ThoughtsTokenCount
-// (thinking-model reasoning tokens, billed as output but reported
-// separately from CandidatesTokenCount), or 0 when m is nil.
+// safeCompletion is candidates plus thoughts tokens, or 0 for nil.
 func (m *geminiUsageMetadata) safeCompletion() int64 {
 	if m == nil {
 		return 0
@@ -774,13 +665,8 @@ func (m *geminiUsageMetadata) safeCompletion() int64 {
 	return m.CandidatesTokenCount + m.ThoughtsTokenCount
 }
 
-// geminiStreamState is one streaming chat completion's translation state:
-// the OpenAI-shaped chunk envelope fields (id — set at construction to a
-// stable fallback derived from created, per geminiResponseIDOrFallback,
-// and locked in place after the first translated chunk; model and created,
-// fixed at construction), the running usage total, and the per-stream
-// tool-call ordinal counter lesson (a) requires. A caller constructs one
-// per stream and calls translate once per upstream sseEvent, in order.
+// geminiStreamState translates one stream: create it per stream and call
+// translate for each event in order.
 type geminiStreamState struct {
 	id    string
 	model string
@@ -795,26 +681,14 @@ type geminiStreamState struct {
 	// (a) requires.
 	nextToolOrdinal int
 	startedRole     bool
-	// sawFunctionCall latches true the first time any chunk in this stream
-	// carries a functionCall part, and stays true for the rest of the
-	// stream. Gemini's finishReason is "STOP" whether the turn ended in
-	// text or a function call — unlike Anthropic's distinct "tool_use"
-	// stop_reason — and the finishReason usually arrives on a later,
-	// parts-less chunk of its own. A per-call local flag would forget a
-	// functionCall part seen on an earlier chunk by the time the finish
-	// chunk arrives, so this must be state on the struct, not a translate
-	// local.
+	// Latches: the finish chunk usually arrives later without the functionCall
+	// part, and its reason is "STOP" either way.
 	sawFunctionCall bool
 	hasOutput       bool
 }
 
-// newGeminiStreamState returns a geminiStreamState for one streaming chat
-// completion. model is the gateway-facing model id and created the
-// response timestamp every emitted chunk carries. id starts at the
-// created-derived fallback (review fix, folded minor): if the first chunk
-// never carries a "responseId" of its own, every chunk in the stream still
-// shares one stable, non-empty id instead of drifting between an empty
-// string and whatever a later chunk happens to report.
+// newGeminiStreamState starts with an id from created, so all chunks share one
+// stable id if the first chunk has no responseId.
 func newGeminiStreamState(model string, created int64) *geminiStreamState {
 	st := &geminiStreamState{model: model, created: created, id: geminiResponseIDOrFallback("", created), toolTag: newToolCallTag()}
 	st.content.set(chatCompletionIDPrefix+st.id, model, created)
@@ -854,13 +728,9 @@ func (st *geminiStreamState) chunk(delta map[string]any, finishReason *string) [
 	return b
 }
 
-// usageChunk builds the final usage-only "chat.completion.chunk" payload —
-// empty "choices" plus a populated "usage" — mirroring the shape
-// provider_openai.go's forwardStream relays from a native OpenAI upstream
-// when stream_options.include_usage is set (M1 fix). Gemini's own stream
-// has no equivalent chunk, so the adapter calls this once, after the
-// stream ends, only when the client asked for usage; st.u already holds
-// the last-usageMetadata-wins totals by then.
+// usageChunk is the final usage-only chunk, as with
+// stream_options.include_usage. Gemini sends none, so the adapter emits it only
+// when the client asked.
 func (st *geminiStreamState) usageChunk() []byte {
 	b, err := json.Marshal(map[string]any{
 		"id":      chatCompletionIDPrefix + st.id,
@@ -879,28 +749,10 @@ func (st *geminiStreamState) usageChunk() []byte {
 	return b
 }
 
-// translate maps one upstream Gemini SSE event to zero or more
-// OpenAI-shaped "chat.completion.chunk" payloads, per this file's stream
-// mapping table. Every event's data is a full GenerateContentResponse
-// increment — there is no "event:" type field to switch on the way
-// Anthropic's stream has, so translate always attempts to decode ev.data
-// as one. A malformed data payload returns an error wrapping errUpstream
-// rather than being silently skipped, per lesson (c):
-//
-//   - The first chunk translate ever emits (across the whole stream) is
-//     always a {role:"assistant"} delta.
-//   - A text part becomes a {content: text} delta.
-//   - A functionCall part becomes a delta.tool_calls[0] chunk carrying the
-//     0-based per-stream tool ordinal as its index (lesson (a)), the
-//     part's own "id" when Gemini set one or else a synthesized one, and
-//     the re-marshaled "args" as function.arguments.
-//   - A non-empty finishReason becomes a finish_reason chunk, mapped per
-//     geminiFinishReason — using st.sawFunctionCall, latched true the first
-//     time any chunk in this stream carried a functionCall part, since the
-//     finish chunk is typically its own later, parts-less chunk with no
-//     functionCall of its own to inspect.
-//   - Any usageMetadata present on the chunk overwrites the running usage
-//     total — "last usageMetadata wins", per the stream mapping table.
+// translate maps one Gemini SSE event, a full GenerateContentResponse, to zero
+// or more OpenAI chunks: a role delta first, then text, tool call and
+// finish_reason deltas. The last usageMetadata wins. Malformed data wraps
+// errUpstream.
 func (st *geminiStreamState) translate(ev sseEvent) ([][]byte, error) {
 	var resp geminiGenerateContentResponse
 	if err := json.Unmarshal(ev.data, &resp); err != nil {
@@ -911,12 +763,7 @@ func (st *geminiStreamState) translate(ev sseEvent) ([][]byte, error) {
 		return nil, fmt.Errorf("%w: gemini stream error: %s", errUpstream, resp.Error)
 	}
 
-	// isFirstChunk gates both the role-delta chunk below and the id
-	// adoption right after it: the id resolves exactly once, on the first
-	// translate call, per the "first one wins" ruling. A responseId
-	// arriving on any later chunk is ignored — st.id already holds either
-	// that first chunk's real id or the construction-time fallback, and
-	// stays there for the rest of the stream.
+	// The id is fixed on the first chunk; a later responseId is ignored.
 	isFirstChunk := !st.startedRole
 	if isFirstChunk && resp.ResponseID != "" {
 		st.id = resp.ResponseID
@@ -934,10 +781,8 @@ func (st *geminiStreamState) translate(ev sseEvent) ([][]byte, error) {
 	}
 
 	if len(resp.Candidates) == 0 {
-		// A prompt-level safety block reports no candidates at all, only
-		// promptFeedback.blockReason — review fix: this chunk previously
-		// produced nothing beyond the role delta, so the stream ended with
-		// only "[DONE]" and no finish_reason for the client to act on.
+		// A blocked prompt has no candidates, so emit content_filter here or
+		// the stream ends with no finish_reason.
 		if resp.PromptFeedback.BlockReason != "" {
 			reason := "content_filter"
 			st.finish = reason
@@ -1012,11 +857,8 @@ func geminiEmbedContentRequest(text string) map[string]any {
 	}
 }
 
-// geminiBatchEmbedContentsRequest builds the :batchEmbedContents request
-// body for an array of OpenAI embeddings input strings, per the embeddings
-// mapping table. model is the bare (no "models/" prefix) Gemini model id;
-// each request entry's own "model" field needs the prefix restored, since
-// Gemini's per-request model reference is always the full resource name.
+// geminiBatchEmbedContentsRequest builds :batchEmbedContents. model is the bare
+// id; each entry needs the "models/" prefix.
 func geminiBatchEmbedContentsRequest(model string, texts []string) map[string]any {
 	requests := make([]any, 0, len(texts))
 	for _, text := range texts {
@@ -1028,11 +870,8 @@ func geminiBatchEmbedContentsRequest(model string, texts []string) map[string]an
 	return map[string]any{"requests": requests}
 }
 
-// geminiEmbeddingInputTexts extracts the OpenAI "input" field (a string or
-// an array of strings) as a slice of one-or-more strings, and reports
-// whether the original input was a single string — selecting the
-// :embedContent endpoint — rather than an array, which selects
-// :batchEmbedContents.
+// geminiEmbeddingInputTexts returns "input" as strings, and whether it was a
+// single string, which selects :embedContent over :batchEmbedContents.
 func geminiEmbeddingInputTexts(input any) ([]string, bool, error) {
 	switch v := input.(type) {
 	case string:
@@ -1054,11 +893,8 @@ func geminiEmbeddingInputTexts(input any) ([]string, bool, error) {
 	}
 }
 
-// estimatedEmbeddingTokens estimates a token count for texts the way
-// Gemini's embedding endpoints do not: neither :embedContent nor
-// :batchEmbedContents reports any usage at all, so this translator
-// estimates ceil(total character count / 4) summed across every input
-// string, per the embeddings mapping table.
+// estimatedEmbeddingTokens estimates ceil(characters/4): Gemini embedding
+// endpoints report no usage.
 func estimatedEmbeddingTokens(texts []string) int64 {
 	var chars int64
 	for _, t := range texts {
@@ -1067,13 +903,9 @@ func estimatedEmbeddingTokens(texts []string) int64 {
 	return (chars + 3) / 4
 }
 
-// openAIEmbeddingResponseFromGemini maps a Gemini embedContent or
-// batchEmbedContents response body to an OpenAI embeddings list response,
-// per the embeddings mapping table. single selects which of Gemini's two
-// response shapes body decodes as. model is the gateway-facing model id and
-// estimatedTokens the caller's already-computed estimatedEmbeddingTokens
-// result — both usage.prompt_tokens and usage.total_tokens report it, and
-// the returned usage is marked estimated, since Gemini reported none.
+// openAIEmbeddingResponseFromGemini maps an embed reply (single selects the
+// shape) to an OpenAI embeddings list. usage reports estimatedTokens and is
+// marked estimated.
 func openAIEmbeddingResponseFromGemini(body []byte, single bool, model string, estimatedTokens int64) (map[string]any, usage, error) {
 	var vectors [][]float64
 	if single {

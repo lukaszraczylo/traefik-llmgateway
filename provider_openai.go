@@ -12,9 +12,8 @@ import (
 	"time"
 )
 
-// openaiAdapter is the providerAdapter for provider type "openai": OpenAI
-// itself, and any OpenAI-compatible upstream (the operator's own gateway
-// included — a real deployment target for this adapter is keyless).
+// openaiAdapter serves type "openai": OpenAI and any compatible upstream, which
+// can be keyless.
 type openaiAdapter struct {
 	// modelBases and pathBases are ProviderConfig.ModelBaseURLs and
 	// PathBaseURLs, validated and slash-trimmed by buildAdapters. Both nil
@@ -22,20 +21,13 @@ type openaiAdapter struct {
 	modelBases map[string]string
 	pathBases  map[string]string
 	client     *http.Client
-	// retry is nil for every adapter built by a bare newOpenAIAdapter call
-	// (every v0.1 test, and any caller that never wires one) — nil-safe,
-	// per retryPolicy.do's own contract, so leaving it unset is exactly
-	// v0.1's one-attempt behavior. buildAdapters (providers.go) sets it
-	// from cfg.Retry for production use.
+	// A nil retry means one attempt; buildAdapters sets it from cfg.Retry.
 	retry       *retryPolicy
 	adapterName string
 	baseURL     string
 	apiKey      string
-	// metadataPath is ProviderConfig.MetadataPath (feature v0.23), set by
-	// buildAdapters (providers.go) after construction — empty (the
-	// default) makes fetchModelMetadata a no-op, so every existing
-	// newOpenAIAdapter call site (every test, and any caller that never
-	// sets this) keeps behaving exactly as before this feature existed.
+	// metadataPath is ProviderConfig.MetadataPath; empty makes
+	// fetchModelMetadata a no-op.
 	metadataPath string
 	// embeddingsDialect is ProviderConfig.EmbeddingsDialect; empty is OpenAI's /v1/embeddings.
 	embeddingsDialect string
@@ -50,26 +42,14 @@ type openaiAdapter struct {
 	// refusedImages is the expiry per model that refused tool_result images. Guarded by upstreamMu.
 	refusedImages map[string]time.Time
 	metaErrs      []upstreamFailure
-	// timeout is this adapter's resolved per-request timeout
-	// (resolveProviderTimeout, timeout.go) — UNLIKE retry above, it is NOT
-	// left at its zero value by a bare newOpenAIAdapter call: a
-	// zero-duration timeout would make watchdogBody's watchdog fire
-	// immediately (time.AfterFunc(0, ...) runs at the next scheduler
-	// tick), the opposite of "no timeout configured". newOpenAIAdapter
-	// sets it to defaultRequestTimeout; buildAdapters (providers.go)
-	// overwrites it with the real, config-resolved value for production
-	// use, the same way it overwrites retry/metadataPath above.
+	// timeout must not be zero: a zero watchdog fires at once. The constructor
+	// sets defaultRequestTimeout and buildAdapters the configured value.
 	timeout    time.Duration
 	upstreamMu sync.Mutex
 }
 
-// newOpenAIAdapter returns an openaiAdapter for provider name, with base as
-// its already-defaulted, trailing-slash-trimmed base URL and apiKey as
-// already resolved by resolveSecret (empty means keyless). It builds one
-// shared *http.Client, reused for every request this adapter makes, with
-// its Transport.ResponseHeaderTimeout set to defaultRequestTimeout — see
-// the timeout field's own doc comment for why this constructor cannot
-// leave timeout at its zero value the way it leaves retry at nil.
+// newOpenAIAdapter returns an adapter with one shared client. base is already
+// defaulted and trimmed; an empty apiKey means keyless.
 func newOpenAIAdapter(name, base, apiKey string) *openaiAdapter {
 	return &openaiAdapter{
 		adapterName: name,
@@ -95,10 +75,8 @@ func (a *openaiAdapter) httpClient() *http.Client { return a.client }
 // requestTimeout implements providerAdapter.
 func (a *openaiAdapter) requestTimeout() time.Duration { return a.timeout }
 
-// injectAuth implements providerAdapter: OpenAI's bearer-token scheme. A
-// no-op when a.apiKey is empty, per the keyless-upstream ruling — a request
-// against a keyless upstream must carry no Authorization header at all,
-// not one with an empty token.
+// injectAuth sets the bearer token, or nothing for a keyless upstream: no empty
+// Authorization header.
 func (a *openaiAdapter) injectAuth(r *http.Request) {
 	if a.apiKey == "" {
 		return
@@ -106,11 +84,7 @@ func (a *openaiAdapter) injectAuth(r *http.Request) {
 	r.Header.Set("Authorization", "Bearer "+a.apiKey)
 }
 
-// requestHeaders returns the headers for one upstream request: a
-// Content-Type when the request carries a JSON body, plus whatever
-// injectAuth adds. Built through injectAuth (rather than setting
-// Authorization directly) so this adapter's outgoing requests exercise the
-// same auth path the providerAdapter interface exposes to callers.
+// requestHeaders builds the upstream headers through injectAuth.
 func (a *openaiAdapter) requestHeaders(hasBody bool) http.Header {
 	h := http.Header{}
 	if hasBody {
@@ -241,27 +215,13 @@ func chunkOutputBytes(choices []json.RawMessage) (int64, bool) {
 	return n, has
 }
 
-// chatCompletion implements providerAdapter.
-//
-// When req["stream"] is true, chatCompletion always forces
-// stream_options.include_usage=true on the outgoing request — a client
-// sending include_usage=false must not be able to suppress upstream usage
-// reporting and escape token/cost budgets (controller ruling C1). It merges
-// that into a copy of the client's own stream_options map when present, so
-// the caller's map is never mutated in place. clientAskedUsage records
-// whether the client itself asked for usage (via isTruthy on the client's
-// own include_usage value, never the forced upstream one), so the
-// streaming response can still suppress the resulting usage-only chunk
-// from a client that never asked for it, while always capturing the usage
-// for accounting.
+// chatCompletion implements providerAdapter. For a stream it forces
+// stream_options.include_usage on a copy of the client's options, so
+// include_usage=false cannot escape budgets. The usage chunk is relayed only if
+// the client asked for it.
 func (a *openaiAdapter) chatCompletion(ctx context.Context, w http.ResponseWriter, req map[string]any) (usage, error) {
-	// gatewayAliasKey must never reach the real provider: an openai-type
-	// adapter forwards req verbatim as the upstream wire body, so a
-	// leftover alias entry would arrive as an unrecognized request field.
-	// This adapter's own response is a verbatim passthrough of whatever
-	// the upstream returns, so — unlike anthropic/gemini — there is no
-	// alias to echo back into it (documented in gatewayAliasKey's doc
-	// comment, routes_unified.go).
+	// The alias key must not reach the provider. This adapter relays replies
+	// verbatim, so it echoes no alias.
 	delete(req, gatewayAliasKey)
 	streaming, _ := req["stream"].(bool)
 	clientAskedUsage := false
@@ -310,7 +270,7 @@ func (a *openaiAdapter) chatCompletion(ctx context.Context, w http.ResponseWrite
 // stream, so it is forwardJSON end to end, same as chatCompletion's
 // non-streaming path.
 func (a *openaiAdapter) embeddings(ctx context.Context, w http.ResponseWriter, req map[string]any) (usage, error) {
-	delete(req, gatewayAliasKey) // see chatCompletion's identical delete for why
+	delete(req, gatewayAliasKey)
 	if a.embeddingsDialect == embeddingsDialectWorkersAI {
 		return a.workersAIEmbeddings(ctx, w, req)
 	}
@@ -329,12 +289,10 @@ func (a *openaiAdapter) embeddings(ctx context.Context, w http.ResponseWriter, r
 // rerank implements providerAdapter. A rerank response never streams, so it
 // is forwardJSON end to end, same as embeddings.
 func (a *openaiAdapter) rerank(ctx context.Context, w http.ResponseWriter, req map[string]any) (usage, error) {
-	// The client's own model id, echoed back by the workers-ai dialect's
-	// rebuilt response (a verbatim forward cannot echo it at all). Read
-	// before the unconditional delete below, matching anthropic/gemini's
-	// ALIAS ECHO convention.
+	// The workers-ai dialect rebuilds the reply and echoes the alias, so read
+	// it before the delete.
 	alias, _ := req[gatewayAliasKey].(string)
-	delete(req, gatewayAliasKey) // see chatCompletion's identical delete for why
+	delete(req, gatewayAliasKey)
 	if a.rerankDialect == rerankDialectWorkersAI {
 		return a.workersAIRerank(ctx, w, req, alias)
 	}
@@ -375,14 +333,9 @@ func (c chatChoice) hasOutput() bool {
 	return !smartJSONEmpty(m.Content) || !smartJSONEmpty(m.ToolCalls) || !smartJSONEmpty(m.FunctionCall) || !smartJSONEmpty(m.Refusal)
 }
 
-// forwardJSON reads resp's full body (capped at maxResponseBytes),
-// extracts its usage for accounting, and writes resp's Content-Type (chosen
-// by the upstream, stored and replayed by the response cache),
-// status code, and body verbatim to w — the non-streaming passthrough both
-// chatCompletion and embeddings use. A body that fails to decode as JSON
-// still passes through unchanged; forwardJSON only fails on a read error,
-// since a malformed-but-readable body is the upstream's problem to answer
-// for, not a reason to swallow the response.
+// forwardJSON reads the body (capped at maxResponseBytes), extracts usage, and
+// writes Content-Type, status and body verbatim. An undecodable body still
+// passes; only a read error fails.
 func (a *openaiAdapter) forwardJSON(w http.ResponseWriter, resp *http.Response) (usage, error) {
 	body, err := readAllLimited(resp.Body, resp.ContentLength, maxResponseBytes)
 	if err != nil {
@@ -415,17 +368,10 @@ func (a *openaiAdapter) writeJSON(w http.ResponseWriter, status int, contentType
 // the OpenAI streaming convention's terminal event.
 const sseDoneMarker = "[DONE]"
 
-// forwardStream reads body as an upstream text/event-stream and forwards
-// each event to w via a fresh sseWriter, flushing per event. The final
-// usage-only chunk (empty "choices", non-null "usage") is captured into
-// the returned usage either way, but only forwarded to the client when
-// clientAskedUsage is true — otherwise it is dropped, since the client
-// never asked for it and chatCompletion only requested it upstream for
-// accounting. The "[DONE]" sentinel is always forwarded. On a mid-stream
-// read error (upstream drops the connection, client context is canceled),
-// forwardStream still returns whatever usage it had already captured
-// alongside the error — a usage chunk that arrived before the break must
-// not be discarded and billed as zero.
+// forwardStream relays the upstream SSE stream, flushing per event, captures
+// the usage-only chunk (relayed only if clientAskedUsage) and always forwards
+// [DONE]. On a read error it returns the usage captured so far, so it is still
+// billed.
 func (a *openaiAdapter) forwardStream(w http.ResponseWriter, body io.Reader, clientAskedUsage bool) (usage, error) {
 	sw := newSSEWriter(w)
 	var u usage
@@ -471,9 +417,7 @@ func (a *openaiAdapter) forwardStream(w http.ResponseWriter, body io.Reader, cli
 		err = errStreamTruncated
 	}
 	if err != nil {
-		// u carries whatever usage was already captured before the stream
-		// broke — a usage chunk that arrived, then a dropped connection,
-		// must not report as zero and get treated as an unbilled request.
+		// Estimate when the stream broke before reporting completion usage.
 		if u.completion == 0 && outBytes > 0 {
 			u.completion = estimateCompletionTokens(outBytes)
 			u.estimated = true
@@ -490,22 +434,10 @@ func (a *openaiAdapter) forwardStream(w http.ResponseWriter, body io.Reader, cli
 	return withAnswerFlags(u, finish, hasOutput), nil
 }
 
-// imagesGeneration implements providerAdapter: a native forward to
-// {base}/v1/images/generations. req has already had its "model" field
-// rewritten to the provider's own model id by the caller (routes_media.go),
-// matching chatCompletion/embeddings' contract. Images are never
-// cost-accounted (spec §3, v0.2), so this always returns a zero usage,
-// regardless of what the upstream response reports.
+// imagesGeneration forwards to /v1/images/generations. Images are never
+// cost-accounted.
 func (a *openaiAdapter) imagesGeneration(ctx context.Context, w http.ResponseWriter, req map[string]any) (usage, error) {
-	// gatewayAliasKey must never reach the real provider, mirroring
-	// chatCompletion's identical delete above: routes_media.go never sets
-	// this key itself for a media route (its doc comment), but this
-	// adapter forwards req verbatim as the upstream wire body, so a
-	// client independently sending a literal "__alias" field of its own
-	// would otherwise leak straight through as an unrecognized request
-	// field. Unconditional, not conditional on whether the gateway set
-	// it — the same defensive posture chatCompletion/embeddings already
-	// take.
+	// A client can send "__alias" itself; do not forward it.
 	delete(req, gatewayAliasKey)
 	resp, err := upstreamJSON(ctx, a.client, http.MethodPost, a.baseForCtx(ctx)+"/v1/images/generations", a.requestHeaders(true), req, a.retry, a.timeout, a.adapterName)
 	if err != nil {
@@ -519,15 +451,8 @@ func (a *openaiAdapter) imagesGeneration(ctx context.Context, w http.ResponseWri
 	return usage{}, a.forwardMediaBody(w, resp)
 }
 
-// audioSpeech implements providerAdapter: a native forward to
-// {base}/v1/audio/speech. body is the caller's already re-marshaled JSON
-// request (routes_media.go rewrites "model" to the provider's own model id
-// before calling in). The response is binary audio, streamed to w via a
-// flushWriter as it arrives rather than buffered in full: once this loop
-// starts copying bytes, the response has already committed to the client
-// and can no longer be retried — matching spec §1's "retry only while ZERO
-// response bytes have reached the client" (the retry itself lives entirely
-// inside upstreamRawBytes, above this point).
+// audioSpeech forwards to /v1/audio/speech and streams the binary reply. Once
+// copying starts it cannot be retried.
 func (a *openaiAdapter) audioSpeech(ctx context.Context, w http.ResponseWriter, body []byte, contentType string) (usage, error) {
 	hdr := a.requestHeaders(false)
 	if contentType != "" {
@@ -554,17 +479,9 @@ func (a *openaiAdapter) audioSpeech(ctx context.Context, w http.ResponseWriter, 
 	return usage{}, nil
 }
 
-// audioTranscription implements providerAdapter: a native forward to
-// {base}/v1/audio/transcriptions. body is the multipart request
-// routes_media.go hands in — the client's original bytes when its "model"
-// field already named the resolved upstream model id, or a rewritten
-// body (a fresh boundary, every other part copied verbatim) when it did
-// not, per rewriteMultipartModel's controller ruling — and contentType
-// matches whichever body this call received, so the upstream always sees
-// a Content-Type whose boundary parameter is consistent with what
-// actually follows it. The response (JSON or plain text, depending on the
-// client's requested response_format) is copied through unchanged, the
-// same non-streaming path images.generations uses.
+// audioTranscription forwards the multipart body to /v1/audio/transcriptions.
+// contentType must carry that body's boundary (rewriteMultipartModel can change
+// it).
 func (a *openaiAdapter) audioTranscription(ctx context.Context, w http.ResponseWriter, body []byte, contentType string) (usage, error) {
 	hdr := a.requestHeaders(false)
 	if contentType != "" {
@@ -582,12 +499,7 @@ func (a *openaiAdapter) audioTranscription(ctx context.Context, w http.ResponseW
 	return usage{}, a.forwardMediaBody(w, resp)
 }
 
-// forwardMediaBody reads resp's full body (capped at maxResponseBytes) and
-// writes resp's Content-Type, status code, and body verbatim to w — the
-// copy-through path images.generations and audio-transcriptions share.
-// Unlike forwardJSON, it never extracts usage: images/audio are never
-// cost-accounted (spec §3, v0.2), so there is nothing to parse the body
-// for.
+// forwardMediaBody copies a media reply verbatim, with no usage extraction.
 func (a *openaiAdapter) forwardMediaBody(w http.ResponseWriter, resp *http.Response) error {
 	body, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes))
 	if err != nil {
@@ -637,13 +549,10 @@ func (a *openaiAdapter) setUpstreamErrors(errs []upstreamFailure) {
 	a.upstreamMu.Unlock()
 }
 
-// listModels implements providerAdapter. It queries baseURL and every
-// distinct modelBaseUrls upstream; an id counts only when the upstream
-// that lists it is the one requests for that id are routed to. A baseURL
-// failure fails the listing, so a refresh never drops the models of a
-// down baseURL. A failing modelBaseUrls upstream is recorded (see
-// upstreamErrors) and skipped: its configured models stay served, and the
-// other upstreams' ids still merge.
+// listModels queries baseURL and every distinct modelBaseUrls upstream. An id
+// counts only when its requests are routed to the upstream that lists it. A
+// baseURL failure fails the listing, so a refresh cannot drop its models. A
+// failing modelBaseUrls upstream is recorded and skipped.
 func (a *openaiAdapter) listModels(ctx context.Context) ([]string, error) {
 	bases := a.upstreamBases()
 	listed := make([][]string, len(bases))
@@ -756,24 +665,9 @@ func (a *openaiAdapter) listModelsFrom(ctx context.Context, base string) ([]stri
 	return ids, nil
 }
 
-// modelMetadataPayload is the wire shape read from
-// ProviderConfig.MetadataPath. It carries two upstream dialects, because
-// the runtimes that report per-model context do not agree on a field
-// name:
-//
-//   - LM Studio's own native endpoint (a real deployment sets
-//     MetadataPath to "/api/v0/models"), verified live against a running
-//     instance (2026-08): {"data":[{"id":...,"max_context_length":262144,
-//     "loaded_context_length":4096}, ...]}.
-//   - vLLM's OpenAI-compatible /v1/models, verified live against vLLM
-//     0.28 (2026-09): {"data":[{"id":...,"max_model_len":8192, ...}]}.
-//     vLLM reports neither LM Studio field, so before max_model_len was
-//     read here a vLLM-backed provider had to have every model's context
-//     pinned by hand in modelMeta, and any model rename or window change
-//     silently served a stale number.
-//
-// Distinct from modelsPayload above, which is the same /v1/models
-// endpoint decoded for ids alone.
+// modelMetadataPayload reads ProviderConfig.MetadataPath in two dialects: LM
+// Studio's /api/v0/models (max_context_length, loaded_context_length) and
+// vLLM's /v1/models (max_model_len).
 type modelMetadataPayload struct {
 	Data []modelMetadataEntry `json:"data"`
 }
@@ -830,21 +724,10 @@ func discoveredVisionOf(architecture, info json.RawMessage) *bool {
 	return &v
 }
 
-// fetchModelMetadata implements modelMetadataFetcher (feature v0.23,
-// registry.go): when a.metadataPath is configured, fetches it and
-// returns each reported model id's discovery-captured context length.
-// It prefers loaded_context_length when the upstream reports one greater
-// than zero — the context actually usable right now, which a runtime can
-// configure smaller than the model's own maximum under VRAM-constrained
-// settings — and otherwise takes the widest declared window, which is
-// max_context_length on LM Studio and max_model_len on vLLM. a.
-// metadataPath left empty (the default; every provider except an
-// operator's opt-in) is a fast no-op: (nil, nil), never an error, so
-// registry.go's captureModelMetadata can invoke this unconditionally on
-// every openai-type adapter without a config check of its own. A
-// non-2xx response or a decode failure returns an error — the caller
-// treats it as non-fatal, per this feature's own "absent/failed = no
-// metadata captured" ruling.
+// fetchModelMetadata returns each model's context length from metadataPath, or
+// (nil, nil) when unset. loaded_context_length wins when positive: it is what
+// is usable now, and can be smaller than the model maximum. A failure is
+// non-fatal to the caller.
 func (a *openaiAdapter) fetchModelMetadata(ctx context.Context) (map[string]int, error) {
 	if a.metadataPath == "" {
 		return nil, nil
@@ -942,16 +825,12 @@ func (a *openaiAdapter) fetchModelMetadataFrom(ctx context.Context, base string)
 		if v := discoveredVisionOf(d.Architecture, d.Info); v != nil {
 			vision[d.ID] = *v
 		}
-		// Widest declared window first, by dialect: LM Studio's
-		// max_context_length, else vLLM's max_model_len. An upstream
-		// reports one or the other, never both.
+		// LM Studio or vLLM field; an upstream reports only one.
 		ctxLen := d.MaxContextLength
 		if ctxLen == 0 {
 			ctxLen = d.MaxModelLen
 		}
-		// loaded_context_length still wins where it is reported: it is the
-		// context actually usable right now, which a runtime can configure
-		// smaller than the model's own maximum.
+		// The loaded context wins.
 		if d.LoadedContextLength > 0 {
 			ctxLen = d.LoadedContextLength
 		}
