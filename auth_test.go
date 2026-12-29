@@ -9,9 +9,7 @@ import (
 	"time"
 )
 
-// TestIdentify is the brief's Step-1 table: bearer auth resolves the right
-// user and group, and the group's model glob matches both the bare id and
-// the provider-prefixed id.
+// TestIdentify: bearer auth resolves user and group, and the group's model glob matches.
 func TestIdentify(t *testing.T) {
 	cfg := &Config{
 		Providers: map[string]*ProviderConfig{"openai": {Type: "openai", APIKey: "k"}},
@@ -28,23 +26,12 @@ func TestIdentify(t *testing.T) {
 	if !ok || u.name != "a" || grp.name != "eng" {
 		t.Fatalf("identify failed: %v %v %v", u, grp, ok)
 	}
-	// allowsModel was removed (review-auth finding F6, 2026-09 audit —
-	// dead in non-test code, and a standalone check would reintroduce the
-	// cross-grant leak allowsProviderModel's per-grant coupling exists to
-	// prevent for a multi-grant principal); these assertions moved to
-	// allowsProviderModel, the real enforcement path every production
-	// caller already uses. "eng" has an empty Providers glob (matches
-	// every provider), so "openai" here exercises that path without
-	// constraining it.
+	// "eng" has an empty Providers glob, so the provider does not constrain these checks.
 	if !grp.allowsProviderModel("openai", "gpt-5-mini") {
 		t.Error("glob should match")
 	}
-	// The match is an exact glob against the given string only — it does
-	// not strip a "provider/" prefix itself (fix(registry) ruling 3): a
-	// pattern like "gpt-5*" reaching a provider-prefixed request like
-	// "openai/gpt-5-mini" is the caller's job (modelRegistry.
-	// resolveAgainst / listFor build the bare-suffix candidate themselves),
-	// covered at the registry level in registry_test.go, not here.
+	// allowsProviderModel matches the given string only. Stripping "provider/" is the job of resolveAgainst and
+	// listFor.
 	if grp.allowsProviderModel("openai", "openai/gpt-5-mini") {
 		t.Error("must not match a provider-prefixed id on its own; prefix-stripping lives in the caller")
 	}
@@ -144,10 +131,6 @@ func TestNewAuthStore_UnknownGroup_ReturnsError(t *testing.T) {
 	}
 }
 
-// TestNewAuthStore_UnknownGroupInGroupsList_ReturnsError proves an
-// unknown group named in UserConfig.Groups (not just Group) is a
-// constructor error naming the user and the unknown group, the same
-// style as the pre-existing Group-alone check above.
 func TestNewAuthStore_UnknownGroupInGroupsList_ReturnsError(t *testing.T) {
 	cfg := &Config{
 		Providers: map[string]*ProviderConfig{"openai": {Type: "openai", APIKey: "k"}},
@@ -165,9 +148,6 @@ func TestNewAuthStore_UnknownGroupInGroupsList_ReturnsError(t *testing.T) {
 	}
 }
 
-// TestNewAuthStore_UserWithNoGroupAtAll_ReturnsError proves a user naming
-// neither Group nor Groups is a constructor error: at least one group is
-// required.
 func TestNewAuthStore_UserWithNoGroupAtAll_ReturnsError(t *testing.T) {
 	cfg := &Config{
 		Providers: map[string]*ProviderConfig{"openai": {Type: "openai", APIKey: "k"}},
@@ -179,11 +159,8 @@ func TestNewAuthStore_UserWithNoGroupAtAll_ReturnsError(t *testing.T) {
 	}
 }
 
-// TestBuildEntry_SingleGroupNoPersonalGrant_ReusesSharedGroupPointer is
-// the multi-group feature's back-compat rule: a user belonging to exactly
-// one group, with no personal Providers/Models grant, resolves to the
-// EXACT SAME *group pointer newAuthStore already built for that group —
-// identity preserved, not merely equal values.
+// TestBuildEntry_SingleGroupNoPersonalGrant_ReusesSharedGroupPointer: one group and no personal grant must give
+// the same *group pointer, not a copy.
 func TestBuildEntry_SingleGroupNoPersonalGrant_ReusesSharedGroupPointer(t *testing.T) {
 	cfg := &Config{
 		Providers: map[string]*ProviderConfig{"openai": {Type: "openai", APIKey: "k"}},
@@ -203,12 +180,10 @@ func TestBuildEntry_SingleGroupNoPersonalGrant_ReusesSharedGroupPointer(t *testi
 	}
 }
 
-// --- personalGrantAllowsPath: borrowing the primary group's paths ---
+// --- personalGrantAllowsPath ---
 
-// TestGroup_PersonalGrantAllowsPath_BorrowsPrimaryGroupPaths proves the
-// personal grant's own path authorization borrows the PRIMARY member
-// group's (memberGroups[0]) own passthroughPaths — never an unconditional
-// allow, and never a DIFFERENT member group's list.
+// TestGroup_PersonalGrantAllowsPath_BorrowsPrimaryGroupPaths: a personal grant uses the passthroughPaths of
+// memberGroups[0] only, never another group's and never allow-all.
 func TestGroup_PersonalGrantAllowsPath_BorrowsPrimaryGroupPaths(t *testing.T) {
 	primary := &group{name: "home", passthroughPaths: []string{"v1/chat/completions"}}
 	other := &group{name: "friends"}
@@ -222,9 +197,6 @@ func TestGroup_PersonalGrantAllowsPath_BorrowsPrimaryGroupPaths(t *testing.T) {
 	}
 }
 
-// TestGroup_PersonalGrantAllowsPath_NoPersonalGrant_ReturnsFalse proves
-// the method is not vacuously true for a principal with no personal
-// grant at all.
 func TestGroup_PersonalGrantAllowsPath_NoPersonalGrant_ReturnsFalse(t *testing.T) {
 	grp := effectiveGroup([]*group{{name: "a"}, {name: "b"}}, nil)
 	if grp.personalGrantAllowsPath("anything") {
@@ -234,10 +206,8 @@ func TestGroup_PersonalGrantAllowsPath_NoPersonalGrant_ReturnsFalse(t *testing.T
 
 // --- personal grant rules ---
 
-// TestUnionOrAll_AnyEmptyList_AllowsAll pins unionOrAll's own contract:
-// ONE empty list among several already means "matches anything"
-// (matchesGlob's own empty-means-all rule), so the union of everything
-// must too, regardless of what the OTHER lists contain.
+// TestUnionOrAll_AnyEmptyList_AllowsAll: an empty list means "match anything", so it makes the whole union match
+// anything.
 func TestUnionOrAll_AnyEmptyList_AllowsAll(t *testing.T) {
 	if got := unionOrAll([]string{"a", "b"}, nil); got != nil {
 		t.Errorf("unionOrAll([a b], nil) = %v, want nil (one empty list allows everything)", got)
@@ -247,9 +217,6 @@ func TestUnionOrAll_AnyEmptyList_AllowsAll(t *testing.T) {
 	}
 }
 
-// TestUnionOrAll_NoEmptyLists_ConcatenatesEveryPattern proves the
-// positive case: with no empty list among the inputs, the union is
-// every pattern from every list, in order.
 func TestUnionOrAll_NoEmptyLists_ConcatenatesEveryPattern(t *testing.T) {
 	got := unionOrAll([]string{"a", "b"}, []string{"c"})
 	want := []string{"a", "b", "c"}
@@ -263,12 +230,8 @@ func TestUnionOrAll_NoEmptyLists_ConcatenatesEveryPattern(t *testing.T) {
 	}
 }
 
-// TestBuildLimitScopes_DuplicateGroupInGroupsList_CountedOnce proves
-// effectiveGroupNames' de-duplication (auth.go) actually matters end to
-// end: a user naming the SAME group via both Group and Groups collapses
-// to a single-member principal — reusing the shared *group pointer
-// (back-compat identity rule) — and buildLimitScopes/snapshot must count
-// it exactly once, never twice.
+// TestBuildLimitScopes_DuplicateGroupInGroupsList_CountedOnce: a group named in both Group and Groups counts
+// once.
 func TestBuildLimitScopes_DuplicateGroupInGroupsList_CountedOnce(t *testing.T) {
 	cfg := &Config{
 		Providers: map[string]*ProviderConfig{"openai": {Type: "openai", APIKey: "k"}},
@@ -302,16 +265,10 @@ func TestBuildLimitScopes_DuplicateGroupInGroupsList_CountedOnce(t *testing.T) {
 	}
 }
 
-// TestEffectiveGroup_MCPServersUnion_AnyEmptyMemberAllowsAll and
-// TestEffectiveGroup_MCPServersUnion_BothRestricted_ConcatenatesPatterns
-// (plus their Agents counterparts, below) pin mcpServers/agents' own
-// union rule (effectiveGroup, auth.go) — LOW-7 test-gap coverage,
-// mirroring providers/models' own already-covered union tests
-// (TestModelRegistry_Resolve_MultiGroup_UnionAcrossMemberGroups) for the
-// two fields that stay a plain union (unlike passthroughPaths, HIGH-1).
+// mcpServers and agents are a plain union over member groups, unlike passthroughPaths.
 func TestEffectiveGroup_MCPServersUnion_AnyEmptyMemberAllowsAll(t *testing.T) {
 	a := &group{name: "a", mcpServers: []string{"search-*"}}
-	b := &group{name: "b"} // empty: allow-all
+	b := &group{name: "b"}
 	grp := effectiveGroup([]*group{a, b}, nil)
 	if !grp.allowsMCP("anything-at-all") {
 		t.Errorf("mcpServers = %v, want allow-all (member b's own empty list)", grp.mcpServers)
@@ -332,7 +289,7 @@ func TestEffectiveGroup_MCPServersUnion_BothRestricted_ConcatenatesPatterns(t *t
 
 func TestEffectiveGroup_AgentsUnion_AnyEmptyMemberAllowsAll(t *testing.T) {
 	a := &group{name: "a", agents: []string{"triage"}}
-	b := &group{name: "b"} // empty: allow-all
+	b := &group{name: "b"}
 	grp := effectiveGroup([]*group{a, b}, nil)
 	if !grp.allowsAgent("anything-at-all") {
 		t.Errorf("agents = %v, want allow-all (member b's own empty list)", grp.agents)
@@ -351,9 +308,9 @@ func TestEffectiveGroup_AgentsUnion_BothRestricted_ConcatenatesPatterns(t *testi
 	}
 }
 
-// TestNewAuthStore_ModelsOnlyPersonalGrant_ReturnsConstructorError: personal models without providers would
-// mean any provider, past what the user's groups cover, and pass the passthrough provider gate. Construction
-// must fail and name the user.
+// TestNewAuthStore_ModelsOnlyPersonalGrant_ReturnsConstructorError: personal models without providers would mean
+// any provider, past what the user's groups cover, and pass the passthrough provider gate. Construction must
+// fail and name the user.
 func TestNewAuthStore_ModelsOnlyPersonalGrant_ReturnsConstructorError(t *testing.T) {
 	cfg := &Config{
 		Providers: map[string]*ProviderConfig{"openai": {Type: "openai", APIKey: "k"}},
@@ -371,9 +328,6 @@ func TestNewAuthStore_ModelsOnlyPersonalGrant_ReturnsConstructorError(t *testing
 	}
 }
 
-// TestNewAuthStore_ProvidersOnlyPersonalGrant_OK is the positive control:
-// a personal grant with Providers set and Models left empty is valid —
-// it means "every model on those providers," never a construction error.
 func TestNewAuthStore_ProvidersOnlyPersonalGrant_OK(t *testing.T) {
 	cfg := &Config{
 		Providers: map[string]*ProviderConfig{"openai": {Type: "openai", APIKey: "k"}},
@@ -387,11 +341,8 @@ func TestNewAuthStore_ProvidersOnlyPersonalGrant_OK(t *testing.T) {
 	}
 }
 
-// TestAuthStore_Snapshot_MultiGroupUser_ListsAllGroupsAndCountsEachMember
-// proves the admin-snapshot side of multi-group support: a user's own
-// summary lists every member group (not just the first, which stays for
-// back-compat), and each member group's memberCount includes that user
-// once — see UserConfig.Groups' own doc comment (llmgateway.go).
+// TestAuthStore_Snapshot_MultiGroupUser_ListsAllGroupsAndCountsEachMember: the summary lists every group, and
+// each group counts the user once.
 func TestAuthStore_Snapshot_MultiGroupUser_ListsAllGroupsAndCountsEachMember(t *testing.T) {
 	cfg := &Config{
 		Providers: map[string]*ProviderConfig{"openai": {Type: "openai", APIKey: "k"}},
@@ -552,11 +503,8 @@ func TestNewAuthStore_EmptyAPIKeyAfterResolution_ReturnsError(t *testing.T) {
 	}
 }
 
-// TestNewAuthStore_NilGroupConfig_ReturnsError covers a Groups map entry
-// whose value is a nil *GroupConfig (a caller can construct this in Go, and
-// Traefik's own YAML-to-struct decoding can leave a map value nil for an
-// empty mapping entry) — newAuthStore must reject it as a constructor error
-// rather than panic dereferencing gc.Limits on a nil gc.
+// TestNewAuthStore_NilGroupConfig_ReturnsError: an empty YAML mapping entry can decode to a nil *GroupConfig,
+// which must be an error, not a panic.
 func TestNewAuthStore_NilGroupConfig_ReturnsError(t *testing.T) {
 	cfg := &Config{
 		Providers: map[string]*ProviderConfig{"openai": {Type: "openai", APIKey: "k"}},
@@ -582,13 +530,9 @@ func TestNewAuthStore_NoUsers_OK(t *testing.T) {
 	}
 }
 
-// --- GroupConfig.CacheTTL: constructor validation (item B) ---
+// --- GroupConfig.CacheTTL: constructor validation ---
 
-// TestNewAuthStore_GroupCacheTTL_ConstructorErrors is the constructor-error
-// table for GroupConfig.CacheTTL: a malformed duration, a zero duration, a
-// negative duration, and CacheTTL set while the global cache block is not
-// configured (nothing to inherit ttl from, the same reasoning
-// newAuthStore already applies to Cache:true) must all fail construction.
+// TestNewAuthStore_GroupCacheTTL_ConstructorErrors: CacheTTL also fails without a global cache block.
 func TestNewAuthStore_GroupCacheTTL_ConstructorErrors(t *testing.T) {
 	tests := []struct {
 		name        string
@@ -614,9 +558,7 @@ func TestNewAuthStore_GroupCacheTTL_ConstructorErrors(t *testing.T) {
 	}
 }
 
-// TestNewAuthStore_GroupCacheTTL_EmptyInheritsZero proves an omitted
-// CacheTTL resolves to group.cacheTTL == 0 — effectiveTTL's (cache.go)
-// signal to inherit the global cache TTL rather than override it.
+// TestNewAuthStore_GroupCacheTTL_EmptyInheritsZero: cacheTTL 0 tells effectiveTTL to use the global TTL.
 func TestNewAuthStore_GroupCacheTTL_EmptyInheritsZero(t *testing.T) {
 	cfg := &Config{
 		Providers: map[string]*ProviderConfig{"openai": {Type: "openai", APIKey: "k"}},
@@ -631,10 +573,6 @@ func TestNewAuthStore_GroupCacheTTL_EmptyInheritsZero(t *testing.T) {
 	}
 }
 
-// TestNewAuthStore_GroupCacheTTL_ValidOverride_ResolvedOnGroup proves a
-// well-formed, positive CacheTTL with the global cache block configured
-// both constructs cleanly and resolves onto the group struct exactly,
-// ready for effectiveTTL to read.
 func TestNewAuthStore_GroupCacheTTL_ValidOverride_ResolvedOnGroup(t *testing.T) {
 	cfg := &Config{
 		Providers: map[string]*ProviderConfig{"openai": {Type: "openai", APIKey: "k"}},
@@ -687,10 +625,6 @@ func TestGroup_AllowsAgent_Glob(t *testing.T) {
 	}
 }
 
-// TestGroup_AllowsProviderModel_EmptyListsAllowAnything moved from the
-// removed allowsModel (review-auth finding F6, 2026-09 audit): both grp's
-// empty Providers and empty Models glob independently mean "allow every
-// value", so any (provider, model) pair matches.
 func TestGroup_AllowsProviderModel_EmptyListsAllowAnything(t *testing.T) {
 	grp := &group{name: "eng"}
 	if !grp.allowsProviderModel("any-provider", "anything-goes") {
@@ -698,12 +632,7 @@ func TestGroup_AllowsProviderModel_EmptyListsAllowAnything(t *testing.T) {
 	}
 }
 
-// TestGroup_AllowsPassthroughPath_EmptyListAllowsAll pins the zero-config
-// default for GroupConfig.PassthroughPaths (security+performance audit,
-// 2026-08-22): a group with no PassthroughPaths configured — every group
-// that existed before this field did — must keep reaching every native
-// passthrough path, exactly like allowsProvider/allowsProviderModel/
-// allowsMCP/allowsAgent's own empty-means-all defaults.
+// TestGroup_AllowsPassthroughPath_EmptyListAllowsAll: no PassthroughPaths means every passthrough path.
 func TestGroup_AllowsPassthroughPath_EmptyListAllowsAll(t *testing.T) {
 	grp := &group{name: "eng"}
 	if !grp.allowsPassthroughPath("v1/files") {
@@ -729,23 +658,18 @@ func TestGroup_AllowsPassthroughPath_RejectsEncodedSlashBypass(t *testing.T) {
 	if grp.allowsPassthroughPath("v1/fine_tuning%2Fjobs") {
 		t.Error("want no match: the decoded form is three segments (v1/fine_tuning/jobs), which \"v1/*\" does not authorize")
 	}
-	// Sanity: the decoded-equivalent form is independently denied too,
-	// proving the glob genuinely does not authorize the deeper path — not
-	// just that encoding happens to break matching by accident.
+	// The literal three-segment form is denied too.
 	if grp.allowsPassthroughPath("v1/fine_tuning/jobs") {
 		t.Error("want no match for the literal three-segment form either")
 	}
-	// A genuinely single-segment encoded value must still match: "v1/*"
-	// authorizes any ONE segment after "v1", encoded or not.
+	// One encoded segment still matches "v1/*".
 	if !grp.allowsPassthroughPath("v1/chat%2Dcompletions") {
 		t.Error("want match: a single encoded segment (no literal slash once decoded) is still one segment")
 	}
 }
 
-// TestGroup_AllowsPassthroughPath_MalformedEncoding_DeniesWhenRestricted
-// mirrors hasTraversalSegment's own "fails to unescape at all is
-// rejected too" rule (routes_passthrough.go) — applied here to the
-// allowlist match itself, for a group that actually restricts paths.
+// TestGroup_AllowsPassthroughPath_MalformedEncoding_DeniesWhenRestricted: a path that does not unescape is
+// rejected, as in hasTraversalSegment.
 func TestGroup_AllowsPassthroughPath_MalformedEncoding_DeniesWhenRestricted(t *testing.T) {
 	grp := &group{name: "eng", passthroughPaths: []string{"v1/*"}}
 	if grp.allowsPassthroughPath("v1/%zz") {
@@ -753,15 +677,10 @@ func TestGroup_AllowsPassthroughPath_MalformedEncoding_DeniesWhenRestricted(t *t
 	}
 }
 
-// TestGroup_AllowsPassthroughPath_MalformedEncoding_StillAllowsWhenUnrestricted
-// pins the zero-config default-preserving requirement precisely at the
-// boundary this fix touches: an EMPTY PassthroughPaths list (the fast
-// path, checked before any decoding) must keep allowing a request whose
-// rest fails to percent-decode — exactly as before this finding, since
-// hasTraversalSegment (unconditional, in handlePassthrough) is still the
-// gate for that case, unchanged by this fix.
+// TestGroup_AllowsPassthroughPath_MalformedEncoding_StillAllowsWhenUnrestricted: an empty list returns before
+// any decoding; hasTraversalSegment in handlePassthrough guards that case.
 func TestGroup_AllowsPassthroughPath_MalformedEncoding_StillAllowsWhenUnrestricted(t *testing.T) {
-	grp := &group{name: "eng"} // no PassthroughPaths configured
+	grp := &group{name: "eng"}
 	if !grp.allowsPassthroughPath("v1/%zz") {
 		t.Error("want match: an unrestricted group's fast path must never decode rest at all")
 	}
@@ -790,8 +709,7 @@ func TestAuthStore_ReplaceFileUsers_AddsAndSwapsUsers(t *testing.T) {
 		t.Fatalf("want file user f1 identifiable, got %v ok=%v", u, ok)
 	}
 
-	// Second call swaps the file-sourced set wholesale: f1 must disappear,
-	// f2 must appear, inline user must still work.
+	// The second call replaces the whole file-sourced set.
 	if err := a.replaceFileUsers([]*UserConfig{{Name: "f2", Group: "eng", APIKey: "sk-file2"}}); err != nil {
 		t.Fatalf("replaceFileUsers (second): %v", err)
 	}
@@ -818,7 +736,7 @@ func TestAuthStore_ReplaceFileUsers_DuplicateWithInline_ReturnsErrorAndLeavesSto
 		t.Fatal("want error for file user colliding with inline user's API key")
 	}
 
-	// Store must still be usable and unchanged by the rejected replace.
+	// The rejected replace changed nothing.
 	r := httptest.NewRequest("POST", "/v1/chat/completions", nil)
 	r.Header.Set("Authorization", "Bearer sk-secret")
 	u, _, ok := a.identify(r)
@@ -849,8 +767,7 @@ func TestAuthStore_ReplaceFileUsers_NilElement_ReturnsErrorNotPanic(t *testing.T
 		t.Fatal("want error for a nil user config element, got nil")
 	}
 
-	// The store must still be usable — the rejected replace must not have
-	// partially mutated it.
+	// The rejected replace changed nothing.
 	r := httptest.NewRequest("POST", "/v1/chat/completions", nil)
 	r.Header.Set("Authorization", "Bearer sk-secret")
 	if _, _, ok := a.identify(r); !ok {
@@ -858,9 +775,8 @@ func TestAuthStore_ReplaceFileUsers_NilElement_ReturnsErrorNotPanic(t *testing.T
 	}
 }
 
-// TestNewAuthStore_NilInlineElement_ReturnsErrorNotPanic covers the same
-// nil-element hazard reachable from newAuthStore's inline-user loop, which
-// runs at plugin construction time — also outside recoverPanic's coverage.
+// TestNewAuthStore_NilInlineElement_ReturnsErrorNotPanic: a nil inline user would panic at construction, outside
+// recoverPanic.
 func TestNewAuthStore_NilInlineElement_ReturnsErrorNotPanic(t *testing.T) {
 	cfg := &Config{
 		Providers: map[string]*ProviderConfig{"openai": {Type: "openai", APIKey: "k"}},
@@ -872,13 +788,8 @@ func TestNewAuthStore_NilInlineElement_ReturnsErrorNotPanic(t *testing.T) {
 	}
 }
 
-// TestAuthStore_ReplaceFileUsers_ConcurrentWritersAndReaders exercises
-// replaceFileUsers and identify from many goroutines simultaneously under
-// -race. Each writer swaps in a single, uniquely-keyed file user, so
-// whichever writer's rebuild is applied last, the store must always hold
-// exactly the inline users plus one file user's worth of entries — never a
-// partial mix from two overlapping rebuilds, and never a state where the
-// always-present inline user briefly disappears.
+// TestAuthStore_ReplaceFileUsers_ConcurrentWritersAndReaders: under -race, the store always holds the inline
+// users plus exactly one writer's file user.
 func TestAuthStore_ReplaceFileUsers_ConcurrentWritersAndReaders(t *testing.T) {
 	a, err := newAuthStore(testAuthCfg()) // inline user "a" / sk-secret, group eng
 	if err != nil {
@@ -954,7 +865,7 @@ func TestAuthStore_Identify_NotBlockedByBuildMu(t *testing.T) {
 	}
 }
 
-// --- security audit finding 3: per-source-IP auth-failure throttling ---
+// --- per-source-IP auth-failure tracking ---
 
 func TestClientIP_StripsPort(t *testing.T) {
 	r := httptest.NewRequest("POST", "/v1/chat/completions", nil)
@@ -972,9 +883,8 @@ func TestClientIP_MalformedRemoteAddr_UsedAsIs(t *testing.T) {
 	}
 }
 
-// TestAuthStore_Identify_ValidKeyAlwaysSucceeds_EvenWhenIPThrottled: behind a Kubernetes Service all callers
-// of a node can share one SNAT address, so the key is checked before the IP throttle. A valid key from a
-// throttled IP must succeed.
+// TestAuthStore_Identify_ValidKeyAlwaysSucceeds_EvenWhenIPThrottled: behind a Kubernetes Service all callers of
+// a node can share one SNAT address, so a valid key from a throttled IP must succeed.
 func TestAuthStore_Identify_ValidKeyAlwaysSucceeds_EvenWhenIPThrottled(t *testing.T) {
 	a, err := newAuthStore(testAuthCfg()) // inline user "a" / sk-secret, group eng
 	if err != nil {
@@ -988,8 +898,7 @@ func TestAuthStore_Identify_ValidKeyAlwaysSucceeds_EvenWhenIPThrottled(t *testin
 		r.Header.Set("x-api-key", "wrong-key")
 		a.identify(r)
 	}
-	// Sanity: the tracker really did cross the threshold — otherwise this
-	// test would not actually exercise the throttled-IP path at all.
+	// The IP really is over the threshold.
 	if !a.authThrottled("203.0.113.9") {
 		t.Fatal("test setup: expected the tracker to be over authFailureLimit for the shared IP")
 	}
@@ -1003,12 +912,8 @@ func TestAuthStore_Identify_ValidKeyAlwaysSucceeds_EvenWhenIPThrottled(t *testin
 	}
 }
 
-// TestAuthStore_AuthThrottled_TracksPerIPIndependently proves
-// authFailureTracker's own counting (used only by logAuthEvent's distinct
-// throttle-engaged line now, logger.go — never by identify's return
-// value, see identify's own doc comment) is still scoped per source IP:
-// one IP crossing the threshold must never affect a different IP's own
-// count.
+// TestAuthStore_AuthThrottled_TracksPerIPIndependently: the count is per source IP. It only selects the log
+// line, never the identify result.
 func TestAuthStore_AuthThrottled_TracksPerIPIndependently(t *testing.T) {
 	a, err := newAuthStore(testAuthCfg())
 	if err != nil {
@@ -1028,10 +933,8 @@ func TestAuthStore_AuthThrottled_TracksPerIPIndependently(t *testing.T) {
 	}
 }
 
-// TestAuthStore_AuthThrottled_ResetsAfterWindowExpires proves
-// authFailureTracker is a fixed-window counter, not a permanent record:
-// once authFailureWindow has elapsed, a source IP's earlier failures no
-// longer count toward authThrottled.
+// TestAuthStore_AuthThrottled_ResetsAfterWindowExpires: authFailureTracker is a fixed window of
+// authFailureWindow.
 func TestAuthStore_AuthThrottled_ResetsAfterWindowExpires(t *testing.T) {
 	a, err := newAuthStore(testAuthCfg())
 	if err != nil {
@@ -1056,7 +959,7 @@ func TestAuthStore_AuthThrottled_ResetsAfterWindowExpires(t *testing.T) {
 	}
 }
 
-// --- authFailureTracker: direct unit tests ---
+// --- authFailureTracker ---
 
 func TestAuthFailureTracker_IncrementAndGet(t *testing.T) {
 	now := time.Unix(1_700_000_000, 0)
@@ -1116,10 +1019,6 @@ func TestAuthFailureTracker_BoundsMemoryViaRotation(t *testing.T) {
 	}
 }
 
-// TestAuthStore_Identify_FewFailedAttempts_NeverThrottled is the good-path
-// counterpart: a handful of failed attempts (well under authFailureLimit
-// — a human retrying a mistyped key a couple of times) must never trip
-// the throttle.
 func TestAuthStore_Identify_FewFailedAttempts_NeverThrottled(t *testing.T) {
 	a, err := newAuthStore(testAuthCfg())
 	if err != nil {
@@ -1140,10 +1039,7 @@ func TestAuthStore_Identify_FewFailedAttempts_NeverThrottled(t *testing.T) {
 	}
 }
 
-// TestAuthStore_Identify_SuccessfulAuthDoesNotRecordFailure proves a
-// successful identify never itself counts toward the failure budget —
-// otherwise a legitimate, high-traffic user could eventually throttle
-// themselves.
+// TestAuthStore_Identify_SuccessfulAuthDoesNotRecordFailure: successes never count towards the throttle.
 func TestAuthStore_Identify_SuccessfulAuthDoesNotRecordFailure(t *testing.T) {
 	a, err := newAuthStore(testAuthCfg())
 	if err != nil {
@@ -1160,7 +1056,7 @@ func TestAuthStore_Identify_SuccessfulAuthDoesNotRecordFailure(t *testing.T) {
 	}
 }
 
-// --- security audit finding 5: duplicate/empty user names ---
+// --- duplicate and empty user names ---
 
 func TestNewAuthStore_EmptyUserName_ReturnsError(t *testing.T) {
 	cfg := &Config{
@@ -1217,8 +1113,7 @@ func TestAuthStore_ReplaceFileUsers_DuplicateUserNameWithinFile_ReturnsError(t *
 		t.Errorf("error = %q, want it to mention the duplicate-name check specifically (not the API-key one)", err.Error())
 	}
 
-	// The store must still be usable — the rejected replace must not have
-	// partially mutated it.
+	// The rejected replace changed nothing.
 	r := httptest.NewRequest("POST", "/v1/chat/completions", nil)
 	r.Header.Set("Authorization", "Bearer sk-secret")
 	if _, _, ok := a.identify(r); !ok {
@@ -1226,13 +1121,8 @@ func TestAuthStore_ReplaceFileUsers_DuplicateUserNameWithinFile_ReturnsError(t *
 	}
 }
 
-// TestAuthStore_ReplaceFileUsers_SameNameAsInline_DifferentKey_OverrideAllowed
-// proves the new duplicate-name check does NOT reject the intentional
-// cross-source override replaceFileUsers' own doc comment describes: a
-// file user of the same name as an inline user, even with a different API
-// key, must still win — this is a feature (rotating/promoting a
-// statically-configured user through the hot-reloadable file), not a
-// duplicate.
+// TestAuthStore_ReplaceFileUsers_SameNameAsInline_DifferentKey_OverrideAllowed: a file user overriding an inline
+// user of the same name is intended, not a duplicate.
 func TestAuthStore_ReplaceFileUsers_SameNameAsInline_DifferentKey_OverrideAllowed(t *testing.T) {
 	a, err := newAuthStore(testAuthCfg()) // inline user "a" / sk-secret, group eng
 	if err != nil {

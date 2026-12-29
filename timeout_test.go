@@ -15,12 +15,8 @@ import (
 	"time"
 )
 
-// newTimeoutTestAdapter returns an *openaiAdapter pointed at baseURL with
-// its request timeout resolved to timeout — mirroring exactly what
-// buildAdapters (providers.go) does after newOpenAIAdapter's own bare
-// construction: set .timeout, then rebuild .client via
-// newAdapterHTTPClient(timeout) so Transport.ResponseHeaderTimeout
-// reflects it too.
+// newTimeoutTestAdapter builds an openaiAdapter with the timeout applied as buildAdapters does, including the
+// HTTP client's ResponseHeaderTimeout.
 func newTimeoutTestAdapter(baseURL string, timeout time.Duration) *openaiAdapter {
 	a := newOpenAIAdapter("p1", baseURL, "sk-test")
 	a.timeout = timeout
@@ -28,21 +24,9 @@ func newTimeoutTestAdapter(baseURL string, timeout time.Duration) *openaiAdapter
 	return a
 }
 
-// newStallingServer returns an httptest.Server whose single handler runs
-// prewrite (nil is a no-op — writes nothing) and then blocks until
-// release is called.
-//
-// Deliberately NOT `<-r.Context().Done()`: verified empirically that,
-// in this environment, neither a client-side Transport.
-// ResponseHeaderTimeout nor a client-side context.CancelFunc reliably
-// unblocks a server handler parked on its own r.Context().Done() within
-// a bounded time — httptest.Server.Close hung past 60s waiting for the
-// connection in both cases. That is a property of net/http's server-side
-// close detection under httptest, not of this feature's client-side
-// behavior (which every test below still verifies independently, via the
-// CLIENT-side call returning promptly). release decouples test cleanup
-// from that detection entirely: the handler exits the instant the test
-// explicitly says so, so Close never has anything left to wait for.
+// newStallingServer runs prewrite (may be nil) and blocks until release is called. It does not wait on
+// r.Context().Done(): under httptest a client-side timeout or cancel does not reliably end that wait, and
+// Server.Close then hangs.
 func newStallingServer(prewrite func(http.ResponseWriter)) (srv *httptest.Server, release func()) {
 	done := make(chan struct{})
 	srv = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -57,27 +41,13 @@ func newStallingServer(prewrite func(http.ResponseWriter)) (srv *httptest.Server
 	}
 }
 
-// TestChatCompletion_StreamKeepsEmittingPastTimeout_CompletesIntact is the
-// single highest-priority test in this feature (written first, per the
-// task brief): a streaming response whose TOTAL duration exceeds the
-// configured timeout, but whose every INTER-CHUNK gap stays well under
-// it, must complete intact — this is the exact behavior a total-duration
-// cap (explicitly rejected by the operator) would break, and the whole
-// reason the watchdog resets on every successful read instead of firing
-// once at a fixed deadline.
-//
-// MUTATION VERIFIED: commenting out watchdogBody.Read's `wb.timer.Reset(
-// wb.timeout)` (timeout.go) turns the idle watchdog into a de facto
-// total-duration cap — the timer set at construction fires once, at
-// timeout after the first byte, regardless of intervening progress. Under
-// that mutation this test failed with "chatCompletion: ... provider
-// request timed out" partway through the stream, confirming it kills the
-// exact regression this test exists to catch. Reverted before committing.
+// TestChatCompletion_StreamKeepsEmittingPastTimeout_CompletesIntact: the timeout bounds the idle gap, not the
+// total duration, so watchdogBody.Read must reset the timer.
 func TestChatCompletion_StreamKeepsEmittingPastTimeout_CompletesIntact(t *testing.T) {
 	const (
 		timeout   = 80 * time.Millisecond
 		chunkGap  = 30 * time.Millisecond
-		numChunks = 6 // 6*30ms = 180ms total: well past timeout, but no single gap is
+		numChunks = 6 // 6*30ms = 180ms total: past the timeout, although no gap reaches it
 	)
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
@@ -111,16 +81,8 @@ func TestChatCompletion_StreamKeepsEmittingPastTimeout_CompletesIntact(t *testin
 	}
 }
 
-// TestChatCompletion_NeverSendsHeaders_AbortedAtTimeout proves the
-// Transport.ResponseHeaderTimeout mechanism (newAdapterHTTPClient,
-// providers.go): a provider that accepts the connection and then writes
-// nothing at all is aborted, not left hanging forever.
-//
-// MUTATION VERIFIED: removing `tr.ResponseHeaderTimeout = timeout` from
-// newAdapterHTTPClient (providers.go) made this test hang past a 5s
-// `go test -run ... -timeout 5s` bound (test process killed, reported
-// FAIL) — confirming no other mechanism bounds a provider that never
-// sends headers. Reverted before committing.
+// TestChatCompletion_NeverSendsHeaders_AbortedAtTimeout: only Transport.ResponseHeaderTimeout bounds a provider
+// that sends no headers.
 func TestChatCompletion_NeverSendsHeaders_AbortedAtTimeout(t *testing.T) {
 	const timeout = 60 * time.Millisecond
 	srv, release := newStallingServer(nil)
@@ -144,17 +106,8 @@ func TestChatCompletion_NeverSendsHeaders_AbortedAtTimeout(t *testing.T) {
 	}
 }
 
-// TestChatCompletion_Stream_StallsMidBody_AbortedAtTimeout proves the
-// idle-progress watchdog (watchdogBody, timeout.go): a provider that
-// sends headers and one chunk, then goes silent, is aborted — proving
-// ResponseHeaderTimeout alone (already satisfied once headers arrived) is
-// not enough, and something must also bound the body.
-//
-// MUTATION VERIFIED: deleting the `resp.Body = newWatchdogBody(...)` line
-// in upstreamBytes (providers.go) made this test hang past a 5s
-// `-timeout 5s` bound (same failure mode as the ResponseHeaderTimeout
-// test above, confirming this is a genuinely separate mechanism).
-// Reverted before committing.
+// TestChatCompletion_Stream_StallsMidBody_AbortedAtTimeout: after the headers, only watchdogBody bounds a silent
+// body.
 func TestChatCompletion_Stream_StallsMidBody_AbortedAtTimeout(t *testing.T) {
 	const timeout = 60 * time.Millisecond
 	srv, release := newStallingServer(func(w http.ResponseWriter) {
@@ -184,12 +137,7 @@ func TestChatCompletion_Stream_StallsMidBody_AbortedAtTimeout(t *testing.T) {
 	}
 }
 
-// TestChatCompletion_NonStream_StallsMidBody_AbortedAtTimeout is the
-// non-streaming counterpart: "Non-streaming: at most timeout waiting for
-// the response" (the task brief) is satisfied by the SAME watchdogBody
-// mechanism as streaming — forwardJSON's io.ReadAll blocks on Read just
-// like forwardStream's readSSE does, so one mechanism covers both
-// documented behaviors without a second, total-duration-shaped one.
+// TestChatCompletion_NonStream_StallsMidBody_AbortedAtTimeout: the same watchdog covers the non-streaming read.
 func TestChatCompletion_NonStream_StallsMidBody_AbortedAtTimeout(t *testing.T) {
 	const timeout = 60 * time.Millisecond
 	srv, release := newStallingServer(func(w http.ResponseWriter) {
@@ -219,20 +167,9 @@ func TestChatCompletion_NonStream_StallsMidBody_AbortedAtTimeout(t *testing.T) {
 	}
 }
 
-// TestChatCompletion_Timeout_ClassifiedAsProviderFailure_DistinctFromClientDisconnect
-// proves the non-negotiable classification requirement: a watchdog-fired
-// timeout must wrap errProviderTimeout and name the provider, and must
-// never be confusable with a genuine client disconnect (context.Canceled)
-// — and vice versa. handleAdapterErrorEnvelope (routes_unified.go) relies
-// on exactly this mutual exclusivity to decide whether to log-only (a
-// client that walked away) or report a provider failure with a 502.
-//
-// MUTATION VERIFIED: changing watchdogBody.Read to return the raw
-// underlying error unchanged (dropping the errProviderTimeout wrap
-// entirely) made the first subtest fail its errors.Is(err,
-// errProviderTimeout) assertion, confirming the test actually checks the
-// wrap rather than merely "an error occurred". Reverted before
-// committing.
+// TestChatCompletion_Timeout_ClassifiedAsProviderFailure_DistinctFromClientDisconnect: a watchdog timeout wraps
+// errProviderTimeout and is never context.Canceled. handleAdapterErrorEnvelope relies on this to choose between
+// a 502 and a log line.
 func TestChatCompletion_Timeout_ClassifiedAsProviderFailure_DistinctFromClientDisconnect(t *testing.T) {
 	t.Run("watchdog timeout wraps errProviderTimeout, names the provider, never context.Canceled", func(t *testing.T) {
 		const timeout = 60 * time.Millisecond
@@ -316,16 +253,8 @@ func TestChatCompletion_Timeout_ClassifiedAsProviderFailure_DistinctFromClientDi
 	})
 }
 
-// TestResolveRequestTimeout is table-driven over resolveRequestTimeout's
-// full contract: empty means the default; a valid duration parses; a
-// malformed string, a zero, and a negative duration are all construction
-// errors — the zero/negative case never means "no timeout" (that is the
-// bug this feature fixes).
-//
-// MUTATION VERIFIED: removing the `if d <= 0 { return error }` branch
-// (timeout.go) made the "zero" and "negative" cases return (0, nil)
-// instead of an error, failing this test's assertions for both. Reverted
-// before committing.
+// TestResolveRequestTimeout: empty means the default, while zero and negative values are errors and never mean
+// "no timeout".
 func TestResolveRequestTimeout(t *testing.T) {
 	cases := []struct {
 		name    string
@@ -359,10 +288,8 @@ func TestResolveRequestTimeout(t *testing.T) {
 	}
 }
 
-// TestResolveProviderTimeout_OverrideBeatsGlobal proves the house rule
-// ("explicit override always wins") for this feature specifically: a
-// non-empty per-provider raw wins regardless of what globalTimeout is,
-// and an empty one inherits globalTimeout exactly.
+// TestResolveProviderTimeout_OverrideBeatsGlobal: a per-provider value wins, and an empty one inherits the
+// global.
 func TestResolveProviderTimeout_OverrideBeatsGlobal(t *testing.T) {
 	const global = 2 * time.Minute
 
@@ -387,15 +314,8 @@ func TestResolveProviderTimeout_OverrideBeatsGlobal(t *testing.T) {
 	}
 }
 
-// TestBuildAdapters_RequestTimeout covers the full config-resolution
-// matrix end to end through buildAdapters, matching the sibling
-// TestBuildAdapters_WiresRetryPolicyFromConfig's own style (retry_test.go):
-// unset everywhere resolves to five minutes; a global default applies
-// when a provider sets no override; an explicit provider override wins
-// over the global; and a malformed value at either level fails
-// construction — including a malformed GLOBAL value that happens to be
-// shadowed by every provider's own valid override, proving the global is
-// still validated unconditionally rather than lying dormant.
+// TestBuildAdapters_RequestTimeout: a malformed global value fails construction even when every provider
+// overrides it.
 func TestBuildAdapters_RequestTimeout(t *testing.T) {
 	t.Run("unset everywhere yields the five-minute default", func(t *testing.T) {
 		cfg := CreateConfig()
@@ -465,11 +385,7 @@ func TestBuildAdapters_RequestTimeout(t *testing.T) {
 	})
 }
 
-// TestNewAdapterHTTPClient_SetsResponseHeaderTimeout proves
-// newAdapterHTTPClient wires its timeout argument onto the returned
-// client's Transport.ResponseHeaderTimeout — the mechanism
-// TestChatCompletion_NeverSendsHeaders_AbortedAtTimeout exercises
-// end to end; this is the narrower, direct check.
+// TestNewAdapterHTTPClient_SetsResponseHeaderTimeout: the timeout reaches Transport.ResponseHeaderTimeout.
 func TestNewAdapterHTTPClient_SetsResponseHeaderTimeout(t *testing.T) {
 	const want = 42 * time.Second
 	c := newAdapterHTTPClient(want)
@@ -485,10 +401,7 @@ func TestNewAdapterHTTPClient_SetsResponseHeaderTimeout(t *testing.T) {
 	}
 }
 
-// fakeReadCloser is a minimal io.ReadCloser test double for watchdogBody's
-// own unit tests below: Read always blocks until unblock is closed (or
-// forever if it never is), simulating a stalled upstream body without a
-// real network connection.
+// fakeReadCloser blocks in Read until unblock is closed.
 type fakeReadCloser struct {
 	unblock chan struct{}
 	closed  chan struct{}
@@ -512,24 +425,8 @@ func (f *fakeReadCloser) Close() error {
 	return nil
 }
 
-// TestWatchdogBody_Close_StopsTimer_FireNeverRuns proves Close's "no timer
-// or goroutine leak" contract directly and deterministically (not via
-// runtime.NumGoroutine, which only observes a timer once it has already
-// fired): closing a watchdogBody before its timeout elapses must stop the
-// timer outright, so fire (and therefore cancel) never runs even once
-// timeout has since passed.
-//
-// MUTATION VERIFIED: removing `wb.timer.Stop()` from watchdogBody.Close
-// (timeout.go) made this test fail — timedOut read back as 1 after the
-// sleep, since the un-stopped timer still fired on schedule. Reverted
-// before committing.
-//
-// wb.timedOut is read via atomic.LoadInt32 below, not a bare field read
-// (coordinator adversarial review, 2026-08-23, finding F9): every other
-// access in timeout.go itself is atomic, so a bare read here was a
-// latent -race report waiting on a scheduling difference, even though
-// Close's own Stop happens-before makes this specific read safe in
-// practice.
+// TestWatchdogBody_Close_StopsTimer_FireNeverRuns: Close must stop the timer. A goroutine count cannot show a
+// timer that has not fired.
 func TestWatchdogBody_Close_StopsTimer_FireNeverRuns(t *testing.T) {
 	const timeout = 30 * time.Millisecond
 	frc := newFakeReadCloser()
@@ -546,32 +443,14 @@ func TestWatchdogBody_Close_StopsTimer_FireNeverRuns(t *testing.T) {
 	}
 	select {
 	case <-ctx.Done():
-		// Close itself calls cancel unconditionally (its own doc comment),
-		// so ctx.Done() firing here is expected and does not indicate fire
-		// ran — only wb.timedOut distinguishes that.
+		// Close calls cancel itself, so only wb.timedOut shows whether fire ran.
 	default:
 		t.Error("ctx.Done() not closed after wb.Close() — Close must call cancel unconditionally")
 	}
 }
 
-// TestWatchdogBody_NoBlockingGoroutineLeak_AcrossManyRequests drives many
-// successful (fast) and many timed-out requests through a real adapter
-// and asserts the live goroutine count returns to its baseline afterward
-// — proving neither path leaves a goroutine permanently blocked. The
-// task's own concern ("do not leak a goroutine or a timer per request")
-// is specifically about a goroutine that never exits (the classic
-// `go func(){ select{ case <-time.After(d): ...; case <-done: } }()`
-// leak, when done is never closed on the success path); watchdogBody's
-// actual design (time.AfterFunc + Stop) never spawns a goroutine at all
-// unless the watchdog fires, and that goroutine runs fire() to
-// completion and exits immediately either way.
-//
-// MUTATION VERIFIED: adding `go func() { <-make(chan struct{}) }()` (a
-// permanently blocked goroutine) to the top of watchdogBody.fire
-// (timeout.go) made this test fail — the goroutine count after the
-// timed-out-request loop stayed elevated by roughly the loop's iteration
-// count and never settled within the poll window, confirming the test
-// catches a real per-request leak. Reverted before committing.
+// TestWatchdogBody_NoBlockingGoroutineLeak_AcrossManyRequests: neither successful nor timed-out requests leave a
+// goroutine behind.
 func TestWatchdogBody_NoBlockingGoroutineLeak_AcrossManyRequests(t *testing.T) {
 	const (
 		iterations  = 40
@@ -586,13 +465,8 @@ func TestWatchdogBody_NoBlockingGoroutineLeak_AcrossManyRequests(t *testing.T) {
 	}))
 	defer fastSrv.Close()
 
-	// prewrite sends headers before stalling: a "never sends headers" hang
-	// is caught by Transport.ResponseHeaderTimeout, in a *http.Client.Do
-	// error, and never even constructs a watchdogBody — this test is
-	// specifically about the WATCHDOG's own goroutine, so its hang must
-	// stall AFTER headers, the same shape as the mid-body-stall tests
-	// above, to actually invoke fire() on every one of the iterations
-	// below.
+	// Send headers before stalling: without them Client.Do fails on ResponseHeaderTimeout and no watchdogBody
+	// exists.
 	hangSrv, release := newStallingServer(func(w http.ResponseWriter) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
@@ -617,17 +491,12 @@ func TestWatchdogBody_NoBlockingGoroutineLeak_AcrossManyRequests(t *testing.T) {
 			t.Fatalf("hung request %d: want a timeout error, got nil", i)
 		}
 	}
-	// release BEFORE measuring: each of the iterations above left its own
-	// server-side handler goroutine parked on newStallingServer's <-done
-	// (this test's own fixture design, not this feature's watchdog code)
-	// — releasing them here, before the goroutine count below, keeps the
-	// measurement about the watchdog's own goroutines settling, not about
-	// this test's still-blocked handlers swamping the signal.
+	// Release the parked handlers before counting goroutines, or they swamp the watchdog's own.
 	release()
 
 	deadline := time.Now().Add(3 * time.Second)
 	var final int
-	const slack = 5 // unrelated Go runtime/http.Transport bookkeeping goroutines, not this feature's concern
+	const slack = 5 // runtime and http.Transport bookkeeping goroutines
 	for {
 		runtime.GC()
 		final = runtime.NumGoroutine()
@@ -641,14 +510,8 @@ func TestWatchdogBody_NoBlockingGoroutineLeak_AcrossManyRequests(t *testing.T) {
 	}
 }
 
-// TestHandlePassthrough_StalledUpstream_AbortedAtTimeout proves the
-// passthrough route (routes_passthrough.go's proxyUpstream) shares this
-// feature's idle-progress watchdog, not just each provider adapter's own
-// upstreamBytes call path — the task brief's explicit "also cover the
-// passthrough route" requirement. adapter.httpClient() and
-// adapter.requestTimeout() are the SAME values chatCompletion uses, so a
-// provider's requestTimeout config applies identically through native
-// passthrough.
+// TestHandlePassthrough_StalledUpstream_AbortedAtTimeout: proxyUpstream applies the provider's requestTimeout
+// through the same watchdog.
 func TestHandlePassthrough_StalledUpstream_AbortedAtTimeout(t *testing.T) {
 	srv, release := newStallingServer(nil)
 	defer release()
@@ -685,12 +548,8 @@ func TestHandlePassthrough_StalledUpstream_AbortedAtTimeout(t *testing.T) {
 	}
 }
 
-// TestNewGateway_TargetTimeout_ResolvedFromConfig proves the MCP/A2A
-// target proxy's own client (g.targetClient, llmgateway.go) picks up
-// Config.RequestTimeout the same way a provider adapter does — g.
-// targetTimeout is what proxyUpstream's handleTargetProxy call site
-// (mcp_a2a.go) passes as the idle-watchdog bound, and targetClient's own
-// Transport.ResponseHeaderTimeout must match it too.
+// TestNewGateway_TargetTimeout_ResolvedFromConfig: the MCP and A2A proxy takes Config.RequestTimeout for both
+// the watchdog and targetClient's ResponseHeaderTimeout.
 func TestNewGateway_TargetTimeout_ResolvedFromConfig(t *testing.T) {
 	cfg := CreateConfig()
 	cfg.RequestTimeout = "90s"
@@ -760,12 +619,7 @@ func TestChatCompletion_Stream_StallsMidBody_RecordsProviderFailure(t *testing.T
 	}
 }
 
-// zeroByteReadCloser always returns (0, nil) — a legal io.Reader response
-// that delivers no bytes without signaling an error or EOF — until
-// Close, which switches it to (0, io.EOF). Used by
-// TestWatchdogBody_ZeroByteRead_DoesNotResetTimer (finding F6) to prove a
-// Read that "succeeds" but delivers nothing does not keep the watchdog
-// alive.
+// zeroByteReadCloser returns (0, nil) until Close, then (0, io.EOF).
 type zeroByteReadCloser struct {
 	closed chan struct{}
 }
@@ -792,28 +646,9 @@ func (z *zeroByteReadCloser) Close() error {
 	return nil
 }
 
-// TestWatchdogBody_ZeroByteRead_DoesNotResetTimer proves finding F6
-// (coordinator adversarial review, 2026-08-23): watchdogBody.Read
-// resetting on every err == nil read, regardless of n, let a reader that
-// keeps returning (0, nil) hold the watchdog open forever — the
-// coordinator's own probe measured this surviving past 20x the
-// configured timeout across 1044 reads. Not reachable from net/http
-// against a non-empty buffer today, but exactly the naive-watchdog hole
-// this feature exists to close, so it is fixed and pinned regardless.
-//
-// This checks wb.timedOut directly rather than expecting wb.Read to
-// surface an error: zeroByteReadCloser never inspects the watchdog's
-// canceled context (unlike a real net.Conn, whose blocked Read a
-// cancellation actually unblocks with an error), so it would return
-// (0, nil) forever either way — the property under test is whether the
-// watchdog's internal deadline advances, not what Read eventually
-// returns.
-//
-// MUTATION VERIFIED: reverting watchdogBody.Read's `if n > 0 { ... }`
-// guard (timeout.go) to an unconditional `wb.timer.Reset(wb.timeout)`
-// made this test fail — timedOut stayed 0 for the full 10-timeout poll
-// window, since every (0, nil) read kept re-arming the timer. Reverted
-// before committing.
+// TestWatchdogBody_ZeroByteRead_DoesNotResetTimer: a Read that returns (0, nil) must not reset the timer, or
+// such a reader holds the watchdog open forever. The fixture ignores cancellation, so the test checks
+// wb.timedOut.
 func TestWatchdogBody_ZeroByteRead_DoesNotResetTimer(t *testing.T) {
 	const timeout = 20 * time.Millisecond
 	zrc := newZeroByteReadCloser()
@@ -837,11 +672,7 @@ func TestWatchdogBody_ZeroByteRead_DoesNotResetTimer(t *testing.T) {
 	}
 }
 
-// eofReadCloser always returns (0, io.EOF), simulating an upstream body
-// that has already been fully, successfully read — used by
-// TestWatchdogBody_Read_EOF_StopsTimer_FireNeverRuns (finding 11) to
-// prove Read stops the watchdog timer itself, rather than waiting for
-// the caller's own, possibly much later, Close call.
+// eofReadCloser returns (0, io.EOF).
 type eofReadCloser struct{}
 
 func (eofReadCloser) Read([]byte) (int, error) { return 0, io.EOF }
