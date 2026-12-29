@@ -12,20 +12,11 @@ import (
 
 // --- cacheKey: stability, stripped fields, key material ---
 
-// testCacheKey calls cacheKey with requestedModel defaulted to
-// upstreamModel and endpoint defaulted to cacheEndpointChat. The tests
-// below that use it exercise the provider/upstreamModel/body dimensions
-// of the key; the alias and endpoint dimensions have their own dedicated
-// tests further down (TestCacheKey_BareVsPrefixedAlias_DistinctKeys,
-// TestCacheKey_ChatVsEmbeddings_DistinctKeys).
+// testCacheKey calls cacheKey with requestedModel equal to upstreamModel and the chat endpoint.
 func testCacheKey(provider, upstreamModel string, req map[string]any) string {
 	return cacheKey(provider, upstreamModel, upstreamModel, cacheEndpointChat, req)
 }
 
-// TestCacheKey_StableAcrossMapInsertionOrder proves two requests with
-// identical fields, built in different map-literal order, hash to the
-// same key — Go's json.Marshal always sorts map[string]any keys, which is
-// what canonical-JSON depends on.
 func TestCacheKey_StableAcrossMapInsertionOrder(t *testing.T) {
 	req1 := map[string]any{"model": "gpt-4", "messages": []any{"a"}, "temperature": 0.7}
 	req2 := map[string]any{"temperature": 0.7, "model": "gpt-4", "messages": []any{"a"}}
@@ -37,9 +28,7 @@ func TestCacheKey_StableAcrossMapInsertionOrder(t *testing.T) {
 	}
 }
 
-// TestCacheKey_StripsStreamOptionsAndUser proves stream_options and user
-// never influence the key — spec §2's "minus stream_options and user" —
-// while every other field still does.
+// stream_options and user do not change the key, other fields do.
 func TestCacheKey_StripsStreamOptionsAndUser(t *testing.T) {
 	base := map[string]any{"model": "gpt-4", "messages": []any{"hi"}}
 
@@ -54,15 +43,13 @@ func TestCacheKey_StripsStreamOptionsAndUser(t *testing.T) {
 		t.Errorf("cacheKey changed by stream_options/user: %q vs %q", got, want)
 	}
 
-	// A genuinely different "user" value must still change nothing.
 	otherUser := map[string]any{"model": "gpt-4", "messages": []any{"hi"}, "user": "bob"}
 	if got, want := testCacheKey("openai", "gpt-4", withExtras), testCacheKey("openai", "gpt-4", otherUser); got != want {
 		t.Errorf("cacheKey changed by a different user value: %q vs %q", got, want)
 	}
 }
 
-// TestCacheKey_NeverMutatesLiveRequestMap asserts cacheKey's internal
-// stripping works on a copy — the brief's "never mutate the live req".
+// cacheKey must strip on a copy, never on the live request.
 func TestCacheKey_NeverMutatesLiveRequestMap(t *testing.T) {
 	req := map[string]any{"model": "gpt-4", "user": "alice", "stream_options": map[string]any{}}
 	_ = testCacheKey("openai", "gpt-4", req)
@@ -75,12 +62,6 @@ func TestCacheKey_NeverMutatesLiveRequestMap(t *testing.T) {
 	}
 }
 
-// TestCacheKey_DifferentProviderOrModel_DifferentKey proves provider and
-// upstreamModel are real key material, not just documentation: an
-// identical req under a different provider or model must hash
-// differently, and a well-formed provider/model boundary must not
-// collide with an equivalent unseparated string (the \x00 separator's
-// entire purpose).
 func TestCacheKey_DifferentProviderOrModel_DifferentKey(t *testing.T) {
 	req := map[string]any{"model": "gpt-4", "messages": []any{"hi"}}
 
@@ -91,15 +72,12 @@ func TestCacheKey_DifferentProviderOrModel_DifferentKey(t *testing.T) {
 	if got := testCacheKey("openai", "gpt-4o", req); got == base {
 		t.Error("cacheKey identical across different upstream models")
 	}
-	// "ab"+"c" vs "a"+"bc" must not collide despite concatenating to the
-	// same string — proves the \x00 separator actually separates.
+	// "ab"+"c" and "a"+"bc" must differ: the \x00 separator.
 	if got := testCacheKey("ab", "c", req); got == testCacheKey("a", "bc", req) {
 		t.Error("cacheKey collides across a provider/model boundary shift (missing separator)")
 	}
 }
 
-// TestCacheKey_HasExpectedPrefix pins the key's wire format: spec §2's
-// "llmgw:cache:" + hex SHA-256 (64 hex chars).
 func TestCacheKey_HasExpectedPrefix(t *testing.T) {
 	k := testCacheKey("openai", "gpt-4", map[string]any{"model": "gpt-4"})
 	if !strings.HasPrefix(k, cacheKeyPrefix) {
@@ -111,16 +89,8 @@ func TestCacheKey_HasExpectedPrefix(t *testing.T) {
 	}
 }
 
-// TestCacheKey_BareVsPrefixedAlias_DistinctKeys is the review-fix
-// (finding 1, CRITICAL) regression: cacheKey must hash the client's own
-// requestedModel string as real key material, not just provider and
-// upstreamModel — a translating adapter (anthropic, gemini) bakes the
-// echoed alias straight into the cached response body's own "model"
-// field, so "claude-x" (bare) and "anthropic/claude-x" (provider-
-// prefixed), which resolve to the identical provider+upstreamModel, must
-// still hash differently: serving client B (who sent the prefixed form)
-// a body whose "model" field reads "claude-x" (client A's form) would be
-// serving an id B never sent.
+// A translating adapter writes the requested model into the cached body, so "claude-x" and
+// "anthropic/claude-x" must not share a key.
 func TestCacheKey_BareVsPrefixedAlias_DistinctKeys(t *testing.T) {
 	req := map[string]any{"messages": []any{"hi"}}
 
@@ -130,17 +100,11 @@ func TestCacheKey_BareVsPrefixedAlias_DistinctKeys(t *testing.T) {
 		t.Error("cacheKey identical for a bare vs provider-prefixed alias of the same upstream model")
 	}
 
-	// Same alias form twice must still hash identically (the whole point
-	// of a cache: a genuine repeat request is a genuine hit).
 	if got, want := cacheKey("anthropic", "claude-x", "claude-x", cacheEndpointChat, req), bare; got != want {
 		t.Errorf("cacheKey differs for two requests using the identical alias form: %q vs %q", got, want)
 	}
 }
 
-// TestCacheKey_ChatVsEmbeddings_DistinctKeys is finding 1's second
-// requirement: endpoint is real key material, so a canonically-identical
-// body under /v1/chat/completions and /v1/embeddings never collides into
-// one entry.
 func TestCacheKey_ChatVsEmbeddings_DistinctKeys(t *testing.T) {
 	req := map[string]any{"model": "gpt-4", "input": "hi"}
 
@@ -151,8 +115,7 @@ func TestCacheKey_ChatVsEmbeddings_DistinctKeys(t *testing.T) {
 	}
 }
 
-// TestCacheKey_TwoOperatorAliases_SameTarget_DistinctKeys: two aliases of one target must cache apart,
-// because cacheKey hashes the requested model string, which alias resolution leaves unchanged.
+// Two aliases of one target cache apart: cacheKey hashes the requested model string.
 func TestCacheKey_TwoOperatorAliases_SameTarget_DistinctKeys(t *testing.T) {
 	req := map[string]any{"messages": []any{"hi"}}
 
@@ -162,8 +125,6 @@ func TestCacheKey_TwoOperatorAliases_SameTarget_DistinctKeys(t *testing.T) {
 		t.Error("cacheKey identical for two different operator-defined aliases resolving to the identical provider+upstreamModel target")
 	}
 
-	// Same alias twice must still hash identically — a genuine repeat
-	// request under the same alias is a genuine cache hit.
 	if got, want := cacheKey("anthropic", "claude-sonnet-4-5", "aliased/coding", cacheEndpointChat, req), codingAlias; got != want {
 		t.Errorf("cacheKey differs for two requests using the identical alias: %q vs %q", got, want)
 	}
@@ -203,16 +164,8 @@ func TestValidateCacheConfig_MalformedTTL_ReturnsError(t *testing.T) {
 	}
 }
 
-// TestValidateCacheConfig_NonPositiveTTL_AcceptedUnclamped is finding
-// F8's own regression (2026-09 review) corrected by the verify-core
-// round-4 fix: F8 made cache.ttl<=0 a hard construction error, matching
-// groupCacheTTL's own per-group-override validation
-// (TestNewAuthStore_GroupCacheTTL_ConstructorErrors, auth_test.go) — but
-// that broke a config that worked before F8 existed: "0s" (or a negative
-// duration string) always silently passed through to setEx (resp.go),
-// which floors it to a 1-second cache rather than "off"/"no expiry".
-// Restored to accept-and-return-unclamped (buildResponseCache, below,
-// carries the warning — this function has no logf to call).
+// cache.ttl of zero or less is accepted and returned unclamped, because existing configs depend on it:
+// setEx floors it to 1s. buildResponseCache warns. Per-group TTLs reject it.
 func TestValidateCacheConfig_NonPositiveTTL_AcceptedUnclamped(t *testing.T) {
 	cases := []struct {
 		ttl  string
@@ -270,9 +223,7 @@ func TestBuildResponseCache_Disabled_ReturnsNilNoError(t *testing.T) {
 	}
 }
 
-// TestBuildResponseCache_EnabledNoRedis_WarnsAndDisables is spec §2's
-// "no Redis configured → caching silently disabled with one warn at
-// construction" — NOT a construction error.
+// Without Redis, caching is disabled with one warning, not an error.
 func TestBuildResponseCache_EnabledNoRedis_WarnsAndDisables(t *testing.T) {
 	var logged []string
 	logf := func(format string, args ...any) { logged = append(logged, fmt.Sprintf(format, args...)) }
@@ -297,12 +248,7 @@ func TestBuildResponseCache_EnabledInvalidTTL_ReturnsConstructorError(t *testing
 	}
 }
 
-// TestBuildResponseCache_NonPositiveTTL_WarnsAndAccepts is the verify-
-// core round-4 regression: cache.ttl<=0 must build a working cache (not
-// a construction error — TestValidateCacheConfig_NonPositiveTTL_
-// AcceptedUnclamped's own doc comment explains why) while still warning
-// once, so an operator who meant "0s" as "off" is told it instead runs as
-// a 1-second cache.
+// A TTL of zero or less builds a cache and warns that it runs as 1s, not off.
 func TestBuildResponseCache_NonPositiveTTL_WarnsAndAccepts(t *testing.T) {
 	ln := newFakeListener(t)
 	runFakeRESPServer(t, ln, []respStep{
@@ -352,19 +298,8 @@ func TestBuildResponseCache_EnabledWithRedis_ReturnsWorkingCache(t *testing.T) {
 
 // --- responseCache.lookup / store against a fake RESP server ---
 
-// newTestResponseCache builds a responseCache over ln's fake server, with
-// nowFn pinned to a fixed instant so logCacheError's rate-limit window is
-// deterministic. logged collects every logf call's formatted message.
-//
-// Pool size 1 (newRESPClientPool, not newRESPClient's self-tuned
-// default): a caller issuing more than one lookup/store against the
-// returned cache expects every command on the SAME connection, matching
-// runFakeRESPServer's strict one-connection-at-a-time script — with the
-// default pool (size >1, finding 1), a second call could acquire a
-// different, not-yet-dialled slot instead of reusing the first
-// connection, sending a second SELECT the fixed script never expects.
-// Production callers (llmgateway.go's buildRedisClient) are unaffected —
-// they always go through newRESPClient's own default.
+// newTestResponseCache pins nowFn, so the error log rate limit is deterministic. Pool size 1 keeps
+// every command on the fake server's one scripted connection.
 func newTestResponseCache(t *testing.T, ln net.Listener) (c *responseCache, logged *[]string) {
 	t.Helper()
 	client := newRESPClientPool(ln.Addr().String(), "", 0, 1)
@@ -410,10 +345,6 @@ func TestResponseCache_Lookup_Miss(t *testing.T) {
 	}
 }
 
-// TestResponseCache_Lookup_RedisDown_MissWithRateLimitedLog is spec §2's
-// "redis errors during cache ops → treat as miss, rate-limited log" —
-// mirroring TestLimiter_LogsStoreErrorOncePerRateLimit's exact shape
-// (limits_test.go).
 func TestResponseCache_Lookup_RedisDown_MissWithRateLimitedLog(t *testing.T) {
 	ln := newFakeListener(t)
 	deadAddr := ln.Addr().String()
@@ -468,10 +399,6 @@ func TestResponseCache_Lookup_CorruptedValue_MissWithLog(t *testing.T) {
 	}
 }
 
-// TestResponseCache_Store_SendsSETWithTTL proves store sends a SET...EX
-// carrying the cache's configured ttl and a JSON value whose "body" field
-// is the base64 of the bytes given — the exact wire shape a real Redis
-// (or this same client's getBytes+json.Unmarshal) would read back.
 func TestResponseCache_Store_SendsSETWithTTL(t *testing.T) {
 	wantVal, err := json.Marshal(cachedResponse{Status: 200, ContentType: "application/json", Body: []byte(`{"ok":true}`)})
 	if err != nil {
@@ -494,9 +421,7 @@ func TestResponseCache_Store_SendsSETWithTTL(t *testing.T) {
 
 func TestResponseCache_Store_OversizeBody_SkipsSilentlyLogged(t *testing.T) {
 	ln := newFakeListener(t)
-	// No SET step scripted at all: if store() sent one, runFakeRESPServer
-	// would report a read-command error once the script runs out of
-	// steps, failing the test.
+	// No SET is scripted, so a SET fails the test.
 	runFakeRESPServer(t, ln, []respStep{
 		{wantArgs: []string{"SELECT", "0"}, reply: []byte("+OK\r\n")},
 	})
@@ -541,10 +466,7 @@ func TestResponseCache_Store_RedisDown_LoggedRateLimited(t *testing.T) {
 
 // --- groupCacheEnabled and the responseCache down-latch ---
 
-// countingCacheStore is a cacheStore stub whose every call fails and is
-// counted, so a test can assert the down-latch (responseCache.latched/
-// recordFailure) skips the network call entirely once open, rather than
-// merely tolerating a repeated failure.
+// countingCacheStore fails and counts every call.
 type countingCacheStore struct {
 	err      error
 	getCalls int
@@ -561,18 +483,14 @@ func (s *countingCacheStore) setEx(string, []byte, time.Duration) error {
 	return s.err
 }
 
-// TestResponseCache_DownLatch_SkipsNetworkCallsWithinWindow is the
-// review-fix (finding 3, Important) regression: a Redis outage must not
-// pay a fresh network attempt (and its respCallTimeout) on every request
-// — after the first failure, lookup/store skip the network entirely for
-// storeDownLatchFor, mirroring limiter.storeLatched (limits.go).
+// After one failure, lookup and store skip the network for storeDownLatchFor, so an outage does not
+// cost a timeout per request.
 func TestResponseCache_DownLatch_SkipsNetworkCallsWithinWindow(t *testing.T) {
 	stub := &countingCacheStore{err: errors.New("boom")}
 	c := newResponseCache(stub, time.Minute, defaultCacheMaxBodyBytes, func(string, ...any) {}, func(string, ...any) {})
 	now := time.Date(2026, 8, 20, 10, 0, 0, 0, time.UTC)
 	c.nowFn = func() time.Time { return now }
 
-	// First lookup: a real network attempt, fails, opens the latch.
 	if _, ok := c.lookup("k"); ok {
 		t.Fatal("lookup ok = true, want false")
 	}
@@ -580,7 +498,7 @@ func TestResponseCache_DownLatch_SkipsNetworkCallsWithinWindow(t *testing.T) {
 		t.Fatalf("getCalls = %d, want 1", stub.getCalls)
 	}
 
-	// Second lookup, same instant: latched — zero network calls.
+	// Latched: no network call.
 	if _, ok := c.lookup("k"); ok {
 		t.Fatal("lookup ok = true, want false")
 	}
@@ -588,14 +506,12 @@ func TestResponseCache_DownLatch_SkipsNetworkCallsWithinWindow(t *testing.T) {
 		t.Fatalf("getCalls = %d after a latched lookup, want still 1 (no network call attempted)", stub.getCalls)
 	}
 
-	// store while latched: also zero network calls.
 	c.store("k", 200, "application/json", []byte(`{}`), time.Minute)
 	if stub.setCalls != 0 {
 		t.Fatalf("setCalls = %d while latched, want 0 (no network call attempted)", stub.setCalls)
 	}
 
-	// Once storeDownLatchFor elapses, the next call probes the store
-	// again (a natural half-open retry).
+	// After storeDownLatchFor the next call probes the store again.
 	now = now.Add(storeDownLatchFor)
 	if _, ok := c.lookup("k"); ok {
 		t.Fatal("lookup ok = true, want false")
@@ -605,11 +521,8 @@ func TestResponseCache_DownLatch_SkipsNetworkCallsWithinWindow(t *testing.T) {
 	}
 }
 
-// TestResponseCache_CorruptedValue_DoesNotOpenDownLatch asserts a
-// corrupted stored value — the store answered fine, one entry was just
-// bad — never opens the down-latch: latching the WHOLE cache down over
-// one bad entry would turn a single corrupted key into an outage for
-// every other (perfectly healthy) key for storeDownLatchFor.
+// A corrupted value must not open the latch: the store answered, and latching would take down every
+// other key.
 func TestResponseCache_CorruptedValue_DoesNotOpenDownLatch(t *testing.T) {
 	ln := newFakeListener(t)
 	runFakeRESPServer(t, ln, []respStep{
@@ -625,8 +538,6 @@ func TestResponseCache_CorruptedValue_DoesNotOpenDownLatch(t *testing.T) {
 	if c.latched() {
 		t.Fatal("latched() = true after a corrupted-value miss, want false (not a Redis failure)")
 	}
-	// A second key's lookup must still reach the real store, not be
-	// short-circuited by an incorrectly-opened latch.
 	if _, ok := c.lookup("good"); ok {
 		t.Fatal("lookup ok = true, want false (a real miss)")
 	}
@@ -696,9 +607,6 @@ func TestNewAuthStore_GroupCacheTrueWithGlobalCacheEnabled_NoError(t *testing.T)
 
 // --- effectiveTTL: per-group cache TTL (item B) ---
 
-// TestEffectiveTTL_NilInheritsGlobal proves a group with no CacheTTL
-// override (cacheTTL == 0, GroupConfig.CacheTTL left empty) resolves to
-// the cache's own global TTL.
 func TestEffectiveTTL_NilInheritsGlobal(t *testing.T) {
 	c := &responseCache{ttl: 5 * time.Minute}
 	grp := &group{name: "g"}
@@ -707,15 +615,9 @@ func TestEffectiveTTL_NilInheritsGlobal(t *testing.T) {
 	}
 }
 
-// TestEffectiveTTL_GroupOverrideHonored proves a group's own resolved
-// cacheTTL wins over the cache's global TTL.
 // --- effectiveGroup: multi-group cache merge rule ---
 
-// TestEffectiveGroup_CacheMerge_FalseWinsOverTrue proves the multi-group
-// cache-merge rule (UserConfig.Groups' own doc comment, llmgateway.go):
-// if ANY member group sets cache false, the synthetic principal's own
-// effective cache setting is false, even when another member sets it
-// true.
+// Any member group with cache false wins over another with true.
 func TestEffectiveGroup_CacheMerge_FalseWinsOverTrue(t *testing.T) {
 	no, yes := false, true
 	a := &group{name: "a", cache: &yes}
@@ -726,8 +628,6 @@ func TestEffectiveGroup_CacheMerge_FalseWinsOverTrue(t *testing.T) {
 	}
 }
 
-// TestEffectiveGroup_CacheMerge_TrueWinsOverNil proves true wins when no
-// member group sets false but at least one sets true.
 func TestEffectiveGroup_CacheMerge_TrueWinsOverNil(t *testing.T) {
 	yes := true
 	a := &group{name: "a", cache: &yes}
@@ -738,8 +638,6 @@ func TestEffectiveGroup_CacheMerge_TrueWinsOverNil(t *testing.T) {
 	}
 }
 
-// TestEffectiveGroup_CacheMerge_AllNilInherits proves nil-inherit stays
-// nil-inherit when no member group sets Cache at all.
 func TestEffectiveGroup_CacheMerge_AllNilInherits(t *testing.T) {
 	a := &group{name: "a"}
 	b := &group{name: "b"}
@@ -749,10 +647,7 @@ func TestEffectiveGroup_CacheMerge_AllNilInherits(t *testing.T) {
 	}
 }
 
-// TestEffectiveGroup_CacheTTLMerge_SmallestPositiveWins proves the
-// multi-group cacheTTL-merge rule: the SMALLEST positive cacheTTL among
-// member groups wins; a member that leaves cacheTTL unset (0) must never
-// win as "smallest".
+// The smallest positive cacheTTL wins. Unset (0) never wins.
 func TestEffectiveGroup_CacheTTLMerge_SmallestPositiveWins(t *testing.T) {
 	a := &group{name: "a", cacheTTL: 30 * time.Second}
 	b := &group{name: "b", cacheTTL: 5 * time.Minute}
@@ -771,14 +666,7 @@ func TestEffectiveTTL_GroupOverrideHonored(t *testing.T) {
 	}
 }
 
-// TestResponseCache_Store_EffectiveTTLDiffersPerGroup_SETCarriesGroupTTL is
-// item B's "override honored" proof against a real (scripted) RESP wire:
-// store's ttl argument — effectiveTTL's per-group resolution, computed by
-// the caller (routes_unified.go) before store is ever invoked — reaches
-// the SET...EX command as a genuinely different EX value for a group that
-// overrides the global TTL (30) versus one that inherits it (60, the
-// cache's own 1m global TTL). runFakeRESPServer fails the test outright if
-// either SET carries the wrong EX value.
+// The group's resolved TTL reaches SET...EX: 30 for the override, 60 for the inherited global TTL.
 func TestResponseCache_Store_EffectiveTTLDiffersPerGroup_SETCarriesGroupTTL(t *testing.T) {
 	val1, err := json.Marshal(cachedResponse{Status: 200, ContentType: "application/json", Body: []byte(`{"a":1}`)})
 	if err != nil {
@@ -795,9 +683,7 @@ func TestResponseCache_Store_EffectiveTTLDiffersPerGroup_SETCarriesGroupTTL(t *t
 		{wantArgs: []string{"SET", "k-override", string(val1), "EX", "30"}, reply: []byte("+OK\r\n")},
 		{wantArgs: []string{"SET", "k-inherit", string(val2), "EX", "60"}, reply: []byte("+OK\r\n")},
 	})
-	// Pool size 1 — see newTestResponseCache's own doc comment: two
-	// sequential store() calls below must land on runFakeRESPServer's one
-	// scripted connection, not cycle across separate pool slots.
+	// Pool size 1: both calls must use the one scripted connection.
 	client := newRESPClientPool(ln.Addr().String(), "", 0, 1)
 	noop := func(string, ...any) {}
 	c := newResponseCache(client, time.Minute, defaultCacheMaxBodyBytes, noop, noop) // global ttl = 60s
@@ -812,10 +698,7 @@ func TestResponseCache_Store_EffectiveTTLDiffersPerGroup_SETCarriesGroupTTL(t *t
 
 // --- cachedUsage ---
 
-// TestCachedUsage_ParsesOpenAIShapedUsageObject proves cachedUsage extracts
-// prompt_tokens/completion_tokens from a cached response body's top-level
-// "usage" object — recordCacheHit's own source for a cache HIT's avoided
-// cost (routes_unified.go).
+// recordCacheHit reads the avoided cost from the cached body's "usage".
 func TestCachedUsage_ParsesOpenAIShapedUsageObject(t *testing.T) {
 	body := []byte(`{"id":"chatcmpl-1","choices":[],"usage":{"prompt_tokens":40,"completion_tokens":10}}`)
 	got := cachedUsage(body)
@@ -824,11 +707,7 @@ func TestCachedUsage_ParsesOpenAIShapedUsageObject(t *testing.T) {
 	}
 }
 
-// TestCachedUsage_MissingOrMalformed_ReturnsZeroUsage proves a body with
-// no "usage" object, or one that fails to unmarshal at all, reports a
-// zero usage{} — a cache hit must still count (chit), it simply has
-// nothing to value (csave skipped, matching account's own "skip a zero
-// direction" rule).
+// No usage or a malformed body gives zero usage: the hit still counts, without a saved cost.
 func TestCachedUsage_MissingOrMalformed_ReturnsZeroUsage(t *testing.T) {
 	cases := []struct {
 		name string

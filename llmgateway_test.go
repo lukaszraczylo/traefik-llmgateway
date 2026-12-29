@@ -177,10 +177,6 @@ func TestGateway_Logf_WritesInfoPrefix(t *testing.T) {
 	}
 }
 
-// TestServeHTTP_AuthFailed_LogsMethodPathNotKey proves a failed
-// authentication attempt (I3) emits a log line naming the method and path,
-// and proves the presented (wrong) API key never appears in that line —
-// key material must never be logged, even on a failure.
 func TestServeHTTP_AuthFailed_LogsMethodPathNotKey(t *testing.T) {
 	const presentedKey = "sk-wrong-should-never-be-logged"
 
@@ -222,9 +218,6 @@ func TestServeHTTP_AuthFailed_LogsMethodPathNotKey(t *testing.T) {
 	}
 }
 
-// TestServeHTTP_AuthOK_LogsUserNameAndRoute proves a successful
-// authentication attempt logs the resolved user's name and the route,
-// without ever logging the API key that authenticated them.
 func TestServeHTTP_AuthOK_LogsUserNameAndRoute(t *testing.T) {
 	const presentedKey = "sk-alice-should-never-be-logged"
 
@@ -333,10 +326,7 @@ func TestStatusTrackingWriter_FlushDelegates(t *testing.T) {
 	}
 }
 
-// TestServeHTTP_PanicAfterHeadersCommitted_DoesNotOverwriteResponse is the
-// regression test for the recoverPanic header-guard: a handler that panics
-// after it has already written a status code and body bytes (e.g.
-// mid-stream) must not get a second, conflicting error envelope appended.
+// A panic after the headers are written must not append a second error envelope.
 func TestServeHTTP_PanicAfterHeadersCommitted_DoesNotOverwriteResponse(t *testing.T) {
 	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
@@ -380,9 +370,7 @@ func TestServeHTTP_PanicAfterHeadersCommitted_DoesNotOverwriteResponse(t *testin
 	}
 }
 
-// TestNewGateway_UsersFile_InitialLoadFailure_ReturnsConstructorError is the
-// fail-fast case: a malformed users file must fail plugin construction, not
-// leave the plugin running with an empty file-sourced user set.
+// A malformed users file must fail construction, not leave an empty user set.
 func TestNewGateway_UsersFile_InitialLoadFailure_ReturnsConstructorError(t *testing.T) {
 	dir := t.TempDir()
 	fp := filepath.Join(dir, "bad.json")
@@ -403,8 +391,6 @@ func TestNewGateway_UsersFile_InitialLoadFailure_ReturnsConstructorError(t *test
 	}
 }
 
-// TestNewGateway_UsersFile_InitialLoadMissingFile_ReturnsConstructorError
-// covers the other fail-fast path: a configured file that does not exist.
 func TestNewGateway_UsersFile_InitialLoadMissingFile_ReturnsConstructorError(t *testing.T) {
 	cfg := CreateConfig()
 	cfg.Providers = map[string]*ProviderConfig{"openai": {Type: "openai", APIKey: "k"}}
@@ -419,9 +405,6 @@ func TestNewGateway_UsersFile_InitialLoadMissingFile_ReturnsConstructorError(t *
 	}
 }
 
-// TestNewGateway_UsersFile_ValidFile_LoadsUsersSynchronously verifies the
-// synchronous initial load: a file-sourced user must be identifiable
-// immediately after New returns, with no reload wait.
 func TestNewGateway_UsersFile_ValidFile_LoadsUsersSynchronously(t *testing.T) {
 	dir := t.TempDir()
 	fp := filepath.Join(dir, "users.json")
@@ -445,9 +428,6 @@ func TestNewGateway_UsersFile_ValidFile_LoadsUsersSynchronously(t *testing.T) {
 	}
 }
 
-// TestServeHTTP_NoUsersFile_MaybeReloadIsNoOp verifies that entry-time
-// maybeReload is a cheap no-op — and, crucially, does not panic — when no
-// users file is configured.
 func TestServeHTTP_NoUsersFile_MaybeReloadIsNoOp(t *testing.T) {
 	called := false
 	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -468,10 +448,7 @@ func TestServeHTTP_NoUsersFile_MaybeReloadIsNoOp(t *testing.T) {
 	}
 }
 
-// TestServeHTTP_TriggersUsersFileReload is the wire-up regression: ServeHTTP
-// must call g.auth.maybeReload() at entry, not just newGateway's initial
-// load. It drives a real request through ServeHTTP (never calling
-// maybeReload directly) and expects the file change to have been picked up.
+// ServeHTTP itself must call maybeReload, not only the initial load.
 func TestServeHTTP_TriggersUsersFileReload(t *testing.T) {
 	dir := t.TempDir()
 	fp := filepath.Join(dir, "users.json")
@@ -492,8 +469,7 @@ func TestServeHTTP_TriggersUsersFileReload(t *testing.T) {
 		t.Fatal("handler is not *Gateway")
 	}
 
-	// Force the throttle window open and give the file an unambiguous
-	// future mtime, then drive one request through ServeHTTP.
+	// Open the throttle window and give the file a future mtime.
 	clock := &fakeClock{now: gw.auth.nowFn().Add(reloadEvery + time.Second)}
 	gw.auth.nowFn = clock.Now
 	writeUsersDoc(t, fp, []*UserConfig{{Name: "f2", Group: "default", APIKey: "sk-f2"}}, time.Now().Add(time.Hour))
@@ -507,9 +483,7 @@ func TestServeHTTP_TriggersUsersFileReload(t *testing.T) {
 	}
 }
 
-// TestNewGateway_RejectsInvalidGroupLimits is carried-item (a): a negative
-// limit value in a group's LimitsConfig must fail plugin construction, not
-// silently behave as unlimited.
+// A negative limit must fail construction, not mean unlimited.
 func TestNewGateway_RejectsInvalidGroupLimits(t *testing.T) {
 	cfg := CreateConfig()
 	cfg.Providers = map[string]*ProviderConfig{"openai": {Type: "openai", APIKey: "k"}}
@@ -520,8 +494,6 @@ func TestNewGateway_RejectsInvalidGroupLimits(t *testing.T) {
 	}
 }
 
-// TestNewGateway_RejectsInvalidUserLimits mirrors the group case for an
-// inline user's own limits override.
 func TestNewGateway_RejectsInvalidUserLimits(t *testing.T) {
 	cfg := CreateConfig()
 	cfg.Providers = map[string]*ProviderConfig{"openai": {Type: "openai", APIKey: "k"}}
@@ -535,9 +507,7 @@ func TestNewGateway_RejectsInvalidUserLimits(t *testing.T) {
 	}
 }
 
-// TestNewGateway_RejectsInvalidFileUserLimits covers the file-sourced user
-// path (attachUsersFile -> replaceFileUsers -> buildEntry), the other
-// caller of LimitsConfig.validate besides newAuthStore's inline loop.
+// File users go through replaceFileUsers and buildEntry, a second caller of LimitsConfig.validate.
 func TestNewGateway_RejectsInvalidFileUserLimits(t *testing.T) {
 	dir := t.TempDir()
 	fp := filepath.Join(dir, "users.json")
@@ -555,10 +525,6 @@ func TestNewGateway_RejectsInvalidFileUserLimits(t *testing.T) {
 	}
 }
 
-// TestNewGateway_NoRedis_UsesMemoryLimiterFailOpenDefaultTrue is
-// carried-item (d)'s "else" branch: no Redis configured wires
-// newLimiter(nil, true) — a nil store (memoryStore fallback only) and
-// failOpen defaulted true.
 func TestNewGateway_NoRedis_UsesMemoryLimiterFailOpenDefaultTrue(t *testing.T) {
 	cfg := CreateConfig()
 	cfg.Providers = map[string]*ProviderConfig{"openai": {Type: "openai", APIKey: "k"}}
@@ -579,10 +545,6 @@ func TestNewGateway_NoRedis_UsesMemoryLimiterFailOpenDefaultTrue(t *testing.T) {
 	}
 }
 
-// TestNewGateway_RedisConfigured_WiresRedisStoreAndFailOpen is
-// carried-item (d)'s main branch: a configured Redis block wires a
-// redisStore (backed by a respClient) into the limiter, and an explicit
-// FailOpen=false is honored rather than overridden by the default.
 func TestNewGateway_RedisConfigured_WiresRedisStoreAndFailOpen(t *testing.T) {
 	cfg := CreateConfig()
 	cfg.Providers = map[string]*ProviderConfig{"openai": {Type: "openai", APIKey: "k"}}
@@ -605,7 +567,6 @@ func TestNewGateway_RedisConfigured_WiresRedisStoreAndFailOpen(t *testing.T) {
 	}
 }
 
-// TestGateway_Close_NoRedis_NilSafeNoOp: Close without Redis must not panic.
 func TestGateway_Close_NoRedis_NilSafeNoOp(t *testing.T) {
 	cfg := CreateConfig()
 	cfg.Providers = map[string]*ProviderConfig{"openai": {Type: "openai", APIKey: "k"}}
@@ -623,8 +584,7 @@ func TestGateway_Close_NoRedis_NilSafeNoOp(t *testing.T) {
 	}
 }
 
-// TestGateway_Close_WithRedis_DrainsPooledConnections pins that Close reaches redisClient.Close(). Nothing is
-// dialed, so only the wiring is proven.
+// Nothing is dialled, so this proves only the wiring from Close to redisClient.Close().
 func TestGateway_Close_WithRedis_DrainsPooledConnections(t *testing.T) {
 	cfg := CreateConfig()
 	cfg.Providers = map[string]*ProviderConfig{"openai": {Type: "openai", APIKey: "k"}}
@@ -649,9 +609,6 @@ func TestGateway_Close_WithRedis_DrainsPooledConnections(t *testing.T) {
 	}
 }
 
-// TestNewGateway_RedisFailOpenNilDefaultsTrue asserts a configured Redis
-// block with FailOpen left nil defaults to true, matching the no-Redis
-// default.
 func TestNewGateway_RedisFailOpenNilDefaultsTrue(t *testing.T) {
 	cfg := CreateConfig()
 	cfg.Providers = map[string]*ProviderConfig{"openai": {Type: "openai", APIKey: "k"}}
@@ -667,10 +624,6 @@ func TestNewGateway_RedisFailOpenNilDefaultsTrue(t *testing.T) {
 	}
 }
 
-// TestNewGateway_RedisConfigured_EmptyAddress_ReturnsConstructorError
-// asserts a Redis block with no address fails construction immediately,
-// rather than deferring the error to the first lazy-connect attempt on
-// the request path.
 func TestNewGateway_RedisConfigured_EmptyAddress_ReturnsConstructorError(t *testing.T) {
 	cfg := CreateConfig()
 	cfg.Providers = map[string]*ProviderConfig{"openai": {Type: "openai", APIKey: "k"}}
@@ -681,9 +634,6 @@ func TestNewGateway_RedisConfigured_EmptyAddress_ReturnsConstructorError(t *test
 	}
 }
 
-// TestNewGateway_RedisConfigured_NegativeDB_ReturnsConstructorError is
-// review item 5: a negative Redis.DB must fail construction immediately,
-// same as an empty address, rather than reaching SELECT -1 on the wire.
 func TestNewGateway_RedisConfigured_NegativeDB_ReturnsConstructorError(t *testing.T) {
 	cfg := CreateConfig()
 	cfg.Providers = map[string]*ProviderConfig{"openai": {Type: "openai", APIKey: "k"}}
@@ -694,11 +644,6 @@ func TestNewGateway_RedisConfigured_NegativeDB_ReturnsConstructorError(t *testin
 	}
 }
 
-// TestBuildRedisClient_NegativePoolSize_ReturnsConstructorError mirrors
-// the negative-DB case above: RedisConfig.PoolSize must fail construction
-// immediately, same as an empty address or a negative db, rather than
-// reaching newRESPClientPool with a value it would otherwise silently
-// clamp up to 1.
 func TestBuildRedisClient_NegativePoolSize_ReturnsConstructorError(t *testing.T) {
 	_, err := buildRedisClient(&RedisConfig{Address: "127.0.0.1:0", PoolSize: -1})
 	if err == nil {
@@ -706,8 +651,7 @@ func TestBuildRedisClient_NegativePoolSize_ReturnsConstructorError(t *testing.T)
 	}
 }
 
-// TestBuildRedisClient_PoolSizeAboveCeiling_ReturnsConstructorError: the pool is allocated at construction,
-// so a size above respPoolConfigMax must fail.
+// The pool is allocated at construction, so a size above respPoolConfigMax must fail.
 func TestBuildRedisClient_PoolSizeAboveCeiling_ReturnsConstructorError(t *testing.T) {
 	_, err := buildRedisClient(&RedisConfig{Address: "127.0.0.1:0", PoolSize: respPoolConfigMax + 1})
 	if err == nil {
@@ -715,9 +659,6 @@ func TestBuildRedisClient_PoolSizeAboveCeiling_ReturnsConstructorError(t *testin
 	}
 }
 
-// TestBuildRedisClient_PoolSizeAtCeiling_Allowed asserts the ceiling
-// itself is inclusive — respPoolConfigMax is a valid, accepted value, not
-// an off-by-one rejection.
 func TestBuildRedisClient_PoolSizeAtCeiling_Allowed(t *testing.T) {
 	client, err := buildRedisClient(&RedisConfig{Address: "127.0.0.1:0", PoolSize: respPoolConfigMax})
 	if err != nil {
@@ -728,11 +669,7 @@ func TestBuildRedisClient_PoolSizeAtCeiling_Allowed(t *testing.T) {
 	}
 }
 
-// TestBuildRedisClient_PoolSize_ZeroUsesSelfTunedDefault_ExplicitOverrides
-// is perf finding 1's config-wiring proof: RedisConfig.PoolSize left at 0
-// gets defaultRespPoolSize's own self-tuned pool, but any explicit
-// positive value always overrides it — the house engineering rule
-// (self-tuning over operator knobs, explicit override always wins).
+// PoolSize 0 uses defaultRespPoolSize, and a positive value wins.
 func TestBuildRedisClient_PoolSize_ZeroUsesSelfTunedDefault_ExplicitOverrides(t *testing.T) {
 	cases := []struct {
 		name         string
@@ -755,11 +692,7 @@ func TestBuildRedisClient_PoolSize_ZeroUsesSelfTunedDefault_ExplicitOverrides(t 
 	}
 }
 
-// TestNewGateway_RedisPassword_ResolvedViaSecret is an end-to-end proof
-// that newGateway resolves Config.Redis.Password through resolveSecret
-// (env:/file:/literal) before handing it to respClient: an "env:" password
-// must arrive at the fake server as its resolved value, not the literal
-// "env:..." string.
+// The password goes through resolveSecret before AUTH.
 func TestNewGateway_RedisPassword_ResolvedViaSecret(t *testing.T) {
 	t.Setenv("LLMGW_TEST_REDIS_PASSWORD", "resolved-pw")
 
@@ -788,10 +721,6 @@ func TestNewGateway_RedisPassword_ResolvedViaSecret(t *testing.T) {
 	}
 }
 
-// TestNewGateway_RedisPassword_UnresolvableSecret_ReturnsConstructorError
-// asserts an "env:" password referencing an unset variable fails
-// construction with resolveSecret's error, rather than deferring to a
-// confusing AUTH failure at request time.
 func TestNewGateway_RedisPassword_UnresolvableSecret_ReturnsConstructorError(t *testing.T) {
 	cfg := CreateConfig()
 	cfg.Providers = map[string]*ProviderConfig{"openai": {Type: "openai", APIKey: "k"}}
@@ -802,10 +731,7 @@ func TestNewGateway_RedisPassword_UnresolvableSecret_ReturnsConstructorError(t *
 	}
 }
 
-// TestNewGateway_InvalidPricingOverride_ReturnsConstructorError is finding
-// F4, 2026-09 review: New must reject a negative Config.Pricing entry at
-// construction (validatePricing, pricing.go) rather than letting it reach
-// costMicrosKnown and silently disable that model's cost budget forever.
+// A negative price would silently disable that model's cost budget.
 func TestNewGateway_InvalidPricingOverride_ReturnsConstructorError(t *testing.T) {
 	cfg := CreateConfig()
 	cfg.Providers = map[string]*ProviderConfig{"openai": {Type: "openai", APIKey: "k"}}
@@ -816,8 +742,8 @@ func TestNewGateway_InvalidPricingOverride_ReturnsConstructorError(t *testing.T)
 	}
 }
 
-// TestNewGateway_MetricsPath_Validation: metrics.path must start with "/". A path under /admin, /v1, /mcp or
-// /a2a only warns: the metrics route matches by exact path first, so it works.
+// metrics.path must start with "/". A path under /admin, /v1, /mcp or /a2a only warns: the metrics
+// route matches by exact path first.
 func TestNewGateway_MetricsPath_Validation(t *testing.T) {
 	cases := []struct {
 		path     string
@@ -869,9 +795,7 @@ func TestNewGateway_MetricsPath_Validation(t *testing.T) {
 	}
 }
 
-// TestGateway_PricingWarn_LogsUnderOwnInstance: an unpriced model's
-// warning routed through g.pricingWarn reaches that gateway's own log
-// prefix (finding F11 / review-auth F8: no package-global warn func).
+// The unpriced-model warning uses the gateway's own log prefix: there is no package-global warn func.
 func TestGateway_PricingWarn_LogsUnderOwnInstance(t *testing.T) {
 	warnedModelsMu.Lock()
 	prevWarned, prevCapNotified := warnedModels, warnCapNotified
@@ -910,15 +834,8 @@ func TestGateway_PricingWarn_LogsUnderOwnInstance(t *testing.T) {
 	}
 }
 
-// TestNewCollectsConfigWarnings is F10 (v0.3 dashboard task): every
-// construction-time warnf call — here, metrics.path="/v1/models"
-// (shadowed-route warning) AND cache.ttl="0s" (zero-TTL warning),
-// triggered together in one construction — lands in g.configWarnings,
-// readable via GET /admin/api/overview's Warnings field. Both are real
-// existing warnf call sites (TestNewGateway_MetricsPath_Validation/
-// TestBuildResponseCache_NonPositiveTTL_WarnsAndAccepts prove they fire
-// at all); this test proves F10's NEW behavior — that warnf's own line
-// is ALSO collected, not just written to stderr.
+// Construction-time warnf lines are also collected in configWarnings for the overview's Warnings
+// field.
 func TestNewCollectsConfigWarnings(t *testing.T) {
 	cfg := CreateConfig()
 	cfg.Providers = map[string]*ProviderConfig{"openai": {Type: "openai", APIKey: "k"}}
@@ -953,10 +870,7 @@ func TestNewCollectsConfigWarnings(t *testing.T) {
 	}
 }
 
-// TestNoteConfigWarning_CapAndDropped proves configWarningsCap bounds
-// g.configWarnings and configWarningsDropped counts what did not fit —
-// F10's own overflow behavior, exercised directly against noteConfigWarning
-// (via warnf) rather than contriving 50+ real construction warnings.
+// configWarningsCap bounds the list, and configWarningsDropped counts the rest.
 func TestNoteConfigWarning_CapAndDropped(t *testing.T) {
 	g := &Gateway{name: "llmgw", collectingWarnings: true}
 	const over = 5
@@ -975,11 +889,7 @@ func TestNoteConfigWarning_CapAndDropped(t *testing.T) {
 	}
 }
 
-// TestNoteConfigWarning_RuntimeWarnfNotCollected proves a warnf call
-// AFTER collectingWarnings is false (construction finished — newGateway's
-// own final step) is never appended to g.configWarnings: only
-// construction-time warnings belong in GET /admin/api/overview's
-// Warnings field.
+// Runtime warnings are not collected.
 func TestNoteConfigWarning_RuntimeWarnfNotCollected(t *testing.T) {
 	g := &Gateway{name: "llmgw", collectingWarnings: true}
 	g.warnf("during construction")
@@ -992,11 +902,7 @@ func TestNoteConfigWarning_RuntimeWarnfNotCollected(t *testing.T) {
 	}
 }
 
-// TestShouldSendTelemetry pins the guard that keeps unstamped builds from
-// phoning home. Every developer checkout and every CI run carries
-// devPluginVersion, so the false cases are the state this code is in
-// nearly all of the time: if the guard inverts, `go test` itself starts
-// emitting pings.
+// Unstamped builds (devPluginVersion) must not send telemetry, or go test itself would.
 func TestShouldSendTelemetry(t *testing.T) {
 	tests := []struct {
 		name    string
@@ -1017,20 +923,15 @@ func TestShouldSendTelemetry(t *testing.T) {
 	}
 }
 
-// TestPluginVersion_UnstampedInSourceTree guards the committed state: the
-// repository must never carry a stamped version, or a developer's own
-// build would phone home. workflow-prepare.sh stamps a COPY at release
-// time; if a stamped value is ever committed by mistake, this fails.
+// The repository must never hold a stamped version, or a developer build would send telemetry.
+// workflow-prepare.sh stamps a copy at release.
 func TestPluginVersion_UnstampedInSourceTree(t *testing.T) {
 	if pluginVersion != devPluginVersion {
 		t.Errorf("committed pluginVersion = %q, want the %q sentinel — a stamped version must never be committed", pluginVersion, devPluginVersion)
 	}
 }
 
-// TestNew_DoesNotPanicOnRepeatedConstruction covers the telemetry
-// sync.Once gate under the real call pattern: Traefik constructs this
-// middleware once PER ROUTE, so New runs many times in one process.
-// Construction must stay safe and cheap on every later call.
+// Traefik calls New once per route, many times in one process.
 func TestNew_DoesNotPanicOnRepeatedConstruction(t *testing.T) {
 	t.Setenv("DO_NOT_TRACK", "1")
 	cfg := CreateConfig()
@@ -1046,10 +947,8 @@ func TestNew_DoesNotPanicOnRepeatedConstruction(t *testing.T) {
 	}
 }
 
-// TestSendStartupTelemetry_OnceAcrossConcurrentCalls pins the sync.Once
-// gate itself: Traefik can construct several routes concurrently at
-// startup, and oss-telemetry does not deduplicate client-side, so a
-// missing gate would emit one ping per route.
+// Traefik can construct routes concurrently, and oss-telemetry does not deduplicate, so sync.Once must
+// allow one ping.
 func TestSendStartupTelemetry_OnceAcrossConcurrentCalls(t *testing.T) {
 	t.Setenv("DO_NOT_TRACK", "1")
 	var wg sync.WaitGroup
@@ -1065,11 +964,8 @@ func TestSendStartupTelemetry_OnceAcrossConcurrentCalls(t *testing.T) {
 
 // --- AdminConfig.Stats and newConfiguredLimiter wiring ---
 
-// TestNewConfiguredLimiter_StatsFlags_DeriveFromAdminConfig proves
-// newConfiguredLimiter derives statsAdmin/statsUserModel/statsLatency
-// purely from Config.Admin — statsUserModel/statsLatency are ANDed with
-// statsAdmin at construction (limiter.statsUserModel's own doc comment,
-// limits.go), so a call site need only check the one field, never both.
+// newConfiguredLimiter derives the stats flags from Config.Admin. statsUserModel and statsLatency are
+// ANDed with statsAdmin.
 func TestNewConfiguredLimiter_StatsFlags_DeriveFromAdminConfig(t *testing.T) {
 	cases := []struct {
 		admin              *AdminConfig
@@ -1110,12 +1006,7 @@ func TestNewConfiguredLimiter_StatsFlags_DeriveFromAdminConfig(t *testing.T) {
 	}
 }
 
-// TestNewLimiter_DirectConstruction_EveryStatsFlagDefaultsFalse proves a
-// limiter built directly via newLimiter (as most of this package's own
-// tests do, bypassing newConfiguredLimiter/Config entirely) defaults every
-// admin-stats flag to false — additive and default-preserving: existing
-// tests must observe byte-identical behavior to before this task unless
-// they opt in explicitly.
+// newLimiter alone leaves every admin stats flag false.
 func TestNewLimiter_DirectConstruction_EveryStatsFlagDefaultsFalse(t *testing.T) {
 	l := newLimiter(nil, true)
 	if l.statsAdmin || l.statsUserModel || l.statsLatency {
