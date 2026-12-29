@@ -13,10 +13,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestResolveModelMeta_Layering is the feature's core table-driven test:
-// config override > discovered > builtin > absent, checked independently
-// for context and for cost (discovery never reports cost, so cost only
-// has three layers).
+// Layers: config override, discovered, builtin, absent. Discovery reports no cost.
 func TestResolveModelMeta_Layering(t *testing.T) {
 	const provider = "openai"
 	const model = "test-model"
@@ -102,10 +99,6 @@ func TestResolveModelMeta_Layering(t *testing.T) {
 	}
 }
 
-// TestResolveModelMeta_BuiltinTable exercises the real, generated
-// builtinModelMetaTable directly (pricing_data_gen.go) for both context
-// and cost, and confirms an operator's config override still wins over
-// it.
 func TestResolveModelMeta_BuiltinTable(t *testing.T) {
 	const bareID = "deepseek-chat" // a stable, real LiteLLM entry (deepseek's own bare key)
 	builtin, ok := builtinModelMetaTable[bareID]
@@ -127,17 +120,14 @@ func TestResolveModelMeta_BuiltinTable(t *testing.T) {
 	if overridden.ContextTokens != 1 {
 		t.Errorf("config override over builtin: context = %d, want 1", overridden.ContextTokens)
 	}
-	// Cost is untouched by the context-only override — still falls
-	// through to the builtin table (independent per-field layering).
+	// A context-only override leaves cost to the builtin table.
 	if overridden.InputCostPerMTokMicroUSD != builtin.InputCostPerMTokMicroUSD {
 		t.Errorf("cost should still fall through to builtin when override sets only context, got %d, want %d", overridden.InputCostPerMTokMicroUSD, builtin.InputCostPerMTokMicroUSD)
 	}
 }
 
-// TestResolveModelMeta_FreeTierSuffix covers freeTierSuffix's layer
-// (review addendum): a ":free"-suffixed id is free by naming convention
-// alone, ranked above the built-in table but below an operator's own
-// config override, and never invents a context window.
+// A ":free" suffix means free, above the builtin table and below a config override. It sets no
+// context.
 func TestResolveModelMeta_FreeTierSuffix(t *testing.T) {
 	t.Run("free-by-suffix wins over a builtin paid entry under the identical key", func(t *testing.T) {
 		const id = "review-fixture-model:free"
@@ -148,10 +138,7 @@ func TestResolveModelMeta_FreeTierSuffix(t *testing.T) {
 		if !got.CostKnown || got.InputCostPerMTokMicroUSD != 0 || got.OutputCostPerMTokMicroUSD != 0 {
 			t.Errorf("cost = (%d, %d, known=%v), want (0, 0, true) — free-by-suffix must beat a builtin paid entry", got.InputCostPerMTokMicroUSD, got.OutputCostPerMTokMicroUSD, got.CostKnown)
 		}
-		// Context still resolves independently — the builtin entry's own
-		// ContextTokens is a real, known value for this exact key, so it
-		// is NOT suppressed by the free-tier cost rule (freeTierSuffix
-		// affects cost only).
+		// freeTierSuffix affects cost only, so the builtin context stays.
 		if !got.ContextKnown || got.ContextTokens != 999 {
 			t.Errorf("context = (%d, known=%v), want (999, true) — freeTierSuffix must not touch context resolution", got.ContextTokens, got.ContextKnown)
 		}
@@ -179,10 +166,7 @@ func TestResolveModelMeta_FreeTierSuffix(t *testing.T) {
 	t.Run("a non-free config override still beats free-by-suffix even at zero context", func(t *testing.T) {
 		const id = "review-fixture-model-3:free"
 		cfg := map[string]*ModelMetaConfig{id: {Free: false, InputCostPerMTokMicroUSD: 0, OutputCostPerMTokMicroUSD: 0}}
-		// A present-but-all-zero, non-Free override entry sets nothing at
-		// this layer (matches ModelMetaConfig's own "zero falls through"
-		// contract) — the free-tier suffix rule still applies underneath
-		// it, not the (absent) override.
+		// An all-zero non-Free override sets nothing, so the suffix rule still applies.
 		got := resolveModelMeta("openrouter", id, cfg, 0, false)
 		if !got.CostKnown || got.InputCostPerMTokMicroUSD != 0 {
 			t.Errorf("cost = %+v, want known zero via the free-by-suffix fallback", got)
@@ -197,8 +181,6 @@ func TestResolveModelMeta_FreeTierSuffix(t *testing.T) {
 	})
 }
 
-// TestLookupModelMetaConfig covers lookupModelMetaConfig's own
-// precedence and nil-safety directly.
 func TestLookupModelMetaConfig(t *testing.T) {
 	t.Run("nil cfg", func(t *testing.T) {
 		if got := lookupModelMetaConfig("p", "m", nil); got != nil {
@@ -228,9 +210,6 @@ func TestLookupModelMetaConfig(t *testing.T) {
 	})
 }
 
-// TestResolveAliasModelMeta_Inheritance asserts an alias inherits its
-// target's fully resolved metadata, and that an alias-level modelMeta
-// entry overrides the inherited values independently per field.
 func TestResolveAliasModelMeta_Inheritance(t *testing.T) {
 	const alias = "aliased/coding"
 	const targetProvider = "anthropic"
@@ -304,7 +283,6 @@ func TestResolveAliasModelMeta_Inheritance(t *testing.T) {
 	})
 }
 
-// TestMicroUSDPerMTokToUSD pins the currency conversion.
 func TestMicroUSDPerMTokToUSD(t *testing.T) {
 	cases := []struct {
 		micro int64
@@ -321,9 +299,6 @@ func TestMicroUSDPerMTokToUSD(t *testing.T) {
 	}
 }
 
-// TestValidateModelMeta covers construction-time validation: the
-// zero-behavior-change nil/empty case, every rejection rule, and a
-// deterministic first-error-wins ordering across multiple bad entries.
 func TestValidateModelMeta(t *testing.T) {
 	t.Run("nil/empty preserves prior behavior", func(t *testing.T) {
 		got, err := validateModelMeta(nil)
@@ -397,12 +372,8 @@ func TestValidateModelMeta(t *testing.T) {
 	})
 }
 
-// TestPriceKnown covers priceKnown's own layering (review-auth finding
-// F1, 2026-09 audit): a pricing override or the built-in tables (via
-// lookupPricing) count as known, and — the fix itself — a modelMeta entry
-// marked Free counts as known too, checked by canonical id first and bare
-// id second, matching modelPriceKnown's own two-id order
-// (routes_unified.go).
+// priceKnown counts overrides, built-in tables and modelMeta Free entries, by canonical id then bare
+// id.
 func TestPriceKnown(t *testing.T) {
 	t.Run("no pricing and no modelMeta is unknown", func(t *testing.T) {
 		if priceKnown("openai/totally-unpriced", "totally-unpriced", nil, nil) {

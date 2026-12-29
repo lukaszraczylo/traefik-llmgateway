@@ -15,11 +15,8 @@ import (
 
 // --- test helpers shared with llmgateway_test.go ---
 
-// writeUsersDoc marshals users to the {"users":[...]} shape and writes it to
-// fp. When mtime is non-zero, it also forces the file's mtime to that value
-// via os.Chtimes — tests use this to make an mtime change unambiguous
-// regardless of filesystem timestamp resolution, instead of relying on real
-// wall-clock write timing.
+// writeUsersDoc writes users as {"users":[...]}. A non-zero mtime is forced, so a change does not
+// depend on filesystem timestamp resolution.
 func writeUsersDoc(t *testing.T, fp string, users []*UserConfig, mtime time.Time) {
 	t.Helper()
 	doc := struct {
@@ -39,7 +36,6 @@ func writeUsersDoc(t *testing.T, fp string, users []*UserConfig, mtime time.Time
 	}
 }
 
-// writeUsersFile creates a new users file under dir/name and returns its path.
 func writeUsersFile(t *testing.T, dir, name string, users []*UserConfig) string {
 	t.Helper()
 	fp := filepath.Join(dir, name)
@@ -47,16 +43,13 @@ func writeUsersFile(t *testing.T, dir, name string, users []*UserConfig) string 
 	return fp
 }
 
-// identifyWithKey builds a Bearer-authenticated request for key and runs it
-// through a.identify.
 func identifyWithKey(a *authStore, key string) (*user, *group, bool) {
 	r := httptest.NewRequest("POST", "/v1/chat/completions", nil)
 	r.Header.Set("Authorization", "Bearer "+key)
 	return a.identify(r)
 }
 
-// stubLogger is a gatewayLogger that records calls instead of writing to
-// stderr, for tests that exercise maybeReload directly.
+// stubLogger records calls.
 type stubLogger struct {
 	infos  []string
 	errors []string
@@ -87,7 +80,6 @@ func (s *stubLogger) errorCount() int {
 	return len(s.errors)
 }
 
-// fakeClock is an injectable, manually-advanced clock for nowFn.
 type fakeClock struct {
 	now time.Time
 	mu  sync.Mutex
@@ -105,10 +97,8 @@ func (c *fakeClock) Advance(d time.Duration) {
 	c.now = c.now.Add(d)
 }
 
-// newReloadableAuthStore builds an authStore with inline users, performs the
-// same synchronous initial load newGateway would perform against a users
-// file seeded with initialFileUsers, and wires a stub logger plus a fake
-// clock for throttle control.
+// newReloadableAuthStore loads initialFileUsers synchronously, as newGateway does, with a stub logger
+// and fake clock.
 func newReloadableAuthStore(t *testing.T, inline, initialFileUsers []*UserConfig) (a *authStore, fp string, log *stubLogger, clock *fakeClock) {
 	t.Helper()
 	dir := t.TempDir()
@@ -171,10 +161,6 @@ func TestUsersFile_Load_ValidFile(t *testing.T) {
 	}
 }
 
-// TestUsersFile_Load_GroupsProvidersModels proves the multi-group/
-// personal-grant fields (UserConfig.Groups/Providers/Models,
-// llmgateway.go) round-trip through the users file's JSON shape exactly
-// like every other UserConfig field.
 func TestUsersFile_Load_GroupsProvidersModels(t *testing.T) {
 	dir := t.TempDir()
 	fp := writeUsersFile(t, dir, "users.json", []*UserConfig{
@@ -311,8 +297,7 @@ func TestAuthStore_MaybeReload_BrokenFile_ErrorLogDedupedUntilMtimeOrTextChanges
 		t.Fatalf("Chtimes: %v", err)
 	}
 
-	// 3 throttle windows, same broken file, same mtime: only the FIRST
-	// attempt may log.
+	// Same broken file and mtime: only the first attempt logs.
 	for i := 0; i < 3; i++ {
 		clock.Advance(reloadEvery + time.Second)
 		a.maybeReload()
@@ -321,9 +306,7 @@ func TestAuthStore_MaybeReload_BrokenFile_ErrorLogDedupedUntilMtimeOrTextChanges
 		t.Fatalf("errorCount = %d after 3 identical-failure attempts, want 1 (deduped)", got)
 	}
 
-	// Rewrite the SAME broken content at a NEW mtime (an operator edited
-	// the file, even to an identically broken state) — this must log
-	// again, once.
+	// The same broken content at a new mtime logs once more.
 	broken2 := broken.Add(time.Hour)
 	if err := os.Chtimes(fp, broken2, broken2); err != nil {
 		t.Fatalf("Chtimes: %v", err)
@@ -334,7 +317,7 @@ func TestAuthStore_MaybeReload_BrokenFile_ErrorLogDedupedUntilMtimeOrTextChanges
 		t.Fatalf("errorCount = %d after the mtime changed, want 2 (a new attempt against a new mtime logs again)", got)
 	}
 
-	// Fix the file: a successful reload clears the dedup key.
+	// A successful reload clears the dedup key.
 	writeUsersDoc(t, fp, []*UserConfig{{Name: "f2", Group: "eng", APIKey: "sk-f2"}}, broken2.Add(time.Hour))
 	clock.Advance(reloadEvery + time.Second)
 	if !a.maybeReload() {
@@ -344,8 +327,7 @@ func TestAuthStore_MaybeReload_BrokenFile_ErrorLogDedupedUntilMtimeOrTextChanges
 		t.Fatalf("errorCount = %d after a successful reload, want unchanged at 2", got)
 	}
 
-	// Break it again, differently: after a success, the very next failure
-	// must log immediately, not stay suppressed by the earlier dedup key.
+	// The next failure after a success logs at once.
 	if err := os.WriteFile(fp, []byte("{also not json"), 0o600); err != nil {
 		t.Fatalf("WriteFile: %v", err)
 	}
@@ -375,11 +357,7 @@ func TestAuthStore_MaybeReload_UnchangedMtime_DoesNotReload(t *testing.T) {
 	}
 }
 
-// TestAuthStore_MaybeReload_BackwardMtimeMove_TriggersReload is the
-// regression for the Equal-vs-After mtime check: a file restored from a
-// backup, or copied with `cp -p` from an older file, can move the mtime
-// backward. That must still trigger a reload — only an mtime equal to the
-// last observed one may skip it.
+// A restore or "cp -p" can move mtime backward, which must still reload. Only an equal mtime skips.
 func TestAuthStore_MaybeReload_BackwardMtimeMove_TriggersReload(t *testing.T) {
 	a, fp, _, clock := newReloadableAuthStore(t, nil, []*UserConfig{{Name: "f1", Group: "eng", APIKey: "sk-f1"}})
 
@@ -478,9 +456,7 @@ func TestAuthStore_MaybeReload_MultiGroupUser_RebuiltPrincipalStillAuthorizesCor
 		t.Fatalf("sanity: want both alpha and beta reachable before reload, providers=%v", grpBefore.providers)
 	}
 
-	// Force a real reload of the IDENTICAL content — buildEntry rebuilds
-	// carol's principal as a brand-new *group either way (effectiveGroup
-	// never caches or reuses a synthetic principal across calls).
+	// A reload of identical content builds a new *group: effectiveGroup never caches.
 	writeUsersDoc(t, fp, []*UserConfig{
 		{Name: "carol", Group: "eng", Groups: []string{"ops"}, APIKey: "sk-carol"},
 	}, time.Now().Add(time.Hour))
@@ -502,8 +478,6 @@ func TestAuthStore_MaybeReload_MultiGroupUser_RebuiltPrincipalStillAuthorizesCor
 	}
 }
 
-// TestUsersFile_Load_SizeCap pins that a users file larger than
-// maxUsersFileBytes is refused instead of read into memory.
 func TestUsersFile_Load_SizeCap(t *testing.T) {
 	t.Parallel()
 	const doc = `{"users":[]}`

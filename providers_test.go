@@ -13,11 +13,7 @@ import (
 	"time"
 )
 
-// TestProviderPassthroughEnabled is the security+performance audit
-// (2026-08-22) table for ProviderConfig.Passthrough's default: nil (the
-// zero value — every provider configured before this field existed)
-// means enabled, matching prior behavior exactly; only an explicit false
-// disables it.
+// A nil Passthrough means enabled. Only an explicit false disables it.
 func TestProviderPassthroughEnabled(t *testing.T) {
 	trueVal, falseVal := true, false
 	cases := []struct {
@@ -46,12 +42,6 @@ func TestProviderPassthroughEnabled(t *testing.T) {
 	})
 }
 
-// TestAttemptRecorderFromContext_RoundTrip proves withAttemptRecorder/
-// attemptRecorderFromContext round-trip a non-nil recorder, and that the
-// SAME func value comes back out (asserted indirectly here, by observing
-// it fire when invoked) — Feature A's (v0.22) chokepoint plumbing between
-// providers.go, retry.go's policy.do, and routes_passthrough.go's
-// proxyUpstream.
 func TestAttemptRecorderFromContext_RoundTrip(t *testing.T) {
 	var gotResp *http.Response
 	var gotErr error
@@ -76,22 +66,14 @@ func TestAttemptRecorderFromContext_RoundTrip(t *testing.T) {
 	}
 }
 
-// TestAttemptRecorderFromContext_NoneSet proves a ctx that never called
-// withAttemptRecorder — the common case: registry.go's discovery
-// listModels calls, and handleTargetProxy's MCP/A2A target proxy
-// (mcp_a2a.go), neither of which is Feature A's accounting scope —
-// returns a nil recorder, not a panic or a zero-value func that panics
-// when invoked.
+// Discovery and the MCP and A2A target proxy set no recorder, so they get nil.
 func TestAttemptRecorderFromContext_NoneSet(t *testing.T) {
 	if got := attemptRecorderFromContext(context.Background()); got != nil {
 		t.Errorf("attemptRecorderFromContext(bare ctx) = %v, want nil", got)
 	}
 }
 
-// TestWithAttemptRecorder_NilRecorder_ReturnsSameContext proves passing a
-// nil recorder is a safe no-op a caller may call unconditionally — it
-// does not wrap ctx in a no-op value that would still satisfy a later
-// "!= nil" nil-check with a non-functional func.
+// A nil recorder returns ctx unchanged, so no non-nil but dead value is stored.
 func TestWithAttemptRecorder_NilRecorder_ReturnsSameContext(t *testing.T) {
 	ctx := context.Background()
 	got := withAttemptRecorder(ctx, nil)
@@ -103,14 +85,8 @@ func TestWithAttemptRecorder_NilRecorder_ReturnsSameContext(t *testing.T) {
 	}
 }
 
-// TestReadAllLimited compares readAllLimited against the reference
-// io.ReadAll(io.LimitReader(r, limit)) on an identical input for every
-// shape of contentLength hint: exact, too small, too large, unknown (-1),
-// zero with a non-empty body, larger than limit, and a body longer than
-// limit (which must still truncate to limit) both via the io.ReadAll
-// fallback (hint <= 0 or hint > limit) and via the presized bytes.Buffer
-// fast path directly (hint > 0 and hint <= limit) — the fast path's own
-// io.LimitReader must still do the truncating, not just size the buffer.
+// Every Content-Length hint must give the same bytes as io.ReadAll(io.LimitReader), and the presized
+// path must still truncate to limit.
 func TestReadAllLimited(t *testing.T) {
 	cases := []struct {
 		name          string
@@ -145,13 +121,8 @@ func TestReadAllLimited(t *testing.T) {
 	}
 }
 
-// TestReadAllLimited_ClampsHintToReadAllHintMax asserts a large declared
-// Content-Length never drives an unbounded up-front allocation before any
-// byte has arrived — an authenticated peer that declares a huge length and
-// then stalls must not make readAllLimited hold more than readAllHintMax
-// per call — while a genuinely large body (bigger than readAllHintMax)
-// still reads back identically to the io.ReadAll(io.LimitReader(...))
-// reference, just via regrowth past the initial cap.
+// A huge declared length must not allocate up front: readAllHintMax caps the hint, and a larger body
+// still reads in full.
 func TestReadAllLimited_ClampsHintToReadAllHintMax(t *testing.T) {
 	t.Run("huge declared length, tiny body: allocation stays capped", func(t *testing.T) {
 		body := []byte("0123456789")
@@ -190,10 +161,6 @@ func TestReadAllLimited_ClampsHintToReadAllHintMax(t *testing.T) {
 	})
 }
 
-// TestReadAllLimited_PropagatesNonEOFError asserts a reader that yields
-// some data and then a non-EOF error fails readAllLimited the same way it
-// fails the reference io.ReadAll(io.LimitReader(r, limit)) — the injected
-// error must still be reachable via errors.Is, not swallowed.
 func TestReadAllLimited_PropagatesNonEOFError(t *testing.T) {
 	injected := errors.New("stub: read failed")
 	newFailingReader := func() io.Reader {
@@ -214,9 +181,7 @@ func TestReadAllLimited_PropagatesNonEOFError(t *testing.T) {
 	}
 }
 
-// TestAdapterHTTPClient_RedirectHandling pins that the adapter client
-// never follows a redirect, so provider API key headers are not re-sent
-// to a redirect target.
+// The adapter client never follows redirects, so API key headers are not sent to another host.
 func TestAdapterHTTPClient_RedirectHandling(t *testing.T) {
 	t.Parallel()
 	tests := []struct {

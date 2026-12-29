@@ -21,13 +21,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// testDataConfig decodes a hand-maintained JSON mirror of the .traefik.yml
-// testData block — we cannot import a YAML library (stdlib only). The
-// mirror is drift-checked against the raw manifest by the assertions below:
-// every top-level key and scalar value the mirror encodes must also appear
-// in .traefik.yml's raw bytes, so an edit to either side that removes or
-// renames a testData field fails this test instead of silently going
-// stale.
+// testDataConfig decodes a hand-kept JSON mirror of .traefik.yml testData, because the module uses no
+// YAML library. The token list below fails the test when the manifest loses a field.
 func testDataConfig(t *testing.T) *Config {
 	t.Helper()
 	raw, err := os.ReadFile(".traefik.yml")
@@ -38,8 +33,7 @@ func testDataConfig(t *testing.T) *Config {
 		t.Fatal(".traefik.yml missing testData")
 	}
 
-	// Drift check: every top-level key and scalar value referenced by the
-	// mirror blob below must appear in the raw manifest bytes.
+	// Every key and value below must appear in the raw manifest.
 	mirrorTokens := []string{
 		"providers", "groups", "users", "smartRouters", // top-level testData keys
 		"openai", "type: openai", "promptCache:", "key: true", "test-key", "gpt-test", "gpt-test-large", // providers.openai
@@ -63,7 +57,6 @@ func testDataConfig(t *testing.T) *Config {
 	}
 
 	cfg := CreateConfig()
-	// mirror of testData, kept in sync by this test living next to the manifest
 	blob := `{"providers":{"openai":{"type":"openai","apiKey":"test-key","promptCache":{"key":true},"models":["gpt-test","gpt-test-large"]},
 	    "decider":{"type":"openai","apiKey":"test-key","models":["decider-test"],"pathBaseUrls":{"/v1/decide":"http://decider.example.invalid"}}},
 	  "smartRouters":{"auto":{"classifier":"v2","decision":{"provider":"decider","mode":"shadow"},"tiers":[
@@ -104,12 +97,8 @@ func TestNewFromTestData(t *testing.T) {
 	}
 }
 
-// copyWorkflowPrepareFixture copies the repository's workflow-prepare.sh and
-// version.go into a fresh temp directory and returns that directory. The
-// script hardcodes "version.go" relative to its own working directory (see
-// workflow-prepare.sh's FILE var), so the test runs it against a throwaway
-// copy — never against the tracked version.go, which must keep carrying the
-// "0.0.0-dev" sentinel in this package's own source.
+// workflow-prepare.sh edits version.go in its working directory, so run it on a temp copy: the tracked
+// file must keep "0.0.0-dev".
 func copyWorkflowPrepareFixture(t *testing.T) string {
 	t.Helper()
 
@@ -128,11 +117,7 @@ func copyWorkflowPrepareFixture(t *testing.T) string {
 	return dir
 }
 
-// runWorkflowPrepare runs `bash workflow-prepare.sh` with dir as the working
-// directory (the fixture from copyWorkflowPrepareFixture) and env appended
-// as extra VAR=value entries. Go's exec.Cmd documents that a later duplicate
-// key in Env wins, so entries here override any same-named var inherited
-// from the test process.
+// runWorkflowPrepare runs the script in dir. Entries in env override inherited variables.
 func runWorkflowPrepare(t *testing.T, dir string, env ...string) (stdout, stderr string, exitCode int) {
 	t.Helper()
 

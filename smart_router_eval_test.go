@@ -385,9 +385,8 @@ func TestRouterSessionFixtureSchema(t *testing.T) {
 	}
 }
 
-// TestRouterSessionFixturesReport logs the session-required fixtures with and without session
-// state. It never gates: a known session removes the short-follow-up doubt margin, so its rank
-// can sit below the stateless one. TestSessionMissMatchesStateless pins the cold-state case.
+// TestRouterSessionFixturesReport logs results and never gates: a known session can rank below the
+// stateless result. TestSessionMissMatchesStateless pins the cold state.
 func TestRouterSessionFixturesReport(t *testing.T) {
 	t.Parallel()
 	fixtures := sessionRequiredFixtures(t)
