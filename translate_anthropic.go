@@ -29,20 +29,11 @@ const anthropicDefaultMaxTokens = 4096
 // for every streaming chunk's "id".
 const chatCompletionIDPrefix = "chatcmpl-"
 
-// translateError is a client-facing translation failure: an OpenAI-shaped
-// request or Anthropic-shaped response could not be mapped to the other
-// side's wire format. It implements error. The caller (Task 12's unified
-// route) maps a *translateError to HTTP 400, or 501 when notSupported is
-// set — embeddings has no Anthropic equivalent at all, which is a
-// different failure than a single unsupported field on an otherwise valid
-// request.
-//
-// MUST be returned bare, never wrapped with fmt.Errorf("%w", ...):
-// routes_unified.go's handleAdapterError relies on a direct type assertion
-// (err.(*translateError)), not errors.As, because errors.As panics under
-// yaegi when checking whether an interpreted pointer type implements error
-// (verified empirically under real Traefik, Task 15's integration suite).
-// A wrapped translateError would make that assertion fail to find it.
+// translateError is a client-facing translation failure: 400, or 501 when
+// notSupported (the operation has no equivalent at all, such as embeddings).
+// Return it bare, never wrapped: routes_unified.go matches it by type
+// assertion, because errors.As panics under Yaegi on an interpreted pointer
+// type.
 type translateError struct {
 	msg          string
 	notSupported bool
@@ -58,15 +49,8 @@ func unsupportedFieldError(field string) *translateError {
 	return &translateError{msg: fmt.Sprintf("%s is not supported for anthropic models", field)}
 }
 
-// isTruthy reports whether v — an OpenAI request field's already-decoded
-// JSON value — is one this translator's truthy-only unsupported-field
-// checks (logprobs, logit_bias) should treat as "the client actually asked
-// for this", rather than merely "the field key was present in the request
-// body". Controller ruling: reject only when truthy/non-empty across both
-// anthropic and gemini translators — a present-but-falsy value (false, 0,
-// "", an empty {} or [], or JSON null) must not 400 a request that would
-// otherwise translate cleanly. Shared by translate_anthropic.go and
-// translate_gemini.go so both providers apply the identical rule.
+// isTruthy reports whether v asks for the field: false, 0, "", empty {} or []
+// and null do not, so such values do not 400. Shared with translate_gemini.go.
 func isTruthy(v any) bool {
 	switch t := v.(type) {
 	case nil:
@@ -91,9 +75,8 @@ func isTruthy(v any) bool {
 	}
 }
 
-// toFloat64 extracts a numeric value from v, which may be json.Number (a
-// decoded request, decodeJSONKeepNumbers), float64 or a Go-native
-// int/int64/float32 (a test, or a caller that builds req by hand).
+// toFloat64 extracts a number from v: json.Number, float64, or a Go numeric
+// type set by hand.
 func toFloat64(v any) (float64, bool) {
 	switch n := v.(type) {
 	case json.Number:
@@ -135,10 +118,8 @@ func toInt64(v any) (int64, bool) {
 	return int64(f), true
 }
 
-// stopSequencesFrom maps OpenAI's "stop" field (a string or an array of
-// strings) to Anthropic's "stop_sequences" array. A present-but-empty
-// string returns a nil slice — anthropicRequestFromOpenAI omits the field
-// entirely rather than sending an empty array.
+// stopSequencesFrom maps OpenAI "stop" (string or array) to stop_sequences. An
+// empty string gives nil, so the field is omitted.
 func stopSequencesFrom(v any) ([]string, error) {
 	switch s := v.(type) {
 	case string:
@@ -163,11 +144,8 @@ func stopSequencesFrom(v any) ([]string, error) {
 	}
 }
 
-// anthropicImageSourceFromDataURI parses an OpenAI image_url.url as a
-// "data:<media-type>;base64,<data>" URI and returns Anthropic's image
-// source object. Any URL that is not a base64 data URI (an http(s) image
-// URL, which Anthropic's Messages API does not fetch) returns a
-// *translateError, per the request mapping table's image row.
+// anthropicImageSourceFromDataURI parses a "data:<type>;base64,<data>" image
+// URL into an Anthropic image source. Other URLs are a *translateError.
 func anthropicImageSourceFromDataURI(uri string) (map[string]any, error) {
 	rest, ok := strings.CutPrefix(uri, "data:")
 	if !ok {
@@ -177,14 +155,8 @@ func anthropicImageSourceFromDataURI(uri string) (map[string]any, error) {
 	if !ok {
 		return nil, &translateError{msg: "malformed data: URI in image_url"}
 	}
-	// L2 fix: media_type is everything before the FIRST ";" after
-	// "data:" — any further parameters are stripped rather than left
-	// attached, mirroring geminiInlineDataFromDataURI's identical parsing
-	// (translate_gemini.go) and reusing its dataURIHasBase64Param helper.
-	// The previous strings.CutSuffix(header, ";base64") only stripped a
-	// trailing ";base64" token, so a header carrying an earlier parameter
-	// too ("image/png;charset=x;base64") left media_type as
-	// "image/png;charset=x" — a value Anthropic rejects.
+	// media_type stops at the first ";": extra parameters before ";base64"
+	// would make Anthropic reject it.
 	mediaType, rawParams, _ := strings.Cut(header, ";")
 	if !dataURIHasBase64Param(rawParams) {
 		return nil, &translateError{msg: "data: URI in image_url must be base64-encoded"}
@@ -192,11 +164,8 @@ func anthropicImageSourceFromDataURI(uri string) (map[string]any, error) {
 	return map[string]any{"type": "base64", "media_type": mediaType, "data": data}, nil
 }
 
-// anthropicContentBlockFromOpenAI maps one OpenAI content-array entry
-// ({"type":"text",...} or {"type":"image_url",...}) to an Anthropic
-// content block. An entry of any other type is dropped (nil, nil) rather
-// than erroring — an unrecognized part type is forwarded content this
-// translator does not understand, not necessarily an invalid request.
+// anthropicContentBlockFromOpenAI maps one OpenAI content part. Unknown part
+// types are dropped, not an error.
 func anthropicContentBlockFromOpenAI(pm map[string]any) (map[string]any, error) {
 	switch ptype, _ := pm["type"].(string); ptype {
 	case "text":
@@ -218,11 +187,8 @@ func anthropicContentBlockFromOpenAI(pm map[string]any) (map[string]any, error) 
 	}
 }
 
-// anthropicToolUseBlockFromOpenAI maps one assistant tool_calls[] entry
-// ({"id","type":"function","function":{"name","arguments"}}) to an
-// Anthropic {"type":"tool_use","id","name","input"} content block,
-// parsing the OpenAI arguments JSON string into Anthropic's structured
-// "input" object.
+// anthropicToolUseBlockFromOpenAI maps one tool_calls[] entry to a tool_use
+// block, parsing the arguments string into "input".
 func anthropicToolUseBlockFromOpenAI(tc any) (map[string]any, error) {
 	tm, ok := tc.(map[string]any)
 	if !ok {
@@ -242,12 +208,8 @@ func anthropicToolUseBlockFromOpenAI(tc any) (map[string]any, error) {
 	return map[string]any{"type": "tool_use", "id": id, "name": name, "input": input}, nil
 }
 
-// anthropicMessageFromOpenAI maps one OpenAI user/assistant message to an
-// Anthropic message with the same role. A plain string content with no
-// tool_calls passes through as a string (the mapping table's "content
-// string" row); any other combination — a content array, an assistant
-// message carrying tool_calls, or both — produces a content block array,
-// per the mapping table's remaining rows.
+// anthropicMessageFromOpenAI maps a user or assistant message. A plain string
+// without tool_calls stays a string; otherwise content blocks.
 func anthropicMessageFromOpenAI(msg map[string]any, role string) (map[string]any, error) {
 	contentVal := msg["content"]
 
@@ -306,14 +268,8 @@ func anthropicMessageFromOpenAI(msg map[string]any, role string) (map[string]any
 	return map[string]any{"role": role, "content": blocks}, nil
 }
 
-// anthropicToolResultBlock maps one OpenAI role:"tool" message to a single
-// Anthropic {"type":"tool_result","tool_use_id","content"} content block,
-// per the mapping table's "messages[role=tool]" row. content passes
-// through unchanged — Anthropic's tool_result.content accepts a string,
-// matching the common case, and this translator does not need to further
-// interpret it. The caller (anthropicRequestFromOpenAI) accumulates
-// consecutive tool messages' blocks into one Anthropic user turn — see
-// its doc comment.
+// anthropicToolResultBlock maps one role:"tool" message to a tool_result block.
+// The caller merges consecutive ones into one user turn.
 func anthropicToolResultBlock(msg map[string]any) map[string]any {
 	toolCallID, _ := msg["tool_call_id"].(string)
 	return map[string]any{
@@ -323,11 +279,8 @@ func anthropicToolResultBlock(msg map[string]any) map[string]any {
 	}
 }
 
-// systemTextFromContentParts joins an OpenAI system message's array-form
-// content ([{"type":"text","text":...}, ...]) into plain text, joined
-// with "\n". Any part that is not {"type":"text"} has no equivalent in
-// Anthropic's plain-string top-level "system" field, so it is a
-// *translateError rather than being silently dropped.
+// systemTextFromContentParts joins system text parts with "\n". A non-text part
+// is a *translateError, not silently dropped.
 func systemTextFromContentParts(parts []any) (string, error) {
 	texts := make([]string, 0, len(parts))
 	for _, part := range parts {
@@ -363,15 +316,9 @@ func systemBlockFromPart(pm map[string]any) (map[string]any, bool) {
 	return block, false
 }
 
-// anthropicToolChoiceFromOpenAI maps OpenAI's "tool_choice" to Anthropic's
-// tool_choice object, and reports whether "tools" should be dropped from
-// the request. tool_choice:"none" maps to Anthropic's own
-// {"type":"none"} (M2 fix — Anthropic does support it) and requests
-// "tools" be dropped by default; the caller (anthropicRequestFromOpenAI)
-// overrides that back to false when the conversation history carries
-// tool_use/tool_result blocks, since Anthropic requires the tools those
-// blocks reference to still be defined even while tool_choice forbids
-// calling them again.
+// anthropicToolChoiceFromOpenAI maps tool_choice. For "none" it sends
+// {"type":"none"} and asks to drop tools; the caller keeps them when the
+// history has tool blocks, which Anthropic requires to stay defined.
 func anthropicToolChoiceFromOpenAI(tc any) (choice map[string]any, dropTools bool) {
 	switch t := tc.(type) {
 	case string:
@@ -479,15 +426,10 @@ func temperatureAboveAnthropicMax(v any) bool {
 	return ok && t > anthropicMaxTemperature
 }
 
-// anthropicRequestFromOpenAI maps an OpenAI chat-completion request body
-// to an Anthropic Messages API request body, per this file's request
-// mapping table. It returns a *translateError — never wrapped — for a
-// field Anthropic has no equivalent for (n>1; a truthy logit_bias or
-// logprobs, per isTruthy's doc comment) or a content part this translator
-// cannot map (a non-data-URI image URL, a malformed tool_calls argument
-// string). Consecutive role:"tool" messages are merged into one Anthropic
-// user turn carrying all of their tool_result blocks — see
-// anthropicToolResultBlock's doc comment.
+// anthropicRequestFromOpenAI maps an OpenAI chat request to Anthropic's
+// Messages request. It returns a bare *translateError for n>1, truthy
+// logit_bias or logprobs, and unmappable content. Consecutive tool messages
+// become one user turn.
 func anthropicRequestFromOpenAI(req map[string]any) (map[string]any, error) {
 	if v, ok := req["n"]; ok {
 		if n, ok2 := toFloat64(v); ok2 && n > 1 {
@@ -511,20 +453,11 @@ func anthropicRequestFromOpenAI(req map[string]any) (map[string]any, error) {
 	var systemBlocks []any
 	systemMarked := false
 	anthMsgs := make([]any, 0, len(msgsRaw))
-	// pendingToolResults accumulates consecutive role:"tool" messages'
-	// blocks. Anthropic requires alternating user/assistant turns and
-	// 400s on two consecutive same-role messages, and parallel tool calls
-	// (one assistant message with N tool_calls, followed by N role:"tool"
-	// messages) are the standard agentic transcript shape — so those N
-	// messages must collapse into one Anthropic user turn carrying N
-	// tool_result blocks, not N separate user turns.
+	// Anthropic rejects consecutive same-role turns, so the results of parallel
+	// tool calls merge into one user turn.
 	var pendingToolResults []any
-	// historyHasToolBlocks (M2 fix) latches true when any message in this
-	// request carries a tool_use/tool_result-shaped block once translated
-	// — an assistant message with tool_calls, or any role:"tool" message.
-	// anthropicRequestFromOpenAI reads this after the loop to decide
-	// whether tool_choice:"none" may still drop "tools" from the outgoing
-	// request; see anthropicToolChoiceFromOpenAI's doc comment.
+	// Set when the history has tool_use or tool_result blocks; then tools must
+	// stay even for tool_choice "none".
 	historyHasToolBlocks := false
 	flushPendingToolResults := func() {
 		if len(pendingToolResults) == 0 {
@@ -544,9 +477,7 @@ func anthropicRequestFromOpenAI(req map[string]any) (map[string]any, error) {
 		role, _ = msg["role"].(string)
 		switch role {
 		case "system", "developer":
-			// "developer" is the OpenAI o-series/gpt-5 replacement for
-			// "system" — Anthropic has no separate developer role, so it
-			// folds into the same top-level "system" text field.
+			// "developer" is the newer name of "system".
 			switch c := msg["content"].(type) {
 			case string:
 				systemParts = append(systemParts, c)
@@ -635,20 +566,12 @@ func anthropicRequestFromOpenAI(req map[string]any) (map[string]any, error) {
 	if tc, ok := req["tool_choice"]; ok {
 		var choice map[string]any
 		choice, dropTools = anthropicToolChoiceFromOpenAI(tc)
-		// M2 fix: tool_choice:"none" only drops "tools" when the history
-		// has no tool_use/tool_result blocks of its own — see
-		// anthropicToolChoiceFromOpenAI's doc comment.
+		// Keep tools when the history uses them.
 		if dropTools && historyHasToolBlocks {
 			dropTools = false
 		}
-		// M2 fix (review round 4): tool_choice must be omitted too,
-		// whenever tools end up dropped — Anthropic's API rejects a
-		// tool_choice sent without "tools" in the same request. This
-		// restores the pre-M2 wire shape (both fields absent) for the
-		// common case, a "none" request whose history never used a
-		// tool; {"type":"none"} is sent — alongside "tools", never
-		// without it — only when the history's own tool_use/tool_result
-		// blocks forced dropTools back to false just above.
+		// Anthropic rejects tool_choice without tools, so omit it when tools
+		// are dropped.
 		if choice != nil && !dropTools {
 			out["tool_choice"] = choice
 		}
@@ -685,17 +608,9 @@ type anthropicContentBlock struct {
 	Input json.RawMessage `json:"input,omitempty"`
 }
 
-// anthropicUsagePayload is the "usage" object on both a non-streaming
-// Anthropic response and a streaming message_start/message_delta event.
-// CacheCreationInputTokens/CacheReadInputTokens (item 6 fix, 2026-08-22
-// review) are Anthropic's prompt-cache counters: tokens written to the
-// cache and tokens read back from it, reported separately from
-// InputTokens (fresh, uncached input). Verified repro before this fix:
-// 180000 cache-creation + 20000 cache-read tokens billed as tokin=4 — the
-// two cache fields were decoded into nothing and silently dropped.
-// Caching is near-universal for Claude Code and any agentic client using
-// Anthropic's prompt cache, so ignoring them under-counted budgets by
-// orders of magnitude on the primary use case.
+// anthropicUsagePayload is Anthropic's "usage", on replies and on message_start
+// and message_delta. The cache counters are reported apart from input_tokens
+// and must be billed.
 type anthropicUsagePayload struct {
 	InputTokens              int64 `json:"input_tokens"`
 	OutputTokens             int64 `json:"output_tokens"`
@@ -711,16 +626,8 @@ type anthropicCacheCreation struct {
 	Ephemeral1h int64 `json:"ephemeral_1h_input_tokens"`
 }
 
-// totalInputTokens returns the full input-side token count Anthropic
-// actually billed for one request: fresh InputTokens plus both cache-tier
-// counters. This gateway's budgets/rate-limits (limits.go's usage.prompt)
-// track one combined "prompt" token count per request, not per-tier
-// pricing, so folding all three into one number here — rather than
-// pricing cache-write/cache-read tiers differently — fixes the under-
-// billing item 6 reported (2026-08-22 review) without a materially larger
-// change to pricing.go's cost model, which this fix deliberately leaves
-// alone: token-budget accuracy was the reported defect, not $ cost
-// accuracy for cache-tier pricing.
+// totalInputTokens is fresh input plus both cache counters. Budgets track one
+// prompt count, not per-tier prices.
 func (p anthropicUsagePayload) totalInputTokens() int64 {
 	return p.InputTokens + p.CacheCreationInputTokens + p.CacheReadInputTokens
 }
@@ -734,11 +641,8 @@ type anthropicResponseBody struct {
 	Usage      anthropicUsagePayload   `json:"usage"`
 }
 
-// anthropicFinishReason maps an Anthropic stop_reason to an OpenAI
-// finish_reason: max_tokens -> "length", tool_use -> "tool_calls",
-// refusal -> "content_filter" (L1 fix). end_turn, stop_sequence,
-// pause_turn, and any unrecognized value all default to "stop", the
-// OpenAI-safe default for a completed turn.
+// anthropicFinishReason maps stop_reason to finish_reason; unknown values are
+// "stop".
 func anthropicFinishReason(stopReason string) string {
 	switch stopReason {
 	case "max_tokens", "model_context_window_exceeded":
@@ -746,29 +650,16 @@ func anthropicFinishReason(stopReason string) string {
 	case "tool_use":
 		return "tool_calls"
 	case "refusal":
-		// L1 fix: Anthropic's "refusal" stop_reason (the model declined to
-		// continue, e.g. a safety refusal) has no dedicated OpenAI
-		// finish_reason — "content_filter" is the closest existing one and
-		// keeps a refusal from being reported as an ordinary successful
-		// completion.
+		// A safety refusal must not look like a normal completion.
 		return "content_filter"
 	default:
-		// "pause_turn" (a long-running server-side tool call paused, not
-		// finished) falls through here along with "end_turn"/
-		// "stop_sequence" and anything unrecognized — left as "stop" per
-		// review: there is no OpenAI finish_reason that means "paused, the
-		// client is expected to continue the turn", so mapping it to
-		// anything more specific than "stop" would not be a clear
-		// improvement.
+		// OpenAI has no "paused" reason, so pause_turn also maps to "stop".
 		return "stop"
 	}
 }
 
-// openAIResponseFromAnthropic maps a non-streaming Anthropic Messages API
-// response body to an OpenAI chat.completion response, per this file's
-// response mapping table. model and created are supplied by the caller —
-// Anthropic's response carries neither the gateway-facing model id nor a
-// response timestamp, so this function has no other source for them.
+// openAIResponseFromAnthropic maps a non-streaming Anthropic reply to an OpenAI
+// chat.completion. The caller supplies model and created.
 func openAIResponseFromAnthropic(body []byte, model string, created int64) (map[string]any, usage, error) {
 	var resp anthropicResponseBody
 	if err := json.Unmarshal(body, &resp); err != nil {
@@ -843,19 +734,12 @@ func reMarshalToolInput(raw json.RawMessage) (string, error) {
 	return string(b), nil
 }
 
-// anthropicStreamState is one streaming chat completion's translation
-// state: the OpenAI-shaped chunk envelope fields (id, captured from the
-// message_start event; model and created, fixed at construction) and the
-// running usage total. A caller constructs one per stream and calls
-// translate once per upstream sseEvent, in order.
+// anthropicStreamState translates one stream: create it per stream and call
+// translate for each event in order.
 type anthropicStreamState struct {
-	// toolOrdinals maps an Anthropic content-block index to the 0-based
-	// ordinal of that tool call among all tool_use blocks seen so far in
-	// this message. OpenAI's tool_calls[].index must be contiguous
-	// starting at 0 over the tool-call array; Anthropic's content-block
-	// index also counts any preceding non-tool_use blocks (a tool_use
-	// block right after a text block is content-block index 1, but it is
-	// still the first — index 0 — tool call).
+	// toolOrdinals maps a content-block index to the 0-based tool-call index,
+	// which OpenAI requires to be contiguous; block indexes also count text
+	// blocks.
 	toolOrdinals map[int]int
 	id           string
 	model        string
@@ -1022,13 +906,9 @@ func appendJSONString(dst []byte, s string) []byte {
 	return append(dst, '"')
 }
 
-// usageChunk builds the final usage-only "chat.completion.chunk" payload —
-// empty "choices" plus a populated "usage" — mirroring the shape
-// provider_openai.go's forwardStream relays from a native OpenAI upstream
-// when stream_options.include_usage is set (M1 fix). Anthropic's own
-// stream has no equivalent chunk, so the adapter calls this once, after
-// the stream ends, only when the client asked for usage; st.u already
-// holds the message_start/message_delta totals by then.
+// usageChunk is the final usage-only chunk, as with
+// stream_options.include_usage. Anthropic sends none, so the adapter emits it
+// only when the client asked.
 func (st *anthropicStreamState) usageChunk() []byte {
 	b, err := json.Marshal(map[string]any{
 		"id":      chatCompletionIDPrefix + st.id,
@@ -1116,35 +996,11 @@ func (st *anthropicStreamState) mergeInputUsage(p anthropicUsagePayload) {
 	st.u.cacheWrite1h = st.input.CacheCreation.Ephemeral1h
 }
 
-// translate maps one upstream Anthropic SSE event to zero or more
-// OpenAI-shaped "chat.completion.chunk" payloads, per this file's stream
-// mapping table:
-//
-//   - message_start: a {role:"assistant"} chunk, and captures input_tokens.
-//   - content_block_start (tool_use): a delta.tool_calls[0] chunk carrying
-//     id, type, and function.name with an empty arguments string. A
-//     content_block_start for any other block type produces nothing.
-//   - content_block_delta (text_delta): a {content: text} chunk.
-//   - content_block_delta (input_json_delta): a delta.tool_calls[0] chunk
-//     carrying only index and function.arguments, the incremental JSON
-//     fragment.
-//   - message_delta: captures output_tokens, and a finish_reason chunk
-//     mapped per anthropicFinishReason.
-//   - message_stop, ping, content_block_stop: nothing — the caller (the
-//     adapter) writes the terminal "[DONE]" itself once the upstream
-//     stream ends, on message_stop or on a clean EOF alike, per ruling
-//     (b): a data-less "event:" frame is never relied on to signal the
-//     end of the stream.
-//   - error: one OpenAI-shaped {"error":{...}} payload, and a non-nil
-//     error — translate's caller must stop reading the stream after this
-//     return, but forwards the returned chunk to the client first.
-//
-// An unrecognized event type is ignored (nil, nil) — this translator does
-// not treat an event it does not know about as a broken stream. Malformed
-// data on a recognized event type is different: it returns an error
-// wrapping errUpstream instead of silently producing nothing, since a
-// dropped input_json_delta (say) would otherwise corrupt the client's
-// reassembled tool-call arguments without either side noticing.
+// translate maps one Anthropic SSE event to zero or more OpenAI chunks. The
+// adapter writes "[DONE]" itself, at message_stop or a clean EOF. An "error"
+// event returns a chunk to forward and a non-nil error: stop reading. Unknown
+// events are ignored. Malformed data on a known event wraps errUpstream,
+// because a dropped argument fragment would corrupt a tool call silently.
 func (st *anthropicStreamState) translate(ev sseEvent) ([][]byte, error) {
 	switch ev.event {
 	case "message_start":
@@ -1199,12 +1055,8 @@ func (st *anthropicStreamState) translate(ev sseEvent) ([][]byte, error) {
 			st.outBytes += int64(len(p.Delta.PartialJSON))
 			ordinal, ok := st.toolOrdinals[p.Index]
 			if !ok {
-				// Defensive: an input_json_delta for a content-block index
-				// this translator never saw a tool_use content_block_start
-				// for. Fall back to the raw content-block index rather than
-				// dropping the fragment — a wrong index is recoverable by
-				// the client's own reassembly; a silently dropped argument
-				// fragment is not.
+				// A delta for an unknown block: use its own index rather than
+				// lose the fragment.
 				ordinal = p.Index
 			}
 			delta := map[string]any{"tool_calls": []any{map[string]any{
@@ -1253,32 +1105,11 @@ func (st *anthropicStreamState) translate(ev sseEvent) ([][]byte, error) {
 	}
 }
 
-// --- Anthropic -> OpenAI request translation (routes_messages.go) ---
-//
-// The functions below are the mirror of anthropicRequestFromOpenAI/
-// openAIResponseFromAnthropic above: routes_messages.go's /v1/messages
-// route receives an Anthropic-shaped request and, when it resolves to a
-// non-anthropic-type provider, must translate it to OpenAI's shape going
-// out and translate that provider's OpenAI-shaped response back to
-// Anthropic's shape coming back — the opposite direction from every
-// function above this comment, which exist to let an OpenAI-shaped
-// /v1/chat/completions request reach an anthropic-type provider. Neither
-// direction reuses the other's helpers beyond the truly shape-agnostic
-// ones (isTruthy, toFloat64/toInt64, systemTextFromContentParts): the two
-// wire formats are similar but not inverses of each other field-for-field
-// (Anthropic's tool_use.input is a decoded JSON value, OpenAI's
-// tool_calls[].function.arguments is that same value re-encoded as a
-// string, for instance), so each direction earns its own small mapping
-// functions rather than one trying to serve both.
+// --- Anthropic -> OpenAI translation, for /v1/messages requests that resolve
+// to another provider type ---
 
-// anthropicSystemToText maps Anthropic's "system" request field — a plain
-// string, or (newer API versions) an array of {"type":"text","text":...}
-// content blocks — to plain text. Reuses systemTextFromContentParts
-// (above) for the array form, since Anthropic's system content-block
-// shape and OpenAI's system-message content-array shape are identical.
-// Any other type (absent, or already-invalid JSON) returns "", nil —
-// openAIRequestFromAnthropic only emits a system message when this
-// returns non-empty text.
+// anthropicSystemToText maps "system" (a string or text blocks) to plain text.
+// Other types give "".
 func anthropicSystemToText(sys any) (string, error) {
 	switch s := sys.(type) {
 	case string:
@@ -1290,13 +1121,8 @@ func anthropicSystemToText(sys any) (string, error) {
 	}
 }
 
-// openAIContentPartFromAnthropicImage maps one Anthropic {"type":"image",
-// "source":{"type":"base64","media_type":...,"data":...}} content block to
-// OpenAI's {"type":"image_url","image_url":{"url":"data:...;base64,..."}},
-// the mirror of anthropicImageSourceFromDataURI above. Anthropic's image
-// source "type" is currently always "base64" (a URL-sourced image source
-// is a separate, newer Anthropic feature this translator does not yet
-// support) — any other value is a *translateError.
+// openAIContentPartFromAnthropicImage maps a base64 image block to an image_url
+// data: URI. Other source types are a *translateError.
 func openAIContentPartFromAnthropicImage(bm map[string]any) (map[string]any, error) {
 	src, _ := bm["source"].(map[string]any)
 	srcType, _ := src["type"].(string)
@@ -1309,13 +1135,8 @@ func openAIContentPartFromAnthropicImage(bm map[string]any) (map[string]any, err
 	return map[string]any{"type": "image_url", "image_url": map[string]any{"url": url}}, nil
 }
 
-// openAIToolCallFromAnthropic maps one Anthropic {"type":"tool_use","id",
-// "name","input"} content block to an OpenAI tool_calls[] entry
-// ({"id","type":"function","function":{"name","arguments"}}), the mirror
-// of anthropicToolUseBlockFromOpenAI above: input, already a decoded Go
-// value (this translator's caller decoded the whole request body into
-// map[string]any), is re-marshaled to a compact JSON string for OpenAI's
-// "arguments" field.
+// openAIToolCallFromAnthropic maps a tool_use block to a tool_calls[] entry,
+// re-encoding input as a JSON string.
 func openAIToolCallFromAnthropic(bm map[string]any) (map[string]any, error) {
 	id, _ := bm["id"].(string)
 	name, _ := bm["name"].(string)
@@ -1337,17 +1158,8 @@ func openAIToolCallFromAnthropic(bm map[string]any) (map[string]any, error) {
 	}, nil
 }
 
-// openAIToolMessageFromAnthropic maps one Anthropic {"type":"tool_result",
-// "tool_use_id","content","is_error"} content block to an OpenAI
-// role:"tool" message ({"role":"tool","tool_call_id","content"}), the
-// mirror of anthropicToolResultBlock above. is_error (item 11/F4 fix,
-// 2026-08-22/23 review) has no native OpenAI equivalent — a tool message
-// carries no error flag — so it is preserved by prefixing "Error: " onto
-// content once openAIToolResultContentString (below) has normalized it
-// to a plain string, instead of being silently dropped: an earlier
-// version of this function read only tool_use_id/content and discarded
-// is_error entirely, and a second earlier version only prefixed a Go
-// string, still dropping the signal for Anthropic's array-content form.
+// openAIToolMessageFromAnthropic maps a tool_result block to a role:"tool"
+// message. OpenAI has no error flag, so is_error becomes an "Error: " prefix.
 func openAIToolMessageFromAnthropic(bm map[string]any) map[string]any {
 	toolUseID, _ := bm["tool_use_id"].(string)
 	content := openAIToolResultContentString(bm["content"])
@@ -1357,22 +1169,8 @@ func openAIToolMessageFromAnthropic(bm map[string]any) map[string]any {
 	return map[string]any{"role": "tool", "tool_call_id": toolUseID, "content": content}
 }
 
-// openAIToolResultContentString normalizes an Anthropic tool_result
-// block's "content" into the single string OpenAI's tool message
-// "content" field requires (item 11/F4 fix, 2026-08-22/23 review). Three
-// source shapes all collapse to a string: a plain string passes through
-// unchanged; a content-block array (Anthropic permits this, and Claude
-// Code sends it for a tool_result carrying more than plain text) has its
-// text blocks concatenated; an absent/nil content becomes "". Handling
-// all three uniformly, here, is what lets openAIToolMessageFromAnthropic's
-// is_error prefix apply regardless of the source shape — the PREVIOUS
-// version only prefixed a Go string and left the array form unmarked
-// entirely, silently dropping the failure signal for real Claude Code
-// traffic (item 11 only covered half of it). It also fixes a second,
-// separate bug the array-only gap masked: an absent content previously
-// passed through as a literal Go nil, which this function's caller wrote
-// out as the JSON literal null — OpenAI rejects a null tool-message
-// content outright, where "" is accepted.
+// openAIToolResultContentString turns tool_result content (string, block array
+// or absent) into the string OpenAI requires: null content is rejected.
 func openAIToolResultContentString(content any) string {
 	switch c := content.(type) {
 	case string:
@@ -1453,37 +1251,11 @@ func insertToolResultImages(msgs, images []any) []any {
 	return append(out, msgs[at:]...)
 }
 
-// openAIMessagesFromAnthropic maps one Anthropic message ({"role",
-// "content"}, content either a plain string or a content-block array) to
-// one or more OpenAI messages, preserving the ORIGINAL block order (item
-// 3 fix, 2026-08-22 review): a plain string passes through unchanged. For
-// a block array, text/image/tool_use blocks accumulate into one pending
-// {role, content, tool_calls?} message; each tool_result block flushes
-// that pending message (if it has anything to flush) and then emits its
-// own role:"tool" message, in the SAME relative position the tool_result
-// held in the original array. Any trailing accumulated content flushes at
-// the end.
-//
-// This ordering matters beyond cosmetics: OpenAI requires a role:"tool"
-// message to directly follow the assistant message carrying the
-// tool_calls it answers, with nothing in between. The PREVIOUS version of
-// this function always emitted every tool_result AFTER the combined
-// content/tool_calls message regardless of where it actually appeared in
-// the original block array — correct for the common shape (a user turn
-// that is pure tool_results, following an assistant's pure tool_use
-// turn), but wrong for a legal Anthropic user turn shaped [tool_result,
-// text]: the old code emitted [user(text), tool(...)], inserting a
-// non-tool message between an assistant's tool_calls and its answer and
-// getting a 400 from OpenAI ("messages with role 'tool' must be a
-// response to a preceding message with 'tool_calls'"). Preserving
-// original order fixes both shapes without special-casing either.
-//
-// The second return value names every content-block "type" this function
-// saw but has no OpenAI equivalent for — "document", "thinking", and
-// "redacted_thinking" (L9 fix) — one entry per block TYPE encountered in
-// this message, matching the granularity openAIRequestFromAnthropic's own
-// "thinking"/"top_k" request-field checks use; the caller dedupes across
-// a whole request's messages before logging.
+// openAIMessagesFromAnthropic maps one Anthropic message to OpenAI messages,
+// keeping the block order: each tool_result becomes its own role:"tool" message
+// where it stood. OpenAI rejects a tool message that does not directly follow
+// its tool_calls. It also returns the block types it dropped (document,
+// thinking and so on).
 func openAIMessagesFromAnthropic(role string, content any) ([]any, []string, error) {
 	if s, ok := content.(string); ok {
 		return []any{map[string]any{"role": role, "content": s}}, nil, nil
@@ -1491,9 +1263,7 @@ func openAIMessagesFromAnthropic(role string, content any) ([]any, []string, err
 
 	blocksRaw, ok := content.([]any)
 	if !ok {
-		// Absent or unrecognized content shape: an empty message rather
-		// than an error — mirrors anthropicMessageFromOpenAI's own
-		// tolerance of a missing "content" field above.
+		// Missing content is an empty message, not an error.
 		return []any{map[string]any{"role": role, "content": ""}}, nil, nil
 	}
 
@@ -1553,12 +1323,8 @@ func openAIMessagesFromAnthropic(role string, content any) ([]any, []string, err
 			dropped = append(dropped, skipped...)
 			resultImages = append(resultImages, images...)
 		default:
-			// L9 fix: "document", "thinking", "redacted_thinking", and any
-			// other block type this translator does not recognize — dropped
-			// silently before this fix, exactly like "thinking" at the
-			// request-field level was before item 11's own fix. bt=="" (no
-			// "type" field at all) is not reported: that is a malformed
-			// block, not a recognized-but-unsupported one.
+			// A block without "type" is malformed, not unsupported, so it is
+			// not reported.
 			if bt != "" {
 				dropped = append(dropped, bt)
 			}
@@ -1568,11 +1334,8 @@ func openAIMessagesFromAnthropic(role string, content any) ([]any, []string, err
 	return insertToolResultImages(out, resultImages), dropped, nil
 }
 
-// openAIToolsFromAnthropic maps Anthropic's tools[]{name, description,
-// input_schema} to OpenAI's tools[].function{name, description,
-// parameters}, the mirror of anthropicToolsFromOpenAI above. A server tool
-// runs inside Anthropic's API, and a tool without a name cannot be a
-// function, so both are skipped and reported.
+// openAIToolsFromAnthropic maps tools to OpenAI functions. Server tools (run by
+// Anthropic) and nameless tools are skipped and reported.
 func openAIToolsFromAnthropic(toolsRaw []any) ([]any, []string) {
 	out := make([]any, 0, len(toolsRaw))
 	var dropped []string
@@ -1637,13 +1400,8 @@ func openAIToolsHaveName(tools []any, name any) bool {
 	return false
 }
 
-// openAIToolChoiceFromAnthropic maps Anthropic's tool_choice
-// ({"type":"auto"|"any"|"tool","name":...}) to OpenAI's tool_choice, the
-// mirror of anthropicToolChoiceFromOpenAI above. Anthropic has no
-// equivalent of OpenAI's "none" (a tool_choice this translator's forward
-// direction can only produce by omitting the field, per that function's
-// own doc comment), so there is no case here that ever needs to signal
-// "drop tools" the way that direction's dropTools return does.
+// openAIToolChoiceFromAnthropic maps tool_choice. "none" is reported as dropped
+// by the caller.
 func openAIToolChoiceFromAnthropic(tc any) any {
 	tm, ok := tc.(map[string]any)
 	if !ok {
@@ -1662,20 +1420,11 @@ func openAIToolChoiceFromAnthropic(tc any) any {
 	}
 }
 
-// openAIReasoningModelPrefixes are OpenAI (and OpenAI-compatible) model
-// id prefixes that reject the "max_tokens" request field with a 400 and
-// require "max_completion_tokens" instead (item 10 fix, 2026-08-22
-// review): the o-series reasoning models and the gpt-5 family. Matched
-// against the resolved upstream model id, case-sensitively, the same
-// case OpenAI's own ids use.
+// openAIReasoningModelPrefixes are model ids that reject "max_tokens" with 400
+// and need "max_completion_tokens". Case-sensitive.
 var openAIReasoningModelPrefixes = []string{"o1", "o3", "o4", "gpt-5"}
 
-// isOpenAIReasoningModel reports whether model is one of the model
-// families openAIRequestFromAnthropic (below) must emit
-// "max_completion_tokens" for instead of "max_tokens" — see
-// openAIReasoningModelPrefixes' own doc comment. model may carry a
-// "provider/" prefix; this only needs a prefix match on the bare id
-// portion after it.
+// isOpenAIReasoningModel matches the bare id, after any "provider/" prefix.
 func isOpenAIReasoningModel(model string) bool {
 	if _, rest, ok := strings.Cut(model, "/"); ok {
 		model = rest
@@ -1688,25 +1437,10 @@ func isOpenAIReasoningModel(model string) bool {
 	return false
 }
 
-// openAIRequestFromAnthropic maps an Anthropic Messages API request body
-// (already decoded into map[string]any by the messages route's shared
-// admission/decode path) to an OpenAI chat-completion request body, the
-// mirror of anthropicRequestFromOpenAI above. It returns a
-// *translateError — never wrapped, matching this file's established
-// convention — for a content block this translator cannot map (an
-// unsupported image source type).
-//
-// The second return value lists request fields (and, per L9's fix,
-// content-block types) this translator recognizes but has no OpenAI
-// equivalent for and therefore dropped (item 11 fix, 2026-08-22 review):
-// the top-level "thinking" and "top_k" fields, plus any "document"/
-// "thinking"/"redacted_thinking" content block openAIMessagesFromAnthropic
-// encountered — deduplicated across every message in the request, so a
-// transcript carrying ten thinking blocks still logs it once. The caller
-// (routes_messages.go's callTranslatedMessages) logs a warning per
-// dropped entry rather than this function logging directly: every other
-// function in this file is a pure, Gateway-free translator, callable and
-// testable without a *Gateway instance, and this keeps it that way.
+// openAIRequestFromAnthropic maps an Anthropic Messages request to an OpenAI
+// chat request. It returns a bare *translateError for unmappable content, plus
+// the recognized fields and block types it dropped (deduplicated); the caller
+// logs them, so this stays free of *Gateway.
 func openAIRequestFromAnthropic(req map[string]any) (map[string]any, []string, error) {
 	out := map[string]any{}
 	modelStr, _ := req["model"].(string)
@@ -1714,10 +1448,7 @@ func openAIRequestFromAnthropic(req map[string]any) (map[string]any, []string, e
 		out["model"] = modelStr
 	}
 
-	// droppedSeen dedupes addDropped's calls (L9 fix): a block type
-	// appended once per message by openAIMessagesFromAnthropic, or a
-	// top-level field checked once below, must still log only once per
-	// request regardless of how many times it recurs.
+	// Each dropped name is logged once per request.
 	var dropped []string
 	droppedSeen := map[string]bool{}
 	addDropped := func(name string) {
@@ -1763,10 +1494,7 @@ func openAIRequestFromAnthropic(req map[string]any) (map[string]any, []string, e
 
 	if v, ok := req["max_tokens"]; ok {
 		if n, ok2 := toInt64(v); ok2 {
-			// Reasoning models (o1/o3/o4/gpt-5 family) reject "max_tokens"
-			// with a 400 and require "max_completion_tokens" instead
-			// (item 10 fix, 2026-08-22 review) — isOpenAIReasoningModel's
-			// own doc comment has the model-family list.
+			// Reasoning models reject "max_tokens".
 			if isOpenAIReasoningModel(modelStr) {
 				out["max_completion_tokens"] = n
 			} else {
@@ -1811,11 +1539,7 @@ func openAIRequestFromAnthropic(req map[string]any) (map[string]any, []string, e
 		} else if choice := openAIToolChoiceFromAnthropic(tc); choice != nil {
 			out["tool_choice"] = choice
 		} else if tm, ok := tc.(map[string]any); ok && tm["type"] == "none" {
-			// L9 fix: Anthropic's tool_choice {"type":"none"} has no
-			// OpenAI equivalent (openAIToolChoiceFromAnthropic's own doc
-			// comment) and was silently dropped — reported the same way
-			// "thinking"/"top_k" are, rather than left the one dropped
-			// field with no warning.
+			// OpenAI has no equivalent: report it.
 			addDropped("tool_choice:none")
 		}
 	}
@@ -1833,10 +1557,7 @@ func openAIRequestFromAnthropic(req map[string]any) (map[string]any, []string, e
 	if _, ok := req["thinking"]; ok {
 		addDropped("thinking")
 	}
-	// L9 fix: "top_k" was silently dropped, unlike "thinking", which
-	// already had this same reporting since item 11 (2026-08-22 review) —
-	// there is no OpenAI equivalent for Anthropic's top_k sampling
-	// parameter, so it is reported the identical way.
+	// OpenAI has no top_k: report it.
 	if _, ok := req["top_k"]; ok {
 		addDropped("top_k")
 	}
@@ -1844,12 +1565,8 @@ func openAIRequestFromAnthropic(req map[string]any) (map[string]any, []string, e
 	return out, dropped, nil
 }
 
-// openAIChatResponseBody is the subset of a non-streaming OpenAI
-// chat.completion response this translator reads, the mirror of
-// anthropicResponseBody above. Message.Content is a pointer so a
-// tool-calls-only response (content: null) is told apart from one
-// carrying empty text — mirroring openAIResponseFromAnthropic's own
-// len(textParts) > 0 check in the other direction.
+// openAIChatResponseBody is the part of a non-streaming chat.completion read
+// here. A pointer Content tells null (tool calls only) from "".
 type openAIChatResponseBody struct {
 	ID      string `json:"id"`
 	Choices []struct {
@@ -1884,15 +1601,8 @@ func anthropicToolInputFromOpenAI(argsStr string) (any, error) {
 	return input, nil
 }
 
-// anthropicStopReasonFromOpenAI maps an OpenAI finish_reason to an
-// Anthropic stop_reason, the mirror of anthropicFinishReason above:
-// length -> max_tokens, tool_calls -> tool_use, content_filter ->
-// refusal, everything else
-// (including "stop") -> end_turn. OpenAI's finish_reason carries no
-// equivalent of Anthropic's "stop_sequence" (which stop string matched),
-// so this translator can never populate the response's stop_sequence
-// field — the same loss of fidelity anthropicFinishReason already
-// accepts by collapsing end_turn and stop_sequence into one OpenAI value.
+// anthropicStopReasonFromOpenAI maps finish_reason to stop_reason.
+// stop_sequence cannot be reported: OpenAI does not say which string matched.
 func anthropicStopReasonFromOpenAI(finishReason string) string {
 	switch finishReason {
 	case "length":
@@ -1906,23 +1616,13 @@ func anthropicStopReasonFromOpenAI(finishReason string) string {
 	}
 }
 
-// anthropicMessageIDFromOpenAI derives an Anthropic-shaped message id
-// from an OpenAI chat.completion response id, stripping
-// chatCompletionIDPrefix ("chatcmpl-") when present and prefixing
-// "msg_" — Anthropic's own id convention — the mirror of
-// openAIResponseFromAnthropic's chatCompletionIDPrefix+resp.ID above.
+// anthropicMessageIDFromOpenAI turns "chatcmpl-x" into "msg_x".
 func anthropicMessageIDFromOpenAI(id string) string {
 	return "msg_" + strings.TrimPrefix(id, chatCompletionIDPrefix)
 }
 
-// anthropicResponseFromOpenAI maps a non-streaming OpenAI chat.completion
-// response body to an Anthropic Messages API response body, the mirror of
-// openAIResponseFromAnthropic above. model is supplied by the caller
-// (routes_messages.go's callTranslatedMessages) — the client's original
-// requested alias, echoed back into the response's "model" field the same
-// way every translating adapter's gatewayAliasKey mechanism already does
-// for the outbound direction (routes_unified.go's gatewayAliasKey doc
-// comment).
+// anthropicResponseFromOpenAI maps a non-streaming chat.completion to an
+// Anthropic reply; model is the client's requested alias.
 func anthropicResponseFromOpenAI(body []byte, model string) (map[string]any, error) {
 	var resp openAIChatResponseBody
 	if err := json.Unmarshal(body, &resp); err != nil {
