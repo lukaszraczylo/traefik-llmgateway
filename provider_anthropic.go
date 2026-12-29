@@ -12,8 +12,7 @@ import (
 	"time"
 )
 
-// anthropicMessagesPath and anthropicModelsPath are Anthropic's Messages
-// and Models API endpoints, appended to the adapter's base URL.
+// Anthropic endpoints, appended to the base URL.
 const (
 	anthropicMessagesPath = "/v1/messages"
 	anthropicModelsPath   = "/v1/models"
@@ -22,34 +21,23 @@ const (
 // anthropicAdapter is the providerAdapter for provider type "anthropic".
 type anthropicAdapter struct {
 	client *http.Client
-	// retry is nil for every adapter built by a bare newAnthropicAdapter
-	// call (every v0.1 test, and any caller that never wires one) —
-	// nil-safe, per retryPolicy.do's own contract, so leaving it unset is
-	// exactly v0.1's one-attempt behavior. buildAdapters (providers.go)
-	// sets it from cfg.Retry for production use.
+	// A nil retry means one attempt; buildAdapters sets it from cfg.Retry.
 	retry *retryPolicy
 	// warn logs a request field that translation left out; nil logs nothing.
 	warn        func(msg string)
 	adapterName string
 	baseURL     string
 	apiKey      string
-	// timeout is this adapter's resolved per-request timeout —
-	// resolveProviderTimeout, timeout.go; see openaiAdapter.timeout's own
-	// doc comment (provider_openai.go) for why this is set to
-	// defaultRequestTimeout at construction rather than left at its zero
-	// value the way retry is.
+	// As openaiAdapter.timeout: never zero, which would fire the watchdog at
+	// once.
 	timeout time.Duration
 	// cacheInject adds cache_control breakpoints to translated requests
 	// (promptCache.inject). false (the default) leaves the body unchanged.
 	cacheInject bool
 }
 
-// newAnthropicAdapter returns an anthropicAdapter for provider name, with
-// base as its already-defaulted, trailing-slash-trimmed base URL and
-// apiKey as already resolved by resolveSecret. Unlike openai-type
-// providers, Anthropic's API requires an API key on every request — a
-// resolved-empty apiKey is a constructor error here, per ruling (c),
-// rather than the keyless-upstream case openai-type providers accept.
+// newAnthropicAdapter returns an Anthropic adapter. An empty apiKey is an
+// error: Anthropic requires one.
 func newAnthropicAdapter(name, base, apiKey string) (*anthropicAdapter, error) {
 	if apiKey == "" {
 		return nil, fmt.Errorf("llmgateway: provider %q: anthropic requires an API key", name)
@@ -78,10 +66,7 @@ func (a *anthropicAdapter) httpClient() *http.Client { return a.client }
 // requestTimeout implements providerAdapter.
 func (a *anthropicAdapter) requestTimeout() time.Duration { return a.timeout }
 
-// injectAuth implements providerAdapter: Anthropic's x-api-key scheme,
-// plus the anthropic-version header every request must carry. Unlike
-// openai-type's injectAuth, this is never a no-op — the constructor
-// already rejected an empty apiKey.
+// injectAuth sets x-api-key and anthropic-version.
 func (a *anthropicAdapter) injectAuth(r *http.Request) {
 	r.Header.Set("x-api-key", a.apiKey)
 	r.Header.Set("anthropic-version", anthropicAPIVersion)
@@ -109,29 +94,19 @@ func warnDropped(warn func(string), provider string, fields []string) {
 	}
 }
 
-// chatCompletion implements providerAdapter: translates req to an
-// Anthropic Messages API request via anthropicRequestFromOpenAI, then
-// forwards the (possibly streamed) response back translated to OpenAI's
-// shape. A translation failure — a *translateError from
-// anthropicRequestFromOpenAI — is returned as-is, before any upstream
-// request is made.
+// chatCompletion translates req to the Messages API and the reply back. A
+// translation error returns before any upstream call.
 func (a *anthropicAdapter) chatCompletion(ctx context.Context, w http.ResponseWriter, req map[string]any) (usage, error) {
 	gatewayModel, _ := req["model"].(string)
-	// gatewayAliasKey (ruling a, ALIAS ECHO), when present, is the exact id
-	// the client requested — echoed into the translated response's "model"
-	// field below instead of the bare upstream id, then deleted so it
-	// cannot leak into the upstream request body.
+	// The client's alias is echoed as the reply "model"; delete the key so it
+	// does not go upstream.
 	if alias, ok := req[gatewayAliasKey].(string); ok && alias != "" {
 		gatewayModel = alias
 	}
 	delete(req, gatewayAliasKey)
 	streaming, _ := req["stream"].(bool)
-	// clientAskedUsage (M1 fix): stream_options.include_usage is an
-	// OpenAI-wire field with no Anthropic equivalent, so
-	// anthropicRequestFromOpenAI never forwards it upstream — it must be
-	// read here, before translation, so forwardStream knows whether to
-	// synthesize the final usage-only chunk OpenAI-compatible clients
-	// expect.
+	// Anthropic has no include_usage, so read it before translation, to add the
+	// usage chunk later.
 	clientAskedUsage := false
 	if streaming {
 		if so, ok := req["stream_options"].(map[string]any); ok {
@@ -188,12 +163,8 @@ func (a *anthropicAdapter) chatCompletion(ctx context.Context, w http.ResponseWr
 	return a.forwardJSON(w, resp, gatewayModel)
 }
 
-// forwardJSON reads resp's full body (capped at maxResponseBytes),
-// translates it to an OpenAI chat.completion response via
-// openAIResponseFromAnthropic, and writes the translated JSON to w.
-// gatewayModel becomes the translated response's "model" field, and the
-// response's "created" timestamp is generated here — Anthropic's response
-// carries neither.
+// forwardJSON translates the body to an OpenAI chat.completion with
+// gatewayModel and a local "created", and writes it.
 func (a *anthropicAdapter) forwardJSON(w http.ResponseWriter, resp *http.Response, gatewayModel string) (usage, error) {
 	raw, err := io.ReadAll(io.LimitReader(resp.Body, maxResponseBytes))
 	if err != nil {
@@ -216,26 +187,9 @@ func (a *anthropicAdapter) forwardJSON(w http.ResponseWriter, resp *http.Respons
 	return u, nil
 }
 
-// forwardStream reads body as an upstream Anthropic text/event-stream,
-// translating each event via an anthropicStreamState and forwarding every
-// resulting OpenAI-shaped chunk to w through a fresh sseWriter, flushing
-// per event. gatewayModel and the stream's start time become every
-// chunk's "model"/"created" fields. Per ruling (b), the terminal
-// "[DONE]" is written once readSSE returns without error — whether that
-// is because the upstream sent message_stop (which the translator itself
-// emits nothing for) or because the connection reached a clean EOF
-// without one. On a translate error (the "error" event, or a genuine
-// stream read error), forwardStream returns without writing "[DONE]" —
-// the caller already saw the connection fail or an explicit upstream
-// error chunk.
-//
-// clientAskedUsage (M1 fix), when true, makes forwardStream write one
-// extra chunk — st.usageChunk(), empty "choices" plus the accumulated
-// usage — right before "[DONE]", the same final shape an OpenAI-type
-// upstream sends when stream_options.include_usage is set
-// (provider_openai.go's forwardStream). Anthropic's own stream never
-// carries such a chunk, so this adapter synthesizes it instead of
-// relying on anything upstream.
+// forwardStream translates each event to OpenAI chunks. [DONE] is written only
+// when readSSE ends without error. With clientAskedUsage it writes the
+// synthesized usage chunk first.
 func (a *anthropicAdapter) forwardStream(w http.ResponseWriter, body io.Reader, gatewayModel string, clientAskedUsage bool) (usage, error) {
 	st := newAnthropicStreamState(gatewayModel, time.Now().Unix())
 	sw := newSSEWriter(w)
@@ -270,38 +224,29 @@ func (a *anthropicAdapter) forwardStream(w http.ResponseWriter, body io.Reader, 
 	return st.usage(), nil
 }
 
-// embeddings implements providerAdapter. Anthropic's API has no
-// embeddings endpoint, so this never makes an upstream request — it
-// always returns a *translateError with notSupported set, which the
-// caller (Task 12) maps to HTTP 501 rather than 400.
+// embeddings: Anthropic has no endpoint; returns a notSupported *translateError
+// (501).
 func (a *anthropicAdapter) embeddings(_ context.Context, _ http.ResponseWriter, _ map[string]any) (usage, error) {
 	return usage{}, &translateError{msg: "embeddings not supported for anthropic models", notSupported: true}
 }
 
-// rerank implements providerAdapter. Anthropic's API has no rerank endpoint,
-// so this never makes an upstream request — it always returns a
-// *translateError with notSupported set, which the caller maps to HTTP 501
-// rather than 400, exactly like embeddings above.
+// rerank: Anthropic has no endpoint; returns a notSupported *translateError
+// (501).
 func (a *anthropicAdapter) rerank(_ context.Context, _ http.ResponseWriter, _ map[string]any) (usage, error) {
 	return usage{}, &translateError{msg: "rerank not supported for anthropic models", notSupported: true}
 }
 
-// imagesGeneration implements providerAdapter: Anthropic has no images API
-// (spec §3, v0.2), so this never makes an upstream request.
+// imagesGeneration: Anthropic has no images API; no upstream request.
 func (a *anthropicAdapter) imagesGeneration(_ context.Context, _ http.ResponseWriter, _ map[string]any) (usage, error) {
 	return usage{}, &translateError{msg: "image generation not supported for anthropic models", notSupported: true}
 }
 
-// audioSpeech implements providerAdapter: Anthropic has no
-// OpenAI-compatible text-to-speech API (spec §3, v0.2), so this never
-// makes an upstream request.
+// audioSpeech: Anthropic has no compatible API; no upstream request.
 func (a *anthropicAdapter) audioSpeech(_ context.Context, _ http.ResponseWriter, _ []byte, _ string) (usage, error) {
 	return usage{}, &translateError{msg: "audio speech not supported for anthropic models", notSupported: true}
 }
 
-// audioTranscription implements providerAdapter: Anthropic has no
-// OpenAI-compatible speech-to-text API (spec §3, v0.2), so this never
-// makes an upstream request.
+// audioTranscription: Anthropic has no compatible API; no upstream request.
 func (a *anthropicAdapter) audioTranscription(_ context.Context, _ http.ResponseWriter, _ []byte, _ string) (usage, error) {
 	return usage{}, &translateError{msg: "audio transcription not supported for anthropic models", notSupported: true}
 }
@@ -319,31 +264,17 @@ type anthropicModelsPayload struct {
 	HasMore bool `json:"has_more"`
 }
 
-// anthropicListModelsPageCap bounds how many pages listModels follows
-// (M7 fix): a misbehaving upstream that never reports has_more:false, or
-// whose last_id never advances, would otherwise page forever. 20 pages
-// at anthropicListModelsPageSize covers far more models than any real
-// catalog without risking an unbounded discovery loop against a single
-// provider.
+// anthropicListModelsPageCap stops an upstream that never reports
+// has_more:false or never advances last_id.
 const anthropicListModelsPageCap = 20
 
-// anthropicListModelsPageSize is the `limit` sent on every /v1/models
-// page: Anthropic's documented maximum (default 20, range 1-1000). At the
-// default page size a full catalog took several sequential requests, which
-// could overrun registry.go's warmFillTimeout at pod start; one request
-// at the maximum returns the whole catalog.
+// anthropicListModelsPageSize is the documented maximum limit, so one request
+// normally fits warmFillTimeout.
 const anthropicListModelsPageSize = 1000
 
-// listModels implements providerAdapter: GET {base}/v1/models, following
-// Anthropic's has_more/last_id cursor pagination (M7 fix) via the
-// after_id query parameter, up to anthropicListModelsPageCap pages —
-// without it, models past the first page never entered the registry and
-// silently 404ed unless explicitly listed in config. A non-2xx response
-// on any page — including a 404 from an older Anthropic API version that
-// predates this endpoint — returns a *providerHTTPError as-is; the
-// registry (Task 11) falls back to a provider's explicitly configured
-// models on error rather than this adapter guessing at a fallback
-// itself.
+// listModels follows has_more/last_id up to the page cap. A non-2xx page
+// returns a *providerHTTPError; the registry then falls back to the configured
+// models.
 func (a *anthropicAdapter) listModels(ctx context.Context) ([]string, error) {
 	var ids []string
 	afterID := ""
