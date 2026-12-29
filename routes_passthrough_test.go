@@ -77,14 +77,8 @@ func TestExtractPassthroughUsage(t *testing.T) {
 			wantModel:    "claude-native",
 		},
 		{
-			// F2 fix (BLOCKING, 2026-08-23 review): reverting
-			// extractPassthroughUsage's providerTypeAnthropic case back
-			// to input_tokens alone (dropping the cache_creation_input_
-			// tokens/cache_read_input_tokens terms) must fail this case —
-			// this is the production /{provider}/... native passthrough
-			// route, and the previous version silently under-billed a
-			// cache-heavy tenant by orders of magnitude with zero test
-			// coverage catching it.
+			// Cache-creation and cache-read tokens bill too: counting input_tokens alone under-bills a
+			// cache-heavy caller.
 			name:         "anthropic shape with prompt-cache tokens billed (F2)",
 			typeName:     providerTypeAnthropic,
 			providerName: "anthropic",
@@ -230,33 +224,25 @@ func TestHasTraversalSegment(t *testing.T) {
 		{"..%2F..%2Fsecret", true},
 		{"%zz", true}, // invalid percent-encoding
 
-		// Round 3 (security review, 2026-08-22): path-parameter form
-		// ("..;/x", Tomcat/Spring's RFC 3986 §3.3 convention) — the
-		// segment's identity is everything before its first ";".
+		// Path parameters ("..;/x", Tomcat and Spring): the segment's identity is what precedes the
+		// first ";".
 		{"..;/x", true},
 		{"v1/foo;bar/x", false}, // a genuine path parameter on a non-".." segment is not itself traversal
-		{"a;../x", false},       // ";../" strips to "a", not "..", on the FIRST segment — the traversal is in a later, untouched segment here, so this specific rest has no ".." segment at all
+		{"a;../x", false},       // the first segment strips to "a"; no segment here is ".."
 
-		// Round 3: backslash normalization ("..%5c..%5cx" decodes to
-		// "..\..\x" — a Windows/.NET-style separator).
+		// Backslash separators: "..%5c..%5cx" decodes to "..\..\x".
 		{"..%5c..%5cx", true},
 		{"..%5C..%5Cx", true},
 		{"v1%5cfiles", false}, // a single encoded backslash segment with no ".." component
 
-		// Round 3: double-encoding ("%252e%252e/x" decodes ONCE to
-		// "%2e%2e/x" — still containing "%", refused rather than decoded
-		// a second time).
+		// Double encoding: one decode leaves "%", which is refused, not decoded again.
 		{"%252e%252e/x", true},
 		{"%252E%252E/x", true},
 		// A known false positive: "%25" is a literal "%", but one decode pass cannot tell it from double encoding.
 		{"a%25b", true},
 		{"v1/100%25done", true}, // decodes once to "v1/100%done" — a real resource path, still rejected
 
-		// Existing correct behavior must be unchanged: a legitimate
-		// single-encoded "/" within one segment, literal "..", and a
-		// literal "." segment (dropped from finding 4's scope, round 3
-		// review — "v1/x/./y" is a legal, non-traversal path and must
-		// not 400).
+		// A single-encoded "/" in a segment and a literal "." segment are not traversal.
 		{"a%2Fb%2Fc", false},
 		{"v1/x/./y", false},
 	}
@@ -271,9 +257,6 @@ func TestHasTraversalSegment(t *testing.T) {
 
 // --- end-to-end: native passthrough through Gateway.ServeHTTP ---
 
-// TestHandlePassthrough_ClientKeySwappedForProviderKey proves the client's
-// own gateway credential never reaches the upstream provider, and the
-// provider's own configured key is injected in its place.
 func TestHandlePassthrough_ClientKeySwappedForProviderKey(t *testing.T) {
 	var gotAuth, gotAPIKeyHeader string
 	var gotBody []byte
@@ -324,16 +307,8 @@ func TestHandlePassthrough_ClientKeySwappedForProviderKey(t *testing.T) {
 	}
 }
 
-// TestHandlePassthrough_OpenAI_ClientAPIKeyHeaderStripped proves the
-// client's gateway credential, presented via x-api-key rather than
-// Authorization, never reaches an OpenAI passthrough upstream. openai's
-// injectAuth only ever sets Authorization, so if gatewayCredentialHeaders'
-// X-Api-Key entry were ever dropped from the strip set, this exact header
-// would pass straight through copyHeadersExcept to the upstream (I1: the
-// sibling test above authenticates via Authorization and never sends
-// x-api-key at all, so it never exercised this strip entry; the anthropic
-// coverage sends x-api-key but targets a provider whose own injectAuth
-// always overwrites it regardless of whether the strip ran).
+// openai's injectAuth sets only Authorization, so the strip set alone keeps a client's x-api-key from
+// an OpenAI upstream.
 func TestHandlePassthrough_OpenAI_ClientAPIKeyHeaderStripped(t *testing.T) {
 	var gotAPIKeyHeader string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -355,8 +330,7 @@ func TestHandlePassthrough_OpenAI_ClientAPIKeyHeaderStripped(t *testing.T) {
 	}
 
 	req := httptest.NewRequest(http.MethodPost, "/openai/v1/audio/speech", strings.NewReader(`{"foo":"bar"}`))
-	// Gateway auth presented via x-api-key only (no Authorization header) —
-	// presentedKey falls back to x-api-key when Authorization is absent.
+	// Gateway auth by x-api-key only.
 	req.Header.Set("x-api-key", "gateway-key-must-not-leak")
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
@@ -369,15 +343,8 @@ func TestHandlePassthrough_OpenAI_ClientAPIKeyHeaderStripped(t *testing.T) {
 	}
 }
 
-// syncFlushWriter is an http.ResponseWriter/http.Flusher test double that
-// signals writeCh (non-blocking) after every Write, so a test can prove
-// two upstream chunks reached the client as two distinct Write calls
-// instead of one coalesced Read — a plain httptest.Recorder or the
-// unified routes' recordingWriter can't rule out coalescing, since
-// nothing stops both upstream flushes landing in a single client-side
-// Read before either type's Write is ever inspected. Guarded by mu since
-// the handler goroutine writes concurrently with the test goroutine's
-// reads of buf/writes/flushes.
+// syncFlushWriter signals writeCh after each Write, so a test can prove that two upstream chunks
+// arrived as two writes. mu guards it: the handler goroutine writes while the test reads.
 type syncFlushWriter struct {
 	hdr     http.Header
 	writeCh chan struct{}
@@ -427,15 +394,8 @@ func (s *syncFlushWriter) snapshot() (status, writes, flushes int, body string) 
 	return s.status, s.writes, s.flushes, s.buf.String()
 }
 
-// TestHandlePassthrough_StreamingSSE_FlushesIncrementally proves a raw
-// SSE passthrough is forwarded to the client chunk by chunk, flushing
-// after each one, instead of buffered until the response completes. The
-// fake upstream blocks between its two chunks on continueCh, which the
-// test only closes after observing (via writeCh) that the first chunk
-// already reached the client as its own Write — this rules out the two
-// chunks getting coalesced into a single client-side Read/Write, which a
-// plain "write and flush twice with no synchronization" fake upstream
-// cannot rule out.
+// The fake upstream waits on continueCh, closed only after the first chunk reaches the client, so the
+// two chunks cannot coalesce.
 func TestHandlePassthrough_StreamingSSE_FlushesIncrementally(t *testing.T) {
 	continueCh := make(chan struct{})
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -509,9 +469,6 @@ func TestHandlePassthrough_StreamingSSE_FlushesIncrementally(t *testing.T) {
 	}
 }
 
-// TestHandlePassthrough_HopByHopHeadersStripped proves hop-by-hop headers
-// are stripped in both directions, while ordinary headers pass through
-// untouched.
 func TestHandlePassthrough_HopByHopHeadersStripped(t *testing.T) {
 	var gotHeaders http.Header
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -561,9 +518,8 @@ func TestHandlePassthrough_HopByHopHeadersStripped(t *testing.T) {
 	}
 }
 
-// TestHandlePassthrough_DangerousResponseHeadersStripped: an upstream must not set cookies or security/CORS
-// policy on the gateway's origin (Set-Cookie, Access-Control-*, HSTS, CSP). Content-Type and Retry-After
-// pass.
+// An upstream must not set cookies or security and CORS policy on the gateway's origin. Content-Type
+// and Retry-After pass.
 func TestHandlePassthrough_DangerousResponseHeadersStripped(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Set-Cookie", "session=stolen; Path=/")
@@ -621,16 +577,8 @@ func TestHandlePassthrough_DangerousResponseHeadersStripped(t *testing.T) {
 	}
 }
 
-// TestHandlePassthrough_AccountIdentityResponseHeadersStripped is the
-// review-routes finding 17 (2026-09 review) regression test: an upstream
-// echoing its own account-identifying headers — OpenAI's
-// Openai-Organization/Openai-Project, Anthropic's
-// Anthropic-Organization-Id — must never have those reach the client. The
-// request side already treats these as sensitive
-// (providerCredentialRetargetHeaders strips a tenant's own attempt to SET
-// them); this proves the matching response-side strip, so the operator's
-// real upstream org/project ids never round-trip back out to the tenant
-// either. An ordinary response header must still pass through unchanged.
+// Upstream account headers (Openai-Organization, Openai-Project, Anthropic-Organization-Id) must not
+// reach the client. Ordinary headers pass.
 func TestHandlePassthrough_AccountIdentityResponseHeadersStripped(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Openai-Organization", "org-secret123")
@@ -672,9 +620,6 @@ func TestHandlePassthrough_AccountIdentityResponseHeadersStripped(t *testing.T) 
 	}
 }
 
-// TestHandlePassthrough_NonStreamJSON_AccountsUsage proves a non-streaming
-// application/json response's usage is extracted and accounted against
-// the caller's own limiter counters.
 func TestHandlePassthrough_NonStreamJSON_AccountsUsage(t *testing.T) {
 	const respBody = `{"model":"gpt-native-x","choices":[],"usage":{"prompt_tokens":7,"completion_tokens":3}}`
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -725,8 +670,7 @@ func TestHandlePassthrough_NonStreamJSON_AccountsUsage(t *testing.T) {
 		t.Errorf("user tokout/day counter = %d (ok=%v), want 3", tokOut, ok)
 	}
 
-	// withTotalScope (handlePassthrough, routes_passthrough.go) must have
-	// appended the synthetic total scope too (v0.2 data-layer task).
+	// handlePassthrough's withTotalScope adds the total scope too.
 	totalTokIn, ok := gw.limiter.getCounter(totalScopeKind, totalScopeID, metricTokIn, windowDay, time.Now())
 	if !ok || totalTokIn != 7 {
 		t.Errorf("total tokin/day counter = %d (ok=%v), want 7", totalTokIn, ok)
@@ -736,11 +680,8 @@ func TestHandlePassthrough_NonStreamJSON_AccountsUsage(t *testing.T) {
 		t.Errorf("total tokout/day counter = %d (ok=%v), want 3", totalTokOut, ok)
 	}
 
-	// Feature A (v0.22): handlePassthrough wraps r's context with an
-	// attemptRecorder before calling g.proxyUpstream — provider-level
-	// only (model="": the upstream model here lives in the response body,
-	// read only after this attempt already resolved, per
-	// recordProviderAttempt's own doc comment, limits.go).
+	// Passthrough records attempts per provider only (model=""): the model is in the response body,
+	// read after the attempt.
 	attempts, ok := gw.limiter.getCounter(kindProvider, "openai", metricProvAttempt, windowDay, time.Now())
 	if !ok || attempts != 1 {
 		t.Errorf("provider attempts/day = %d (ok=%v), want 1", attempts, ok)
@@ -751,12 +692,8 @@ func TestHandlePassthrough_NonStreamJSON_AccountsUsage(t *testing.T) {
 	}
 }
 
-// TestHandlePassthrough_DeadUpstream_RecordsProviderFailure proves a
-// connection-level failure (proxyUpstream's client.Do returning a network
-// error) still reports one provider-level attempt AND one failure —
-// Feature A (v0.22): passthrough makes no retry.go attempt at all, so
-// this exercises proxyUpstream's own attemptRecorderFromContext call
-// directly, not retryPolicy.do's.
+// A client.Do error records one attempt and one failure. Passthrough does not use the retry policy, so
+// proxyUpstream records it itself.
 func TestHandlePassthrough_DeadUpstream_RecordsProviderFailure(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
 	deadURL := srv.URL
@@ -801,8 +738,6 @@ func TestHandlePassthrough_DeadUpstream_RecordsProviderFailure(t *testing.T) {
 	}
 }
 
-// TestHandlePassthrough_GroupDeniesProvider_Returns403 covers a provider
-// the group's providers allowlist does not include.
 func TestHandlePassthrough_GroupDeniesProvider_Returns403(t *testing.T) {
 	cfg := CreateConfig()
 	cfg.Providers = map[string]*ProviderConfig{
@@ -827,9 +762,7 @@ func TestHandlePassthrough_GroupDeniesProvider_Returns403(t *testing.T) {
 	}
 }
 
-// TestServeHTTP_UnknownProviderPrefix_Returns404 covers a first path
-// segment that names no configured provider: the request must fall
-// through to the ordinary unknown-route 404, never reaching auth.
+// An unconfigured prefix falls through to the unknown-route 404 without reaching auth.
 func TestServeHTTP_UnknownProviderPrefix_Returns404(t *testing.T) {
 	cfg := CreateConfig()
 	cfg.Providers = map[string]*ProviderConfig{"openai": {Type: "openai", APIKey: "k"}}
@@ -848,9 +781,6 @@ func TestServeHTTP_UnknownProviderPrefix_Returns404(t *testing.T) {
 	}
 }
 
-// TestHandlePassthrough_UpgradeHeader_Returns501 covers a websocket
-// upgrade request against a passthrough route, which this gateway cannot
-// proxy.
 func TestHandlePassthrough_UpgradeHeader_Returns501(t *testing.T) {
 	cfg := CreateConfig()
 	cfg.Providers = map[string]*ProviderConfig{"openai": {Type: "openai", APIKey: "k"}}
@@ -874,8 +804,6 @@ func TestHandlePassthrough_UpgradeHeader_Returns501(t *testing.T) {
 	}
 }
 
-// TestHandlePassthrough_DeadUpstream_Returns502 covers a configured
-// provider whose upstream is unreachable.
 func TestHandlePassthrough_DeadUpstream_Returns502(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
 	deadURL := srv.URL
@@ -903,12 +831,8 @@ func TestHandlePassthrough_DeadUpstream_Returns502(t *testing.T) {
 	}
 }
 
-// TestHandlePassthrough_AcceptEncodingStripped_AccountsUsageThroughGzip
-// proves a client's own "Accept-Encoding: gzip" (sent by every mainstream
-// OpenAI SDK, Node fetch, and curl --compressed) never reaches the
-// upstream verbatim: stripping it lets Go's Transport negotiate and
-// transparently decompress gzip itself, so the accounting JSON parse
-// still sees plaintext instead of silently failing on raw gzip bytes.
+// The client's Accept-Encoding must not reach the upstream: then Go's Transport negotiates gzip and
+// decompresses, so usage parsing sees plaintext.
 func TestHandlePassthrough_AcceptEncodingStripped_AccountsUsageThroughGzip(t *testing.T) {
 	const respBody = `{"model":"gpt-native-x","usage":{"prompt_tokens":7,"completion_tokens":3}}`
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -967,9 +891,6 @@ func TestHandlePassthrough_AcceptEncodingStripped_AccountsUsageThroughGzip(t *te
 	}
 }
 
-// TestHandlePassthrough_TraversalPath_Returns400 covers both a literal
-// and a percent-encoded ".." segment in rest; neither must ever reach the
-// upstream.
 func TestHandlePassthrough_TraversalPath_Returns400(t *testing.T) {
 	upstreamCalled := false
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -993,10 +914,7 @@ func TestHandlePassthrough_TraversalPath_Returns400(t *testing.T) {
 	for _, path := range []string{
 		"/openai/../secret",
 		"/openai/..%2f..%2fsecret",
-		// Round 3 (security review, 2026-08-22): path-parameter form,
-		// backslash normalization, and double-encoding, driven through
-		// the full ServeHTTP dispatch rather than hasTraversalSegment
-		// directly.
+		// The same forms through the full ServeHTTP dispatch.
 		"/openai/..;/secret",
 		"/openai/..%5c..%5csecret",
 		"/openai/%252e%252e/secret",
@@ -1017,11 +935,7 @@ func TestHandlePassthrough_TraversalPath_Returns400(t *testing.T) {
 	}
 }
 
-// TestHandlePassthrough_EncodedSlashSegment_PreservedAtUpstream proves a
-// legitimately percent-encoded "/" within one rest segment (e.g. a
-// resource id that itself contains a slash) reaches the upstream in its
-// original encoded form, not silently decoded into an extra path
-// separator.
+// An encoded "/" inside a segment must reach the upstream still encoded.
 func TestHandlePassthrough_EncodedSlashSegment_PreservedAtUpstream(t *testing.T) {
 	var gotRequestURI string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1055,13 +969,10 @@ func TestHandlePassthrough_EncodedSlashSegment_PreservedAtUpstream(t *testing.T)
 	}
 }
 
-// TestHandlePassthrough_OversizedJSONBody_ClientGetsFullBody_ReportedUsageBilled
-// proves a JSON response body larger than maxAccountingTeeBytes still
-// reaches the client in full, and that its usage object, which sits in the
-// last bytes past the tee cap, is billed as reported rather than estimated.
+// A JSON response over maxAccountingTeeBytes reaches the client in full, and its trailing usage object
+// is billed as reported.
 func TestHandlePassthrough_OversizedJSONBody_ClientGetsFullBody_ReportedUsageBilled(t *testing.T) {
-	// Pad well past maxAccountingTeeBytes (4MiB) with an oversized field
-	// ahead of "usage", so the tee's cap is hit before "usage" is reached.
+	// The padding puts "usage" past the tee cap.
 	padding := strings.Repeat("x", maxAccountingTeeBytes+1024)
 	respBody := `{"model":"gpt-native-x","padding":"` + padding + `","usage":{"prompt_tokens":7,"completion_tokens":3}}`
 
@@ -1116,7 +1027,7 @@ func TestHandlePassthrough_OversizedJSONBody_ClientGetsFullBody_ReportedUsageBil
 	}
 }
 
-// TestCappedBodyReader: a body at the limit ends cleanly; over the limit it errors instead of truncating.
+// TestCappedBodyReader: a body over the limit errors instead of truncating.
 func TestCappedBodyReader(t *testing.T) {
 	t.Run("under limit", func(t *testing.T) {
 		c := &cappedBodyReader{r: strings.NewReader("hello"), limit: 10}
@@ -1147,8 +1058,6 @@ func TestCappedBodyReader(t *testing.T) {
 	})
 }
 
-// TestHandlePassthrough_BodyOverLimit_KnownContentLength_Returns413: a declared Content-Length over
-// maxPassthroughBytes is refused before the upstream call.
 func TestHandlePassthrough_BodyOverLimit_KnownContentLength_Returns413(t *testing.T) {
 	var upstreamCalled bool
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1181,12 +1090,8 @@ func TestHandlePassthrough_BodyOverLimit_KnownContentLength_Returns413(t *testin
 	}
 }
 
-// TestHandlePassthrough_BodyOverLimit_ChunkedContentLength_Returns413
-// proves finding 8's other half: an unknown/understated Content-Length
-// (chunked transfer, or a client that lies) is caught mid-copy by
-// cappedBodyReader instead of silently truncating — this exercises the
-// SAME real maxPassthroughBytes cap the production code path uses,
-// bypassing the upfront ContentLength check by setting it to -1.
+// ContentLength -1 skips the upfront check, so cappedBodyReader must stop the body at
+// maxPassthroughBytes.
 func TestHandlePassthrough_BodyOverLimit_ChunkedContentLength_Returns413(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		_, _ = io.Copy(io.Discard, r.Body)
@@ -1224,12 +1129,8 @@ func readSSEUsage(typeName, providerName, raw string) (usage, string) {
 	return u, model
 }
 
-// TestExtractPassthroughSSEUsage covers finding 2's own documented
-// provider shapes directly: OpenAI's final-chunk "usage" object,
-// Anthropic's message_start + message_delta pair (folding in prompt-
-// cache counters), Gemini's deliberately-unhandled convention, and a
-// malformed/empty stream — each falls back to the "unknown/"+provider
-// model sentinel and zero usage when nothing usable was found.
+// Without usable usage the result is zero usage and model "unknown/"+provider. Gemini streams are not
+// parsed.
 func TestExtractPassthroughSSEUsage(t *testing.T) {
 	tests := []struct {
 		name         string
@@ -1304,8 +1205,7 @@ func TestExtractPassthroughSSEUsage(t *testing.T) {
 	}
 }
 
-// TestHandlePassthrough_SSEStream_OpenAIUsageChunk_Accounted: the reported usage is billed, not an estimate,
-// and the stream reaches the client unchanged.
+// The reported usage is billed, not an estimate, and the stream reaches the client unchanged.
 func TestHandlePassthrough_SSEStream_OpenAIUsageChunk_Accounted(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
@@ -1360,11 +1260,8 @@ func TestHandlePassthrough_SSEStream_OpenAIUsageChunk_Accounted(t *testing.T) {
 	}
 }
 
-// TestHandlePassthrough_SSEStream_AnthropicUsageEvents_Accounted is
-// finding 2's Anthropic-shaped counterpart: message_start.message.usage
-// (including its prompt-cache counters) plus message_delta.usage.
-// output_tokens together are billed, matching extractPassthroughUsage's
-// own non-streaming Anthropic accounting exactly.
+// message_start usage (with cache counters) plus message_delta output_tokens, as in the non-streaming
+// Anthropic accounting.
 func TestHandlePassthrough_SSEStream_AnthropicUsageEvents_Accounted(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
@@ -1416,18 +1313,8 @@ func TestHandlePassthrough_SSEStream_AnthropicUsageEvents_Accounted(t *testing.T
 	}
 }
 
-// TestHandlePassthrough_SSEStream_OverFourMiB_UsageStillAccounted is the
-// verify-core round-4 regression test (finding 6): before the head+tail
-// sseAccountingBuffer fix, a single front-loaded 4MiB
-// cappedAccountingBuffer teed the whole SSE stream, so a stream over
-// 4MiB lost its usage event entirely the moment that event landed past
-// the cap — exactly what a long completion (well within reach of a
-// reasoning model) does. This stream is ~6.8MB, deliberately mirroring
-// scratchpad/vcopy/zz_verify2_test.go's TestVerify_PassthroughLongSSE_
-// UsageLost repro, with its real usage (prompt=100, completion=25000) on
-// the final SSE event — long past both the old 4MiB cap and comfortably
-// past the new sseAccountingTailBytes (64KiB) cap too, proving the tail
-// window, not just a larger head, is what recovers it.
+// A stream larger than maxAccountingTeeBytes must still be billed: its usage is in the last event,
+// which the sseAccountingTailBytes window keeps.
 func TestHandlePassthrough_SSEStream_OverFourMiB_UsageStillAccounted(t *testing.T) {
 	chunk := "data: {\"id\":\"c1\",\"model\":\"gpt-native\",\"choices\":[{\"delta\":{\"content\":\"" + strings.Repeat("x", 200) + "\"}}]}\n\n"
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1479,10 +1366,7 @@ func TestHandlePassthrough_SSEStream_OverFourMiB_UsageStillAccounted(t *testing.
 	}
 }
 
-// TestHandlePassthrough_SSEStream_NoUsageReported_EstimatedFallback
-// proves finding 2's fallback: a clean SSE stream whose provider never
-// sent a usage object falls back to the request-body-size estimate,
-// instead of being billed zero.
+// A clean stream without usage falls back to the body-size estimate, not zero.
 func TestHandlePassthrough_SSEStream_NoUsageReported_EstimatedFallback(t *testing.T) {
 	const reqBody = `{"model":"gpt-native","messages":[{"role":"user","content":"a body long enough that its estimate is clearly nonzero"}]}`
 
@@ -1531,13 +1415,7 @@ func TestHandlePassthrough_SSEStream_NoUsageReported_EstimatedFallback(t *testin
 	}
 }
 
-// TestHandlePassthrough_JSONResponse_AbortedMidCopy_EstimatedFallback
-// proves finding 2's other fallback: a non-streaming JSON response that
-// aborts mid-copy (the upstream connection resets partway through the
-// body) still reaches the client with exactly the partial bytes it
-// managed to write, and the request falls back to the request-body-size
-// estimate instead of being billed zero because the partial body could
-// not be parsed as usage.
+// A JSON response cut mid-copy reaches the client partially and is billed by the body-size estimate.
 func TestHandlePassthrough_JSONResponse_AbortedMidCopy_EstimatedFallback(t *testing.T) {
 	const reqBody = `{"model":"gpt-native","messages":[{"role":"user","content":"abort mid copy test body"}]}`
 	const partial = `{"model":"gpt-native","choices":[{"delta"`
@@ -1597,17 +1475,8 @@ func TestHandlePassthrough_JSONResponse_AbortedMidCopy_EstimatedFallback(t *test
 	}
 }
 
-// TestHandlePassthrough_NonStreamJSON_NoUsageField_LargeBody_ZeroAccounted
-// is the negative counterpart to the estimate fallback: a COMPLETE 200
-// application/json response that simply carries no "usage" object at all
-// (the shape of an OpenAI /v1/files upload response, or any other
-// non-chat endpoint) must account exactly zero prompt/completion tokens,
-// never the request-body-size estimate — the request body here is a
-// large-ish 200KB payload specifically so a body-size estimate, if the
-// fallback wrongly fired, would be unmistakably nonzero (canEstimate in
-// handlePassthrough requires is2xx AND (isSSE || tee.truncated ||
-// copyAborted); a complete, untruncated JSON body meets none of those,
-// so this must stay a true accounting no-op).
+// A complete 2xx JSON response without usage (a file upload, for example) bills zero tokens. The large
+// request body would make a wrong estimate obvious.
 func TestHandlePassthrough_NonStreamJSON_NoUsageField_LargeBody_ZeroAccounted(t *testing.T) {
 	const respBody = `{"id":"file-abc123","object":"file","bytes":204800,"created_at":1699999999,"filename":"upload.bin","purpose":"fine-tune"}`
 	reqBody := strings.Repeat("a", 200*1024) // 200KB, large enough that a wrongly-fired estimate would be unmistakably nonzero
@@ -1655,11 +1524,7 @@ func TestHandlePassthrough_NonStreamJSON_NoUsageField_LargeBody_ZeroAccounted(t 
 	}
 }
 
-// TestHandlePassthrough_UpstreamJSONError429_ZeroAccounted proves a
-// non-2xx JSON error body (the upstream billed nothing for a rejected
-// request) is never charged the request-body-size estimate either: the
-// upstream is not is2xx, so handlePassthrough's canEstimate gate must
-// stay false regardless of the fact that the body is JSON with no usage.
+// A non-2xx JSON error is never billed by estimate.
 func TestHandlePassthrough_UpstreamJSONError429_ZeroAccounted(t *testing.T) {
 	const reqBody = `{"model":"gpt-native","messages":[{"role":"user","content":"a request that gets rate limited"}]}`
 	const respBody = `{"error":{"message":"rate limit exceeded","type":"rate_limit_error","code":"rate_limit_exceeded"}}`
@@ -1707,16 +1572,7 @@ func TestHandlePassthrough_UpstreamJSONError429_ZeroAccounted(t *testing.T) {
 	}
 }
 
-// TestHandlePassthrough_UpstreamNonJSONError500_ZeroAccounted covers the
-// OTHER early-return branch in handlePassthrough (result.status == 0 ||
-// (!result.isJSON && !result.isSSE)): a 500 whose Content-Type is
-// neither application/json nor text/event-stream — a plain-text upstream
-// error, which this gateway never parses for usage at all — must also
-// account exactly zero tokens, never an estimate. This is deliberately
-// NOT an SSE stream (contrast with the SSE-no-usage estimated-fallback
-// test), and deliberately NOT the JSON-error shape already covered by
-// the 429 test above, so it exercises the isJSON==false && isSSE==false
-// short-circuit specifically.
+// A non-JSON, non-SSE 500 bills zero tokens.
 func TestHandlePassthrough_UpstreamNonJSONError500_ZeroAccounted(t *testing.T) {
 	const reqBody = `{"model":"gpt-native","messages":[{"role":"user","content":"a request that hits a plain-text 500"}]}`
 	const respBody = "internal server error"
@@ -1878,8 +1734,6 @@ func TestHandlePassthrough_UnpricedModelCostBudget_Returns402(t *testing.T) {
 	}
 }
 
-// TestHandlePassthrough_QueryStringForwarded proves the client's query
-// string reaches the upstream via RawQuery, unmodified.
 func TestHandlePassthrough_QueryStringForwarded(t *testing.T) {
 	var gotQuery string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1913,11 +1767,8 @@ func TestHandlePassthrough_QueryStringForwarded(t *testing.T) {
 	}
 }
 
-// TestHandlePassthrough_AnthropicClientAPIKeyStripped_ProviderKeyInjected
-// proves an anthropic passthrough client's own x-api-key — the gateway's
-// own auth header, which happens to share anthropic's own upstream
-// credential header name — never reaches the upstream: the provider's own
-// key is injected in its place.
+// x-api-key carries gateway auth and is also anthropic's credential header: the provider's key must
+// replace it.
 func TestHandlePassthrough_AnthropicClientAPIKeyStripped_ProviderKeyInjected(t *testing.T) {
 	var gotAPIKeyHeader string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1996,18 +1847,15 @@ func TestHandlePassthrough_ContextDeadlineExceeded_RecordsProviderFailure(t *tes
 	}
 }
 
-// --- security+performance audit, 2026-08-22: model enforcement, per-
-// provider toggle, per-group path allowlist, dangerous-header stripping ---
+// --- model enforcement, per-provider toggle, path allowlist, dangerous headers ---
 
-// errReadCloser is an io.ReadCloser whose Read always fails, used to
-// exercise peekPassthroughModel's own body-read-failure path.
+// errReadCloser fails every Read.
 type errReadCloser struct{ err error }
 
 func (e errReadCloser) Read([]byte) (int, error) { return 0, e.err }
 func (e errReadCloser) Close() error             { return nil }
 
-// The passthrough model check must match a group glob and a body model in
-// either the bare or the "provider/model" form, and never double the prefix.
+// A group glob matches the body model in bare or "provider/model" form, without doubling the prefix.
 func TestHandlePassthrough_ModelAllowed_Proxied(t *testing.T) {
 	for _, tc := range []struct{ name, glob, model string }{
 		{"bare glob, bare model", "gpt-allowed", "gpt-allowed"},
@@ -2048,9 +1896,7 @@ func TestHandlePassthrough_ModelAllowed_Proxied(t *testing.T) {
 	}
 }
 
-// TestHandlePassthrough_ModelDenied_Returns403 closes the cheap-to-
-// expensive-model bypass: a passthrough JSON body naming a model the
-// group's glob does not match must never reach the upstream.
+// A body model outside the group's globs never reaches the upstream.
 func TestHandlePassthrough_ModelDenied_Returns403(t *testing.T) {
 	var upstreamCalled bool
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -2117,14 +1963,8 @@ func TestHandlePassthrough_UnrestrictedGroup_SkipsModelPeekEntirely(t *testing.T
 	}
 }
 
-// TestHandlePassthrough_MultiGrant_UnrestrictedGrantProvider_SkipsModelPeek
-// proves handlePassthrough's hasModelRestrictionForProviderPath gate for
-// a multi-grant (group + personal grant) principal: a provider reachable
-// only through a grant that carries NO model restriction never even
-// reads the request body — mirrors TestHandlePassthrough_
-// UnrestrictedGroup_SkipsModelPeekEntirely above, but for a principal
-// that also carries a personal grant restricting a DIFFERENT provider
-// (proved not to interfere, by the companion test right below).
+// For a principal with a group grant and a personal grant, a provider whose grant has no model
+// restriction never has its body read, even when another grant restricts a different provider.
 func TestHandlePassthrough_MultiGrant_UnrestrictedGrantProvider_SkipsModelPeek(t *testing.T) {
 	var upstreamCalled bool
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -2159,10 +1999,8 @@ func TestHandlePassthrough_MultiGrant_UnrestrictedGrantProvider_SkipsModelPeek(t
 	}
 }
 
-// TestHandlePassthrough_MultiGrant_RestrictedPersonalGrantProvider_EnforcesModel
-// is the opposite case for the SAME principal as the test above: the
-// personal grant restricts "closed" to exactly one model, so a
-// passthrough request against "closed" must peek and enforce it.
+// The same principal: the personal grant restricts "closed" to one model, so the body is read and
+// enforced.
 func TestHandlePassthrough_MultiGrant_RestrictedPersonalGrantProvider_EnforcesModel(t *testing.T) {
 	var upstreamCalled bool
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -2356,10 +2194,7 @@ func TestHandlePassthrough_MultiGroup_PersonalGrantModelAndPathFromSameGrant(t *
 	}
 }
 
-// TestHandlePassthrough_MultiGroup_ModelAndPathFromSameGrant_PositiveCases
-// are the round-3 HIGH fix's own positive controls, using the SAME
-// fixtures as the two regression tests above: a request whose model AND
-// path both come from ONE grant must still succeed.
+// Positive controls: model and path from one grant succeed.
 func TestHandlePassthrough_MultiGroup_ModelAndPathFromSameGrant_PositiveCases(t *testing.T) {
 	var upstreamCalled bool
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -2400,8 +2235,7 @@ func TestHandlePassthrough_MultiGroup_ModelAndPathFromSameGrant_PositiveCases(t 
 		return rec.Code
 	}
 
-	// b-only: b's own grant allows beta with no model restriction, and
-	// b's own allowed path — must succeed regardless of model.
+	// b's grant allows beta with any model on b's path.
 	if code := post("sk-b", "/beta/v1/chat/completions", `{"model":"anything"}`); code != http.StatusOK {
 		t.Errorf("b-only on v1/chat/completions: status = %d, want 200", code)
 	}
@@ -2409,8 +2243,7 @@ func TestHandlePassthrough_MultiGroup_ModelAndPathFromSameGrant_PositiveCases(t 
 		t.Error("b-only: upstream must be called")
 	}
 
-	// a+b: model m1 on a path a allows (a has no path restriction) — a's
-	// OWN grant covers both model and path together.
+	// a's grant covers both m1 and the path.
 	if code := post("sk-ab", "/beta/v1/files", `{"model":"m1"}`); code != http.StatusOK {
 		t.Errorf("a+b, model m1 on a's own unrestricted path: status = %d, want 200", code)
 	}
@@ -2418,8 +2251,7 @@ func TestHandlePassthrough_MultiGroup_ModelAndPathFromSameGrant_PositiveCases(t 
 		t.Error("a+b: upstream must be called")
 	}
 
-	// carol: personal grant's own model (beta/m1) on a path the PRIMARY
-	// group (home) allows (home has no path restriction).
+	// The personal grant's model on a path that the primary group allows.
 	if code := post("sk-carol", "/beta/v1/anything-home-allows", `{"model":"beta/m1"}`); code != http.StatusOK {
 		t.Errorf("personal grant, model beta/m1 on home's own unrestricted path: status = %d, want 200", code)
 	}
@@ -2428,14 +2260,8 @@ func TestHandlePassthrough_MultiGroup_ModelAndPathFromSameGrant_PositiveCases(t 
 	}
 }
 
-// TestHandlePassthrough_RestrictedGroup_BinaryContentType_Returns403 is
-// ruling item 4's fail-closed case for a genuinely binary body: a
-// RESTRICTED group's multipart/audio/image/video upload carries no
-// inspectable "model" field by nature, and peekPassthroughModel does not
-// even read it (isPassthroughBinaryContentType's skip-list) — but because
-// the group opted into model restriction, "not found" still denies,
-// rather than silently falling back to provider-only the way an
-// unrestricted group would.
+// A restricted group's binary upload is denied: peekPassthroughModel does not read it, so no model is
+// found.
 func TestHandlePassthrough_RestrictedGroup_BinaryContentType_Returns403(t *testing.T) {
 	var upstreamCalled bool
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -2468,15 +2294,7 @@ func TestHandlePassthrough_RestrictedGroup_BinaryContentType_Returns403(t *testi
 	}
 }
 
-// TestHandlePassthrough_ContentTypeBypass_Returns403 is the MUST-FIX
-// regression test: the round-1 gate skipped the body read (and so the
-// whole model check) for ANY Content-Type not containing
-// "application/json" — entirely client-controlled. The reviewer measured
-// {"model":"EXPENSIVE"} reaching the upstream with a 200 via
-// "Content-Type: text/plain". This table drives the identical body
-// through text/plain, an ABSENT Content-Type, and
-// application/x-www-form-urlencoded — none of them binary, so all three
-// must now be inspected and denied.
+// Content-Type is client-controlled, so every non-binary type, or none, must be inspected.
 func TestHandlePassthrough_ContentTypeBypass_Returns403(t *testing.T) {
 	contentTypes := []string{"text/plain", "", "application/x-www-form-urlencoded"}
 	for _, ct := range contentTypes {
@@ -2516,11 +2334,8 @@ func TestHandlePassthrough_ContentTypeBypass_Returns403(t *testing.T) {
 	}
 }
 
-// TestHandlePassthrough_ModelBodyReadFailure_Returns400 covers
-// peekPassthroughModel's own body-read-failure path, distinct from a body
-// with no determinable model (which fails closed with 403, not 400). The
-// group must have a Models restriction — otherwise the peek never runs
-// at all (ruling item 1) and this failure is never reached.
+// A failed body read is 400, not the 403 of an unknown model. The group needs a model restriction, or
+// the body is never read.
 func TestHandlePassthrough_ModelBodyReadFailure_Returns400(t *testing.T) {
 	var upstreamCalled bool
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -2554,8 +2369,7 @@ func TestHandlePassthrough_ModelBodyReadFailure_Returns400(t *testing.T) {
 	}
 }
 
-// TestHandlePassthrough_BodyIntegrity_ByteIdentical_LargeBody: a body over maxModelPeekBytes (64KiB) reaches
-// the upstream byte for byte after the peek.
+// A body over maxModelPeekBytes reaches the upstream byte for byte after the peek.
 func TestHandlePassthrough_BodyIntegrity_ByteIdentical_LargeBody(t *testing.T) {
 	padding := strings.Repeat("x", maxModelPeekBytes*2) // forces the body well past the 64KiB peek cap
 	body := `{"model":"gpt-allowed","padding":"` + padding + `"}`
@@ -2569,16 +2383,8 @@ func TestHandlePassthrough_BodyIntegrity_ByteIdentical_LargeBody(t *testing.T) {
 
 	cfg := CreateConfig()
 	cfg.Providers = map[string]*ProviderConfig{"openai": {Type: "openai", BaseURL: srv.URL, APIKey: "sk-up"}}
-	// Deliberately UNRESTRICTED (no Models list): this test's own purpose is
-	// byte-for-byte forwarding integrity for a large body, independent of
-	// model enforcement — a RESTRICTED group's own behavior for a body
-	// this large is covered separately (round-3 fix, security review
-	// 2026-08-22: TestHandlePassthrough_PaddedDuplicateModelBeyondPeekWindow_Returns403
-	// and TestHandlePassthrough_RestrictedGroup_LargeBodyNeverClosesWindow_Returns403
-	// below), and now deliberately DENIES a body this large that never
-	// closes within the peek window — the opposite of what this test
-	// checks. Using an unrestricted group here keeps this test's own
-	// single concern (byte integrity) unaffected by that unrelated fix.
+	// Unrestricted: a restricted group denies a body that does not close within maxModelPeekBytes, and
+	// this test checks byte integrity only.
 	cfg.Groups = map[string]*GroupConfig{"default": {}}
 	cfg.Users = &UsersConfig{Inline: []*UserConfig{{Name: "alice", Group: "default", APIKey: "sk-alice"}}}
 	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {})
@@ -2601,12 +2407,7 @@ func TestHandlePassthrough_BodyIntegrity_ByteIdentical_LargeBody(t *testing.T) {
 	}
 }
 
-// TestHandlePassthrough_BodyIntegrity_ChunkedContentLength proves the
-// same byte-identical forwarding when the request arrives with
-// ContentLength < 0 (chunked transfer / unknown length — httptest's own
-// stand-in for what a real chunked client connection produces), the
-// variant the reviewer specifically asked for alongside the large-body
-// case above.
+// The same for unknown length (chunked, ContentLength -1).
 func TestHandlePassthrough_BodyIntegrity_ChunkedContentLength(t *testing.T) {
 	body := `{"model":"gpt-allowed","messages":[{"role":"user","content":"hi"}]}`
 
@@ -2645,12 +2446,7 @@ func TestHandlePassthrough_BodyIntegrity_ChunkedContentLength(t *testing.T) {
 	_ = gotContentLength // upstream's own negotiated length; not asserted, proxyUpstream already re-derives it from the reader
 }
 
-// TestHandlePassthrough_ProviderPassthroughDisabled_Returns404 is the
-// per-provider toggle's off case: ProviderConfig.Passthrough=false makes
-// the native passthrough route behave exactly like an unconfigured
-// provider — the ordinary unknown-route 404, without even reaching auth
-// (no Authorization header is sent here, mirroring
-// TestServeHTTP_UnknownProviderPrefix_Returns404's own proof style).
+// Passthrough=false behaves as an unconfigured provider: 404 before auth.
 func TestHandlePassthrough_ProviderPassthroughDisabled_Returns404(t *testing.T) {
 	var upstreamCalled bool
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -2684,10 +2480,6 @@ func TestHandlePassthrough_ProviderPassthroughDisabled_Returns404(t *testing.T) 
 	}
 }
 
-// TestHandlePassthrough_ProviderPassthroughExplicitTrue_StillEnabled
-// proves Passthrough=true (not just the nil default) keeps native
-// passthrough reachable — the toggle's other explicit value, not only its
-// absence.
 func TestHandlePassthrough_ProviderPassthroughExplicitTrue_StillEnabled(t *testing.T) {
 	enabled := true
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -2717,9 +2509,6 @@ func TestHandlePassthrough_ProviderPassthroughExplicitTrue_StillEnabled(t *testi
 	}
 }
 
-// TestHandlePassthrough_PassthroughPaths_Restrictive proves a non-empty
-// GroupConfig.PassthroughPaths restricts which rest path the group may
-// address, while still allowing the listed one.
 func TestHandlePassthrough_PassthroughPaths_Restrictive(t *testing.T) {
 	var gotPaths []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -2759,8 +2548,8 @@ func TestHandlePassthrough_PassthroughPaths_Restrictive(t *testing.T) {
 	}
 }
 
-// TestHandlePassthrough_PassthroughPaths_EncodedSlashBypass_Returns403: with "v1/*", "v1/fine_tuning%2Fjobs"
-// must be denied, since an upstream that decodes it serves three segments.
+// With "v1/*", "v1/fine_tuning%2Fjobs" must be denied: an upstream that decodes it serves three
+// segments.
 func TestHandlePassthrough_PassthroughPaths_EncodedSlashBypass_Returns403(t *testing.T) {
 	var upstreamCalled bool
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -2792,11 +2581,7 @@ func TestHandlePassthrough_PassthroughPaths_EncodedSlashBypass_Returns403(t *tes
 	}
 }
 
-// TestHandlePassthrough_DangerousHeadersStripped proves every
-// client-supplied identity/forwarding header, plus the provider-billing-
-// retargeting headers, are stripped before the request reaches the
-// upstream provider — additive to the existing hop-by-hop/gateway-
-// credential/Accept-Encoding strips.
+// Client identity, forwarding and billing-retargeting headers must not reach the provider.
 func TestHandlePassthrough_DangerousHeadersStripped(t *testing.T) {
 	var got http.Header
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -2848,15 +2633,8 @@ func TestHandlePassthrough_DangerousHeadersStripped(t *testing.T) {
 	}
 }
 
-// TestHandlePassthrough_ZeroConfig_NewFieldsUnset_BehavesIdenticallyToBefore
-// is the GATE's own explicit requirement: a config setting NONE of this
-// round's new fields (ProviderConfig.Passthrough, GroupConfig.
-// PassthroughPaths) — every config that existed before this round — must
-// behave exactly as it did before: the request is proxied, the client's
-// gateway key is swapped for the provider's own, and the body reaches the
-// upstream unmodified. Mirrors TestHandlePassthrough_
-// ClientKeySwappedForProviderKey's own config shape deliberately, to
-// pin the same outcome this round must not have changed.
+// With Passthrough and PassthroughPaths unset, the request is proxied with the key swapped and the
+// body unmodified.
 func TestHandlePassthrough_ZeroConfig_NewFieldsUnset_BehavesIdenticallyToBefore(t *testing.T) {
 	var gotAuth string
 	var gotBody []byte
@@ -2868,8 +2646,6 @@ func TestHandlePassthrough_ZeroConfig_NewFieldsUnset_BehavesIdenticallyToBefore(
 	}))
 	defer srv.Close()
 
-	// Deliberately no Passthrough, no PassthroughPaths, no Models
-	// restriction anywhere in this config.
 	cfg := CreateConfig()
 	cfg.Providers = map[string]*ProviderConfig{
 		"openai": {Type: "openai", BaseURL: srv.URL, APIKey: "sk-provider-real"},
@@ -2901,14 +2677,8 @@ func TestHandlePassthrough_ZeroConfig_NewFieldsUnset_BehavesIdenticallyToBefore(
 	}
 }
 
-// TestScanTopLevelModel_DuplicateModelKeyFailsClosed pins the fail-closed
-// rule for a duplicate top-level "model" key (security audit, 2026-08-22,
-// round 3). RFC 8259 permits duplicate names and every mainstream upstream
-// parser resolves them LAST-wins, while this gateway forwards a passthrough
-// body byte-for-byte — so reporting the FIRST occurrence (the behaviour
-// before this test existed) let a model-restricted caller authorize against
-// "allowed" and execute "expensive". scanTopLevelModel refuses to answer
-// instead, matching extractMultipartModel's errDuplicateModelField rule.
+// Most upstream parsers take the last of duplicate "model" keys, and the body is forwarded byte for
+// byte, so reading the first would authorize one model and run another. scanTopLevelModel refuses.
 func TestScanTopLevelModel_DuplicateModelKeyFailsClosed(t *testing.T) {
 	cases := []struct {
 		name       string
@@ -2937,11 +2707,8 @@ func TestScanTopLevelModel_DuplicateModelKeyFailsClosed(t *testing.T) {
 	}
 }
 
-// TestScanTopLevelModel_ClosedTracksWindowTruncation is the round-3
-// regression test (coordinator ruling, 2026-08-22): closed must be false
-// whenever the scanned window ends before the top-level object's closing
-// '}' is actually consumed — even when a valid "model" was already found —
-// and true whenever it genuinely was.
+// closed is true only when the window contains the top-level closing '}', even if a model was already
+// found.
 func TestScanTopLevelModel_ClosedTracksWindowTruncation(t *testing.T) {
 	cases := []struct {
 		name       string
@@ -2964,17 +2731,10 @@ func TestScanTopLevelModel_ClosedTracksWindowTruncation(t *testing.T) {
 	}
 }
 
-// --- padded duplicate model beyond the peek window ---
+// --- duplicate model beyond the peek window ---
 
-// TestHandlePassthrough_PaddedDuplicateModelBeyondPeekWindow_Returns403
-// is the coordinator's own demonstrated exploit: a restricted group's
-// glob authorizes "cheap" but not "expensive"; the body's SECOND "model"
-// key sits past maxModelPeekBytes, hidden behind padding the peek never
-// reaches. Round 2 alone (fail-closed only on a duplicate WITHIN the
-// window) let this straight through, reporting "cheap" and forwarding
-// the whole body — where every mainstream upstream JSON parser resolves
-// duplicate keys last-wins and would have executed "expensive". This
-// must now be denied with 403 before the upstream is ever called.
+// A second "model" key past maxModelPeekBytes must not escape the check: the restricted request gets
+// 403 before the upstream call.
 func TestHandlePassthrough_PaddedDuplicateModelBeyondPeekWindow_Returns403(t *testing.T) {
 	var upstreamCalled bool
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -3010,12 +2770,8 @@ func TestHandlePassthrough_PaddedDuplicateModelBeyondPeekWindow_Returns403(t *te
 	}
 }
 
-// TestHandlePassthrough_RestrictedGroup_LargeBodyNeverClosesWindow_Returns403
-// covers the general (non-duplicate) case the coordinator ruling actually
-// implements: ANY restricted-group body that never closes its top-level
-// object within maxModelPeekBytes is denied, not just one carrying a
-// provably duplicate key — because a later duplicate cannot be ruled out
-// either way once the window is exhausted mid-object.
+// A restricted group's body that does not close within maxModelPeekBytes is denied, even with one
+// model key, because a later duplicate cannot be ruled out.
 func TestHandlePassthrough_RestrictedGroup_LargeBodyNeverClosesWindow_Returns403(t *testing.T) {
 	var upstreamCalled bool
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -3051,12 +2807,7 @@ func TestHandlePassthrough_RestrictedGroup_LargeBodyNeverClosesWindow_Returns403
 	}
 }
 
-// TestHandlePassthrough_UnrestrictedGroup_PaddedDuplicateModel_NeverPeeked
-// is the GATE's own explicit requirement: an UNRESTRICTED group
-// (grp.hasModelRestriction() false) must be COMPLETELY unaffected by
-// this fix — the exact padded-duplicate body from the exploit test above
-// must still be forwarded untouched, because peekPassthroughModel is
-// never even called for such a group (unchanged since round 2).
+// An unrestricted group is unaffected: the same body is forwarded untouched.
 func TestHandlePassthrough_UnrestrictedGroup_PaddedDuplicateModel_NeverPeeked(t *testing.T) {
 	var upstreamCalled bool
 	var gotBody []byte
@@ -3123,10 +2874,7 @@ func TestRollingTail_BoundedAndExact(t *testing.T) {
 
 // --- passthrough latency is per provider only: the model is in the response body ---
 
-// TestHandlePassthrough_Latency_ProviderBucketWrittenWhenStatsLatencyOn
-// proves handlePassthrough's own accountWith call carries the completed
-// request's latSample/hasLat through accountExtras, writing exactly one
-// provider-level latency duration bucket when admin.stats.latency is on.
+// With admin.stats.latency on, one provider latency bucket is written.
 func TestHandlePassthrough_Latency_ProviderBucketWrittenWhenStatsLatencyOn(t *testing.T) {
 	const respBody = `{"model":"gpt-native-x","choices":[],"usage":{"prompt_tokens":7,"completion_tokens":3}}`
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -3176,18 +2924,9 @@ func TestHandlePassthrough_Latency_ProviderBucketWrittenWhenStatsLatencyOn(t *te
 	}
 }
 
-// TestHandlePassthrough_ModelLatencyAndUModelSuppressed_ProviderHistogramsOnly
-// is P13 (admin dashboard redesign verify round; plan §2(c): passthrough
-// gets "provider histograms only"): the model scope routes_passthrough.go
-// always attaches for accounting (base req/tokin/tokout/cost) must NOT
-// also drive the opt-in per-model latency or user x model (umodel)
-// counter families — canonical here is providerName + "/" + an upstream-
-// ECHOED model id, unbounded cardinality this gateway does not control,
-// and neither family is ever read back for it anyway (both rank off the
-// configured catalog, never an arbitrary passthrough id). Provider-level
-// latency (the previous test) and the base model-scope req counter are
-// BOTH still written — only the two opt-in, per-model-keyed families are
-// suppressed.
+// Passthrough writes provider histograms only. The model id is echoed by the upstream (unbounded
+// cardinality), so the per-model latency and user x model counters stay off. The base model counters
+// are still written.
 func TestHandlePassthrough_ModelLatencyAndUModelSuppressed_ProviderHistogramsOnly(t *testing.T) {
 	const respBody = `{"model":"gpt-native-x","choices":[],"usage":{"prompt_tokens":7,"completion_tokens":3}}`
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -3243,9 +2982,7 @@ func TestHandlePassthrough_ModelLatencyAndUModelSuppressed_ProviderHistogramsOnl
 		t.Errorf("umodel req = %d (ok=%v), want 0 (passthrough must not write umodel)", v, ok)
 	}
 
-	// The base model-scope req counter (unaffected by noModelHistograms —
-	// driven by the per-scope loop, not the latency/umodel blocks) must
-	// still be written.
+	// noModelHistograms leaves the base model counters on.
 	if v, ok := gw.limiter.getCounter(kindModel, canonical, metricReq, windowDay, now); !ok || v != 1 {
 		t.Errorf("model req = %d (ok=%v), want 1 (base model-scope counters are unaffected)", v, ok)
 	}

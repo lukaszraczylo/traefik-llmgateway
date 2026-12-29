@@ -18,13 +18,8 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestPipelineMutates_LPUSH proves LPUSH is registered as a mutating
-// command (F3, v0.3 dashboard task: events.go's eventLog.push sends it) —
-// pipelineEncoded's own retry-safety gate must never blindly resend a
-// pipeline containing it after a reply was lost mid-read, or a lost-ACK
-// event push could be double-applied. Table-driven alongside the
-// pre-existing INCRBY/INCRBYFLOAT/GET cases so a future change to any of
-// the four can't silently drift the others.
+// LPUSH is a mutating command: a pipeline with it must not be resent after a reply was lost, or an
+// event is pushed twice.
 func TestPipelineMutates_LPUSH(t *testing.T) {
 	cases := []struct {
 		name string
@@ -47,14 +42,10 @@ func TestPipelineMutates_LPUSH(t *testing.T) {
 	}
 }
 
-// encodeCommand is the one-command form of encodeCommands, for TestEncodeCommand.
 func encodeCommand(args []string) string {
 	return string(encodeCommands([][]string{args}))
 }
 
-// TestEncodeCommand pins the exact RESP2 wire format every command must
-// use: "*N\r\n$len\r\narg\r\n..." — a fake or real server parses this
-// framing byte-for-byte, so a drift here breaks every other test silently.
 func TestEncodeCommand(t *testing.T) {
 	cases := []struct {
 		name string
@@ -74,9 +65,7 @@ func TestEncodeCommand(t *testing.T) {
 	}
 }
 
-// referenceEncodeCommand is encodeCommand's pre-optimisation implementation
-// (fmt.Fprintf into a strings.Builder), kept verbatim as the byte-for-byte
-// oracle encodeCommands must match.
+// referenceEncodeCommand is a plain fmt implementation, the byte-for-byte oracle for encodeCommands.
 func referenceEncodeCommand(args []string) string {
 	var b strings.Builder
 	fmt.Fprintf(&b, "*%d\r\n", len(args))
@@ -86,8 +75,6 @@ func referenceEncodeCommand(args []string) string {
 	return b.String()
 }
 
-// TestEncodeCommands_MatchesReference checks encodeCommands against
-// referenceEncodeCommand byte-for-byte across a range of pipelines.
 func TestEncodeCommands_MatchesReference(t *testing.T) {
 	hundredK := strings.Repeat("x", 100000)
 	cases := []struct {
@@ -128,15 +115,8 @@ func TestEncodeCommands_MatchesReference(t *testing.T) {
 	}
 }
 
-// TestEncodeCommands_ArityBoundary pins the 3-argument fast path's exact
-// boundary against referenceEncodeCommand: arities 2, 3, 4, and 5 must all
-// match byte-for-byte. None of TestEncodeCommands_MatchesReference's own
-// cases happen to use a 4- or 5-argument command, so a mutated guard (e.g.
-// `len(args) == 3 || len(args) == 4`) would pass that whole test suite
-// unnoticed — the fast path's body only ever reads args[0..2], so a
-// 4-argument command routed into it would silently emit a "*3" header and
-// drop its own 4th argument entirely, a malformed wire encoding no
-// existing command arity exercises.
+// The 3-argument fast path reads only args[0..2], so a 4-argument command routed to it loses an
+// argument.
 func TestEncodeCommands_ArityBoundary(t *testing.T) {
 	cases := []struct {
 		name string
@@ -156,12 +136,7 @@ func TestEncodeCommands_ArityBoundary(t *testing.T) {
 	}
 }
 
-// TestDecodeReply covers every RESP2 type respClient must decode: simple
-// string, error, integer, bulk string (including the null bulk "$-1"), and
-// a single top-level array (including the null array "*-1"). Every call
-// passes depth 0 — a top-level reply, matching every real call site in
-// resp.go (attemptEncodedOn, handshakeOn, and decodeArray's own
-// element loop, which passes depth+1).
+// Depth 0 is a top-level reply.
 func TestDecodeReply(t *testing.T) {
 	t.Run("simple string", func(t *testing.T) {
 		v, err := decodeReply(newReader("+OK\r\n"), 0)
@@ -255,15 +230,11 @@ func TestDecodeReply(t *testing.T) {
 		}
 	})
 
-	// The following subtests are review item 3 (round 1): decodeBulk/
-	// decodeArray must reject an out-of-range wire length before
-	// allocating, and decodeBulk must validate its CRLF trailer.
+	// decodeBulk and decodeArray reject out-of-range lengths before allocating, and decodeBulk checks
+	// its CRLF trailer.
 
 	t.Run("oversized bulk length is a protocol error, not a panic", func(t *testing.T) {
-		// n+2 (9223372036854775807+2) overflows int64 into a negative
-		// slice length; make([]byte, n+2) with that unguarded would
-		// panic. Reaching this line without panicking already proves the
-		// fix; the error check confirms it fails cleanly too.
+		// n+2 overflows int64, so an unchecked make would panic.
 		if _, err := decodeReply(newReader("$9223372036854775807\r\n"), 0); err == nil {
 			t.Fatal("want an error for a bulk length exceeding respMaxBulkLen")
 		}
@@ -288,24 +259,17 @@ func TestDecodeReply(t *testing.T) {
 	})
 
 	t.Run("reply line exceeding the cap is a protocol error, not unbounded buffering", func(t *testing.T) {
-		// No trailing "\r\n" at all: without the byte-by-byte cap check,
-		// readLine would keep buffering every byte offered until the
-		// reader errors (e.g. EOF) rather than bailing out early.
+		// No CRLF at all: readLine must stop at respMaxLineLen.
 		huge := strings.Repeat("x", respMaxLineLen+10)
 		if _, err := decodeReply(newReader("+"+huge), 0); err == nil {
 			t.Fatal("want an error for a reply line exceeding respMaxLineLen")
 		}
 	})
 
-	// The following subtests are review item 1 (round 3): decodeReply
-	// must reject an array nested inside another array's elements — the
-	// only way a reply could otherwise recurse — and the array cap must
-	// be the new, much lower respMaxArrayLen (1024), since no command
-	// this client sends ever gets an array reply back at all.
+	// Nested arrays are rejected, so decodeReply cannot recurse. Arrays are capped at respMaxArrayLen.
 
 	t.Run("array nested two levels is a protocol error, not unbounded recursion", func(t *testing.T) {
-		// Repeated, this pattern would otherwise recurse to Go's stack limit
-		// (a fatal, unrecoverable error) from a few megabytes of wire input.
+		// Unbounded nesting would exhaust the Go stack, which is fatal.
 		if _, err := decodeReply(newReader("*1\r\n*1\r\n*1\r\n:1\r\n"), 0); err == nil {
 			t.Fatal("want an error for an array nested two levels deep")
 		}
@@ -329,31 +293,22 @@ func TestDecodeReply(t *testing.T) {
 	})
 }
 
-// newReader wraps s in a *bufio.Reader, matching what respClient reads
-// from its connection.
 func newReader(s string) *bufio.Reader {
 	return bufio.NewReader(strings.NewReader(s))
 }
 
-// respStep is one entry in a fakeRESPServer script.
+// respStep is one step of a fake server script.
 type respStep struct {
 	// wantArgs, if non-nil, asserts the next command read equals this
 	// exactly before replying.
 	wantArgs []string
 	// reply is written back verbatim; ignored when closeConn is true.
 	reply []byte
-	// closeConn closes the connection instead of replying, simulating a
-	// server that drops mid-command. The next step (if any) accepts a new
-	// connection.
+	// closeConn drops the connection instead of replying. The next step uses a new connection.
 	closeConn bool
 }
 
-// runFakeRESPServer executes script against ln in a background goroutine.
-// It accepts a new connection whenever the previous one ends (either
-// because a step set closeConn, or because the client itself closed it),
-// so a script can simulate a server that drops a connection mid-command
-// and expect the client to reconnect for the remaining steps. Mismatches
-// are reported via t.Errorf, which is safe to call from a goroutine.
+// runFakeRESPServer runs script in a goroutine and accepts a new connection after each close.
 func runFakeRESPServer(t *testing.T, ln net.Listener, script []respStep) {
 	t.Helper()
 	go func() {
@@ -391,8 +346,6 @@ func runFakeRESPServer(t *testing.T, ln net.Listener, script []respStep) {
 	}()
 }
 
-// readRESPCommand reads one RESP2 command array ("*N\r\n$len\r\narg\r\n...")
-// from r — the same framing encodeCommand produces — and returns its args.
 func readRESPCommand(r *bufio.Reader) ([]string, error) {
 	line, err := readLine(r)
 	if err != nil {
@@ -427,14 +380,10 @@ func readRESPCommand(r *bufio.Reader) ([]string, error) {
 	return args, nil
 }
 
-// strconvLikeError is a trivial error string type for readRESPCommand's
-// framing-mismatch messages.
 type strconvLikeError struct{ msg string }
 
 func (e *strconvLikeError) Error() string { return e.msg }
 
-// equalStrSlices reports whether a and b hold the same strings in the same
-// order.
 func equalStrSlices(a, b []string) bool {
 	if len(a) != len(b) {
 		return false
@@ -447,8 +396,6 @@ func equalStrSlices(a, b []string) bool {
 	return true
 }
 
-// newFakeListener returns a TCP listener on 127.0.0.1 with an OS-assigned
-// port, closed automatically at test cleanup.
 func newFakeListener(t *testing.T) net.Listener {
 	t.Helper()
 	ln, err := net.Listen("tcp", "127.0.0.1:0")
@@ -459,15 +406,7 @@ func newFakeListener(t *testing.T) net.Listener {
 	return ln
 }
 
-// newHungListener returns a listener whose accepted connections read (and
-// discard) anything the client sends but never reply — simulating a
-// server that accepted the TCP connection and then went silent (a
-// black-holed network path, a wedged process), as opposed to actively
-// refusing or resetting. Used by review item 1's tests to prove a call's
-// latency is bounded by respCallTimeout rather than left to block
-// indefinitely. Each accepted connection's reader goroutine exits once
-// the connection is closed — by the client's own closeConn after its
-// deadline fires, or by the listener's t.Cleanup at test end.
+// newHungListener accepts connections and reads, but never replies.
 func newHungListener(t *testing.T) net.Listener {
 	t.Helper()
 	ln := newFakeListener(t)
@@ -491,11 +430,7 @@ func newHungListener(t *testing.T) net.Listener {
 	return ln
 }
 
-// TestRESPClient_ConnectSendsAuthThenSelect is the brief's Step-1
-// connection-setup case: a configured password sends AUTH before SELECT,
-// both requiring a non-error reply, and SELECT is sent with the
-// configured db even when db is 0 — a fresh connection to a Redis-
-// compatible proxy is not guaranteed to already sit on database 0.
+// AUTH precedes SELECT, and SELECT is sent even for db 0: a proxy connection may not be on database 0.
 func TestRESPClient_ConnectSendsAuthThenSelect(t *testing.T) {
 	ln := newFakeListener(t)
 	runFakeRESPServer(t, ln, []respStep{
@@ -514,8 +449,6 @@ func TestRESPClient_ConnectSendsAuthThenSelect(t *testing.T) {
 	}
 }
 
-// TestRESPClient_NoPasswordSkipsAuth asserts an empty password never sends
-// AUTH — the first command on the wire is SELECT.
 func TestRESPClient_NoPasswordSkipsAuth(t *testing.T) {
 	ln := newFakeListener(t)
 	runFakeRESPServer(t, ln, []respStep{
@@ -533,20 +466,12 @@ func TestRESPClient_NoPasswordSkipsAuth(t *testing.T) {
 	}
 }
 
-// TestRESPClient_ReconnectsOnceOnMidCommandClose is the brief's Step-1
-// reconnect case: the server drops the connection after reading a command
-// but before replying (simulating a network failure mid-round-trip). The
-// client must reconnect once — replaying the connection handshake — and
-// retry the command, succeeding on the second attempt.
+// A connection dropped before the reply is retried once, with a new handshake.
 func TestRESPClient_ReconnectsOnceOnMidCommandClose(t *testing.T) {
 	ln := newFakeListener(t)
 	runFakeRESPServer(t, ln, []respStep{
-		// First connection: handshake succeeds, then GET is read but the
-		// server closes without ever writing a reply.
 		{wantArgs: []string{"SELECT", "0"}, reply: []byte("+OK\r\n")},
 		{wantArgs: []string{"GET", "k"}, closeConn: true},
-		// Second connection: the client must redo the handshake, then
-		// resend GET and this time get a reply.
 		{wantArgs: []string{"SELECT", "0"}, reply: []byte("+OK\r\n")},
 		{wantArgs: []string{"GET", "k"}, reply: []byte("$2\r\nv2\r\n")},
 	})
@@ -561,32 +486,14 @@ func TestRESPClient_ReconnectsOnceOnMidCommandClose(t *testing.T) {
 	}
 }
 
-// TestRESPClient_Pipeline_RetriesIncrByOnStaleConnZeroReplyBytes is the
-// verify-core round-4 regression test: finding 5's original fix (below)
-// assumed a stale pooled connection the peer already closed always fails
-// on the WRITE. That assumption is wrong — a write into an already
-// half-closed TCP connection commonly still succeeds into the kernel send
-// buffer, and the failure only surfaces on the READ, as an immediate EOF
-// with zero reply bytes ever received. That is indistinguishable from "the
-// server genuinely saw INCRBY and closed before replying" at the wire
-// level, but it is overwhelmingly the MUCH more common case in production
-// (an idle-timeout close, a restart, a conntrack reap on a pooled slot
-// that sat unused), and the old fix silently ate its own retry for
-// exactly this case, opening the store-down failOpen/failClosed latch on
-// every occurrence. Zero reply bytes read must still retry, the same as a
-// pre-write failure already does — see TestRESPClient_Pipeline_
-// DoesNotRetryIncrByAfterReplyBytesRead directly below for the case that
-// correctly still refuses to retry.
+// A write to a half-closed pooled connection can succeed, so a stale connection shows as a read with
+// zero reply bytes. That must retry, or every idle close trips the store-down latch.
 func TestRESPClient_Pipeline_RetriesIncrByOnStaleConnZeroReplyBytes(t *testing.T) {
 	ln := newFakeListener(t)
 	runFakeRESPServer(t, ln, []respStep{
-		// First connection: handshake succeeds, INCRBY is read, but the
-		// server closes without writing a single reply byte back — the
-		// stale-pooled-connection signature this fix targets.
+		// The server reads INCRBY and closes without a reply byte.
 		{wantArgs: []string{"SELECT", "0"}, reply: []byte("+OK\r\n")},
 		{wantArgs: []string{"INCRBY", "k", "1"}, closeConn: true},
-		// Second connection: the client must redo the handshake, then
-		// resend INCRBY and this time get a reply.
 		{wantArgs: []string{"SELECT", "0"}, reply: []byte("+OK\r\n")},
 		{wantArgs: []string{"INCRBY", "k", "1"}, reply: []byte(":1\r\n")},
 	})
@@ -601,26 +508,9 @@ func TestRESPClient_Pipeline_RetriesIncrByOnStaleConnZeroReplyBytes(t *testing.T
 	}
 }
 
-// TestRESPClient_Pipeline_DoesNotRetryIncrByAfterReplyBytesRead is finding
-// 5's regression test (2026-09 review), corrected by the verify-core
-// round-4 fix above: once at least one reply BYTE has actually been read
-// back — proving the server has genuinely started answering, so it may
-// already have applied a mutating command that came before the one whose
-// reply was lost — a further read failure must be surfaced directly, with
-// NO retry. Resending the pipeline would risk double-applying INCRBY
-// (false 429s on a rate/token counter, doubled recorded spend on a cost
-// counter). Uses a two-command pipeline (INCRBY+EXPIRE, matching
-// redis_store.go's real incrBy usage): INCRBY's reply arrives in full
-// first, proving readAny before EXPIRE's own reply is ever attempted.
-//
-// The fake server closes the listener the instant it accepts the one
-// connection it expects, well before it even reads SELECT — not racing
-// the client's own read failure — so a WRONGLY-attempted retry's dial
-// fails immediately with "connection refused" instead of reproducing the
-// read-reply error the first attempt actually produced. Asserting on the
-// error's own content (containing "read reply 2/2", attemptEncodedOn's
-// read-phase wrapper naming the SECOND reply — not merely that SOME error
-// came back) is what proves no second attempt was ever made.
+// After any reply byte was read, the server may have applied INCRBY, so there is no retry: a resend
+// double-counts. The server closes its listener on accept, so a wrong retry fails with "connection
+// refused" and not the "read reply 2/2" error.
 func TestRESPClient_Pipeline_DoesNotRetryIncrByAfterReplyBytesRead(t *testing.T) {
 	ln := newFakeListener(t)
 	go func() {
@@ -648,10 +538,7 @@ func TestRESPClient_Pipeline_DoesNotRetryIncrByAfterReplyBytesRead(t *testing.T)
 			t.Errorf("fake RESP server: EXPIRE: args=%v err=%v", args, err)
 			return
 		}
-		// The server answers INCRBY in full (proving readAny becomes
-		// true) but then drops the connection before replying to
-		// EXPIRE — finding 5's exact double-apply risk, now correctly
-		// gated on readAny rather than on wroteRequest alone.
+		// INCRBY is answered, then the connection drops before the EXPIRE reply.
 		if _, err := conn.Write([]byte(":1\r\n")); err != nil {
 			t.Errorf("fake RESP server: write INCRBY reply: %v", err)
 			return
@@ -665,10 +552,6 @@ func TestRESPClient_Pipeline_DoesNotRetryIncrByAfterReplyBytesRead(t *testing.T)
 		"pipeline retried an INCRBY+EXPIRE pipeline after INCRBY's own reply bytes were already read (double-apply risk) instead of surfacing the first attempt's own error")
 }
 
-// TestRESPClient_ReconnectFailsTwice_ReturnsError asserts a client gives
-// up (rather than retrying forever) once the retried attempt also fails:
-// dialing a dead address never succeeds, so both the first attempt and the
-// one reconnect attempt fail, and do returns an error.
 func TestRESPClient_ReconnectFailsTwice_ReturnsError(t *testing.T) {
 	ln := newFakeListener(t)
 	deadAddr := ln.Addr().String()
@@ -682,11 +565,7 @@ func TestRESPClient_ReconnectFailsTwice_ReturnsError(t *testing.T) {
 	}
 }
 
-// TestRESPClient_HungServer_BoundedByCallDeadline is review item 1: a
-// server that accepts the connection and then never replies must not
-// block a call past respCallTimeout, and — because that failure is a
-// timeout, not a reset/refusal — must not be retried, which would double
-// the wait for the exact same non-answer.
+// A server that never replies is bounded by respCallTimeout. A timeout is not retried.
 func TestRESPClient_HungServer_BoundedByCallDeadline(t *testing.T) {
 	ln := newHungListener(t)
 	c := newRESPClient(ln.Addr().String(), "", 0)
@@ -703,12 +582,9 @@ func TestRESPClient_HungServer_BoundedByCallDeadline(t *testing.T) {
 	}
 }
 
-// --- setEx and getBytes: the response cache's RESP primitives ---
+// --- setEx and getBytes ---
 
-// TestRESPClient_SetEx_SendsSETWithEXAndWholeSeconds asserts setEx frames
-// the command as "SET key val EX seconds", rounding a sub-second ttl up to
-// the next whole second — Redis's EX argument is whole seconds only,
-// matching redisStore.incrBy's own EXPIRE rounding.
+// EX takes whole seconds, so a fraction rounds up.
 func TestRESPClient_SetEx_SendsSETWithEXAndWholeSeconds(t *testing.T) {
 	ln := newFakeListener(t)
 	runFakeRESPServer(t, ln, []respStep{
@@ -722,9 +598,7 @@ func TestRESPClient_SetEx_SendsSETWithEXAndWholeSeconds(t *testing.T) {
 	}
 }
 
-// TestRESPClient_SetEx_FloorsSubSecondTTLAtOneSecond asserts a ttl under
-// one second is never sent as EX 0 (Redis would delete the key
-// immediately).
+// EX 0 would delete the key at once.
 func TestRESPClient_SetEx_FloorsSubSecondTTLAtOneSecond(t *testing.T) {
 	ln := newFakeListener(t)
 	runFakeRESPServer(t, ln, []respStep{
@@ -738,8 +612,6 @@ func TestRESPClient_SetEx_FloorsSubSecondTTLAtOneSecond(t *testing.T) {
 	}
 }
 
-// TestRESPClient_SetEx_ServerErrorReplyIsReturned asserts a RESP error
-// reply to SET surfaces as a Go error, not a silently-successful call.
 func TestRESPClient_SetEx_ServerErrorReplyIsReturned(t *testing.T) {
 	ln := newFakeListener(t)
 	runFakeRESPServer(t, ln, []respStep{
@@ -753,14 +625,8 @@ func TestRESPClient_SetEx_ServerErrorReplyIsReturned(t *testing.T) {
 	}
 }
 
-// TestRESPClient_SetEx_WireBytesMatchReference asserts setEx's hand-built
-// fmt.Appendf payload is byte-for-byte identical to referenceEncodeCommand's
-// framing of the equivalent "SET key val EX seconds" command — catching a
-// mis-sized literal segment or wrong length field that a respStep.wantArgs
-// check (parsed back through readRESPCommand) would not distinguish from a
-// correct encoding. It presets the pooled connection's conn directly
-// (fakeConn, recording writes) so ensureConnOn skips the AUTH/SELECT
-// handshake entirely, leaving only the SET payload on the wire.
+// setEx builds its payload by hand, so compare the raw bytes: a parsed check does not catch a wrong
+// length field. A preset fakeConn skips the handshake.
 func TestRESPClient_SetEx_WireBytesMatchReference(t *testing.T) {
 	cases := []struct {
 		name string
@@ -800,8 +666,6 @@ func TestRESPClient_SetEx_WireBytesMatchReference(t *testing.T) {
 	}
 }
 
-// TestRESPClient_GetBytes_HitReturnsBody covers the cache-hit case: a
-// bulk reply decodes to the stored bytes with found=true.
 func TestRESPClient_GetBytes_HitReturnsBody(t *testing.T) {
 	ln := newFakeListener(t)
 	runFakeRESPServer(t, ln, []respStep{
@@ -822,8 +686,6 @@ func TestRESPClient_GetBytes_HitReturnsBody(t *testing.T) {
 	}
 }
 
-// TestRESPClient_GetBytes_MissReturnsFoundFalse covers the null-bulk
-// ("$-1") case: a missing key is a miss, not an error.
 func TestRESPClient_GetBytes_MissReturnsFoundFalse(t *testing.T) {
 	ln := newFakeListener(t)
 	runFakeRESPServer(t, ln, []respStep{
@@ -844,8 +706,6 @@ func TestRESPClient_GetBytes_MissReturnsFoundFalse(t *testing.T) {
 	}
 }
 
-// TestRESPClient_GetBytes_ServerErrorReplyIsReturned asserts a RESP error
-// reply to GET surfaces as a Go error, not a false miss.
 func TestRESPClient_GetBytes_ServerErrorReplyIsReturned(t *testing.T) {
 	ln := newFakeListener(t)
 	runFakeRESPServer(t, ln, []respStep{
@@ -859,10 +719,7 @@ func TestRESPClient_GetBytes_ServerErrorReplyIsReturned(t *testing.T) {
 	}
 }
 
-// TestRESPClient_GetBytes_DownServer_ReturnsError asserts getBytes
-// surfaces a transport failure (dead address) as an error, matching do's
-// own contract — the response cache (cache.go) relies on this to treat a
-// Redis outage as a miss rather than block or panic.
+// The response cache turns this error into a miss.
 func TestRESPClient_GetBytes_DownServer_ReturnsError(t *testing.T) {
 	ln := newFakeListener(t)
 	deadAddr := ln.Addr().String()
@@ -876,26 +733,14 @@ func TestRESPClient_GetBytes_DownServer_ReturnsError(t *testing.T) {
 	}
 }
 
-// --- fakeConn: a net.Conn whose Write/SetDeadline fail on command, for
-// the handful of respClient error branches a real TCP connection cannot be
-// coaxed into deterministically (a write failing on an otherwise-live
-// connection, SetDeadline failing on a reused connection), and which can
-// optionally record what was written for a wire-format assertion ---
+// --- fakeConn: a net.Conn that fails on command and records writes ---
 
-// fakeAddr is a trivial net.Addr for fakeConn's LocalAddr/RemoteAddr.
 type fakeAddr struct{}
 
 func (fakeAddr) Network() string { return "fake" }
 func (fakeAddr) String() string  { return "fake" }
 
-// fakeConn implements net.Conn, returning writeErr from Write and
-// setDeadlineErr from SetDeadline when set, so a test can drive respClient
-// methods directly against a connection already known bad — bypassing
-// ensureConnOn's real net.DialTimeout, which always succeeds against a
-// live listener and so cannot itself be made to fail this way. When
-// written is non-nil, every Write appends its argument to *written instead
-// of discarding it, letting a test assert on the exact bytes a method put
-// on the wire.
+// fakeConn returns writeErr and setDeadlineErr when set, and appends writes to written when non-nil.
 type fakeConn struct {
 	writeErr       error
 	setDeadlineErr error
@@ -928,7 +773,6 @@ func (c fakeConn) SetDeadline(time.Time) error {
 func (fakeConn) SetReadDeadline(time.Time) error  { return nil }
 func (fakeConn) SetWriteDeadline(time.Time) error { return nil }
 
-// closeCountingConn counts Close calls.
 type closeCountingConn struct {
 	fakeConn
 	count *int
@@ -941,10 +785,7 @@ func (c *closeCountingConn) Close() error {
 
 // --- dialTimeoutFor / respDeadlineExceededErr ---
 
-// TestDialTimeoutFor covers dialTimeoutFor's clamp: a deadline farther away
-// than respDialTimeout gets the fixed respDialTimeout, never the (larger)
-// remaining time — only a near deadline gets clamped down to the smaller
-// remaining value.
+// dialTimeoutFor gives the smaller of respDialTimeout and the time left.
 func TestDialTimeoutFor(t *testing.T) {
 	cases := []struct {
 		check func(t *testing.T, got time.Duration)
@@ -974,9 +815,7 @@ func TestDialTimeoutFor(t *testing.T) {
 	}
 }
 
-// TestRespDeadlineExceededErr pins the three methods that let pipeline's
-// isTimeout check treat an already-elapsed call deadline exactly like any
-// other timed-out I/O error.
+// pipeline's isTimeout check must treat an elapsed deadline as a timeout.
 func TestRespDeadlineExceededErr(t *testing.T) {
 	var err respDeadlineExceededErr
 	assert.Equal(t, "resp: call deadline already elapsed", err.Error())
@@ -984,16 +823,9 @@ func TestRespDeadlineExceededErr(t *testing.T) {
 	assert.True(t, err.Temporary())
 }
 
-// --- ensureConnOn / attemptEncodedOn / handshakeOn error branches only
-// reachable via a pre-set connection, not a real dial ---
+// --- error branches that need a preset connection ---
 
-// TestRESPClient_EnsureConnOn_Errors covers ensureConnOn's two error
-// returns that never touch the network: a reused connection whose
-// SetDeadline itself fails, and a deadline that has already elapsed before
-// a fresh dial would even start. Each case builds its own *respConn slot
-// directly — under the pool, ensureConnOn takes the slot as a parameter
-// rather than reading shared client state, so there is no c.mu precondition
-// to honor here any more.
+// A failed SetDeadline on a reused connection, and a deadline that elapsed before the dial.
 func TestRESPClient_EnsureConnOn_Errors(t *testing.T) {
 	cases := []struct {
 		deadline        time.Time
@@ -1028,11 +860,7 @@ func TestRESPClient_EnsureConnOn_Errors(t *testing.T) {
 	}
 }
 
-// TestRESPClient_WriteError_BrokenPipe covers the identical broken-pipe
-// shape shared by attemptEncodedOn's payload write and handshakeOn's own
-// write: both fail deterministically on an already-connected socket that
-// refuses a write — distinct from a dial failure, which never reaches
-// either code path.
+// A refused write on a connected socket, in attemptEncodedOn and in handshakeOn.
 func TestRESPClient_WriteError_BrokenPipe(t *testing.T) {
 	cases := []struct {
 		run             func(c *respClient, pc *respConn) error
@@ -1069,15 +897,8 @@ func TestRESPClient_WriteError_BrokenPipe(t *testing.T) {
 	}
 }
 
-// TestRESPClient_AuthHandshakeFailure_ErrorReplySurfaces covers
-// ensureConnOn's AUTH-failure branch and handshakeOn's respErr branch
-// together: a RESP error reply to AUTH must fail the call, not be
-// silently treated as success. It acquires one pooled slot and calls
-// attemptEncodedOn directly (one attempt, one scripted connection)
-// rather than the public do/pipeline, which would retry once more against
-// a second connection the fakeRESPServer fixture — built for a
-// server-initiated closeConn, not a client-initiated close on handshake
-// failure — cannot script cleanly.
+// An AUTH error reply fails the call. attemptEncodedOn is called directly, because do would retry on a
+// connection that the fake server cannot script.
 func TestRESPClient_AuthHandshakeFailure_ErrorReplySurfaces(t *testing.T) {
 	ln := newFakeListener(t)
 	runFakeRESPServer(t, ln, []respStep{
@@ -1095,11 +916,7 @@ func TestRESPClient_AuthHandshakeFailure_ErrorReplySurfaces(t *testing.T) {
 
 // --- getBatch ---
 
-// TestRESPClient_GetBatch covers every reply shape getBatch's decode loop
-// handles: a mix of hits and a missing key (RESP null bulk -> 0) on
-// success, and the three ways a single bad reply fails the whole batch —
-// a RESP error reply, an unexpected (non-bulk) reply type, and a bulk
-// value that is not a base-10 integer.
+// A missing key reads as 0. An error reply, a non-bulk reply or a non-integer fails the whole batch.
 func TestRESPClient_GetBatch(t *testing.T) {
 	cases := []struct {
 		name          string
@@ -1167,16 +984,8 @@ func TestRESPClient_GetBatch(t *testing.T) {
 	}
 }
 
-// --- connection pool (finding 1, perf audit 2026-08-2x): a single
-// mutex-guarded connection was THE throughput ceiling under Yaegi
-// interpretation; respClient now pools respPoolMin..respPoolMax
-// connections (GOMAXPROCS-clamped by default, or an explicit
-// RedisConfig.PoolSize override — llmgateway.go's buildRedisClient) ---
+// --- connection pool: one connection limits throughput under Yaegi ---
 
-// TestDefaultRespPoolSize_ClampsToRange asserts defaultRespPoolSize never
-// returns a value outside [respPoolMin, respPoolMax], regardless of the
-// test host's actual GOMAXPROCS — the exact value is environment-
-// dependent, but the clamp is not.
 func TestDefaultRespPoolSize_ClampsToRange(t *testing.T) {
 	got := defaultRespPoolSize()
 	if got < respPoolMin || got > respPoolMax {
@@ -1184,9 +993,6 @@ func TestDefaultRespPoolSize_ClampsToRange(t *testing.T) {
 	}
 }
 
-// TestClampPoolSize covers every branch of the clamp defaultRespPoolSize
-// applies to the host's real GOMAXPROCS: below respPoolMin, above
-// respPoolMax, and already inside the range (passed through unchanged).
 func TestClampPoolSize(t *testing.T) {
 	cases := []struct {
 		name string
@@ -1210,11 +1016,6 @@ func TestClampPoolSize(t *testing.T) {
 	}
 }
 
-// TestRESPClient_Acquire_WaitsForASlotThenSucceeds exercises acquire's
-// blocking-wait path (the pool is momentarily exhausted, not the
-// non-blocking fast path a free slot satisfies immediately): with a
-// pool of 1, a second acquire call blocks until the first caller's slot
-// is released, then succeeds well within its deadline.
 func TestRESPClient_Acquire_WaitsForASlotThenSucceeds(t *testing.T) {
 	c := newRESPClientPool("127.0.0.1:0", "", 0, 1)
 	held, err := c.acquire(time.Now().Add(time.Second))
@@ -1247,9 +1048,6 @@ func TestRESPClient_Acquire_WaitsForASlotThenSucceeds(t *testing.T) {
 	}
 }
 
-// TestRESPClient_Acquire_TimesOutWhenPoolExhausted covers acquire's other
-// blocking-wait outcome: no slot is ever released before the deadline, so
-// acquire returns respDeadlineExceededErr rather than blocking forever.
 func TestRESPClient_Acquire_TimesOutWhenPoolExhausted(t *testing.T) {
 	c := newRESPClientPool("127.0.0.1:0", "", 0, 1)
 	if _, err := c.acquire(time.Now().Add(time.Second)); err != nil {
@@ -1271,10 +1069,7 @@ func TestRESPClient_Acquire_TimesOutWhenPoolExhausted(t *testing.T) {
 	}
 }
 
-// TestNewRESPClientPool_SizesPoolExactly asserts newRESPClientPool builds
-// exactly poolSize free slots (each an empty, not-yet-dialled *respConn),
-// and that a poolSize of 0 or below is clamped up to 1 rather than
-// producing a pool no acquire could ever succeed against.
+// A poolSize of 0 or less is raised to 1.
 func TestNewRESPClientPool_SizesPoolExactly(t *testing.T) {
 	cases := []struct {
 		name         string
@@ -1302,11 +1097,7 @@ func TestNewRESPClientPool_SizesPoolExactly(t *testing.T) {
 	}
 }
 
-// TestRESPClient_PoolSlotReturnedAfterError proves a slot always comes
-// back onto c.free after a failed call — the physical connection is
-// discarded (closeConn), never the SLOT itself — so a pool never shrinks
-// after an error the way it would if a broken slot were dropped instead
-// of returned.
+// A failed call discards the connection but returns the slot, so the pool never shrinks.
 func TestRESPClient_PoolSlotReturnedAfterError(t *testing.T) {
 	ln := newFakeListener(t)
 	deadAddr := ln.Addr().String()
@@ -1321,25 +1112,14 @@ func TestRESPClient_PoolSlotReturnedAfterError(t *testing.T) {
 	}
 }
 
-// TestRESPClient_PoolServesConcurrentCallersWithoutSerializing is the
-// core regression for finding 1: a pool-of-2 client issues two concurrent
-// GETs against a listener that withholds connection 1's reply until
-// connection 2 has been fully accepted and served. A single shared
-// connection (the pre-fix design) would deadlock here — the second
-// caller could never even dial while do() held the only connection open
-// — so both calls succeeding proves they ran on two separate connections
-// at once, not serialized behind one mutex.
+// The server withholds reply 1 until connection 2 is served, so both calls succeed only on separate
+// connections.
 func TestRESPClient_PoolServesConcurrentCallersWithoutSerializing(t *testing.T) {
 	ln := newFakeListener(t)
 	conn1Read := make(chan struct{})
 
-	// Any read/write error below is deliberately swallowed rather than
-	// failing the test directly from this goroutine (t.Fatal/t.Errorf
-	// from a non-test goroutine after the test could return is unsafe): a
-	// script mismatch here instead surfaces as a do() error the two
-	// client goroutines below report via t.Errorf, or as the test timing
-	// out waiting on conn1Read/wg — either way, a real protocol failure
-	// still fails the test, just one step later.
+	// Errors here are dropped, because t.Fatal is unsafe from this goroutine. They surface as a do
+	// error or a test timeout.
 	go func() {
 		c1, acceptErr := ln.Accept()
 		if acceptErr != nil {
@@ -1388,24 +1168,15 @@ func TestRESPClient_PoolServesConcurrentCallersWithoutSerializing(t *testing.T) 
 		results[1] = string(v.([]byte)) //nolint:forcetypeassert // test-controlled reply, always a bulk string
 	}()
 	wg.Wait()
-	// assert.Equal, not ElementsMatch: results[0]/[1] are written by
-	// INDEX (which goroutine, not completion order), so the expected
-	// values are positionally deterministic — "a" always reads conn 1's
-	// scripted reply ("1"), "b" always reads conn 2's ("2"). An
-	// order-insensitive match would still pass under the exact cross-talk
-	// bug this test targets (e.g. two callers corrupting/swapping each
-	// other's reply via a shared connection), since {"1","2"} and
-	// {"2","1"} compare equal under ElementsMatch but not under Equal.
+	// Equal, not ElementsMatch: the results are indexed by caller, and ElementsMatch would pass with
+	// swapped replies.
 	assert.Equal(t, []string{"1", "2"}, results)
 }
 
-// TestRESPClient_Close_DrainsAndClosesIdleConnections: Close closes every idle connection and empties the
-// pool.
 func TestRESPClient_Close_DrainsAndClosesIdleConnections(t *testing.T) {
 	closed := 0
 	c := newRESPClientPool("127.0.0.1:0", "", 0, 3)
-	// Replace each of the 3 idle slots' connection with one that records
-	// whether Close was called on it.
+	// Wrap each idle connection to record Close.
 	for i := 0; i < 3; i++ {
 		pc := <-c.free
 		pc.conn = &closeCountingConn{count: &closed}
@@ -1423,10 +1194,6 @@ func TestRESPClient_Close_DrainsAndClosesIdleConnections(t *testing.T) {
 	}
 }
 
-// TestRESPClient_Close_EmptyPool_ReturnsNilImmediately asserts Close on a
-// pool with nothing yet dialled (every slot's conn is nil) is a no-op
-// that returns promptly, not a hang — closeConn already tolerates a nil
-// conn.
 func TestRESPClient_Close_EmptyPool_ReturnsNilImmediately(t *testing.T) {
 	c := newRESPClientPool("127.0.0.1:0", "", 0, 2)
 	if err := c.Close(); err != nil {
@@ -1437,10 +1204,8 @@ func TestRESPClient_Close_EmptyPool_ReturnsNilImmediately(t *testing.T) {
 	}
 }
 
-// TestDecodeBulk_AllocationFollowsBytesReceived pins that a declared bulk
-// length does not allocate its full size before the payload arrives, and
-// that a complete large reply still decodes intact. It is deliberately not
-// parallel: it reads the process-wide allocation counter.
+// A declared bulk length must not be allocated before the payload arrives. Not parallel: it reads the
+// process-wide allocation counter.
 func TestDecodeBulk_AllocationFollowsBytesReceived(t *testing.T) {
 	const slackBytes = 1 << 20
 	tests := []struct {
