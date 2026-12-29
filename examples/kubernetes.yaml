@@ -1,24 +1,13 @@
-# Example Kubernetes deployment of the LLM Gateway Traefik plugin: a
-# Secret holding the file-backed users list, a Middleware custom resource
-# carrying the plugin's own configuration, and a router wiring both onto a
-# host. See ../README.md for the full configuration reference and
-# ../.traefik.yml for the catalog-facing plugin manifest.
+# Example Kubernetes deployment of the LLM Gateway plugin: a Secret with the
+# users file, a Middleware with the plugin config and a router. See
+# ../README.md for all options.
 #
-# Provider API keys are NOT put in this file. They are read by the plugin
-# at startup via "env:VAR_NAME" (see the Middleware below), which means
-# they must be set as environment variables on the Traefik pod itself —
-# see the Helm values snippet at the bottom of this file.
+# Provider API keys are not in this file. The plugin reads "env:VAR_NAME" at
+# startup, so set them on the Traefik pod (Helm snippet at the bottom).
 #
-# The empty-map gotcha: write an empty group as `providers: []`, never a
-# bare `{}`. Confirmed against Traefik's file provider, twice, with this
-# exact plugin build (examples/docker-compose.yml, plus an isolated
-# minimal repro outside that demo's compose-specific config mechanism): a
-# bare `default: {}` fails plugin construction with
-# "expected a map, got 'string'"; an explicit empty list decodes
-# correctly and means the same thing (all values allowed). Whether the
-# Kubernetes CRD provider used below hits the same decode path as the
-# file provider is NOT verified — this file uses the empty-list form
-# defensively, not because the CRD path is confirmed affected.
+# Write an empty group as `providers: []`, never `{}`: with Traefik's file
+# provider `default: {}` fails with "expected a map, got 'string'". The CRD
+# provider is not verified; the list form is used here too.
 
 apiVersion: v1
 kind: Secret
@@ -27,10 +16,9 @@ metadata:
   namespace: traefik
 type: Opaque
 stringData:
-  # Read by the plugin via users.file (mounted below), and hot-reloaded —
-  # no Traefik restart needed to add, remove, or rotate a user. Shape is
-  # fixed by users_file.go: {"users":[{"name","group","apiKey","limits"}]}.
-  # limits is optional per user; omit it to inherit the user's group limits.
+  # Read through users.file (mounted below) and hot-reloaded. Shape:
+  # {"users":[{"name","group","apiKey","limits"}]}; a user without limits uses
+  # the group's.
   users.json: |
     {
       "users": [
@@ -64,9 +52,8 @@ spec:
           models: ["gemini-2.5-pro", "gemini-2.5-flash"]
       groups:
         engineering:
-          # Empty lists, not omitted fields, so this block is a real map
-          # entry (see the empty-map gotcha note above) — every provider
-          # and model stays allowed either way (empty = all).
+          # Empty lists so that the group is a real map (see the empty-map note
+          # above); empty means all.
           providers: []
           models: []
           limits:
@@ -87,17 +74,9 @@ spec:
       users:
         file: /secrets/llmgw-users/users.json
         inline:
-          # Grants the admin dashboard (see the "admin" block below),
-          # which stays unreachable until admin.enabled is true. Declared
-          # inline here — rather than added to the users.json Secret
-          # above — only to keep this admin-granting example visible in
-          # one file; the key itself is NOT a literal, it uses the same
-          # env: form as every other apiKey in this Middleware, and its
-          # env var (LLMGW_ADMIN_KEY) must be set on the Traefik pod
-          # regardless of whether admin.enabled is true or false below —
-          # every inline user's apiKey resolves at construction time, not
-          # lazily on first admin request. See the Helm env snippet at
-          # the bottom of this file.
+          # Admin user for the dashboard (admin block below). LLMGW_ADMIN_KEY must be
+          # set on the Traefik pod even while admin.enabled is false: inline apiKeys
+          # resolve at construction. See the Helm snippet at the bottom.
           - name: dashboard-admin
             group: engineering
             apiKey: "env:LLMGW_ADMIN_KEY"
@@ -110,26 +89,20 @@ spec:
         enabled: true
         attempts: 2 # retries after the first try: 3 tries total
         backoff: 250ms
-      # Opt-in response cache for non-streaming chat/embeddings — see
-      # ../README.md#caching. Requires the redis block above; without it,
-      # this would silently stay disabled (one warning logged) rather than
-      # fail construction.
+      # Opt-in cache for non-streaming chat and embeddings, see
+      # ../README.md#caching. Without the redis block it stays disabled with one
+      # warning.
       cache:
         enabled: true
         ttl: 5m
-      # Disabled here deliberately: flip to `enabled: true` to try the
-      # read-only dashboard at https://llm.example.com/admin — the
-      # "dashboard-admin" user above (users.inline) already grants access
-      # once this is on, and its LLMGW_ADMIN_KEY env var is already
-      # required regardless (see that user's own comment) — see
-      # ../README.md#admin.
+      # Set enabled: true for the read-only dashboard at
+      # https://llm.example.com/admin; the "dashboard-admin" user grants access.
+      # See ../README.md#admin.
       admin:
         enabled: false
-      # Prometheus text-exposition endpoint — see ../README.md#metrics.
-      # Every scrape needs an admin key. There is no allowedCIDRs here: the
-      # route below is on a public entrypoint, and a SNAT-ing router or load
-      # balancer can make external traffic arrive from a pod or private
-      # range, which an allowlist would then admit with no key.
+      # Prometheus metrics, see ../README.md#metrics. Every scrape needs an admin
+      # key. No allowedCIDRs: the route below is public, and SNAT can make external
+      # traffic arrive from a pod or private range.
       metrics:
         enabled: true
         modelLabel: false
@@ -144,11 +117,9 @@ spec:
       passthroughUnknown: false
 
 ---
-# Traefik requires a real backing Service for a router even though this
-# middleware short-circuits every path it recognizes; whoami (the same
-# image already exercised in ../examples/docker-compose.yml) is a small,
-# always-up dummy, only ever reached via passthroughUnknown (default
-# false, which 404s instead). Any always-up internal service works here.
+# A router needs a backing Service even though the middleware answers every
+# path it knows. whoami is a dummy, reached only with passthroughUnknown
+# (default false, which returns 404).
 apiVersion: apps/v1
 kind: Deployment
 metadata:
@@ -202,29 +173,11 @@ spec:
           port: 80
 
 ---
-# A SEPARATE, Host-free IngressRoute for the metrics scrape (review fix,
-# adversarial verification 2026-08-23): Traefik evaluates a router's
-# match rule BEFORE any middleware runs, and the ONLY router above
-# requires Host(`llm.example.com`). A VMServiceScrape/ServiceMonitor (below)
-# reaches this Service through its cluster-internal DNS name or the pod
-# IP directly, so the scrape request's Host header is never
-# llm.example.com — it never matches that rule, the llmgateway
-# middleware (and therefore /metrics itself) never runs, and the scrape
-# 404s. PathPrefix, not Host, is deliberate here: this router exists
-# specifically so an in-cluster scraper, addressing this Service by
-# whatever internal name/IP it resolves to, still reaches the metrics
-# route regardless of Host. /metrics is already gated by its own auth
-# inside the plugin (an admin key — see ../README.md#metrics), so this
-# being reachable without a Host match is not an unguarded door — but if your own Traefik instance fronts
-# other Host-restricted routers on the SAME entryPoint, this route is
-# reachable via any of THEIR hostnames too, not only in-cluster; narrow
-# entryPoints below to an internal-only one, or add your own Host()
-# match for your cluster's internal DNS name, if that reachability is
-# broader than you want. The alternative the review that flagged this
-# also named — keeping one Host-scoped router and instead using
-# VMServiceScrape's own relabelConfigs to rewrite __address__ to
-# llm.example.com before the request is sent — works too; this file uses
-# the simpler of the two.
+# A separate IngressRoute without Host() for the scrape: a scraper addresses
+# the Service by internal name or IP, so it never matches the Host() rule above
+# and would get a 404. /metrics still requires an admin key. This route also
+# answers under any other hostname on the same entryPoint; use an internal
+# entryPoint or your internal DNS name if that is too broad.
 apiVersion: traefik.io/v1alpha1
 kind: IngressRoute
 metadata:
@@ -243,24 +196,13 @@ spec:
           port: 80
 
 ---
-# Scraping /metrics (../README.md#metrics): this cluster runs
-# VictoriaMetrics, not Prometheus, so the CRD is VMServiceScrape
-# (victoriametrics/operator), not a Prometheus-operator ServiceMonitor —
-# the exposition FORMAT this plugin emits is identical either way (a
-# ServiceMonitor with the same selector/port/path works unchanged if
-# your cluster runs Prometheus instead); only the CRD kind differs, and
-# that is entirely outside this plugin's own config.
+# Scraping /metrics (../README.md#metrics). VMServiceScrape is the
+# VictoriaMetrics CRD; a ServiceMonitor with the same selector, port and path
+# works too.
 #
-# IMPORTANT: /metrics is served by TRAEFIK ITSELF, not by
-# llmgateway-dummy-backend above — this middleware intercepts the path
-# before any backend service is ever reached (same as every other route
-# this plugin owns), which is exactly why the Host-free IngressRoute
-# above exists: without it this scrape 404s before the middleware ever
-# sees the request. Point this scrape at YOUR Traefik installation's own
-# Service (commonly named "traefik" — verify against your own Helm
-# release), never at a backend service this file defines. Adjust
-# selector/namespaceSelector/port to match your Traefik Service's real
-# labels and named port.
+# Traefik itself serves /metrics: the middleware answers before any backend.
+# So point the scrape at your Traefik Service (often "traefik"), never at a
+# Service in this file, and match its labels and port name.
 apiVersion: operator.victoriametrics.com/v1beta1
 kind: VMServiceScrape
 metadata:
@@ -301,13 +243,9 @@ spec:
 #            moduleName: "github.com/lukaszraczylo/traefik-llmgateway"
 #            version: "v1.0.3"
 #
-# 2. Every "env:VAR_NAME" secret this Middleware references as env vars,
-#    sourced from Secrets — never inlined into the Middleware CR above.
-#    This is NOT just the three provider keys and the Redis password:
-#    LLMGW_ADMIN_KEY (the "dashboard-admin" user above) resolves at
-#    construction time too, so it must be set here even while
-#    admin.enabled is false — an unset "env:" var is a hard construction
-#    error regardless of whether the feature it gates is on.
+# 2. Set every "env:VAR_NAME" the Middleware references as Traefik env vars
+#    from Secrets, never inline. LLMGW_ADMIN_KEY too, even with admin.enabled
+#    false: an unset "env:" var fails construction.
 #
 #      env:
 #        - name: OPENAI_API_KEY

@@ -1,16 +1,9 @@
 displayName: LLM Gateway
 type: middleware
 import: github.com/lukaszraczylo/traefik-llmgateway
-# basePkg: Traefik's Yaegi middleware loader (pkg/plugins/middlewareyaegi.go,
-# newYaegiMiddlewareBuilder) binds the interpreted package under
-# strings.ReplaceAll(path.Base(import), "-", "_") — "traefik_llmgateway" —
-# unless this field overrides it. The package itself declares
-# `package traefikllmgateway` (no underscore), so without this override a
-# real Traefik instance fails plugin load with
-# `failed to eval New: ...: undefined: traefik_llmgateway`, discovered
-# running the plugin in real Traefik v3.5 for the first time (Task 15's
-# integration suite). Required for both Traefik itself and the Plugin
-# Catalog analyzer (piceus), which uses this identical mechanism.
+# basePkg: Traefik otherwise looks for package "traefik_llmgateway" and
+# fails to load with "undefined: traefik_llmgateway". The package is
+# traefikllmgateway. The Plugin Catalog analyzer does the same.
 basePkg: traefikllmgateway
 summary: Multi-provider LLM gateway with groups, per-user keys, token/cost limits, smart routers, MCP/A2A proxy.
 testData:
@@ -44,11 +37,8 @@ testData:
       - name: tester
         group: default
         apiKey: test-user-key
-  # Prometheus text-exposition endpoint — see README.md#metrics. No
-  # allowedCIDRs here deliberately: this is the catalog-facing smoke-test
-  # config, and README.md#metrics has the full CIDR-sizing guidance
-  # (narrowest block only, never a whole RFC1918 range) that a
-  # copy-pasted example here would risk skipping past.
+  # Prometheus metrics, see README.md#metrics, including how to size
+  # allowedCIDRs.
   metrics:
     enabled: true
   # Two-tier smart router with the v2 classifier and a shadow decision model, see README.md#smart-routers.

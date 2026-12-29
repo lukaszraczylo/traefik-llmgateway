@@ -32,27 +32,14 @@ archives:
       - LICENSE
       - README.md
 
-# Source archive for GitHub releases, built with `git archive` under the
-# hood. `git archive` reads .gitattributes export-ignore at the archived
-# commit — that is the real filter for test files and non-shipped dirs
-# (vendor/, tools/, integration/, docs/, examples/, testdata/,
-# .superpowers/, .github/); see .gitattributes at the repo root.
-#
-# An `archives:` files-list with `!glob` excludes looked equivalent but was
-# not: GoReleaser's archive fileglob has no negation, so every `!`-prefixed
-# entry was a silent no-op and the tarball shipped every file the plain
-# globs matched, tests and vendor included. `source:` avoids that trap
-# entirely because it does not use the archive fileglob at all.
+# Source archive made with `git archive`: .gitattributes export-ignore filters
+# out tests and non-shipped directories. Do not use an `archives:` file list:
+# its globs have no negation.
 source:
   enabled: true
   format: tar.gz
   name_template: "{{ .ProjectName }}_v{{ .Version }}_source"
-  # Extracting the tarball must land everything under one directory, not
-  # loose at the archive root, the same way GitHub's own source tarballs
-  # behave — without this, `tar xzf` scatters the plugin's files straight
-  # into the extracting directory. Verified with `goreleaser release
-  # --snapshot --clean`: the tarball's top-level entry is exactly
-  # traefik-llmgateway_v{version}/ (v0.2 final review wave, 2026-08-20).
+  # One top-level directory, so that extracting does not scatter files.
   prefix_template: "{{ .ProjectName }}_v{{ .Version }}/"
 
 checksum:

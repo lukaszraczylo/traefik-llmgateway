@@ -23,13 +23,8 @@ jobs:
       coverage-threshold: 75
     secrets: inherit
 
-  # C2 (review round 3, 2026-09): the shared pr-checks job above runs
-  # `go vet`/staticcheck/`go test -race`/gosec/govulncheck/CodeQL against
-  # `./...`, which stops at every NESTED go.mod (tools/yaegi-check,
-  # tools/pricing-sync, integration/) — so neither the yaegi interpreter
-  # compatibility check nor the pricing-sync tool's own tests ran in CI at
-  # all before this job existed. This job runs both, the same two commands
-  # a contributor is expected to run locally before pushing.
+  # pr-checks stops at nested go.mod files, so this job runs yaegi-check and the
+  # pricing-sync tests.
   yaegi-and-tools:
     name: Yaegi compatibility & tooling
     runs-on: ubuntu-latest
