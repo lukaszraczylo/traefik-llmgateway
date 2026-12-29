@@ -1,29 +1,10 @@
-// This file adds the admin dashboard redesign's own yaegi-check probes
-// (COMMON3.md plan §5, WP-G): last-seen's absolute SET reply decode,
-// GET /admin/api/usage/series, /usage/totals, /performance, /catalog,
-// /config, and /consumers, and a response-cache hit's chit counter —
-// every one of them interpreted code this repo's tests (go test) never
-// run under Yaegi.
+// This file probes the dashboard's stats endpoints and the response-cache hit
+// counter under Yaegi.
 //
-// These build their OWN Gateway instance — own config, own upstream, own
-// fake Redis — rather than reusing run()'s shared `handler`: they need
-// admin.stats.userModel/latency on and a configured Redis (the cache
-// probe needs a real response cache, which is Redis-backed only —
-// cache.go's buildResponseCache returns nil when no Redis client is
-// configured, regardless of cache.enabled), neither of which the shared
-// harness config carries, and layering them onto the shared handler
-// would add stats traffic every earlier probe's own counter assertions
-// never accounted for. A real (fake) Redis also matters here beyond the
-// cache probe alone: the last-seen family writes an ABSOLUTE "SET key v
-// EX secs" command (limits.go/redis_store.go, admin-redesign WP-A) whose
-// "+OK" reply resp.go's decodeReply turns into a Go STRING, not the
-// INTEGER reply every other counter write returns — exactly the kind of
-// interpreted-vs-compiled type-handling divergence this whole harness
-// exists to catch (ground truth: "redis store INCRBY + optional EXPIRE;
-// applyIncrReplies expects integers; +OK decodes to Go string",
-// resp.go:677-679) — a probe running only against the in-process
-// memoryStore fallback would never exercise that wire-protocol path at
-// all.
+// It builds its own Gateway with userModel and latency stats and a fake Redis,
+// so the shared probes' counters stay untouched. The cache is Redis-only, and
+// last-seen writes "SET key v EX secs", whose "+OK" reply decodes to a string,
+// not an integer: the memory store never takes that path.
 package main
 
 import (
@@ -52,22 +33,14 @@ const (
 	adminRedesignGroupName      = "arg"
 )
 
-// adminRedesignRespValue is one key's stored value plus whether it was
-// ever set — probeRedisFake's own map value, mirroring
-// redis_store_test.go's behavioralRedisServer.data (a plain
-// map[string]string would do too, but a struct keeps the zero-value
-// "never set" case explicit rather than relying on Go's own zero string
-// being indistinguishable from a genuinely empty stored value).
+// adminRedesignRespValue is one stored value and whether it was set.
 type adminRedesignRespValue struct {
 	v string
 }
 
-// probeRedisFake is a minimal RESP2 server supporting exactly the
-// commands redis_store.go ever sends (SELECT/AUTH/EXPIRE always succeed;
-// GET/SET/INCRBY behave for real) — the identical command set
-// redis_store_test.go's own behavioralRedisServer supports, reimplemented
-// here because that helper lives in a _test.go file and cannot be
-// imported into this separate module/binary.
+// probeRedisFake is a minimal RESP2 server with the commands redis_store.go
+// sends; behavioralRedisServer lives in a _test.go file, so it cannot be
+// imported.
 type probeRedisFake struct {
 	data map[string]adminRedesignRespValue
 	mu   sync.Mutex
@@ -123,11 +96,7 @@ func (s *probeRedisFake) handle(args []string) []byte {
 		}
 		return []byte(fmt.Sprintf("$%d\r\n%s\r\n", len(val.v), val.v))
 	case "SET":
-		// args[2] is the value; a trailing "EX seconds" (redis_store.go's
-		// own absolute-entry command, last-seen's own write) is accepted
-		// and ignored — this fake never expires a key, matching
-		// behavioralRedisServer's own "no test here runs long enough for
-		// a real TTL to matter" reasoning.
+		// A trailing "EX seconds" is ignored: this fake never expires keys.
 		s.mu.Lock()
 		s.data[args[1]] = adminRedesignRespValue{v: args[2]}
 		s.mu.Unlock()
@@ -145,11 +114,8 @@ func (s *probeRedisFake) handle(args []string) []byte {
 	}
 }
 
-// adminRedesignReadLine and adminRedesignReadRESPCommand port resp.go's
-// readLine and resp_test.go's readRESPCommand verbatim (this harness
-// cannot import either — see this file's own package doc comment) — the
-// exact same RESP2 command-array framing ("*N\r\n$len\r\narg\r\n...")
-// every respClient command uses.
+// adminRedesignReadLine and adminRedesignReadRESPCommand copy resp.go's
+// readLine and resp_test.go's readRESPCommand.
 func adminRedesignReadLine(r *bufio.Reader) (string, error) {
 	var buf []byte
 	for {
@@ -198,8 +164,7 @@ func adminRedesignReadRESPCommand(r *bufio.Reader) ([]string, error) {
 	return args, nil
 }
 
-// readFull mirrors io.ReadFull without importing "io" solely for this one
-// call in a file that otherwise has no other use for it.
+// readFull is io.ReadFull without the import.
 func readFull(r *bufio.Reader, buf []byte) (int, error) {
 	n := 0
 	for n < len(buf) {
@@ -212,12 +177,7 @@ func readFull(r *bufio.Reader, buf []byte) (int, error) {
 	return n, nil
 }
 
-// adminRedesignSeriesResp/TotalsResp/PerfResp/CatalogResp/ConsumersResp/
-// UsageResp/ConfigResp are minimal local decodes of the new endpoints'
-// JSON response shapes (admin.go/stats_read.go/admin_catalog.go/
-// admin_config.go) — only the fields these probes actually assert on,
-// not full mirrors of the plugin's own view types (webui/src/types/api.ts
-// is that contract's real, complete mirror).
+// Local decodes of the admin responses, with only the asserted fields.
 type adminRedesignUsageResp struct {
 	Users []struct {
 		ID       string `json:"id"`
@@ -265,9 +225,7 @@ type adminRedesignConsumersResp struct {
 	} `json:"users"`
 }
 
-// adminRedesignGetJSON issues req against handler and decodes a 200
-// response's body into out — every probe below's shared "fetch and
-// decode" step.
+// adminRedesignGetJSON decodes a 200 response of req into out.
 func adminRedesignGetJSON(handler http.Handler, path, apiKey string, out any) ([]byte, error) {
 	req := httptest.NewRequest(http.MethodGet, path, nil)
 	req.Header.Set("Authorization", "Bearer "+apiKey)
@@ -285,13 +243,8 @@ func adminRedesignGetJSON(handler http.Handler, path, apiKey string, out any) ([
 	return body, nil
 }
 
-// newAdminRedesignHandler builds one interpreted Gateway for
-// exerciseAdminRedesignStats' own config (admin.stats.userModel/latency
-// on, a real Redis at redisAddr, cache enabled) — split out from
-// exerciseAdminRedesignStats itself purely so its own `err` variable's
-// scope ends here, at this function's return, rather than staying live
-// (and shadow-prone in every later `if _, err := ...` assertion) for the
-// rest of that much longer function.
+// newAdminRedesignHandler builds one interpreted Gateway with userModel and
+// latency stats, a real Redis and the cache on.
 func newAdminRedesignHandler(i *interp.Interpreter, pkgName, upstreamURL, redisAddr string) (http.Handler, error) {
 	cfgVal, err := i.Eval(pkgName + ".CreateConfig()")
 	if err != nil {
@@ -344,10 +297,8 @@ func newAdminRedesignHandler(i *interp.Interpreter, pkgName, upstreamURL, redisA
 	return handler, nil
 }
 
-// exerciseAdminRedesignStats builds its own interpreted Gateway (admin
-// dashboard redesign, WP-G's own yaegi-check probes — plan §5) and runs
-// every new-endpoint/new-counter-family assertion the plan's yaegi-check
-// list names, against it.
+// exerciseAdminRedesignStats checks every new endpoint and counter family on
+// its own Gateway.
 func exerciseAdminRedesignStats(i *interp.Interpreter, pkgName string) error {
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -380,13 +331,7 @@ func exerciseAdminRedesignStats(i *interp.Interpreter, pkgName string) error {
 		return rec, nil
 	}
 
-	// First request: a MISS (checkAndCount writes last-seen + admission
-	// counters; accountWith writes umodel/latency; recordProviderAttempt
-	// writes the provider's hourly attempt/latency counters). Second
-	// request: the SAME body again, a cache HIT (recordCacheHit's own
-	// async chit/csave write) — exactly the shape
-	// TestRoundTrips_SingleGroupChat_CacheHit_AddsExactlyOneAsyncRoundTrip
-	// (stats_read_test.go) drives compiled, now proven under Yaegi too.
+	// A cache miss, then the same body again for a hit: both write paths run.
 	missRec, missErr := chat()
 	if missErr != nil {
 		return missErr
