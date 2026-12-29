@@ -18,11 +18,8 @@ import (
 	"unicode/utf8"
 )
 
-// newMetricsTestConfig builds a Config with Metrics enabled at the default
-// path, one provider, one group ("g"), a non-admin user ("alice") and an
-// admin user ("admin1") — the minimal shape every gate/structure test
-// below needs. Callers may mutate the returned Config (in particular
-// cfg.Metrics) before calling New.
+// newMetricsTestConfig enables metrics at the default path with one provider, group "g", user "alice" and admin
+// "admin1". Callers may change it before New.
 func newMetricsTestConfig() *Config {
 	cfg := CreateConfig()
 	cfg.Metrics = &MetricsConfig{Enabled: true}
@@ -37,12 +34,8 @@ func newMetricsTestConfig() *Config {
 	return cfg
 }
 
-// newMetricsGatewayHandle mirrors newAdminGatewayHandle (admin_test.go):
-// builds the Gateway from cfg and returns both the http.Handler ServeHTTP
-// uses and the concrete *Gateway, with recordProviderAttempt's store
-// write forced synchronous so a test asserting on a resulting provider
-// counter never races the production fire-and-forget spawn (see
-// newAdminGatewayHandle's own doc comment for why).
+// newMetricsGatewayHandle returns the handler and its *Gateway, with a synchronous spawn so provider counters
+// are readable at once.
 func newMetricsGatewayHandle(t *testing.T, cfg *Config) (http.Handler, *Gateway) {
 	t.Helper()
 	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusTeapot) })
@@ -66,7 +59,7 @@ func metricsRequest(method, path, apiKey string) *http.Request {
 	return req
 }
 
-// --- gate: disabled/custom-path/unauth/non-admin/admin/CIDR ---
+// --- gate: disabled, custom path, unauthenticated, non-admin, admin, CIDR ---
 
 func TestMetrics_Disabled_FallsThroughTo404(t *testing.T) {
 	t.Parallel()
@@ -114,18 +107,10 @@ func TestMetrics_CustomPath(t *testing.T) {
 	}
 }
 
-// TestMetrics_GateMatrix covers every auth outcome the brief calls out by
-// name: unauthenticated is rejected, a non-admin key is rejected, an
-// admin key is accepted, a source address inside AllowedCIDRs is accepted
-// with no key at all, and a source address outside it is still rejected
-// with no key.
 func TestMetrics_GateMatrix(t *testing.T) {
 	t.Parallel()
 	cfg := newMetricsTestConfig()
-	// httptest.NewRequest's default RemoteAddr is 192.0.2.1:1234 (verified
-	// empirically, not assumed) — 192.0.2.0/24 is the allowlisted block
-	// below, so a request built via metricsRequest with no explicit
-	// RemoteAddr override lands inside it.
+	// httptest's default RemoteAddr 192.0.2.1:1234 is inside this block.
 	cfg.Metrics.AllowedCIDRs = []string{"192.0.2.0/24"}
 	h, _ := newMetricsGatewayHandle(t, cfg)
 
@@ -166,10 +151,7 @@ func TestMetrics_GateMatrix(t *testing.T) {
 	})
 }
 
-// TestMetrics_NoAllowlistConfigured_KeylessRequestRejected proves the
-// CIDR bypass is opt-in: with no AllowedCIDRs at all, even the default
-// httptest RemoteAddr (which the test above proves IS matched once
-// configured) gets 401 without a key.
+// TestMetrics_NoAllowlistConfigured_KeylessRequestRejected: the CIDR bypass is opt-in.
 func TestMetrics_NoAllowlistConfigured_KeylessRequestRejected(t *testing.T) {
 	t.Parallel()
 	cfg := newMetricsTestConfig() // no AllowedCIDRs
@@ -182,17 +164,8 @@ func TestMetrics_NoAllowlistConfigured_KeylessRequestRejected(t *testing.T) {
 	}
 }
 
-// TestMetrics_AllowlistedRequest_NeverTouchesAuthFailureTracking pins the
-// ORDERING handleMetrics' own doc comment claims (metrics.go): the CIDR
-// allowlist is checked BEFORE auth.identify ever runs, so a keyless,
-// allowlisted scrape never records a failed-auth attempt for its own
-// source address. This is not observable from status codes alone — a
-// handler that checked identify FIRST and fell back to the CIDR
-// allowlist only on failure would return the identical 200 for every
-// case TestMetrics_GateMatrix asserts, while still quietly feeding
-// authStore's failure tracker on every single scrape. Mutation-proofing:
-// reordering the two checks changes only this test's outcome, nothing
-// else in this file.
+// TestMetrics_AllowlistedRequest_NeverTouchesAuthFailureTracking: the allowlist is checked before auth.identify,
+// so an allowlisted keyless scrape records no failed auth. Status codes alone cannot show the order.
 func TestMetrics_AllowlistedRequest_NeverTouchesAuthFailureTracking(t *testing.T) {
 	t.Parallel()
 	cfg := newMetricsTestConfig()
@@ -201,8 +174,7 @@ func TestMetrics_AllowlistedRequest_NeverTouchesAuthFailureTracking(t *testing.T
 
 	for i := 0; i < 5; i++ {
 		rec := httptest.NewRecorder()
-		// Default RemoteAddr (192.0.2.1:1234, verified empirically) —
-		// inside the allowlist, no key presented at all.
+		// Allowlisted address, no key.
 		h.ServeHTTP(rec, metricsRequest(http.MethodGet, metricsPathDefault, ""))
 		if rec.Code != http.StatusOK {
 			t.Fatalf("request %d: status = %d, want 200", i, rec.Code)
@@ -234,14 +206,8 @@ type promSample struct {
 	value  string
 }
 
-// parsePrometheusText parses body as a Prometheus text-exposition
-// document, failing the test on any structural violation. Label values
-// are unescaped char-by-char, honoring \\, \", and \n exactly as the
-// format (and escapeLabelValue, metrics.go) define them — a real,
-// unescaped quote or embedded newline in a label value would desync this
-// parser (an unterminated quote, or a value silently truncated where the
-// injected control character landed), which is exactly the failure mode
-// this test suite exists to catch.
+// parsePrometheusText parses a text exposition and fails on any structural violation. It unescapes label values
+// as escapeLabelValue writes them, so an unescaped quote or newline desyncs the parse.
 func parsePrometheusText(t *testing.T, body []byte) (types map[string]string, samples []promSample) {
 	t.Helper()
 	types = map[string]string{}
@@ -355,8 +321,7 @@ func parsePromSample(t *testing.T, line string) promSample {
 	return promSample{name: name, labels: labels, value: value}
 }
 
-// metricNameCharset is the character set a Prometheus metric name must
-// match: [a-zA-Z_:][a-zA-Z0-9_:]*.
+// validMetricName checks [a-zA-Z_:][a-zA-Z0-9_:]*.
 func validMetricName(name string) bool {
 	if name == "" {
 		return false
@@ -373,12 +338,8 @@ func validMetricName(name string) bool {
 	return true
 }
 
-// TestMetrics_OutputParsesAsValidExposition seeds real traffic (a
-// successful request, a rejected one, and an opted-in model breakdown)
-// so every metric family below actually has at least one sample line,
-// then asserts structure rather than a golden blob: every metric name is
-// well-formed, every family has a # TYPE line, every counter's name ends
-// "_total", and no (name, label set) combination repeats.
+// TestMetrics_OutputParsesAsValidExposition: every family has a sample here; names are valid, each has # TYPE,
+// counters end in "_total" and no series repeats.
 func TestMetrics_OutputParsesAsValidExposition(t *testing.T) {
 	t.Parallel()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -393,23 +354,17 @@ func TestMetrics_OutputParsesAsValidExposition(t *testing.T) {
 	cfg.Providers["openai"].BaseURL = srv.URL
 	cfg.Users.Inline[0].Limits = &LimitsConfig{RequestsPerMinute: 1}
 	h, gw := newMetricsGatewayHandle(t, cfg)
-	// A configured (if in-process) store, so llmgateway_limit_store_up
-	// (item 7) also has a sample to check structure against below —
-	// newMemoryStore behaves identically to the fallback it stands in
-	// for, so this changes nothing else about this test's traffic.
+	// A configured store, so llmgateway_limit_store_up has a sample.
 	gw.limiter.store = newMemoryStore()
 
 	body := map[string]any{"model": "gpt-test", "messages": []any{map[string]any{"role": "user", "content": "hi"}}}
-	// First request: admitted, and succeeds against the local httptest
-	// server — seeds request/token/cost/provider counters via
-	// checkAndCount+account+recordProviderAttempt.
+	// Admitted request: seeds request, token, cost and provider counters.
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, newUnifiedRequest(t, http.MethodPost, "/v1/chat/completions", "sk-alice", body))
 	if rec.Code != http.StatusOK {
 		t.Fatalf("first request status = %d, want 200, body=%s", rec.Code, rec.Body.String())
 	}
-	// Second request: alice's RequestsPerMinute:1 is now exhausted, so
-	// this one is rejected — seeding llmgateway_rate_limit_rejections_total.
+	// alice's RequestsPerMinute:1 is used up, so this seeds llmgateway_rate_limit_rejections_total.
 	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, newUnifiedRequest(t, http.MethodPost, "/v1/chat/completions", "sk-alice", body))
 	if rec.Code != http.StatusTooManyRequests {
@@ -435,14 +390,7 @@ func TestMetrics_OutputParsesAsValidExposition(t *testing.T) {
 		if !validMetricName(s.name) {
 			t.Errorf("metric name %q does not match [a-zA-Z_:][a-zA-Z0-9_:]*", s.name)
 		}
-		// familyName strips a histogram's own _bucket/_sum/_count sample
-		// suffix before the # TYPE lookup: a real Prometheus exposition
-		// document carries exactly ONE "# TYPE <base> histogram" line per
-		// family (metricWriter.family, metrics.go's histogram method),
-		// covering all three suffixed sample names — that is the format's
-		// actual rule (promparse.go's own histogram handling), not a gap
-		// in this test. Every non-histogram family's sample name already
-		// equals its own base name, so this is a no-op for them.
+		// A histogram has one "# TYPE" line for its _bucket, _sum and _count samples.
 		familyName := s.name
 		for _, suffix := range []string{"_bucket", "_sum", "_count"} {
 			if trimmed, ok := strings.CutSuffix(s.name, suffix); ok {
@@ -505,18 +453,8 @@ func TestMetrics_OutputParsesAsValidExposition(t *testing.T) {
 	}
 }
 
-// TestMetrics_Exposition_FamiliesAreContiguous is the L7 regression test:
-// the Prometheus text-exposition format requires every metric's sample
-// lines to form a single contiguous group — one family's samples must
-// not start, get interrupted by a different family's samples, then
-// resume. This drives the same real traffic
-// TestMetrics_OutputParsesAsValidExposition does (so every family in
-// this file actually has multiple label sets to interleave, the bug
-// this test would have caught), then walks the raw response body
-// line by line and fails if any family's base metric name is seen
-// again after a DIFFERENT family's samples started — the exact shape a
-// strict OpenMetrics-style parser rejects even though promparse/expfmt
-// tolerate it.
+// TestMetrics_Exposition_FamiliesAreContiguous: the exposition format requires each family's samples to be one
+// contiguous block, which strict OpenMetrics parsers enforce.
 func TestMetrics_Exposition_FamiliesAreContiguous(t *testing.T) {
 	t.Parallel()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -532,12 +470,7 @@ func TestMetrics_Exposition_FamiliesAreContiguous(t *testing.T) {
 	cfg.Users.Inline[0].Limits = &LimitsConfig{RequestsPerMinute: 1}
 	h, gw := newMetricsGatewayHandle(t, cfg)
 	gw.limiter.store = newMemoryStore()
-	// A directly-seeded model-labeled latency sample (M4's own scenario)
-	// so llmgateway_upstream_model_duration_seconds also has a series to
-	// check for contiguity, the same way it does against
-	// llmgateway_upstream_duration_seconds — two histogram families with
-	// several suffixed sample names each are exactly the shape most
-	// likely to interleave if writeLatencyMetrics regressed.
+	// A second histogram family with several series, the case most likely to interleave.
 	gw.recordLatency("openai", "gpt-test", latencySample{duration: 200 * time.Millisecond, streaming: false})
 
 	body := map[string]any{"model": "gpt-test", "messages": []any{map[string]any{"role": "user", "content": "hi"}}}
@@ -593,7 +526,7 @@ func TestMetrics_Exposition_FamiliesAreContiguous(t *testing.T) {
 	}
 }
 
-// --- label escaping: the correctness requirement, not a nicety ---
+// --- label escaping ---
 
 func TestEscapeLabelValue(t *testing.T) {
 	t.Parallel()
@@ -609,20 +542,10 @@ func TestEscapeLabelValue(t *testing.T) {
 		{"quote_then_backslash", `"\`, `\"\\`},
 		{"backslash_then_quote", `\"`, `\\\"`},
 		{"all_three", "a\"b\\c\nd", `a\"b\\c\nd`},
-		// Invalid UTF-8 bytes (0x80/0x81 are bare continuation bytes,
-		// never valid as the START of any UTF-8 sequence) must become a
-		// deterministic, recoverable \xHH marker — see
-		// TestEscapeLabelValue_InvalidUTF8_InjectiveAndValidUTF8 below for
-		// why this is the only choice satisfying both required
-		// properties (injective, and always valid UTF-8 out).
+		// Invalid UTF-8 bytes become \xHH markers.
 		{"invalid_utf8_lone_0x80", "u\x80", `u\x80`},
 		{"invalid_utf8_lone_0x81", "u\x81", `u\x81`},
-		// A literal, user-typed "\x80" (five ordinary ASCII characters,
-		// not a raw invalid byte) must render distinguishably from the
-		// marker above: its own backslash gets doubled like any other,
-		// producing \\x80 (six characters) rather than colliding with
-		// the four-character \x80 marker an actual invalid byte 0x80
-		// produces.
+		// The literal text \x80 gets its backslash doubled, so it differs from the marker for byte 0x80.
 		{"literal_backslash_x80_text", `\x80`, `\\x80`},
 	}
 	for _, tt := range tests {
@@ -653,16 +576,8 @@ func TestEscapeLabelValue_InvalidUTF8_InjectiveAndValidUTF8(t *testing.T) {
 	}
 }
 
-// TestEscapeLabelValue_Exhaustive1And2Byte_InjectiveAndValidUTF8 proves
-// both required properties by construction rather than by spot-check,
-// over every possible 1-byte string (256) and every possible 2-byte
-// string (65,536) — valid UTF-8, invalid UTF-8, and every ASCII special
-// character alike — all checked against ONE shared map, so a collision
-// BETWEEN a 1-byte and a 2-byte input (the escaped output is not
-// length-preserving, so this is not automatically ruled out just
-// because the inputs differ in length) would be caught too, not only a
-// same-length collision. Fast enough (well under a second) to run on
-// every test invocation, not just as a one-off manual verification.
+// TestEscapeLabelValue_Exhaustive1And2Byte_InjectiveAndValidUTF8 checks every 1-byte and 2-byte string against
+// one shared map, so a collision across lengths is caught too.
 func TestEscapeLabelValue_Exhaustive1And2Byte_InjectiveAndValidUTF8(t *testing.T) {
 	t.Parallel()
 	seen := make(map[string]string, 256+65536)
@@ -686,13 +601,8 @@ func TestEscapeLabelValue_Exhaustive1And2Byte_InjectiveAndValidUTF8(t *testing.T
 	}
 }
 
-// TestMetrics_LabelValuesWithSpecialChars_Escaped is the end-to-end
-// version of TestEscapeLabelValue: a real user name containing a double
-// quote, a backslash, and a newline (auth.go's buildEntry doc comment
-// confirms a user name is validated as non-empty only, never restricted
-// to configNamePattern's URL-path-segment character set) flows all the
-// way into the scope_id label of a real rendered document, and the
-// document still parses.
+// TestMetrics_LabelValuesWithSpecialChars_Escaped: user names are only checked for non-emptiness, so a quote,
+// backslash or newline reaches the scope_id label.
 func TestMetrics_LabelValuesWithSpecialChars_Escaped(t *testing.T) {
 	t.Parallel()
 	const trickyName = `weird"user\name` + "\nwith-newline"
@@ -724,9 +634,7 @@ func TestMetrics_LabelValuesWithSpecialChars_Escaped(t *testing.T) {
 	if found.value != "3" {
 		t.Errorf("value = %q, want 3", found.value)
 	}
-	// The raw bytes must never contain an unescaped copy of the tricky
-	// name — only its escaped form — confirming this genuinely exercised
-	// the escaping path rather than the name having been dropped/replaced.
+	// The raw name must not appear, which shows that escaping ran.
 	if strings.Contains(rec.Body.String(), trickyName) {
 		t.Error("response body contains the raw, unescaped name — escaping did not run")
 	}
@@ -778,7 +686,7 @@ func TestMetrics_ModelLabel_PresentWhenEnabled(t *testing.T) {
 	}
 }
 
-// --- counters reflect actual recorded usage ---
+// --- counters reflect recorded usage ---
 
 func TestMetrics_RequestTokenCostCounters_ReflectSeededUsage(t *testing.T) {
 	t.Parallel()
@@ -803,12 +711,8 @@ func TestMetrics_RequestTokenCostCounters_ReflectSeededUsage(t *testing.T) {
 	assertSample(t, samples, "llmgateway_cost_micro_usd_total", map[string]string{"scope_kind": "user", "scope_id": "alice"}, "2.5e+06")
 }
 
-// assertSample fails the test unless samples contains exactly one sample
-// named name whose labels are exactly want (same keys, same values), and
-// whose value round-trips (as a float64) to the same value wantValue
-// does. Comparing as float64 rather than as a raw string tolerates
-// strconv.FormatFloat's shortest-representation choice (e.g. "2.5e+06"
-// for 2,500,000) without the test hardcoding that exact spelling.
+// assertSample requires exactly one sample with this name and these labels. Values compare as float64, so
+// "2.5e+06" matches 2500000.
 func assertSample(t *testing.T, samples []promSample, name string, want map[string]string, wantValue string) {
 	t.Helper()
 	wantF, err := strconv.ParseFloat(wantValue, 64)
@@ -841,13 +745,7 @@ func assertSample(t *testing.T, samples []promSample, name string, want map[stri
 	t.Errorf("no sample %s with labels %v found", name, want)
 }
 
-// TestMetrics_ProviderCounters_ReflectRealTraffic drives one successful
-// and one failing upstream call through the real unified route (not a
-// direct counter seed) and asserts llmgateway_provider_attempts_total/
-// _failures_total match — the same shape TestAdminOverview_
-// ProviderRates_EndToEndAfterTraffic (admin_test.go) already proves for
-// the JSON admin API, proving the identical underlying providerUsage read
-// renders correctly here too.
+// TestMetrics_ProviderCounters_ReflectRealTraffic: provider attempts and failures from real unified requests.
 func TestMetrics_ProviderCounters_ReflectRealTraffic(t *testing.T) {
 	t.Parallel()
 	var callN int
@@ -885,13 +783,7 @@ func TestMetrics_ProviderCounters_ReflectRealTraffic(t *testing.T) {
 	assertSample(t, samples, "llmgateway_provider_failures_total", map[string]string{"provider": "openai"}, "1")
 }
 
-// TestMetrics_ProviderHealthy_ReflectsOpenBreaker proves the gauge
-// follows the discovery circuit breaker's real state, not a static 1 —
-// mutating registry.states directly (same package, mirrors how
-// registry_health_test.go inspects breaker state) rather than driving a
-// real failing discovery loop, since this test only needs to prove the
-// RENDERING reads health correctly, not re-prove the breaker state
-// machine itself (registry_health_test.go already does that).
+// TestMetrics_ProviderHealthy_ReflectsOpenBreaker: the gauge follows the breaker state, set directly here.
 func TestMetrics_ProviderHealthy_ReflectsOpenBreaker(t *testing.T) {
 	t.Parallel()
 	cfg := newMetricsTestConfig()
@@ -990,11 +882,7 @@ func TestMetrics_LimitStoreUp_AbsentWhenNoStoreConfigured(t *testing.T) {
 	}
 }
 
-// TestMetrics_LimitStoreUp_ReflectsHealthyStore proves the gauge reads 1
-// for a configured, currently-healthy store — newMemoryStore, not
-// alwaysErrStore, standing in for "a real store that is up": it
-// implements counterStore and never errors, so l.store is non-nil
-// (configured) while l.storeLatched() stays false (never failed).
+// TestMetrics_LimitStoreUp_ReflectsHealthyStore: a configured store that never failed reads 1.
 func TestMetrics_LimitStoreUp_ReflectsHealthyStore(t *testing.T) {
 	t.Parallel()
 	cfg := newMetricsTestConfig()
@@ -1013,11 +901,7 @@ func TestMetrics_LimitStoreUp_ReflectsHealthyStore(t *testing.T) {
 
 // --- rate-limit rejections ---
 
-// TestMetrics_RateLimitRejections_CountedByScope drives a real 429
-// (alice's RequestsPerMinute:1 exhausted by a second request) through the
-// unified route, then asserts llmgateway_rate_limit_rejections_total
-// carries exactly 1 for {scope_kind="user",scope_id="alice"} — the
-// SAME scope checkAndCount's own violation message names.
+// TestMetrics_RateLimitRejections_CountedByScope: a real 429 counts against the violating scope.
 func TestMetrics_RateLimitRejections_CountedByScope(t *testing.T) {
 	t.Parallel()
 	cfg := newMetricsTestConfig()
@@ -1039,12 +923,8 @@ func TestMetrics_RateLimitRejections_CountedByScope(t *testing.T) {
 	assertSample(t, samples, "llmgateway_rate_limit_rejections_total", map[string]string{"scope_kind": "user", "scope_id": "alice"}, "1")
 }
 
-// TestLimiter_RejectionSnapshot_StoreDown proves checkAndCount records a
-// store_down rejection (distinct from a real limit breach) when the
-// configured store errors and failOpen is false — driven directly
-// against a *limiter (not through Gateway/HTTP), mirroring
-// TestLimiterCurrentUsage_StoreDown's own direct-limiter style
-// (admin_test.go).
+// TestLimiter_RejectionSnapshot_StoreDown: a fail-closed store error counts as a store_down rejection, not a
+// limit breach.
 func TestLimiter_RejectionSnapshot_StoreDown(t *testing.T) {
 	t.Parallel()
 	l := newLimiter(alwaysErrStore{}, false)
@@ -1067,16 +947,8 @@ func TestLimiter_RejectionSnapshot_StoreDown(t *testing.T) {
 	}
 }
 
-// TestMetrics_PruneRejectionsAfterReload_EndToEnd is the end-to-end proof
-// for item 7 (adversarial verification, 2026-08-23): a file-sourced user
-// removed via a real users-file hot-reload (auth.go's replaceFileUsers,
-// driven through ServeHTTP exactly as production traffic drives it, not
-// a direct limiter call) must stop exporting
-// llmgateway_rate_limit_rejections_total, proving the wiring from
-// ServeHTTP through authStore.maybeReload's new return value to
-// Gateway.pruneRejectionsAfterReload actually runs, not just the
-// pruning logic in isolation (TestLimiter_PruneRejections_
-// RemovesDeletedUserScope, limits_test.go).
+// TestMetrics_PruneRejectionsAfterReload_EndToEnd: a user removed by a users-file reload stops exporting
+// rejections. Covers the wiring from ServeHTTP through maybeReload to pruneRejectionsAfterReload.
 func TestMetrics_PruneRejectionsAfterReload_EndToEnd(t *testing.T) {
 	t.Parallel()
 	dir := t.TempDir()
@@ -1105,9 +977,7 @@ func TestMetrics_PruneRejectionsAfterReload_EndToEnd(t *testing.T) {
 	_, samples := parsePrometheusText(t, rec.Body.Bytes())
 	assertSample(t, samples, "llmgateway_rate_limit_rejections_total", map[string]string{"scope_kind": "user", "scope_id": "alice"}, "1")
 
-	// Remove alice from the users file and force ServeHTTP's own
-	// maybeReload call to pick it up — mirrors users_file_test.go's own
-	// clock-advance idiom (newReloadableAuthStore).
+	// Remove alice and move the clock so that maybeReload picks the file up.
 	clock := &fakeClock{now: time.Now()}
 	gw.auth.nowFn = clock.Now
 	writeUsersDoc(t, fp, nil, time.Now().Add(time.Hour))
@@ -1126,8 +996,8 @@ func TestMetrics_PruneRejectionsAfterReload_EndToEnd(t *testing.T) {
 	}
 }
 
-// TestServeHTTP_PruneRejectionsOnlyAfterRealReload: without users.file no reload happens, so a rejection
-// entry for the unknown "ghost" must survive 200 requests.
+// TestServeHTTP_PruneRejectionsOnlyAfterRealReload: without users.file no reload happens, so a rejection entry
+// for the unknown "ghost" must survive 200 requests.
 func TestServeHTTP_PruneRejectionsOnlyAfterRealReload(t *testing.T) {
 	t.Parallel()
 	cfg := newMetricsTestConfig()
@@ -1173,8 +1043,7 @@ func TestMetrics_BudgetConsumedRatio_ReflectsUsageVsLimit(t *testing.T) {
 	assertSample(t, samples, "llmgateway_budget_consumed_ratio",
 		map[string]string{"scope_kind": "user", "scope_id": "alice", "budget": "requests-per-day"}, "0.25")
 
-	// The synthetic total scope carries no limit — no budget ratio sample
-	// of any kind should exist for it.
+	// The synthetic total scope has no limit, so it gets no ratio.
 	for _, s := range samples {
 		if s.name == "llmgateway_budget_consumed_ratio" && s.labels["scope_kind"] == totalScopeKind {
 			t.Errorf("unexpected budget ratio sample for the unlimited total scope: %+v", s)
@@ -1182,33 +1051,12 @@ func TestMetrics_BudgetConsumedRatio_ReflectsUsageVsLimit(t *testing.T) {
 	}
 }
 
-// --- upstream latency (feat: instrument upstream latency) ---
+// --- upstream latency ---
 
-// TestMetrics_LatencyHistogram_BucketsCumulativeOrdered_PlusInfPresent_SumCountConsistent
-// is the exposition-format correctness test the task brief calls out by
-// name: a malformed histogram does not drop one metric, it fails the
-// whole scrape and the target reports DOWN — so this parses the real
-// rendered document (not a golden string) and checks the format's own
-// required shape by hand: buckets present for every configured bound
-// plus +Inf, strictly ascending `le`, cumulative (non-decreasing)
-// counts, +Inf last, and `_count` exactly equal to the final cumulative
-// bucket.
-//
-// Observations are seeded directly via gw.recordLatency (bypassing
-// watchdogBody's own real-clock capture, already covered by
-// metrics_latency_test.go's TestWatchdogBody_ArmLatency_TTFBAtFirstRead_
-// NotConstructionOrClose) so each one lands in a KNOWN bucket
-// deterministically, including one past every configured bound (the
-// overflow/+Inf case) — a real network delay could not reliably hit
-// that case without an unreasonably slow test.
-//
-// MUTATION VERIFIED: changing metricWriter.histogram (metrics.go) to
-// emit the DENSE per-bucket count directly (dropping the running
-// `cumulative +=` accumulation, i.e. `m.sampleInt(name+"_bucket",
-// bucketLabels, buckets[i])` instead of `cumulative`) made this test
-// fail: consecutive bucket values were no longer non-decreasing (a
-// dense count can drop back to 0 after a nonzero one), failing the
-// "must be cumulative" assertion below. Reverted before committing.
+// TestMetrics_LatencyHistogram_BucketsCumulativeOrdered_PlusInfPresent_SumCountConsistent: a malformed histogram
+// fails the whole scrape, so check every bound plus +Inf, ascending le, cumulative counts and _count equal to
+// the last bucket. Samples are seeded with recordLatency so that each lands in a known bucket, overflow
+// included.
 func TestMetrics_LatencyHistogram_BucketsCumulativeOrdered_PlusInfPresent_SumCountConsistent(t *testing.T) {
 	t.Parallel()
 	cfg := newMetricsTestConfig()
@@ -1293,20 +1141,8 @@ func TestMetrics_LatencyHistogram_BucketsCumulativeOrdered_PlusInfPresent_SumCou
 	}
 }
 
-// TestMetrics_LatencyHistogram_StreamingAndNonStreaming_DistinctLabelSets
-// drives one streaming and one non-streaming request through the real
-// unified route (not a direct seed) and asserts both land in distinct
-// stream="true"/stream="false" series for the same provider — proving
-// the end-to-end wiring (isEventStreamResponse's derivation at
-// newWatchdogBody's call sites, through to recordLatency's dual key)
-// actually separates them, not just that the renderer could in
-// principle.
-//
-// MUTATION VERIFIED: hardcoding isEventStreamResponse (timeout.go) to
-// always return false made this test fail — no
-// llmgateway_upstream_duration_seconds_count{...,stream="true"} sample
-// was ever emitted, since every response (including the real SSE one)
-// was misclassified as non-streaming. Reverted before committing.
+// TestMetrics_LatencyHistogram_StreamingAndNonStreaming_DistinctLabelSets: real requests land in separate
+// stream="true" and stream="false" series.
 func TestMetrics_LatencyHistogram_StreamingAndNonStreaming_DistinctLabelSets(t *testing.T) {
 	t.Parallel()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1422,26 +1258,10 @@ func TestMetrics_LatencyHistogram_ModelLabel_DistinctMetricName_NoDoubleCount(t 
 	}
 }
 
-// --- usage provenance (feat: expose token-accounting provenance) ---
+// --- usage provenance ---
 
-// TestMetrics_UsageProvenance_EstimatedAndUnbilled_DistinctSeries proves
-// this feature's central correctness requirement end to end, through the
-// real /metrics exposition: a non-streaming zero-usage response
-// (estimated) and a streaming zero-usage response (unbilled) against the
-// SAME provider render as two DISTINCT series, never merged into one
-// "not reported" signal. Distinct provider names would make this trivial
-// (two unrelated series); using the identical provider for both is the
-// stronger proof — the two provenances would collide into a single
-// series if the recording code ever conflated them, exactly the
-// regression this test exists to catch.
-//
-// MUTATION VERIFIED: changing routes_unified.go's recording switch case
-// `case streaming && result.total() == 0:` to `case result.estimated:`
-// (merging the unbilled classification into the estimated one) made this
-// test fail: the "unbilled" series vanished from /metrics entirely and
-// the "estimated" series' requests count doubled to 2, proving this test
-// actually catches the two provenances collapsing into one — the exact
-// regression this feature exists to prevent. Reverted before committing.
+// TestMetrics_UsageProvenance_EstimatedAndUnbilled_DistinctSeries: a non-streaming reply without usage
+// (estimated) and a stream without usage (unbilled) stay separate series of one provider.
 func TestMetrics_UsageProvenance_EstimatedAndUnbilled_DistinctSeries(t *testing.T) {
 	t.Parallel()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1459,7 +1279,6 @@ func TestMetrics_UsageProvenance_EstimatedAndUnbilled_DistinctSeries(t *testing.
 		}
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
-		// No "usage" field at all: estimated.
 		_, _ = w.Write([]byte(`{"id":"c1","object":"chat.completion","model":"gpt-test","choices":[{"index":0,"message":{"role":"assistant","content":"hi"},"finish_reason":"stop"}]}`))
 	}))
 	defer srv.Close()
@@ -1539,22 +1358,8 @@ func TestMetrics_UsageProvenance_EstimatedAndUnbilled_DistinctSeries(t *testing.
 	}
 }
 
-// TestRecordLatency_MetricsDisabled_NoObservationCollected proves the
-// "no collection cost, no series emitted" requirement at the
-// Gateway/collection level (not merely "the renderer skips an empty
-// store", which would be true even if collection were silently still
-// happening): with Config.Metrics.Enabled false, driving a real,
-// successful request through the unified route must leave g.latency
-// completely empty — every withLatencyRecorder call site
-// (routes_unified.go, routes_media.go, routes_passthrough.go) gates its
-// own wiring on metricsEnabled(g.cfg), so no latencyRecorder is ever
-// looked up from context in the first place, and armLatency is never
-// called at all.
-//
-// MUTATION VERIFIED: removing the `if metricsEnabled(g.cfg)` guard
-// around runUnified's own withLatencyRecorder wiring (routes_unified.go)
-// made this test fail — gw.latency.snapshot() returned 1 entry instead
-// of 0. Reverted before committing.
+// TestRecordLatency_MetricsDisabled_NoObservationCollected: with metrics off nothing is collected, not merely
+// left unrendered.
 func TestRecordLatency_MetricsDisabled_NoObservationCollected(t *testing.T) {
 	t.Parallel()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1565,7 +1370,7 @@ func TestRecordLatency_MetricsDisabled_NoObservationCollected(t *testing.T) {
 	defer srv.Close()
 
 	cfg := newMetricsTestConfig()
-	cfg.Metrics.Enabled = false // metrics collection disabled, but Metrics itself stays non-nil
+	cfg.Metrics.Enabled = false // disabled, but Metrics stays non-nil
 	cfg.Providers["openai"].BaseURL = srv.URL
 	h, gw := newMetricsGatewayHandle(t, cfg)
 
@@ -1581,12 +1386,9 @@ func TestRecordLatency_MetricsDisabled_NoObservationCollected(t *testing.T) {
 	}
 }
 
-// --- feat/target-health: llmgateway_target_healthy ---
+// --- llmgateway_target_healthy ---
 
-// TestMetrics_TargetHealthy_NoSampleWhileUnknown proves a configured but
-// never-observed target contributes NO sample at all — the same
-// "a gap is honest, a fabricated value is not" rule the store-backed
-// families apply to storeDown, applied here to "never yet observed".
+// TestMetrics_TargetHealthy_NoSampleWhileUnknown: a never-observed target gets no sample.
 func TestMetrics_TargetHealthy_NoSampleWhileUnknown(t *testing.T) {
 	t.Parallel()
 	cfg := newMetricsTestConfig()
@@ -1606,13 +1408,8 @@ func TestMetrics_TargetHealthy_NoSampleWhileUnknown(t *testing.T) {
 	}
 }
 
-// TestMetrics_TargetHealthy_NoSampleWhileNeverSucceeded proves F4's
-// second no-sample case: a target that HAS been observed, but has never
-// once succeeded and is still below failureThreshold, reads "unknown"
-// (TestTargetHealthTracker_FirstObservationFailure_ReadsUnknown) and
-// therefore still emits no llmgateway_target_healthy sample — the same
-// "a gap is honest, a fabricated value is not" rule the never-observed
-// case above applies, now extended to "observed but never succeeded".
+// TestMetrics_TargetHealthy_NoSampleWhileNeverSucceeded: a target that never succeeded and is below
+// failureThreshold reads unknown and gets no sample.
 func TestMetrics_TargetHealthy_NoSampleWhileNeverSucceeded(t *testing.T) {
 	t.Parallel()
 	cfg := newMetricsTestConfig()
@@ -1634,11 +1431,8 @@ func TestMetrics_TargetHealthy_NoSampleWhileNeverSucceeded(t *testing.T) {
 	}
 }
 
-// TestMetrics_TargetHealthy_FamilyAbsentWhenNoTargetsConfigured proves
-// F7: writeTargetMetrics omits even llmgateway_target_healthy's own
-// HELP/TYPE header when no MCP server or agent is configured at all —
-// mirroring writeStoreHealthMetrics' identical "nothing to report, no
-// family either" behavior when Redis is unconfigured.
+// TestMetrics_TargetHealthy_FamilyAbsentWhenNoTargetsConfigured: without targets there is no HELP or TYPE line
+// either.
 func TestMetrics_TargetHealthy_FamilyAbsentWhenNoTargetsConfigured(t *testing.T) {
 	t.Parallel()
 	cfg := newMetricsTestConfig()
@@ -1658,10 +1452,8 @@ func TestMetrics_TargetHealthy_FamilyAbsentWhenNoTargetsConfigured(t *testing.T)
 	}
 }
 
-// TestMetrics_TargetHealthy_ReflectsRecordedState proves the gauge
-// renders 1 for a healthy MCP server and 0 for an unhealthy agent, with
-// the documented kind label values ("mcp"/"agent" — NOT the internal
-// routing kind "a2a").
+// TestMetrics_TargetHealthy_ReflectsRecordedState: the kind labels are "mcp" and "agent", not the routing kind
+// "a2a".
 func TestMetrics_TargetHealthy_ReflectsRecordedState(t *testing.T) {
 	t.Parallel()
 	cfg := newMetricsTestConfig()
@@ -1683,13 +1475,7 @@ func TestMetrics_TargetHealthy_ReflectsRecordedState(t *testing.T) {
 	assertSample(t, samples, "llmgateway_target_healthy", map[string]string{"kind": "agent", "target": "bot1"}, "0")
 }
 
-// TestMetrics_TargetHealthy_UnaffectedByStoreOutage proves this gauge is
-// unaffected by a limit-store outage — it reads the in-process
-// target-health tracker only, never the store, mirroring
-// llmgateway_provider_healthy's own identical independence
-// (TestMetrics_StoreDown_SkipsRatherThanFabricatesZero's own doc
-// comment explains why that one is asserted present during an outage;
-// this is the same claim for this feature's gauge).
+// TestMetrics_TargetHealthy_UnaffectedByStoreOutage: the gauge reads the in-process tracker only.
 func TestMetrics_TargetHealthy_UnaffectedByStoreOutage(t *testing.T) {
 	t.Parallel()
 	cfg := newMetricsTestConfig()
@@ -1709,13 +1495,8 @@ func TestMetrics_TargetHealthy_UnaffectedByStoreOutage(t *testing.T) {
 
 // --- latencyBucketIndex ---
 
-// TestLatencyBucketIndex_BoundaryValuesAndOverflow pins latencyBucketIndex
-// (the helper accountWith's own opt-in per-bucket latency counters share
-// with this file's in-process observeLatencyBucket, limits.go) against
-// latencyBucketBounds' own exact boundary values: a duration equal to a
-// bound belongs to THAT bound's own bucket (le semantics, matching
-// Prometheus histogram convention), and anything past the last bound
-// overflows to index len(latencyBucketBounds).
+// TestLatencyBucketIndex_BoundaryValuesAndOverflow: a duration equal to a bound belongs to that bucket (le), and
+// past the last bound the index is len(latencyBucketBounds).
 func TestLatencyBucketIndex_BoundaryValuesAndOverflow(t *testing.T) {
 	for i, bound := range latencyBucketBounds {
 		d := time.Duration(bound * float64(time.Second))
@@ -1741,10 +1522,8 @@ func TestLatencyBucketIndex_BoundaryValuesAndOverflow(t *testing.T) {
 	}
 }
 
-// TestObserveLatencyBucket_StillMatchesLatencyBucketIndexAfterRefactor
-// proves observeLatencyBucket's own dense-bucket/overflow/sum/count
-// bookkeeping stays byte-for-byte correct after being refactored to share
-// latencyBucketIndex, for both an in-range and an overflowing sample.
+// TestObserveLatencyBucket_StillMatchesLatencyBucketIndexAfterRefactor: dense buckets, overflow, sum and count
+// for an in-range and an overflowing sample.
 func TestObserveLatencyBucket_StillMatchesLatencyBucketIndexAfterRefactor(t *testing.T) {
 	buckets := make([]int64, len(latencyBucketBounds))
 	var overflow int64

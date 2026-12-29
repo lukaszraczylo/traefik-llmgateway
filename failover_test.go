@@ -19,8 +19,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// --- modelRegistry.resolveWithCandidates / failoverCandidates ---
-
 func TestModelRegistry_ResolveWithCandidates_BareCollision_ReturnsOrderedExtras(t *testing.T) {
 	t.Parallel()
 	adapters := map[string]providerAdapter{
@@ -115,10 +113,6 @@ func TestModelRegistry_ResolveWithCandidates_AliasToBareTarget_ReturnsExtras(t *
 	assert.Equal(t, "beta", extra[0].providerName)
 }
 
-// TestModelRegistry_ResolveWithCandidates_ExtraFiltersByProviderAuthorization
-// proves a group restricted away from a would-be failover provider never
-// gets it offered as a candidate, even though that provider genuinely
-// serves the bare id.
 func TestModelRegistry_ResolveWithCandidates_ExtraFiltersByProviderAuthorization(t *testing.T) {
 	t.Parallel()
 	adapters := map[string]providerAdapter{
@@ -139,10 +133,8 @@ func TestModelRegistry_ResolveWithCandidates_ExtraFiltersByProviderAuthorization
 	assert.Empty(t, extra, "beta is denied to this group, so it must never appear as a failover candidate")
 }
 
-// TestModelRegistry_ResolveWithCandidates_ResolveError_PropagatesUnchanged
-// proves feat/failover never changes resolve's own error/status contract:
-// an unknown or denied model still resolves to the identical error, with
-// no candidates offered.
+// TestModelRegistry_ResolveWithCandidates_ResolveError_PropagatesUnchanged: unknown and denied models keep
+// resolve's errors and offer no candidates.
 func TestModelRegistry_ResolveWithCandidates_ResolveError_PropagatesUnchanged(t *testing.T) {
 	t.Parallel()
 	adapters := map[string]providerAdapter{"alpha": newFakeAdapter("alpha")}
@@ -160,15 +152,8 @@ func TestModelRegistry_ResolveWithCandidates_ResolveError_PropagatesUnchanged(t 
 	assert.Nil(t, extra)
 }
 
-// TestModelRegistry_FailoverCandidates_MultiGrant_CrossGrantLeakDenied
-// proves feat/failover's own per-candidate check for a multi-grant
-// principal (multi-group and/or personal grant): a candidate provider
-// reachable ONLY through a grant that does not itself authorize the
-// requested bare model must never be offered as a failover candidate,
-// even though a DIFFERENT grant of the same principal allows some OTHER
-// provider entirely — a naive provider-only check (grp.allowsProvider
-// would see "beta" as true via the union) must not be used for a
-// multi-grant principal.
+// TestModelRegistry_FailoverCandidates_MultiGrant_CrossGrantLeakDenied: a candidate needs one grant that allows
+// both its provider and the model, so grp.allowsProvider over the union is not enough.
 func TestModelRegistry_FailoverCandidates_MultiGrant_CrossGrantLeakDenied(t *testing.T) {
 	t.Parallel()
 	adapters := map[string]providerAdapter{
@@ -226,9 +211,6 @@ func TestModelRegistry_FailoverCandidates_MultiGrant_IncludesAliasName(t *testin
 	assert.Contains(t, names, "beta", "beta is reachable via the personal grant's own alias-name authorization and must be offered as a failover candidate")
 }
 
-// TestModelRegistry_FailoverCandidates_MultiGrant_MatchingGrantAllowed is
-// the positive control for the test above: a candidate provider whose
-// OWN grant allows both it and the model IS offered.
 func TestModelRegistry_FailoverCandidates_MultiGrant_MatchingGrantAllowed(t *testing.T) {
 	t.Parallel()
 	adapters := map[string]providerAdapter{
@@ -251,8 +233,6 @@ func TestModelRegistry_FailoverCandidates_MultiGrant_MatchingGrantAllowed(t *tes
 	assert.Equal(t, "beta", extra[0].providerName)
 }
 
-// --- requestHealthTracker ---
-
 func TestRequestHealthTracker_HealthyByDefault(t *testing.T) {
 	t.Parallel()
 	tr := newRequestHealthTracker()
@@ -266,11 +246,6 @@ func TestRequestHealthTracker_NilSafe(t *testing.T) {
 	assert.NotPanics(t, func() { tr.record("anything", false) })
 }
 
-// TestRequestHealthTracker_OpensAfterThreshold_ThenSkips is the direct
-// regression test for "a provider marked unhealthy by REQUEST-path health
-// is skipped without being called": would FAIL if record() never opened
-// the breaker (a reverted feature would leave healthy() returning true
-// forever).
 func TestRequestHealthTracker_OpensAfterThreshold_ThenSkips(t *testing.T) {
 	t.Parallel()
 	tr := newRequestHealthTracker()
@@ -292,15 +267,12 @@ func TestRequestHealthTracker_SuccessBeforeThreshold_ResetsCounter(t *testing.T)
 		tr.record("p", false)
 	}
 	tr.record("p", true)
-	// The counter must have reset to zero, not merely "not yet open": one
-	// more failure alone must not open it.
 	tr.record("p", false)
 	assert.True(t, tr.healthy("p"), "a success below threshold must reset the failure count, not just pause it")
 }
 
-// TestRequestHealthTracker_RecoversAfterCooldown_ThenCloses proves the
-// breaker admits exactly one probe once its cooldown elapses, and a
-// successful probe closes it.
+// TestRequestHealthTracker_RecoversAfterCooldown_ThenCloses: one probe after the cooldown, and its success
+// closes the breaker.
 func TestRequestHealthTracker_RecoversAfterCooldown_ThenCloses(t *testing.T) {
 	t.Parallel()
 	tr := newRequestHealthTracker()
@@ -320,16 +292,13 @@ func TestRequestHealthTracker_RecoversAfterCooldown_ThenCloses(t *testing.T) {
 
 	tr.record("p", true)
 	assert.True(t, tr.healthy("p"))
-	// A single further failure alone must not reopen it — closeBreaker
-	// resets the failure counter to zero, mirroring registry.go's own
-	// discovery breaker.
+	// closeBreaker reset the failure count, so one failure does not reopen it.
 	tr.record("p", false)
 	assert.True(t, tr.healthy("p"))
 }
 
-// TestRequestHealthTracker_FailedProbe_ReopensWithDoubledBackoff proves a
-// failed post-cooldown probe re-opens the breaker with a LONGER backoff,
-// not the same one — would FAIL if reverted to a fixed-duration reopen.
+// TestRequestHealthTracker_FailedProbe_ReopensWithDoubledBackoff: a failed probe must not repeat the same
+// window.
 func TestRequestHealthTracker_FailedProbe_ReopensWithDoubledBackoff(t *testing.T) {
 	t.Parallel()
 	tr := newRequestHealthTracker()
@@ -344,8 +313,7 @@ func TestRequestHealthTracker_FailedProbe_ReopensWithDoubledBackoff(t *testing.T
 	tr.record("p", false) // the probe itself fails
 
 	assert.False(t, tr.healthy("p"), "a failed probe must reopen the breaker")
-	// The new backoff is requestBreakerOpenDuration*2: advancing only
-	// past the ORIGINAL window must still read unhealthy.
+	// The window is now doubled, so the original one is not enough.
 	now = now.Add(requestBreakerOpenDuration + time.Millisecond)
 	assert.False(t, tr.healthy("p"), "a failed probe must double the backoff, not repeat the original window")
 
@@ -353,8 +321,6 @@ func TestRequestHealthTracker_FailedProbe_ReopensWithDoubledBackoff(t *testing.T
 	assert.True(t, tr.healthy("p"), "must recover once the doubled window has fully elapsed")
 }
 
-// TestRequestHealthTracker_FailureWhileOpenBeforeCooldown_IsANoOp: a failure while the breaker is open and
-// cooling must not reset the backoff or move openUntil, else backoff never doubles.
 func TestRequestHealthTracker_FailureWhileOpenBeforeCooldown_IsANoOp(t *testing.T) {
 	t.Parallel()
 	tr := newRequestHealthTracker()
@@ -371,8 +337,6 @@ func TestRequestHealthTracker_FailureWhileOpenBeforeCooldown_IsANoOp(t *testing.
 	st.mu.Unlock()
 	require.Equal(t, requestBreakerOpenDuration, backoffAfterTrip)
 
-	// Well before the cooldown elapses: several more failures arrive
-	// (e.g. other in-flight requests against the same dead provider).
 	now = now.Add(requestBreakerOpenDuration / 2)
 	for i := 0; i < 5; i++ {
 		require.False(t, tr.healthy("p"))
@@ -398,9 +362,7 @@ func TestRequestHealthTracker_BackoffCapsAtMax(t *testing.T) {
 	for i := 0; i < requestBreakerFailureThreshold; i++ {
 		tr.record("p", false)
 	}
-	// Fail every probe repeatedly — backoff must never exceed
-	// requestBreakerMaxOpenDuration, so this loop must always terminate
-	// within a bounded number of doublings.
+	// The backoff stays capped at requestBreakerMaxOpenDuration however often probes fail.
 	for i := 0; i < 20; i++ {
 		now = now.Add(requestBreakerMaxOpenDuration + time.Millisecond)
 		require.True(t, tr.healthy("p"))
@@ -413,9 +375,6 @@ func TestRequestHealthTracker_BackoffCapsAtMax(t *testing.T) {
 	assert.LessOrEqual(t, backoff, requestBreakerMaxOpenDuration)
 }
 
-// TestRequestHealthTracker_IndependentPerProvider proves one provider's
-// failures never affect another's health — the per-pod signal is keyed by
-// provider name, not shared global state.
 func TestRequestHealthTracker_IndependentPerProvider(t *testing.T) {
 	t.Parallel()
 	tr := newRequestHealthTracker()
@@ -426,9 +385,6 @@ func TestRequestHealthTracker_IndependentPerProvider(t *testing.T) {
 	assert.True(t, tr.healthy("fine"), "an unrelated provider's health must be untouched")
 }
 
-// TestRequestHealthTracker_ConcurrentRecord_NoRace exercises record/healthy
-// from many goroutines at once — the whole point of this signal is to sit
-// on the live request path.
 func TestRequestHealthTracker_ConcurrentRecord_NoRace(t *testing.T) {
 	t.Parallel()
 	tr := newRequestHealthTracker()
@@ -477,15 +433,8 @@ func TestFailoverEligible(t *testing.T) {
 	}
 }
 
-// TestRequestHealthOutcome is the verify-core round-4 regression:
-// errRequestBuildFailed must classify the same way context.Canceled and
-// the translation errors already do — record=false (skip: this says
-// nothing about the provider's own availability, requestHealthOutcome's
-// own doc comment) — not success=true, which the pre-fix
-// !failoverEligible(callErr) fallthrough produced (failoverEligible
-// reports false for it for the OPPOSITE reason: retrying an identically
-// malformed request wastes attempts, not because it is evidence the
-// provider is healthy).
+// TestRequestHealthOutcome: errRequestBuildFailed, like context.Canceled and translation errors, records
+// nothing. It is not a success: failoverEligible rejects it only because a retry would fail the same way.
 func TestRequestHealthOutcome(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
@@ -558,11 +507,8 @@ func TestValidateFailoverConfig_MaxAttemptsBounds(t *testing.T) {
 	assert.Equal(t, maxFailoverMaxAttempts, fc.maxAttempts)
 }
 
-// --- Gateway.orderedFailoverCandidates ---
-
-// testGatewayForCandidates builds a minimal *Gateway sufficient for
-// orderedFailoverCandidates: a real modelRegistry (for discoveryHealthy)
-// and a fresh requestHealthTracker, without going through newGateway/New.
+// testGatewayForCandidates builds a Gateway with only what orderedFailoverCandidates needs: a modelRegistry and
+// a fresh requestHealthTracker.
 func testGatewayForCandidates(t *testing.T, providerNames []string, fc failoverConfig) *Gateway {
 	t.Helper()
 	adapters := make(map[string]providerAdapter, len(providerNames))
@@ -645,9 +591,7 @@ func TestOrderedFailoverCandidates_DiscoveryUnhealthy_DeprioritizedNotDropped(t 
 	assert.Equal(t, []string{"beta", "alpha"}, candNames(got), "discovery-unhealthy must be deprioritized (moved after), never dropped from the list")
 }
 
-// TestOrderedFailoverCandidates_DoesNotCap proves orderedFailoverCandidates
-// itself no longer applies maxAttempts — capFailoverCandidates does, as the
-// LAST step of runMeteredCall's own sequence, after cost filtering.
+// TestOrderedFailoverCandidates_DoesNotCap: capFailoverCandidates applies maxAttempts, after cost filtering.
 func TestOrderedFailoverCandidates_DoesNotCap(t *testing.T) {
 	t.Parallel()
 	g := testGatewayForCandidates(t, []string{"alpha", "beta", "gamma"}, failoverConfig{enabled: true, maxAttempts: 2})
@@ -706,10 +650,7 @@ func TestResolveUnifiedPricing_BuiltinTable(t *testing.T) {
 	assert.Equal(t, builtinPricing["gpt-5"].OutputPerM, p.OutputPerM)
 }
 
-// TestCandidateCostAllowed is the direct regression test for the
-// operator's binding ruling: table-driven across every named case,
-// including the two-dimension requirement (cheap on one axis, dear on
-// the other, must still be rejected).
+// TestCandidateCostAllowed: a candidate dearer than the primary on input or output is rejected.
 func TestCandidateCostAllowed(t *testing.T) {
 	t.Parallel()
 	cheap := ModelPricing{InputPerM: 1, OutputPerM: 2}
@@ -769,15 +710,10 @@ func TestFilterCandidatesByCost_FewerThanTwoCandidates_NoOp(t *testing.T) {
 	assert.Equal(t, candidates, got)
 }
 
-// =====================================================================
-// End-to-end HTTP tests
-// =====================================================================
+// --- end-to-end HTTP tests ---
 
-// twoProviderFailoverConfig builds a Config with two openai-type providers,
-// "alpha" and "beta" (alpha sorted first — the bareWinner/primary
-// candidate), both configured with the identical bare model id "shared",
-// pointed at srvAlpha/srvBeta respectively, one group with no
-// restrictions, and one user "alice" with unlimited limits.
+// twoProviderFailoverConfig builds openai-type providers "alpha" (the primary, sorted first) and "beta", both
+// with model "shared", one unrestricted group and user "alice" without limits.
 func twoProviderFailoverConfig(srvAlpha, srvBeta *httptest.Server) *Config {
 	cfg := CreateConfig()
 	cfg.Providers = map[string]*ProviderConfig{
@@ -788,11 +724,7 @@ func twoProviderFailoverConfig(srvAlpha, srvBeta *httptest.Server) *Config {
 	cfg.Users = &UsersConfig{Inline: []*UserConfig{
 		{Name: "alice", Group: "default", APIKey: "sk-alice", Limits: &LimitsConfig{}},
 	}}
-	// Explicitly opt in: FailoverConfig.Enabled now defaults to false
-	// (coordinator ruling) — every test in this file that exercises actual
-	// failover behavior must opt in on purpose, the same way an operator
-	// would, rather than relying on a default this feature no longer ships
-	// with.
+	// Failover is off by default.
 	yes := true
 	cfg.Failover = FailoverConfig{Enabled: &yes}
 	return cfg
@@ -817,13 +749,8 @@ func countingServer(status int, body string, calls *int64) *httptest.Server {
 	}))
 }
 
-// TestHandleChat_Failover_FallsThroughAndServes is table-driven across
-// every failure shape the brief names as a fallthrough case (5xx,
-// connection failure, 429, 401, 403, 404) — proving alpha's failure is
-// classified eligible AND that beta's real response reaches the client
-// each time. Would FAIL if failoverEligible or the candidate loop's
-// hasNext wiring were reverted (alpha's error would just be returned to
-// the client instead of falling through).
+// TestHandleChat_Failover_FallsThroughAndServes: 5xx, connection failure, 429, 401, 403 and 404 from alpha all
+// reach beta.
 func TestHandleChat_Failover_FallsThroughAndServes(t *testing.T) {
 	tests := []struct {
 		name        string
@@ -841,8 +768,7 @@ func TestHandleChat_Failover_FallsThroughAndServes(t *testing.T) {
 		t.Run(tt.name, func(t *testing.T) {
 			var alphaURL string
 			if tt.unreachable {
-				// A closed listener: connections are refused immediately,
-				// deterministic and fast, unlike a black-holed address.
+				// A closed server refuses connections at once.
 				dead := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
 				alphaURL = dead.URL
 				dead.Close()
@@ -925,10 +851,7 @@ func TestHandleChat_Failover_404LogLine_NeverRateLimited(t *testing.T) {
 	assert.Contains(t, logOutput, betaLine, "beta's own 404 must ALSO log, not suppressed by the generic failing-over rate limit even though it fired milliseconds after alpha's")
 }
 
-// TestHandleChat_Failover_400_DoesNotFallThrough is the regression test
-// for the brief's one hard exception: a malformed request must never
-// retry against a second provider. Would FAIL if failoverEligible treated
-// 400 the same as every other status.
+// TestHandleChat_Failover_400_DoesNotFallThrough: a malformed request is never retried on a second provider.
 func TestHandleChat_Failover_400_DoesNotFallThrough(t *testing.T) {
 	var betaCalls int64
 	alphaSrv := jsonServer(http.StatusBadRequest, `{"error":{"message":"bad request","type":"invalid_request_error"}}`)
@@ -991,11 +914,8 @@ func TestHandleChat_Failover_MidStream_DoesNotFailOver_NoCorruption(t *testing.T
 	assert.Equal(t, int64(0), atomic.LoadInt64(&betaCalls), "beta must never be called once alpha has started writing")
 }
 
-// TestHandleChat_Failover_RequestUnhealthy_SkippedWithoutBeingCalled is the
-// end-to-end regression test for the request-path health hard-skip gate:
-// after enough consecutive failures, alpha must be excluded from routing
-// entirely — its upstream server must receive no further hits — while beta
-// still serves.
+// TestHandleChat_Failover_RequestUnhealthy_SkippedWithoutBeingCalled: an open request-path breaker keeps alpha's
+// upstream from being called.
 func TestHandleChat_Failover_RequestUnhealthy_SkippedWithoutBeingCalled(t *testing.T) {
 	var alphaCalls, betaCalls int64
 	alphaSrv := countingServer(http.StatusInternalServerError, `{"error":{"message":"down","type":"server_error"}}`, &alphaCalls)
@@ -1017,8 +937,7 @@ func TestHandleChat_Failover_RequestUnhealthy_SkippedWithoutBeingCalled(t *testi
 	}
 	require.Equal(t, int64(requestBreakerFailureThreshold), atomic.LoadInt64(&alphaCalls))
 
-	// alpha's request-path breaker must now be open — one more request
-	// must skip it entirely.
+	// alpha's breaker is now open.
 	req := newUnifiedRequest(t, http.MethodPost, "/v1/chat/completions", "sk-alice", body)
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
@@ -1043,10 +962,7 @@ func TestHandleChat_Failover_DiscoveryUnhealthy_StillTried(t *testing.T) {
 	gw, ok := h.(*Gateway)
 	require.True(t, ok)
 
-	// Force alpha's DISCOVERY breaker open directly (feat/provider-health's
-	// own signal) — its chat-completions endpoint is untouched and stays
-	// healthy; only discovery is marked broken, per discoveryHealthy's own
-	// documented scope.
+	// Open only alpha's discovery breaker; its chat endpoint still works.
 	st := gw.registry.states["alpha"]
 	st.mu.Lock()
 	st.health = breakerOpen
@@ -1054,9 +970,7 @@ func TestHandleChat_Failover_DiscoveryUnhealthy_StillTried(t *testing.T) {
 	st.mu.Unlock()
 	require.False(t, gw.registry.discoveryHealthy("alpha"))
 
-	// beta is healthy by every signal but its own chat endpoint 500s, so
-	// the request can only succeed if alpha is tried at some point in
-	// the chain despite its open discovery breaker.
+	// beta's chat endpoint fails, so success needs alpha despite its open discovery breaker.
 	body := map[string]any{"model": "shared", "messages": []any{}}
 	req := newUnifiedRequest(t, http.MethodPost, "/v1/chat/completions", "sk-alice", body)
 	rec := httptest.NewRecorder()
@@ -1066,10 +980,8 @@ func TestHandleChat_Failover_DiscoveryUnhealthy_StillTried(t *testing.T) {
 	assert.Equal(t, successRespBody, rec.Body.String())
 }
 
-// TestHandleChat_Failover_TenantRequestCount_IncrementsOnceAcrossFailover
-// is the regression test for "never double-count the request": a
-// tenant's own req/min counter must move by exactly 1 across a whole
-// failover chain, never once per attempt.
+// TestHandleChat_Failover_TenantRequestCount_IncrementsOnceAcrossFailover: the tenant's req/min counter moves
+// once per request, not once per attempt.
 func TestHandleChat_Failover_TenantRequestCount_IncrementsOnceAcrossFailover(t *testing.T) {
 	alphaSrv := jsonServer(http.StatusInternalServerError, `{"error":{"message":"down","type":"server_error"}}`)
 	defer alphaSrv.Close()
@@ -1138,11 +1050,8 @@ func TestHandleChat_Failover_PerProviderAttemptCounters_AttributeCorrectly(t *te
 	assert.Equal(t, int64(0), betaFails, "beta fails")
 }
 
-// TestHandleChat_Failover_CachedUnderWinningProviderKey is the regression
-// test for cache-key correctness: a response produced by the FAILOVER
-// provider (beta) must be retrievable via a cache key built with BETA's
-// own name, not alpha's — would FAIL if cacheKeyStr were still computed
-// once, before the loop, from the primary candidate alone.
+// TestHandleChat_Failover_CachedUnderWinningProviderKey: a failover response is cached under the winning
+// provider's key, so the key must be computed per candidate.
 func TestHandleChat_Failover_CachedUnderWinningProviderKey(t *testing.T) {
 	var betaCalls int64
 	alphaSrv := jsonServer(http.StatusInternalServerError, `{"error":{"message":"down","type":"server_error"}}`)
@@ -1169,20 +1078,14 @@ func TestHandleChat_Failover_CachedUnderWinningProviderKey(t *testing.T) {
 	require.Equal(t, "miss", rec.Header().Get("X-Llmgw-Cache"))
 	require.Equal(t, int64(1), atomic.LoadInt64(&betaCalls))
 
-	// Reconstruct the exact key runMeteredCall would compute for BETA's
-	// own candidate — upstreamModel is "shared" (the bare id every
-	// candidate shares in this fixture), requestedModel is the client's
-	// own "shared" string, endpoint is cacheEndpointChat, and req is the
-	// decoded body with "model" rewritten (exactly what the gateway
-	// hashes) — see cacheKey's own doc comment, cache.go.
+	// Rebuild the key for beta's candidate, over the request with "model" rewritten.
 	hashed := map[string]any{"model": "shared", "messages": reqBody["messages"]}
 	wantKey := cacheKey("beta", "shared", "shared", cacheEndpointChat, hashed)
 	cached, hit := gw.cache.lookup(wantKey)
 	require.True(t, hit, "the response must be stored under beta's own cache key")
 	assert.Contains(t, string(cached.Body), `"id":"chatcmpl-ok"`)
 
-	// A second, identical request must now be served from cache without
-	// beta's real backend being hit again.
+	// The second request is served from the cache.
 	req2 := newUnifiedRequest(t, http.MethodPost, "/v1/chat/completions", "sk-alice", reqBody)
 	rec2 := httptest.NewRecorder()
 	h.ServeHTTP(rec2, req2)
@@ -1190,11 +1093,9 @@ func TestHandleChat_Failover_CachedUnderWinningProviderKey(t *testing.T) {
 	assert.Equal(t, int64(1), atomic.LoadInt64(&betaCalls), "the second request must hit cache under beta's key, not call beta's backend again")
 }
 
-// --- cost guard (operator ruling): never fail over to a pricier candidate ---
+// --- cost guard: never fail over to a pricier candidate ---
 
-// costGuardConfig builds a two-provider (alpha, beta) config exactly like
-// twoProviderFailoverConfig but WITHOUT setting cfg.Pricing, so each test
-// configures its own overrides for its own case.
+// costGuardConfig is twoProviderFailoverConfig without cfg.Pricing.
 func costGuardConfig(srvAlpha, srvBeta *httptest.Server) *Config {
 	cfg := twoProviderFailoverConfig(srvAlpha, srvBeta)
 	cfg.Providers["alpha"].Models = []string{"shared"}
@@ -1202,9 +1103,7 @@ func costGuardConfig(srvAlpha, srvBeta *httptest.Server) *Config {
 	return cfg
 }
 
-// driveCostGuardRequest posts one chat-completion request for "shared"
-// through h and returns the recorder and everything logged to stderr
-// while it ran.
+// driveCostGuardRequest posts one "shared" chat request and returns the recorder and the stderr log.
 func driveCostGuardRequest(t *testing.T, h http.Handler) (*httptest.ResponseRecorder, string) {
 	t.Helper()
 	origStderr := captureStderrStart()
@@ -1215,10 +1114,7 @@ func driveCostGuardRequest(t *testing.T, h http.Handler) (*httptest.ResponseReco
 	return rec, captureStderrStop(origStderr)
 }
 
-// TestHandleChat_Failover_CostGuard_SkipsPricierCandidate is the direct
-// regression test for the operator's requirement: a candidate priced
-// higher than the primary must never serve. Would FAIL if the cost guard
-// were reverted (mutation-tested in this branch's own history).
+// TestHandleChat_Failover_CostGuard_SkipsPricierCandidate: a candidate dearer than the primary never serves.
 func TestHandleChat_Failover_CostGuard_SkipsPricierCandidate(t *testing.T) {
 	var betaCalls int64
 	alphaSrv := jsonServer(http.StatusInternalServerError, `{"error":{"message":"down","type":"server_error"}}`)
@@ -1244,9 +1140,6 @@ func TestHandleChat_Failover_CostGuard_SkipsPricierCandidate(t *testing.T) {
 	assert.Contains(t, logOutput, "shared")
 }
 
-// TestHandleChat_Failover_CostGuard_AllowsCheaperOrEqualCandidate is the
-// mirror positive case: a candidate priced at or below the primary must
-// still serve normally.
 func TestHandleChat_Failover_CostGuard_AllowsCheaperOrEqualCandidate(t *testing.T) {
 	alphaSrv := jsonServer(http.StatusInternalServerError, `{"error":{"message":"down","type":"server_error"}}`)
 	defer alphaSrv.Close()
@@ -1267,10 +1160,8 @@ func TestHandleChat_Failover_CostGuard_AllowsCheaperOrEqualCandidate(t *testing.
 	assert.Equal(t, successRespBody, rec.Body.String())
 }
 
-// TestHandleChat_Failover_CostGuard_PrimaryKnown_CandidateUnknown_Skips
-// covers the operator's first unknown-pricing ruling: primary priced,
-// candidate unpriced — never allowed, since an unknown price cannot be
-// proven not-more-expensive.
+// TestHandleChat_Failover_CostGuard_PrimaryKnown_CandidateUnknown_Skips: an unknown price cannot be shown to be
+// no dearer.
 func TestHandleChat_Failover_CostGuard_PrimaryKnown_CandidateUnknown_Skips(t *testing.T) {
 	var betaCalls int64
 	alphaSrv := jsonServer(http.StatusInternalServerError, `{"error":{"message":"down","type":"server_error"}}`)
@@ -1281,8 +1172,7 @@ func TestHandleChat_Failover_CostGuard_PrimaryKnown_CandidateUnknown_Skips(t *te
 	cfg := costGuardConfig(alphaSrv, betaSrv)
 	cfg.Pricing = map[string]*ModelPricing{
 		"alpha/shared": {InputPerM: 1, OutputPerM: 2},
-		// beta has no override, and "shared"/"beta/shared" is not in the
-		// built-in table either — its price is genuinely unknown.
+		// beta has no override and no built-in price.
 	}
 	next := http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})
 	h, err := New(context.Background(), next, cfg, "llmgw")
@@ -1293,9 +1183,8 @@ func TestHandleChat_Failover_CostGuard_PrimaryKnown_CandidateUnknown_Skips(t *te
 	assert.Equal(t, int64(0), atomic.LoadInt64(&betaCalls))
 }
 
-// TestHandleChat_Failover_CostGuard_PrimaryUnknown_CandidateKnownNonZero_Skips
-// covers the operator's second unknown-pricing ruling: moving from
-// unbilled to billed is itself a spend increase.
+// TestHandleChat_Failover_CostGuard_PrimaryUnknown_CandidateKnownNonZero_Skips: moving from unbilled to billed
+// raises spend.
 func TestHandleChat_Failover_CostGuard_PrimaryUnknown_CandidateKnownNonZero_Skips(t *testing.T) {
 	var betaCalls int64
 	alphaSrv := jsonServer(http.StatusInternalServerError, `{"error":{"message":"down","type":"server_error"}}`)
@@ -1316,9 +1205,8 @@ func TestHandleChat_Failover_CostGuard_PrimaryUnknown_CandidateKnownNonZero_Skip
 	assert.Equal(t, int64(0), atomic.LoadInt64(&betaCalls))
 }
 
-// TestHandleChat_Failover_CostGuard_PrimaryUnknown_CandidateKnownZero_Allows
-// covers the ruling's own stated exception: a candidate that is known,
-// explicit free can never be more expensive than an unknown amount.
+// TestHandleChat_Failover_CostGuard_PrimaryUnknown_CandidateKnownZero_Allows: a known-free candidate cannot cost
+// more than an unknown amount.
 func TestHandleChat_Failover_CostGuard_PrimaryUnknown_CandidateKnownZero_Allows(t *testing.T) {
 	alphaSrv := jsonServer(http.StatusInternalServerError, `{"error":{"message":"down","type":"server_error"}}`)
 	defer alphaSrv.Close()
@@ -1337,9 +1225,7 @@ func TestHandleChat_Failover_CostGuard_PrimaryUnknown_CandidateKnownZero_Allows(
 	assert.Equal(t, http.StatusOK, rec.Code, "a known-zero candidate can never be more expensive than an unknown primary, body=%s", rec.Body.String())
 }
 
-// TestHandleChat_Failover_CostGuard_BothUnknown_Allows and
-// TestHandleChat_Failover_CostGuard_BothKnownZero_Allows cover the
-// ruling's "equal, so allowed" cases.
+// Both unknown, or both zero, counts as equal and is allowed.
 func TestHandleChat_Failover_CostGuard_BothUnknown_Allows(t *testing.T) {
 	alphaSrv := jsonServer(http.StatusInternalServerError, `{"error":{"message":"down","type":"server_error"}}`)
 	defer alphaSrv.Close()
@@ -1374,14 +1260,8 @@ func TestHandleChat_Failover_CostGuard_BothKnownZero_Allows(t *testing.T) {
 	assert.Equal(t, http.StatusOK, rec.Code, "both known-zero must be treated as equal, body=%s", rec.Body.String())
 }
 
-// TestHandleChat_Failover_CostGuard_PerProviderPricingOverride_RealShape is
-// the requested production-shape case: the SAME bare model id
-// (a real, built-in-priced model — "gpt-5") served by two providers,
-// where alpha has NO override (resolves via the built-in table) and beta
-// has an operator-set per-provider override making it dearer on the
-// canonical "beta/gpt-5" key. Proves the guard resolves pricing through
-// the exact canonical-then-bare path unifiedCostMicros itself uses, not
-// a parallel, simplified notion of price — the whole point of ruling 1.
+// TestHandleChat_Failover_CostGuard_PerProviderPricingOverride_RealShape: the guard resolves prices as
+// unifiedCostMicros does (canonical, then bare), so a "beta/gpt-5" override beats the built-in price.
 func TestHandleChat_Failover_CostGuard_PerProviderPricingOverride_RealShape(t *testing.T) {
 	const realModel = "gpt-5"
 	var betaCalls int64
@@ -1399,9 +1279,7 @@ func TestHandleChat_Failover_CostGuard_PerProviderPricingOverride_RealShape(t *t
 	cfg.Users = &UsersConfig{Inline: []*UserConfig{{Name: "alice", Group: "default", APIKey: "sk-alice", Limits: &LimitsConfig{}}}}
 	yes := true
 	cfg.Failover = FailoverConfig{Enabled: &yes}
-	// Only beta gets a per-provider override — alpha resolves gpt-5's
-	// price from builtinPricing instead, exactly the real production
-	// shape a per-provider Pricing override produces.
+	// alpha takes gpt-5's price from builtinPricing.
 	builtin := builtinPricing[realModel]
 	cfg.Pricing = map[string]*ModelPricing{
 		"beta/" + realModel: {InputPerM: builtin.InputPerM * 10, OutputPerM: builtin.OutputPerM * 10},
@@ -1425,7 +1303,7 @@ func TestHandleChat_Failover_CostGuard_PerProviderPricingOverride_RealShape(t *t
 	assert.Contains(t, logOutput, realModel)
 }
 
-// --- adversarial-review regressions (F1-F4, F6, F7) ---
+// --- failover with side effects across candidates ---
 
 // TestHandleChat_Failover_F1_StreamOptionsNotLeakedAcrossCandidates: the openai adapter sets
 // stream_options.include_usage on req in place, so each candidate needs its own copy, else the client gets a
@@ -1454,8 +1332,7 @@ func TestHandleChat_Failover_F1_StreamOptionsNotLeakedAcrossCandidates(t *testin
 	h, err := New(context.Background(), next, cfg, "llmgw")
 	require.NoError(t, err)
 
-	// The client explicitly does NOT set stream_options at all — it
-	// never asked for usage in the stream.
+	// The client sets no stream_options.
 	body := map[string]any{"model": "shared", "stream": true, "messages": []any{map[string]any{"role": "user", "content": "hi"}}}
 	req := newUnifiedRequest(t, http.MethodPost, "/v1/chat/completions", "sk-alice", body)
 	rw := newRecordingWriter()
@@ -1476,13 +1353,8 @@ func TestHandleChat_Failover_F2_StaleSSEHeadersDoNotSurviveToPlainResponse(t *te
 		require.True(t, ok)
 		conn, _, hjErr := hj.Hijack()
 		if hjErr == nil {
-			// Closing a hijacked chunked-encoding connection with no
-			// terminating chunk produces a genuine "unexpected EOF" on
-			// the client's read side (verified empirically), not a
-			// clean end-of-stream — readSSE returns that as a real
-			// error without ever dispatching an event, so
-			// sw.writeData/sw.WriteHeader is never reached even though
-			// newSSEWriter already staged its three headers.
+			// Closing without the last chunk gives an unexpected EOF, so readSSE fails before any event and nothing is
+			// written, although newSSEWriter already staged its headers.
 			_ = conn.Close()
 		}
 	}))
@@ -1527,9 +1399,7 @@ func TestHandleChat_Failover_DefaultPath_PreservesPreexistingResponseHeaders(t *
 		body := map[string]any{"model": "gpt-test", "messages": []any{map[string]any{"role": "user", "content": "hi"}}}
 		req := newUnifiedRequest(t, http.MethodPost, "/v1/chat/completions", "sk-alice", body)
 		rec := httptest.NewRecorder()
-		// Simulates an EARLIER Traefik middleware in the chain (CORS,
-		// HSTS, request-id, ...) that already staged headers on the
-		// SAME underlying ResponseWriter before this plugin ever ran.
+		// Headers set by an earlier Traefik middleware on the same ResponseWriter.
 		rec.Header().Set("Access-Control-Allow-Origin", "*")
 		rec.Header().Set("X-Preexisting-Mw", "keepme")
 		h.ServeHTTP(rec, req)
@@ -1673,11 +1543,9 @@ func TestHandleChat_Failover_F6_RetryAttemptsDoNotOpenBreakerOnOneRequest(t *tes
 	h.ServeHTTP(rec, req)
 	require.Equal(t, http.StatusOK, rec.Code, "must still fail over to beta after alpha's own retries are exhausted")
 
-	// retry.attempts=3 means 4 raw HTTP attempts against alpha for this
-	// ONE client request (retryPolicy's own doc comment, retry.go).
+	// retry.attempts=3 gives 4 upstream attempts for one client request.
 	require.Equal(t, int64(4), atomic.LoadInt64(&alphaCalls))
-	// The request-health gate must still read this as exactly ONE
-	// failure, not four — well below requestBreakerFailureThreshold (3).
+	// They count as one failure, below requestBreakerFailureThreshold.
 	assert.True(t, gw.failoverHealth.healthy("alpha"), "one client request's internal retries must count as one outcome for the request-health gate, not one per raw attempt")
 }
 
@@ -1702,11 +1570,7 @@ func TestHandleChat_Failover_F7_CachedFailoverResponse_NeverHitsDeadPrimary(t *t
 
 	reqBody := map[string]any{"model": "shared", "messages": []any{map[string]any{"role": "user", "content": "hi"}}}
 
-	// Drive enough requests to trip alpha's OWN request-health breaker.
-	// beta's response is cached after the first of these, so alphaCalls
-	// keeps climbing (alpha itself is still healthy enough to be tried
-	// every time) while betaCalls stops climbing once its cache entry
-	// exists.
+	// Trip alpha's breaker. beta's reply is cached after the first request, while alpha is still tried every time.
 	for i := 0; i < requestBreakerFailureThreshold; i++ {
 		req := newUnifiedRequest(t, http.MethodPost, "/v1/chat/completions", "sk-alice", reqBody)
 		rec := httptest.NewRecorder()
@@ -1716,9 +1580,7 @@ func TestHandleChat_Failover_F7_CachedFailoverResponse_NeverHitsDeadPrimary(t *t
 	require.Equal(t, int64(requestBreakerFailureThreshold), atomic.LoadInt64(&alphaCalls))
 	require.Equal(t, int64(1), atomic.LoadInt64(&betaCalls), "beta's own cache entry must absorb every request after the first")
 
-	// One more request: alpha is now request-unhealthy and must be
-	// excluded from the candidate list entirely — it must not be dialed
-	// a further time just to discover beta's cache entry.
+	// alpha is now unhealthy and must not be dialed again on the way to the cached reply.
 	req := newUnifiedRequest(t, http.MethodPost, "/v1/chat/completions", "sk-alice", reqBody)
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
@@ -1769,12 +1631,8 @@ func TestHandleChat_Failover_HealthyPrimaryNeverServedFromAnotherCandidatesCache
 	assert.NotContains(t, logOutput, "failing over", "no failover happened, so no failover log line may appear")
 }
 
-// TestHandleChat_Failover_SingleProvider_UpstreamError_BehavesExactlyAsBefore
-// pins the "single-provider deployment behaves exactly as before"
-// requirement explicitly for this branch, with failover left at its
-// (now disabled) default: with no second candidate to try, an upstream
-// error must be returned to the client unchanged, identical to v0.1
-// behavior, regardless of the enabled switch either way.
+// TestHandleChat_Failover_SingleProvider_UpstreamError_BehavesExactlyAsBefore: with one provider, an upstream
+// error is returned unchanged.
 func TestHandleChat_Failover_SingleProvider_UpstreamError_BehavesExactlyAsBefore(t *testing.T) {
 	srv := jsonServer(http.StatusTooManyRequests, `{"error":{"message":"rate limited upstream","type":"rate_limit_error"}}`)
 	defer srv.Close()
@@ -1804,13 +1662,8 @@ func TestHandleChat_Failover_SingleProvider_UpstreamError_BehavesExactlyAsBefore
 	assert.Equal(t, "upstream_error", out.Error.Type)
 }
 
-// TestHandleChat_Failover_DefaultConfig_ByteIdenticalToPreFailover is the
-// regression test for the coordinator's default-off ruling: a Config that
-// never mentions "failover" at all — the shape of every config written
-// before this feature existed, and the shape most operators keep using
-// after upgrading without opting in — must behave byte-identically to
-// having no failover code at all. Would FAIL if validateFailoverConfig's
-// default reverted to enabled.
+// TestHandleChat_Failover_DefaultConfig_ByteIdenticalToPreFailover: a config without "failover" must behave as
+// if failover did not exist.
 func TestHandleChat_Failover_DefaultConfig_ByteIdenticalToPreFailover(t *testing.T) {
 	var betaCalls int64
 	alphaSrv := jsonServer(http.StatusInternalServerError, `{"error":{"message":"down","type":"server_error"}}`)
@@ -1825,8 +1678,7 @@ func TestHandleChat_Failover_DefaultConfig_ByteIdenticalToPreFailover(t *testing
 	}
 	cfg.Groups = map[string]*GroupConfig{"default": {}}
 	cfg.Users = &UsersConfig{Inline: []*UserConfig{{Name: "alice", Group: "default", APIKey: "sk-alice", Limits: &LimitsConfig{}}}}
-	// cfg.Failover is deliberately left untouched — the zero value, what
-	// every config predating this feature has.
+	// cfg.Failover stays at its zero value.
 
 	next := http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})
 	h, err := New(context.Background(), next, cfg, "llmgw")
@@ -1854,7 +1706,7 @@ func TestHandleChat_Failover_DisabledPath_NeverTouchesRequestHealthTracker(t *te
 	}
 	cfg.Groups = map[string]*GroupConfig{"default": {}}
 	cfg.Users = &UsersConfig{Inline: []*UserConfig{{Name: "alice", Group: "default", APIKey: "sk-alice", Limits: &LimitsConfig{}}}}
-	// cfg.Failover left at its zero value: disabled, the common case.
+	// cfg.Failover is zero: disabled.
 
 	next := http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})
 	h, err := New(context.Background(), next, cfg, "llmgw")
@@ -1874,8 +1726,6 @@ func TestHandleChat_Failover_DisabledPath_NeverTouchesRequestHealthTracker(t *te
 	assert.Equal(t, 0, stateCount, "the disabled path must never record into requestHealthTracker at all, even for a failing provider")
 }
 
-// TestHandleChat_Failover_ExplicitlyDisabled_5xxNeverFallsThrough proves
-// the on/off switch actually gates the behavior end to end.
 func TestHandleChat_Failover_ExplicitlyDisabled_5xxNeverFallsThrough(t *testing.T) {
 	var betaCalls int64
 	alphaSrv := jsonServer(http.StatusInternalServerError, `{"error":{"message":"down","type":"server_error"}}`)
@@ -1899,17 +1749,8 @@ func TestHandleChat_Failover_ExplicitlyDisabled_5xxNeverFallsThrough(t *testing.
 	assert.Equal(t, int64(0), atomic.LoadInt64(&betaCalls))
 }
 
-// TestHandleChat_Failover_ContextDeadlineExceeded_ClassifiedEligible_
-// AndRecordsHealthFailure proves timeout classification end to end
-// through the SAME mechanism recordProviderAttempt already uses
-// (isDeadlineExceeded) — see this test file's package-level note on why a
-// full "alpha times out, beta still serves" HTTP scenario cannot be
-// demonstrated: every candidate in one logical request shares ONE
-// request context, so once that context's own deadline is what makes
-// alpha's failure a genuine timeout, zero budget remains for any
-// subsequent candidate. This proves the half that IS achievable and
-// correct: alpha's attempt is recorded as a request-health failure
-// exactly like a plain connection error would be.
+// TestHandleChat_Failover_ContextDeadlineExceeded_RecordsRequestHealthFailure: all candidates share one request
+// context, so a timeout leaves beta no budget. The test checks only that alpha's failure is recorded.
 func TestHandleChat_Failover_ContextDeadlineExceeded_RecordsRequestHealthFailure(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		time.Sleep(300 * time.Millisecond)
@@ -1924,7 +1765,7 @@ func TestHandleChat_Failover_ContextDeadlineExceeded_RecordsRequestHealthFailure
 	}
 	cfg.Groups = map[string]*GroupConfig{"default": {}}
 	cfg.Users = &UsersConfig{Inline: []*UserConfig{{Name: "alice", Group: "default", APIKey: "sk-alice", Limits: &LimitsConfig{}}}}
-	// Opt in: request health is recorded only with failover enabled.
+	// Request health is recorded only with failover enabled.
 	yes := true
 	cfg.Failover = FailoverConfig{Enabled: &yes}
 	next := http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})
@@ -1951,35 +1792,25 @@ func TestHandleChat_Failover_ContextDeadlineExceeded_RecordsRequestHealthFailure
 	assert.Equal(t, 1, failures, "the deadline-exceeded attempt must be classified as a request-health failure, not silently ignored")
 }
 
-// capturedStderr holds the state captureStderrStart needs to hand back to
-// captureStderrStop — the same os.Pipe swap
-// TestHandleChat_MidStreamUpstreamDrop_NoTrailingEnvelope already uses in
-// routes_unified_test.go, factored out here so the table-driven fallthrough
-// test above can capture the 404 loud-log assertion per sub-test.
+// capturedStderr is the os.Pipe state between captureStderrStart and captureStderrStop.
 type capturedStderr struct {
 	orig *os.File
 	pr   *os.File
 	pw   *os.File
 }
 
-// captureStderrStart redirects os.Stderr to an in-memory pipe. Callers
-// must not run this concurrently with another goroutine writing to
-// os.Stderr in the SAME process (the same constraint the existing
-// mid-stream-drop test already accepts) — every caller in this file runs
-// its captured request synchronously, sequentially, never inside
-// t.Parallel().
+// captureStderrStart redirects os.Stderr into a pipe. os.Stderr is process-wide, so callers must not use it in
+// parallel tests.
 func captureStderrStart() capturedStderr {
 	orig := os.Stderr
 	pr, pw, err := os.Pipe()
 	if err != nil {
-		panic(err) // os.Pipe failing is not a condition any test here can meaningfully recover from
+		panic(err) // os.Pipe failing is not recoverable in a test
 	}
 	os.Stderr = pw
 	return capturedStderr{orig: orig, pr: pr, pw: pw}
 }
 
-// captureStderrStop restores os.Stderr and returns everything written to
-// it since the matching captureStderrStart call.
 func captureStderrStop(c capturedStderr) string {
 	os.Stderr = c.orig
 	_ = c.pw.Close()
