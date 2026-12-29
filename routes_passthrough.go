@@ -15,18 +15,12 @@ import (
 	"time"
 )
 
-// maxPassthroughBytes caps a client passthrough request body: 32MiB,
-// generous enough for a native multimodal payload (audio, image, or a
-// large document) that the unified routes' 10MiB maxRequestBytes does not
-// need to accommodate, while still bounding memory against an oversized
-// or malicious body.
+// maxPassthroughBytes caps a client passthrough request body. It is larger than
+// maxRequestBytes so that native multimodal payloads fit.
 const maxPassthroughBytes = 32 << 20
 
-// maxAccountingTeeBytes caps how much of a non-streaming JSON response
-// body handlePassthrough tees off for best-effort usage accounting: 4MiB,
-// generous for a usage object even inside a very large chat response,
-// while the client-facing io.Copy streams every byte of the response —
-// of any size — without ever waiting for the full body to buffer first.
+// maxAccountingTeeBytes caps how much of a non-streaming JSON reply is copied
+// for usage accounting. The client still receives the whole reply, unbuffered.
 const maxAccountingTeeBytes = 4 << 20
 
 // maxAccountingTeeTotalBytes caps the bytes all concurrent accounting tees
@@ -42,20 +36,13 @@ var sseDataMarker = []byte("data:")
 
 var utf8BOM = []byte{0xEF, 0xBB, 0xBF}
 
-// maxModelPeekBytes caps how much of a passthrough request body
-// peekPassthroughModel reads to find a top-level "model" field: 64KiB
-// (security review fix, 2026-08-22, round 2). This is deliberately far
-// smaller than maxPassthroughBytes: a legitimate LLM request always
-// carries "model" in its first bytes, so 64KiB is generous headroom
-// ahead of it while bounding memory to a small constant regardless of how
-// large the rest of the body (a long messages/documents array) is. The
-// body is never fully buffered to find this — see peekPassthroughModel's
-// own doc comment for the io.MultiReader restoration that lets the
-// remainder stream straight to the upstream, unread by this gateway.
+// maxModelPeekBytes caps how much of a passthrough body peekPassthroughModel
+// reads to find the top-level "model" field. The rest streams to the upstream
+// unread.
 //
-// OPERATOR CONTRACT: for a group with a non-empty Models list, a request
-// whose path names no model (passthroughPathModel) and whose "model" field
-// does not appear within this window is DENIED (403), fail-closed.
+// Operator contract: for a group with a non-empty Models list, a request whose
+// path names no model and whose "model" field is not within this window is
+// denied with 403 (fail closed).
 const maxModelPeekBytes = 64 << 10
 
 // maxRefusedModelChars bounds caller-supplied model text in a refusal's
@@ -75,25 +62,11 @@ func shortenRefusedText(s string) string {
 	return strings.ToValidUTF8(s[:maxRefusedModelChars], "") + "..."
 }
 
-// passthroughBinaryContentTypePrefixes lists Content-Type prefixes
-// peekPassthroughModel treats as genuinely binary and never reads at all
-// (security review fix, 2026-08-22, round 2): multipart uploads
-// (parakeet-mlx's transcription passthrough shape) and raw audio/image/
-// video/octet-stream payloads carry no JSON "model" field to find, and
-// reading them would only cost memory for nothing.
+// passthroughBinaryContentTypePrefixes lists the Content-Types that
+// peekPassthroughModel never reads, because they carry no JSON "model" field.
 //
-// This is a SKIP-list, not an ALLOW-list — the deliberate inversion of
-// this gate's first version, which skipped the read unless Content-Type
-// contained "application/json". That allow-list shape let a client bypass
-// model enforcement outright merely by omitting Content-Type or sending
-// an unexpected value (e.g. "text/plain"): the reviewer measured a
-// {"model":"EXPENSIVE"} body reaching the upstream with a 200, because
-// the Content-Type check alone decided whether the check ran, and
-// Content-Type is entirely client-controlled. With a skip-list, every
-// Content-Type NOT matching one of these prefixes — including "text/plain"
-// and an ABSENT header — is inspected; the attacker no longer controls
-// whether the check runs, only (still) what non-binary Content-Type they
-// send.
+// It must stay a skip-list. Content-Type is client-controlled, so an allow-list
+// lets a client avoid model enforcement by omitting or changing it.
 var passthroughBinaryContentTypePrefixes = []string{
 	"multipart/",
 	"audio/",
@@ -114,10 +87,8 @@ func isPassthroughBinaryContentType(contentType string) bool {
 	return false
 }
 
-// hopByHopHeaders lists the RFC 7230 §6.1 hop-by-hop headers, stripped
-// from both the outgoing upstream request and the response copied back
-// to the client — they describe this one TCP hop, not the end-to-end
-// message, and must never be relayed by an intermediary.
+// hopByHopHeaders lists the RFC 7230 6.1 hop-by-hop headers, stripped from the
+// upstream request and from the reply.
 var hopByHopHeaders = map[string]bool{
 	"Connection":          true,
 	"Keep-Alive":          true,
@@ -129,45 +100,26 @@ var hopByHopHeaders = map[string]bool{
 	"Trailer":             true,
 }
 
-// gatewayCredentialHeaders are the client's own gateway-authentication
-// headers — auth.go's presentedKey reads exactly these two. Stripped from
-// the outgoing upstream request so a client's gateway API key never
-// reaches the upstream provider; adapter.injectAuth sets the provider's
-// own credential afterward.
+// gatewayCredentialHeaders are the client's gateway-authentication headers, as
+// auth.go's presentedKey reads them. They are stripped so the client's gateway
+// key never reaches a provider.
 var gatewayCredentialHeaders = map[string]bool{
 	"Authorization": true,
 	"X-Api-Key":     true,
 }
 
-// clientNegotiationHeaders are content-negotiation headers stripped from
-// the outgoing upstream request only, never from the response:
-// Accept-Encoding, so Go's http.Transport negotiates compression itself
-// and transparently decompresses the reply — per its documented contract,
-// that automatic decompression only happens when Transport itself added
-// the header, not when the caller (this gateway, forwarding the client's
-// own Accept-Encoding) set one explicitly. Without this strip, a client
-// that sends "Accept-Encoding: gzip" (every mainstream OpenAI SDK and
-// curl --compressed does) gets its exact header forwarded verbatim,
-// Transport hands back raw gzip bytes, and the accounting JSON parse in
-// handlePassthrough silently fails on binary it cannot decode.
+// clientNegotiationHeaders are stripped from the upstream request only.
+// http.Transport decompresses a reply only when it added Accept-Encoding
+// itself, so a forwarded one leaves gzip bytes that usage accounting cannot
+// parse.
 var clientNegotiationHeaders = map[string]bool{
 	"Accept-Encoding": true,
 }
 
-// dangerousClientHeaders lists exact-match client-supplied headers
-// stripped from the outgoing request on BOTH proxy paths (native provider
-// passthrough and the MCP/A2A target proxy) — additive to
-// hopByHopHeaders/gatewayCredentialHeaders/clientNegotiationHeaders,
-// never a full allowlist inversion (security+performance audit,
-// 2026-08-22). Each of these conveys a caller's identity, or a downstream
-// auth-proxy's own asserted identity for THIS gateway's inbound edge, and
-// has no legitimate client-to-LLM/MCP use once it reaches an upstream
-// provider or an in-cluster MCP server/A2A agent: handleTargetProxy's own
-// doc comment (mcp_a2a.go) already documents that a target trusts the
-// gateway's network position, not a caller-supplied identity header —
-// forwarding one of these would let a tenant impersonate a different
-// identity to that target instead of relying on auth.identify, which has
-// already established who the caller is.
+// dangerousClientHeaders are client headers stripped on both proxy paths
+// (provider passthrough and MCP/A2A target proxy). They assert an identity that
+// a target must not trust from a tenant: the target trusts the gateway's
+// network position, and auth.identify already set the caller.
 var dangerousClientHeaders = map[string]bool{
 	"Forwarded":       true,
 	"X-Remote-User":   true,
@@ -187,79 +139,29 @@ var dangerousClientHeaders = map[string]bool{
 	"X-Rewrite-Url":          true,
 }
 
-// dangerousClientHeaderPrefixes lists header-name PREFIXES (canonical
-// textproto casing — net/http's own canonicalization, matching
-// copyHeadersExcept's doc comment) stripped alongside
-// dangerousClientHeaders on both proxy paths: every X-Forwarded-*
-// (X-Forwarded-For, X-Forwarded-Host, X-Forwarded-User, ...) and X-Auth-*
-// (X-Auth-Request-Email, X-Auth-Request-User, ...) header a client sends
-// — the convention an in-cluster auth proxy (e.g. oauth2-proxy) uses to
-// assert identity to whatever it fronts. A tenant must never spoof that
-// convention simply by setting the header on their own request to this
-// gateway.
+// dangerousClientHeaderPrefixes are header-name prefixes (canonical casing)
+// stripped with dangerousClientHeaders. In-cluster auth proxies such as
+// oauth2-proxy assert identity with these, so a tenant must not set them.
 var dangerousClientHeaderPrefixes = []string{"X-Forwarded-", "X-Auth-", "X-Authentik-", "Cf-Access-"}
 
-// providerCredentialRetargetHeaders are additionally stripped from the
-// outgoing request on the NATIVE PROVIDER PASSTHROUGH path only (passed as
-// proxyUpstream's extraStrip; the MCP/A2A target proxy passes nil, since
-// it never carries a provider credential to retarget in the first place):
-// a tenant must not be able to redirect the operator's own upstream
-// billing/attribution away from what the adapter configured, by simply
-// setting these on their own request. anthropic-beta is included even
-// though it also carries genuine opt-in feature flags (e.g. prompt
-// caching) — an operator who wants to offer those through native
-// passthrough sets them on the provider's own adapter/config surface, not
-// by trusting an arbitrary client-supplied value straight onto the
-// operator's own key (security+performance audit, 2026-08-22).
+// providerCredentialRetargetHeaders are also stripped on the provider
+// passthrough path only, so a tenant cannot redirect billing or attribution
+// away from the operator's configuration. anthropic-beta is included although
+// it also carries feature flags. The MCP/A2A proxy carries no provider
+// credential and passes nil.
 var providerCredentialRetargetHeaders = map[string]bool{
 	"Openai-Organization": true,
 	"Openai-Project":      true,
 	"Anthropic-Beta":      true,
 }
 
-// dangerousResponseHeaders lists exact-match upstream RESPONSE headers
-// stripped before being relayed to the client (security review finding
-// 5, round 3, 2026-08-22; account-identity headers added, review-routes
-// finding 17, 2026-09 review) — additive to hopByHopHeaders, which
-// proxyUpstream already strips from both directions; this is the
-// RESPONSE-side counterpart to dangerousClientHeaders/
-// providerCredentialRetargetHeaders above, which already hardened the
-// REQUEST side. proxyUpstream copies every OTHER upstream response
-// header verbatim to the client — a raw reverse-proxy contract, not a
-// translation layer — but these let the upstream act on THIS gateway's
-// own origin, or leak the operator's own upstream account identity to
-// the tenant that made the request, an origin that also serves the
-// WAN-exposed /admin dashboard (admin.go): an upstream provider, or an
-// in-cluster MCP/A2A target reached with no credential trust boundary of
-// its own (handleTargetProxy's own doc comment, mcp_a2a.go — this strip
-// applies there too, since both callers share this one function), could
-// otherwise plant a Set-Cookie under the gateway's own domain, rewrite
-// the browser's security policy toward that domain via
-// Strict-Transport-Security/Content-Security-Policy, or — Openai-
-// Organization/Openai-Project/Anthropic-Organization-Id — echo the
-// operator's own upstream org/project id straight back to a tenant who
-// was never meant to see which account the gateway is billing against
-// (the request side already treats these same identifiers as sensitive:
-// providerCredentialRetargetHeaders above strips a tenant's own attempt
-// to SET them; this is the matching response-side strip so the
-// operator's real ids never round-trip back out either), merely by
-// returning it in a response this gateway was only ever asked to relay.
+// dangerousResponseHeaders are upstream reply headers that proxyUpstream never
+// relays, on provider and MCP/A2A paths alike. The gateway origin also serves
+// /admin, so an upstream must not set cookies or browser security policy for
+// it. The account ids would tell a tenant which operator account is billed.
 //
-// Deliberately a DENY-list, not an allowlist (unlike the request-side
-// dangerous-header strips, which are also deny-lists, for the same
-// reason): passthrough's whole purpose is exposing the provider's raw
-// response, including headers this gateway's own code never reads but a
-// client SDK does — grepping this repo for what it actually reads off a
-// response finds exactly two: Content-Type (every adapter's streaming/
-// non-streaming branch) and Retry-After (retry.go's OWN internal retry
-// decision on the unified routes, never read from a passthrough
-// response). Everything else — provider rate-limit telemetry headers
-// like x-ratelimit-remaining-requests/-tokens included — is opaque to
-// this gateway but commonly read by an external client's own SDK. An
-// allowlist would silently break that transparency for every header this
-// package does not already know to name; this narrow deny-list closes
-// exactly the origin-integrity and account-identity holes named above
-// without that cost.
+// It is a deny-list on purpose: client SDKs read other provider headers, such
+// as rate-limit telemetry, and passthrough must relay them.
 var dangerousResponseHeaders = map[string]bool{
 	"Set-Cookie":                true,
 	"Strict-Transport-Security": true,
@@ -282,23 +184,12 @@ func setRelayHardeningHeaders(h http.Header) {
 	h.Set("Content-Security-Policy", relayContentSecurityPolicy)
 }
 
-// dangerousResponseHeaderPrefixes strips every Access-Control-* header
-// (Access-Control-Allow-Origin, Access-Control-Allow-Credentials, ...)
-// an upstream response sets (security review finding 5, round 3,
-// 2026-08-22): an upstream provider or in-cluster MCP/A2A target has no
-// legitimate reason to dictate THIS gateway's own CORS policy toward
-// whatever browser called it — the gateway's own response to the client
-// is a separate origin boundary the upstream must never get to speak
-// for.
+// dangerousResponseHeaderPrefixes strips every upstream Access-Control-*
+// header: the CORS policy of the gateway origin belongs to the gateway.
 var dangerousResponseHeaderPrefixes = []string{"Access-Control-"}
 
-// stripHeaderPrefixes deletes every header in h whose canonical name
-// starts with one of prefixes — the prefix-matching half of the
-// dangerous-header strip copyHeadersExcept's own exact-match excepts
-// cannot express (security+performance audit, 2026-08-22): every
-// X-Forwarded-* and X-Auth-* header a client sends, regardless of its
-// exact suffix. Deleting the currently-visited (or a not-yet-visited) key
-// from a map mid-range is well-defined in Go and safe here.
+// stripHeaderPrefixes deletes every header in h whose canonical name starts
+// with one of prefixes. Deleting from a map during range is safe in Go.
 func stripHeaderPrefixes(h http.Header, prefixes []string) {
 	for k := range h {
 		for _, prefix := range prefixes {
@@ -310,11 +201,9 @@ func stripHeaderPrefixes(h http.Header, prefixes []string) {
 	}
 }
 
-// copyHeadersExcept copies every header in src to dst, skipping any key
-// present in any of excepts. Header keys from both an *http.Request
-// parsed off the wire and an *http.Response parsed by the client's
-// Transport are already canonicalized by net/http, so a plain map lookup
-// against the canonical names above is exact.
+// copyHeadersExcept copies every header in src to dst except the keys in any of
+// excepts. net/http canonicalizes parsed header keys, so an exact map lookup
+// matches.
 func copyHeadersExcept(dst, src http.Header, excepts ...map[string]bool) {
 	for k, vs := range src {
 		skip := false
@@ -343,20 +232,11 @@ func connectionNamedHeaders(h http.Header) map[string]bool {
 	return named
 }
 
-// passthroughRoute splits path into a candidate provider name and the
-// remaining rest path, per the native passthrough convention
-// "/{providerName}/{rest...}". Callers must pass path as
-// r.URL.EscapedPath(), never the decoded r.URL.Path: a decoded path
-// collapses a client's percent-encoded "%2f" into a literal "/" before it
-// ever reaches this split, silently turning what the client sent as one
-// opaque path segment into extra routing segments (and, downstream, into
-// a "#" that would truncate the rest of the upstream URL at a fragment
-// boundary if the encoded byte were "%23"). ok is false for an empty or
-// "/"-only path, which carries no candidate provider name at all — the
-// caller falls through to its next-route/404 handling in that case.
-// passthroughRoute makes no claim the returned providerName is actually
-// configured; the caller checks that against g.adapters before treating
-// the request as passthrough.
+// passthroughRoute splits "/{providerName}/{rest...}". Pass
+// r.URL.EscapedPath(), never r.URL.Path: decoding turns "%2f" into a routing
+// separator and "%23" into a fragment that truncates the upstream URL. ok is
+// false for an empty or "/" path. The caller must check that the provider is
+// configured.
 func passthroughRoute(path string) (string, string, bool) {
 	trimmed := strings.TrimPrefix(path, "/")
 	if trimmed == "" {
@@ -369,67 +249,15 @@ func passthroughRoute(path string) (string, string, bool) {
 	return providerName, rest, true
 }
 
-// hasTraversalSegment reports whether rest, once percent-decoded and
-// normalized, contains a path segment that resolves to exactly "..".
-// rest is still in its escaped form here (see passthroughRoute) — decoding it
-// is a validation-only step, never used to build the outgoing upstream
-// URL, so a legitimate percent-encoded segment (e.g. "a%2Fb" naming a
-// literal "a/b" resource) still reaches the upstream exactly as the
-// client sent it. Checking the decoded form, not the escaped one, is what
-// catches an encoded traversal attempt like "..%2f..%2fsecret": as a
-// single escaped segment it has no literal "/" for a naive split to
-// catch, but a permissive upstream server decoding that same "%2f"
-// itself would read it as "../../secret" — this check rejects it here
-// instead. A rest that fails to url.PathUnescape at all is rejected too:
-// a malformed percent-encoding is not a path this gateway can reason
-// about safely.
+// hasTraversalSegment reports whether rest, still escaped, can resolve to a
+// ".." segment on an upstream. The decoding here is for validation only: the
+// upstream URL keeps the client's encoding.
 //
-// Round 3 (security review, 2026-08-22) closes three further bypasses the
-// single-pass decode-and-split above missed, each measured against a
-// real upstream convention:
-//
-//   - Path parameters ("..;/x", the Tomcat/Spring RFC 3986 §3.3
-//     convention): a segment's own identity is everything BEFORE its
-//     first ";" — an upstream honoring that convention resolves
-//     "..;foo=bar" identically to "..". Every segment has its
-//     ";"-suffix stripped before the ".." comparison below.
-//
-//   - Backslash normalization ("..%5c..%5cx", decoding to "..\..\x"):
-//     Windows/.NET and other backslash-normalizing upstreams treat "\"
-//     as an equivalent path separator. The fully decoded string has
-//     every "\" replaced with "/" before splitting, so a segment
-//     hidden behind a backslash is caught the same as one behind "/".
-//
-//   - Double-encoding ("%252e%252e/x"): one url.PathUnescape pass
-//     decodes this to "%2e%2e/x" — still containing "%", meaning a
-//     SECOND decode pass (which this function deliberately never
-//     performs — attempting one only invites indefinite re-encoding)
-//     would reveal a hidden "..". Rather than decode again, a rest that
-//     still contains "%" after the one legitimate unescape pass is
-//     rejected outright — fail closed on ambiguity, matching this
-//     function's existing rule for a rest that fails to unescape at
-//     all.
-//
-//     CORRECTED (round 3, 2026-08-22 review): this rule's own comment
-//     used to say it "rejects an intentionally double-encoded %25" —
-//     that is not quite right and overstated the certainty. "%25" is
-//     the CORRECT, single, standards-conforming encoding of a literal
-//     "%" character (RFC 3986). After exactly one unescape pass, a
-//     legitimately single-encoded literal "%" is byte-for-byte
-//     indistinguishable from a genuinely double-encoded sequence (e.g.
-//     "%252e") that would reveal a hidden "..%2e" on a second pass —
-//     there is no way to tell them apart from the decoded bytes alone.
-//     The false-positive cost is real and known: a rest like
-//     "v1/100%25done" (a literal "100%done" resource path) decodes once
-//     to "v1/100%done", still contains "%", and is rejected here even
-//     though the ORIGINAL request carried no traversal attempt at all.
-//     Fail-closed on this ambiguity is still the correct call — refusing
-//     an occasional legitimate literal "%" is a far smaller cost than
-//     admitting a real double-encoded traversal — but the comment should
-//     not have implied the rejected input was provably malicious.
-//
-// Literal ".." and single-encoded "..%2f" keep their existing, already
-// correct behavior — both still resolve to a segment of exactly "..".
+// It rejects what a permissive upstream can read as "..": encoded slashes, ";"
+// path parameters (Tomcat and Spring ignore them), backslashes (some servers
+// treat them as "/"), and any "%" left after one unescape, which can hide
+// double encoding. That last rule also refuses a legitimate literal "%25"; fail
+// closed. A rest that does not unescape is rejected too.
 func hasTraversalSegment(rest string) bool {
 	decoded, err := url.PathUnescape(rest)
 	if err != nil {
@@ -450,19 +278,14 @@ func hasTraversalSegment(rest string) bool {
 	return false
 }
 
-// cappedAccountingBuffer is an io.Writer that accumulates up to
-// maxAccountingTeeBytes of a response body, then silently discards the
-// rest while still reporting every byte as written. It is the accounting
-// side of an io.TeeReader wrapped around a non-streaming JSON response
-// body in handlePassthrough: the client-facing io.Copy reads the real
-// response (of any size) through the tee, and this buffer only ever
-// retains the first maxAccountingTeeBytes of it for a best-effort usage
-// parse afterward. truncated records whether the cap was hit, so the
-// caller knows a parse would only fail on cut-off JSON and skips it.
-// Bytes the buffer does not store also feed a rolling tail of
-// sseAccountingTailBytes, so a trailing usage object stays readable. The
-// tail sits outside teeBudget: under 2*sseAccountingTailBytes retained per
-// truncated reply, with the allocation peaking above that during a trim.
+// cappedAccountingBuffer is the accounting side of the io.TeeReader around a
+// non-streaming JSON reply. It stores the first maxAccountingTeeBytes and keeps
+// a rolling tail of sseAccountingTailBytes from the rest, so a trailing usage
+// object stays readable. truncated records that the cap was hit, so the caller
+// skips a full parse of cut-off JSON.
+//
+// The tail is outside teeBudget: under 2*sseAccountingTailBytes retained per
+// truncated reply.
 type cappedAccountingBuffer struct {
 	budget    *teeBudget
 	tail      []byte
@@ -472,10 +295,8 @@ type cappedAccountingBuffer struct {
 	truncated bool
 }
 
-// teeBudget bounds the bytes every in-flight accounting tee may hold at
-// once, so N concurrent large responses cannot add up to N x
-// maxAccountingTeeBytes. Counters use the sync/atomic function forms, the
-// style this package already uses under Yaegi.
+// teeBudget bounds the bytes that all in-flight accounting tees hold together.
+// It uses the sync/atomic function forms for Yaegi.
 type teeBudget struct {
 	used  int64
 	limit int64
@@ -508,13 +329,8 @@ func (c *cappedAccountingBuffer) release() {
 	c.reserved = 0
 }
 
-// Write implements io.Writer. It always reports success for the full
-// input length — even once truncated is set and further bytes are being
-// discarded — because this type is driven by io.TeeReader, whose Read
-// aborts the underlying copy with an error the moment a tee Write returns
-// anything short of len(p); silently dropping bytes past the cap must
-// never disrupt the real, client-facing copy this buffer is only
-// observing.
+// Write always reports the full length: io.TeeReader aborts the client copy on
+// a short write.
 func (c *cappedAccountingBuffer) Write(p []byte) (int, error) {
 	n := len(p)
 	if c.truncated {
@@ -554,9 +370,9 @@ func (c *cappedAccountingBuffer) addTail(p []byte) {
 	c.overflow += int64(len(p))
 }
 
-// scanTail returns the bytes that end the reply: the tail, preceded by the
-// end of the stored head when the tail still follows the head without a gap,
-// so a usage object that straddles the cap stays readable.
+// scanTail returns the end of the reply: the tail, preceded by the end of the
+// stored head when no bytes are missing between them, so a usage object that
+// straddles the cap stays readable.
 func (c *cappedAccountingBuffer) scanTail() []byte {
 	if c.overflow != int64(len(c.tail)) {
 		return lastTailBytes(c.tail)
@@ -574,11 +390,9 @@ func (c *cappedAccountingBuffer) scanTail() []byte {
 // Write did not store in buf.
 func (c *cappedAccountingBuffer) tailBytes() []byte { return lastTailBytes(c.tail) }
 
-// appendRollingTail appends p to tail, keeping at least the last
-// sseAccountingTailBytes (up to twice that before a trim; read it via
-// lastTailBytes). It copies p. When p alone reaches the cap, the result
-// is p's own last sseAccountingTailBytes, which bounds memory for a single
-// oversized write.
+// appendRollingTail appends a copy of p to tail and keeps at least the last
+// sseAccountingTailBytes, at most twice that; read it with lastTailBytes. A p
+// that alone reaches the cap replaces the tail.
 func appendRollingTail(tail, p []byte) []byte {
 	if len(p) >= sseAccountingTailBytes {
 		return append(tail[:0], p[len(p)-sseAccountingTailBytes:]...)
@@ -597,22 +411,20 @@ func lastTailBytes(tail []byte) []byte {
 	return tail
 }
 
-// sseAccountingBuffer is an io.Writer that reads usage from an SSE response
-// body as it passes. It drives an io.TeeReader around the client-facing copy,
-// so Write always reports success for the full input.
+// sseAccountingBuffer reads usage from an SSE reply as it passes through the
+// io.TeeReader around the client copy, so Write always reports success.
 type sseAccountingBuffer struct {
 	budget *teeBudget
-	// The fields below parse usage as the stream passes, so that a final event
-	// of any size is read. typeName selects the provider's shapes.
+	// These fields parse usage during the stream, so a final event of any size
+	// is read. typeName selects the provider's shapes.
 	typeName string
 	model    string
 	event    string
 	// line is the unfinished line, data the open event's joined data lines.
 	line []byte
 	data []byte
-	// events counts "data:" markers across all writes, for a completion
-	// estimate when no usage arrives. A marker split across two writes is
-	// missed; that is acceptable for an estimate.
+	// events counts "data:" markers as a completion estimate when no usage
+	// arrives. A marker split across two writes is missed.
 	events   int64
 	outBytes int64
 	reserved int64
@@ -654,8 +466,8 @@ func (b *sseAccountingBuffer) parse(p []byte) {
 	}
 }
 
-// addLine extends the unfinished line. Past the event bound, or when the tee
-// budget is spent, only the event's tail is kept.
+// addLine extends the unfinished line. Past the event bound, or without tee
+// budget, only the event's tail is kept.
 func (b *sseAccountingBuffer) addLine(p []byte) {
 	if !b.over {
 		size := int64(len(b.data) + len(b.line) + len(p))
@@ -839,11 +651,9 @@ func tailEventUsage(typeName string, tail []byte) (usage, bool) {
 	return usage{}, false
 }
 
-// passthroughUsagePayload captures every shape the three provider types'
-// native non-streaming JSON responses report token usage in, plus the
-// optional top-level "model" field OpenAI- and Anthropic-shaped responses
-// carry (Gemini's native response carries neither "model" nor any of the
-// URL-supplied model id).
+// passthroughUsagePayload covers the non-streaming usage shapes of the three
+// native provider types. Gemini carries no "model" field, because the model id
+// is in the URL.
 type passthroughUsagePayload struct {
 	// Response carries the Responses API's nested object on streaming
 	// events such as response.completed.
@@ -858,15 +668,9 @@ type passthroughUsagePayload struct {
 		CompletionTokens int64 `json:"completion_tokens"`
 		InputTokens      int64 `json:"input_tokens"`
 		OutputTokens     int64 `json:"output_tokens"`
-		// CacheCreationInputTokens/CacheReadInputTokens (item 6 fix,
-		// 2026-08-22 review — applied "for the anthropic provider
-		// generally", not only translate_anthropic.go's own
-		// anthropicUsagePayload): Anthropic's native passthrough
-		// response reports these two prompt-cache counters separately
-		// from InputTokens, and extractPassthroughUsage's own
-		// providerTypeAnthropic case folds them in below so a
-		// cache-heavy caller's usage is not silently under-billed on
-		// this route either.
+		// Anthropic reports the two prompt-cache counters apart from
+		// InputTokens. extractPassthroughUsage adds them, so cached calls are
+		// not under-billed.
 		CacheCreationInputTokens int64 `json:"cache_creation_input_tokens"`
 		CacheReadInputTokens     int64 `json:"cache_read_input_tokens"`
 
@@ -920,19 +724,10 @@ func decodeGeminiArrayUsage(body []byte) (passthroughUsagePayload, error) {
 	return passthroughUsagePayload{}, nil
 }
 
-// extractPassthroughUsage best-effort parses body as one of the three
-// provider types' native non-streaming JSON response shapes, returning
-// its reported token usage and model id, keyed by typeName (one of
-// providerTypeOpenAI/Anthropic/Gemini). The returned error is body's own
-// json.Unmarshal error, when decoding failed — the caller logs it rather
-// than discarding it, since a body that should have been JSON (its
-// Content-Type said so) but did not decode as JSON is worth knowing
-// about, not silently swallowing. Usage and model still come back as
-// their best-effort zero/fallback values in that case: a zero usage is a
-// no-op for the caller's account call, not a wrong charge. The model id
-// falls back to "unknown/"+providerName when the response carries no
-// "model" field of its own, which is always true for Gemini's native
-// response.
+// extractPassthroughUsage returns the usage and model of a native non-streaming
+// reply, by typeName. On a decode error it returns zero usage (no charge is
+// recorded) and the error for the caller to log. The model falls back to
+// "unknown/"+providerName, which is always the case for Gemini.
 func extractPassthroughUsage(typeName, providerName string, body []byte) (usage, string, error) {
 	var payload passthroughUsagePayload
 	var err error
@@ -966,16 +761,15 @@ func extractPassthroughUsage(typeName, providerName string, body []byte) (usage,
 	}
 }
 
-// maxKeyDecodeAttempts bounds the candidate decodes of closedTailUsage: a
-// failed decode rescans to the end of the tail, so unbounded attempts over
-// nested keys are quadratic. More nested usage keys than this after the
-// real one exhaust it, and the caller falls back to the estimate.
+// maxKeyDecodeAttempts bounds closedTailUsage: each failed decode rescans to
+// the end, so unbounded attempts on nested keys are quadratic. When it runs
+// out, the caller uses the estimate.
 const maxKeyDecodeAttempts = 16
 
-// usageFromDoc decodes doc as one top-level object (or, when array is set, an
-// array of objects) and returns the usage of the last element that carries
-// usageKey. Only the top level is read, and an unrelated field of another
-// type does not reject the figures. version is that element's modelVersion.
+// usageFromDoc decodes doc as one object, or an array of objects when array is
+// set, and returns the usage and modelVersion of the last element that carries
+// usageKey. It reads the top level only, so an unrelated field of another type
+// does not reject the figures.
 func usageFromDoc(typeName, providerName string, doc []byte, array bool, usageKey string) (usage, string, bool) {
 	var elems []map[string]json.RawMessage
 	if array {
@@ -1020,12 +814,10 @@ func usageFromDoc(typeName, providerName string, doc []byte, array bool, usageKe
 	return zero, zeroVersion, zeroFound
 }
 
-// closedTailUsage reads the usage of a reply from its tail alone. Every
-// `"usage":` key position is a candidate; the bytes from there to the end,
-// prefixed with `{` (`[{` for a Gemini array reply), must decode as one whole
-// document. A usage nested in another object leaves the parent's closing
-// brace over, a reply cut short never closes, and neither is accepted. The
-// last candidate that closes wins.
+// closedTailUsage reads usage from the tail alone. From each `"usage":`
+// position, the rest prefixed with `{` (`[{` for a Gemini array) must decode as
+// one whole document. That rejects nested usage objects and cut-off replies.
+// The last candidate that closes wins.
 func closedTailUsage(typeName, providerName string, tail []byte, usageKey string, array bool) (usage, string, bool) {
 	needle := []byte(`"` + usageKey + `"`)
 	prefix := []byte("{")
@@ -1169,12 +961,10 @@ func firstNonSpace(b []byte) byte {
 	return 0
 }
 
-// extractTruncatedJSONUsage reads the usage of a JSON reply that outgrew the
-// accounting tee: head is the stored prefix, tail the last bytes. A usage
-// that closes the reply in the tail wins, then a top-level usage inside the
-// head. A reply whose copy was cut short (complete false) never closes, so
-// its tail proves nothing and only the head counts. Zero usage when neither
-// exists, which sends the caller to its estimate.
+// extractTruncatedJSONUsage reads usage from a JSON reply larger than the
+// accounting tee. A usage that closes the reply in the tail wins, then a
+// top-level usage in the head. A cut copy (complete false) never closes, so
+// only the head counts. Zero usage sends the caller to its estimate.
 func extractTruncatedJSONUsage(typeName, providerName string, head, tail []byte, complete bool) (usage, string) {
 	usageKey := "usage"
 	if typeName == providerTypeGemini {
@@ -1318,45 +1108,17 @@ func applySSEUsage(typeName string, ev sseEvent, u *usage, model *string) {
 	}
 }
 
-// peekPassthroughModel reads at most maxModelPeekBytes of a passthrough
-// request body to find its top-level "model" field, then restores r.Body
-// to stream the ORIGINAL, complete body to the upstream unchanged — the
-// bytes already read prepended (io.MultiReader) to whatever remains
-// unread on the real r.Body, never fully buffered in memory (security
-// review fix, 2026-08-22, round 2: the first version buffered the whole
-// body, up to 32MiB, into memory before forwarding it).
+// peekPassthroughModel reads at most maxModelPeekBytes of the body to find the
+// top-level "model" string, then restores r.Body so the complete original body
+// streams upstream without being buffered. hasModel only reports what was
+// found; the caller decides the policy.
 //
-// Callers only invoke this once they have already decided enforcement is
-// required (handlePassthrough checks group.hasModelRestriction —
-// single-grant — or group.hasModelRestrictionForProviderPath —
-// multi-grant — first) — this function itself has no fail-open/
-// fail-closed opinion; hasModel simply reports whether a non-empty
-// top-level "model" STRING was found
-// within the peek window. Unless billed, it is skipped, with no read at all,
-// for a Content-Type isPassthroughBinaryContentType recognizes as
-// genuinely binary (multipart uploads, audio/image/video, octet-stream):
-// none of those carry a JSON "model" field to find. Every OTHER
-// Content-Type, including "text/plain" or an absent header, IS read: the
-// caller decides what a "not found" result means, not this gate — see
-// maxModelPeekBytes' own doc comment for why the caller's answer is
-// fail-closed.
+// A binary Content-Type is not read unless billed. It is a token walk, not
+// json.Unmarshal, because the window is often a prefix of a larger body.
 //
-// The scan (scanTopLevelModel) is a bounded JSON TOKEN walk, not a full
-// json.Unmarshal: the peek window is very often a PREFIX of a larger body
-// (a long messages/documents array trailing the model field), and
-// Unmarshal requires a complete, valid document — it would reject a
-// legitimately-truncated-but-found "model" as if it were malformed JSON.
-//
-// truncated is true when the body is longer than maxModelPeekBytes. A
-// caller must then DENY whatever model/hasModel say: RFC 8259 permits
-// duplicate keys and mainstream parsers resolve them last-wins, so a second
-// "model" past the window would authorise against the first and execute the
-// second.
-//
-// err is non-nil only for a genuine body-read failure (client disconnect,
-// deadline) distinct from merely reaching the end of a body shorter than
-// the peek window — the caller maps err to the same 400 runUnified's own
-// body-read failure uses (routes_unified.go).
+// truncated means the body is longer than the window: the caller must then deny
+// whatever model and hasModel say, because parsers take the last of duplicate
+// keys. err is a body-read failure only.
 func peekPassthroughModel(r *http.Request) (string, bool, bool, error) {
 	model, hasModel, truncated, _, _, _, err := peekPassthroughModelUpTo(r, maxModelPeekBytes, false)
 	return model, hasModel, truncated, err
@@ -1395,38 +1157,14 @@ func peekPassthroughModelUpTo(r *http.Request, limit int64, billed bool) (string
 	return model, hasModel, truncated, duplicate, unparseable, isObject, nil
 }
 
-// scanTopLevelModel walks head — a bounded, possibly-truncated PREFIX of
-// a JSON request body (peekPassthroughModel's own maxModelPeekBytes cap)
-// — as a stream of JSON tokens (encoding/json's Decoder.Token, the
-// documented mechanism for parsing a document incrementally) and returns
-// the string value of its top-level "model" key, without ever requiring
-// head to be a complete, valid JSON document on its own: a legitimate
-// request's "model" field sits well within the cap even when a trailing
-// field (a long messages/documents array) does not, and this walk finds
-// it regardless of what truncation or garbage follows. found is false —
-// not an error — for anything else: head is not a JSON object at all,
-// "model" never appears among its top-level keys before head runs out,
-// or "model" is present but its value is not a string.
+// scanTopLevelModel walks head, a possibly truncated prefix of a JSON body,
+// token by token. It returns the top-level "model" string, found, closed and
+// duplicate.
 //
-// closed reports whether this walk actually confirmed the top-level
-// object's closing '}' within head, with only whitespace after it — round-3 fix (coordinator ruling,
-// 2026-08-22): every early-return branch below (a token error, a
-// non-string key, a duplicate "model", a nested value that never
-// finishes) sets closed=false, and the ONLY way to reach closed=true is
-// to fall all the way through the main loop and then successfully
-// consume a literal '}' token afterward. dec.More() alone cannot make
-// this distinction — its own doc comment says it "reports whether there
-// is another element", but internally it treats "the next byte is the
-// closing delimiter" and "the underlying reader ran out of bytes mid-
-// object" identically (both make its own peek fail and it just returns
-// false either way) — so this function does its own explicit
-// closing-token check rather than trusting a loop-exited-via-More()
-// alone. peekPassthroughModel combines closed with its own knowledge of
-// whether the read actually hit the byte cap (there is more of r.Body
-// left unread) to decide whether a "found" model can be trusted.
-//
-// duplicate is true only when a second top-level "model" key was seen: the
-// model is then ambiguous, which is different from absent.
+// closed is true only after an explicit closing '}' was consumed with only
+// whitespace after it: dec.More() returns false both at the delimiter and when
+// the input runs out. duplicate means a second top-level "model" key, so the
+// model is ambiguous, not absent.
 func scanTopLevelModel(head []byte) (string, bool, bool, bool) {
 	var model string
 	var found bool
@@ -1470,20 +1208,11 @@ func scanTopLevelModel(head []byte) (string, bool, bool, bool) {
 		if valErr := dec.Decode(&rawModel); valErr != nil {
 			return model, found, false, false
 		}
-		// A DUPLICATE top-level "model" fails closed, matching
-		// extractMultipartModel's errDuplicateModelField rule
-		// (routes_media.go). Returning on the FIRST occurrence would be
-		// an authorization bypass: RFC 8259 permits duplicate names and
-		// every mainstream parser an upstream might use (Go's
-		// encoding/json, Python json.loads, Node JSON.parse, Ruby, PHP,
-		// Newtonsoft) resolves them LAST-wins, while this body is
-		// forwarded byte-for-byte unmodified — so a client could get
-		// {"model":"allowed","model":"expensive"} authorized against the
-		// first and executed as the second. Ambiguity is not
-		// resolvable here without rewriting the client's bytes, so the
-		// only safe answer is to refuse to answer. The key is matched
-		// case-insensitively because Go's encoding/json folds case, so
-		// {"model":"a","Model":"b"} runs "b" there.
+		// A duplicate top-level "model" fails closed: the body is forwarded
+		// unchanged and upstream parsers take the last key, so
+		// {"model":"allowed","model":"expensive"} would be authorized as one
+		// and run as the other. The match ignores case because encoding/json
+		// does.
 		if seenModel {
 			return "", false, false, true
 		}
@@ -1496,12 +1225,8 @@ func scanTopLevelModel(head []byte) (string, bool, bool, bool) {
 			}
 		}
 	}
-	// dec.More() returned false above: either the object legitimately
-	// closed, or the decoder simply ran out of bytes searching for the
-	// next token — see this function's own doc comment for why More()
-	// cannot tell those apart. Explicitly consume the closing '}' to find
-	// out which; only a real, present '}' confirms the object closed
-	// within head.
+	// More() cannot tell a closed object from the end of the input, so consume
+	// the '}' explicitly.
 	closeTok, err := dec.Token()
 	if err != nil {
 		return model, found, false, false
@@ -1516,63 +1241,35 @@ func scanTopLevelModel(head []byte) (string, bool, bool, bool) {
 	return model, found, true, false
 }
 
-// allowsPassthroughModel reports whether grp's Models glob authorizes
-// model for a native passthrough request already pinned to providerName
-// by the URL (security review, 2026-08-22, round 2 — fixes a matcher-
-// parity bug: gluing providerName+"/" onto model UNCONDITIONALLY, the
-// round-1 version's approach, produces "openai/openai/x" and false-403s a
-// legitimate client whose body already carries the prefixed form).
-//
-// Three candidates are checked, covering this package's two conventions for
-// writing one model as a glob:
-//   - model, exactly as the client sent it
-//   - bareModel, model without the addressed provider's own prefix
-//   - providerName+"/"+bareModel, the canonical id on this route
+// allowsPassthroughModel reports whether grp allows model on a passthrough
+// request whose URL names providerName. It offers the model as sent, without
+// the provider prefix, and as providerName+"/"+bareModel, so a body that
+// already carries the prefix is not refused.
 func (g *Gateway) allowsPassthroughModel(grp *group, providerName, model string) bool {
 	bareModel := ownBareModel(providerName, model)
-	// allowsProviderModel (multi-group/personal-grant feature, auth.go)
-	// requires providerName AND one of the three model candidates to come
-	// from the SAME grant — the no-cross-grant-leak rule. For an ordinary
-	// single-grant group this is byte-identical to the combined
-	// provider-then-model check this replaced (handlePassthrough already
-	// gated on grp.allowsProvider(providerName) before ever calling
-	// here).
+	// One grant must allow both the provider and the model; grants never
+	// combine.
 	return grp.allowsProviderModel(providerName, model, bareModel, providerName+"/"+bareModel)
 }
 
-// allowsPassthroughModelForPath is allowsPassthroughModel's multi-grant,
-// path-coupled counterpart (HIGH fix, review round 3): the SAME three
-// model candidates, but checked via group.allowsPassthroughModelForPath
-// — which requires provider, path, AND the model to all come from ONE
-// grant — rather than group.allowsProviderModel, which knows nothing
-// about path at all. Used only when grp.grantCount() > 1
-// (handlePassthrough, below); a single-grant principal keeps calling
-// allowsPassthroughModel, unchanged.
+// allowsPassthroughModelForPath is the multi-grant form of
+// allowsPassthroughModel: one grant must allow the provider, the path and the
+// model.
 func (g *Gateway) allowsPassthroughModelForPath(grp *group, providerName, path, model string) bool {
 	bareModel := ownBareModel(providerName, model)
 	return grp.allowsPassthroughModelForPath(providerName, path, model, bareModel, providerName+"/"+bareModel)
 }
 
-// peekAndValidateModel runs peekPassthroughModel and its two fail-closed
-// checks (truncated, no model found), writing the matching 400/403 error
-// itself on failure — shared by handlePassthrough's single-grant and
-// multi-grant (HIGH fix, review round 3) branches so the two can never
-// drift into different error bodies for the identical failure. ok is
-// false whenever an error was already written and the caller must return
-// immediately without doing anything else.
+// peekAndValidateModel runs peekPassthroughModel and fails closed (truncated,
+// or no model). ok is false after it wrote the 400 or 403.
 func (g *Gateway) peekAndValidateModel(w http.ResponseWriter, r *http.Request) (model string, ok bool) {
 	model, hasModel, truncated, err := peekPassthroughModel(r)
 	if err != nil {
 		writeOAIError(w, http.StatusBadRequest, "invalid_request_error", "cannot read request body")
 		return "", false
 	}
-	// Checked BEFORE hasModel (round-3 coordinator ruling, 2026-08-22):
-	// a truncated peek means a "model" found within the window cannot
-	// be trusted — a duplicate top-level "model" beyond
-	// maxModelPeekBytes may still exist and would win upstream
-	// (last-wins parsing) — so this must fail closed regardless of
-	// whatever hasModel/model peekPassthroughModel also returned. See
-	// peekPassthroughModel's own doc comment for the full mechanism.
+	// truncated is checked before hasModel: a later duplicate "model" past the
+	// window would win upstream.
 	if truncated {
 		writeOAIError(w, http.StatusForbidden, "invalid_request_error", "request body exceeds the model-enforcement window; a top-level model field beyond it cannot be safely authorized")
 		return "", false
@@ -1619,7 +1316,7 @@ func (g *Gateway) refuseUnpriced(w http.ResponseWriter, scopes []limitScope, pro
 		counterModel = canonical
 	}
 	g.logf("passthrough: refusing model %q: it has no configured price, and a cost budget applies to this caller that cannot be enforced without one", shown)
-	g.recordUnpricedRefusal(scopes, counterModel, shortenRefusedText(canonical), providerName, routePassthrough) // F3 hook 5 (item 5, this round)
+	g.recordUnpricedRefusal(scopes, counterModel, shortenRefusedText(canonical), providerName, routePassthrough)
 	writeOAIError(w, http.StatusPaymentRequired, "invalid_request_error",
 		fmt.Sprintf("model %q has no configured price, so the cost budget that applies to this request cannot be enforced; add a \"pricing\" entry for it, or set allowUnpricedWithCostBudget to serve it unbounded", shown))
 	return true
@@ -1826,132 +1523,29 @@ func checkBodyFields(w http.ResponseWriter, body []byte, objectOnly, selectors, 
 	return model, true
 }
 
-// handlePassthrough implements the native provider passthrough route:
-// "/{providerName}/{rest...}" reverse-proxies rest, verbatim, to
-// providerName's configured upstream, with the client's gateway
-// credential swapped for the provider's own. It is a raw proxy, not a
-// translation layer like the unified routes — a non-2xx upstream status
-// is forwarded to the client exactly as the upstream sent it, not wrapped
-// in the gateway's own error envelope the way the unified routes wrap a
-// providerHTTPError.
+// handlePassthrough reverse-proxies "/{providerName}/{rest...}" verbatim to the
+// provider, with the client's gateway credential replaced by the provider's
+// own. It translates nothing: a non-2xx upstream reply reaches the client as
+// sent. ServeHTTP's route gate already returned 404 for a provider with
+// passthrough disabled.
 //
-// Checks run in this order: group authorization — provider (403), then
-// EITHER model-then-path OR path-then-model (see below), each check
-// itself a 403 — before capability checks (Upgrade→501, path
-// validity→400) before rate limits (429/503) — a caller who cannot use
-// providerName/model/path at all learns that first, rather than learning
-// something about how they tried to use it. The provider-level
-// Passthrough toggle (ProviderConfig, llmgateway.go) is checked earlier
-// still, by ServeHTTP's own route gate — a disabled provider never
-// reaches this function at all, reported as the ordinary unknown-route
-// 404 instead.
+// Order: group authorization (403), then capability checks (Upgrade 501, bad
+// path 400), then rate limits (429/503), so a caller learns first what it may
+// not use.
 //
-// ORDER DIFFERS BY GRANT COUNT (HIGH fix, review round 3): a
-// SINGLE-grant principal (grp.grantCount() == 1, the overwhelmingly
-// common case) keeps this feature's original order — model (when
-// restricted at all) THEN path, checked INDEPENDENTLY of each other,
-// exactly as before multi-group support existed; with only one grant to
-// combine from, independent checks can never disagree about which grant
-// authorized what. A MULTI-grant principal checks path FIRST, then
-// model, and BOTH must be satisfied by the SAME grant — see the
-// MODEL+PATH FROM ONE GRANT paragraph below for why, and why the order
-// flips for that case specifically (cheaper to fail on path before ever
-// peeking a body).
+// Single-grant principals check model then path. Multi-grant principals check
+// path first, then model, and one grant must satisfy both, or two grants could
+// combine into access neither gave. An empty PassthroughPaths allows every
+// path.
 //
-// MODEL ENFORCEMENT (security review, 2026-08-22, round 2 — closes a
-// round-1 bypass): for a SINGLE-grant principal, enforcement runs ONLY
-// when that one grant restricts models (grp.hasModelRestriction, auth.go
-// — for an ordinary single-grant group this is exactly "a non-empty
-// Models list"). For a MULTI-grant principal, enforcement runs
-// ONLY when EVERY grant that allows THIS EXACT provider+path combination
-// also restricts models (grp.hasModelRestrictionForProviderPath, auth.go
-// — the HIGH fix's own per-provider-AND-path scoping, review round 3;
-// see the MODEL+PATH FROM ONE GRANT paragraph below for why provider
-// alone is no longer the right scope once a principal can carry more
-// than one grant). Either way, a grant with nothing allowsProviderModel/
-// allowsPassthroughModelForPath could ever reject means the request body
-// is never even read, exactly as before this feature, and before the
-// multi-group/personal-grant feature, existed at all. For a restricted
-// principal, peekPassthroughModel reads (bounded,
-// maxModelPeekBytes) for a top-level "model" field and this function
-// checks it via allowsPassthroughModel (single-grant) or
-// allowsPassthroughModelForPath (multi-grant) — the round-1 version instead
-// gated the READ ITSELF on Content-Type containing "application/json",
-// which a client fully controls: sending "text/plain", an unexpected
-// value, or no Content-Type at all skipped the check outright and let
-// {"model":"EXPENSIVE"} straight through. There is no such escape now: a
-// restricted group's every non-genuinely-binary request body is
-// inspected (isPassthroughBinaryContentType's skip-list, not an
-// allow-list), and one where "model" cannot be found within the peek
-// window is DENIED (403) — fail CLOSED, not open, the opposite direction
-// from a body with no inspectable model under round 1. This is
-// deliberate: it only affects a group that already opted into model
-// restriction, and a legitimate LLM request always carries "model" well
-// within maxModelPeekBytes. A path that names the model
-// (passthroughPathModel) overrides the body.
+// The body is read for a model only when the grant restricts models (for
+// multi-grant: when every grant matching provider and path does). A model named
+// in the path overrides the body. A restricted caller's request with no
+// determinable model, or a body not closed within the peek window, is denied
+// (fail closed); the unified /v1 routes serve large restricted requests.
 //
-// PADDED-DUPLICATE MODEL (round 3, 2026-08-22, coordinator ruling — closes
-// the round-2 fix's own residual gap): round 2 made a duplicate top-level
-// "model" WITHIN the peek window fail closed (scanTopLevelModel), but a
-// client can still pad the body so a second "model" key sits just PAST
-// maxModelPeekBytes: `{"model":"cheap", <64KiB padding>,
-// "model":"expensive"}` — the peek reports "cheap" (the only one it saw),
-// the body is forwarded byte-for-byte, and the upstream (last-wins on
-// every mainstream JSON parser) executes "expensive". Fixed the same way:
-// peekPassthroughModel now also reports truncated=true whenever the read
-// hit the byte cap AND the scanned window never confirmed the top-level
-// object actually closed — meaning a later duplicate cannot be ruled
-// out — and this function denies (403, a message distinct from "model
-// could not be determined") BEFORE even looking at hasModel/model in that
-// case. This only ever applies to a restricted group whose body was
-// large enough to hit maxModelPeekBytes in the first place; an
-// unrestricted group never calls peekPassthroughModel at all (unchanged
-// from round 2), and the unified /v1/* route remains the supported path
-// for a legitimately large restricted-group request.
-//
-// PATH ALLOWLIST (same review): GroupConfig.PassthroughPaths, when
-// non-empty, additionally restricts which rest path this group's
-// passthrough requests may address
-// (grp.allowsPassthroughPathForProvider, which couples the path check to
-// the SAME grant that authorizes providerName — HIGH-1 fix, review round
-// 2: passthroughPaths is not simply unioned across a multi-group
-// principal's member groups, so joining a further, less-restricted group
-// can never strip a more specific one's own path restriction on a
-// DIFFERENT provider). Empty (the default, matchesGlob's own
-// empty-means-all contract) allows every path, exactly as before this
-// field existed — see its own doc comment for a path.Match footgun this
-// allow-list inherits (a literal "*" pattern does NOT mean "allow
-// everything").
-//
-// MODEL+PATH FROM ONE GRANT (HIGH fix, review round 3 — closes a round-2
-// residual gap): round 2 coupled provider+model per grant
-// (group.allowsProviderModel) and, separately, provider+path per grant
-// (group.allowsPassthroughPathForProvider) — but nothing required BOTH
-// checks to succeed via the SAME grant. A multi-grant principal with one
-// grant that restricts models but not paths, and another that restricts
-// paths but not models, could satisfy the path check via the second
-// grant's own unrestricted models and the (irrelevant) model check via
-// the first grant's own unrestricted path — authorizing a provider+path+
-// model combination NEITHER grant alone ever granted. Fixed by branching
-// on grp.grantCount(): a MULTI-grant principal (> 1) checks path FIRST
-// (group.allowsPassthroughPathForProvider, unchanged), then — only when
-// EVERY grant that allows that exact provider+path also restricts
-// models (group.hasModelRestrictionForProviderPath) — peeks the body and
-// checks the model via group.allowsPassthroughModelForPath, which
-// re-derives the SAME provider+path-matching grant set and requires one
-// of THOSE to also allow the model. A SINGLE-grant principal (the
-// overwhelmingly common case, grp.grantCount() == 1) keeps the exact
-// pre-round-3 code, order, and error messages: model (if grp.
-// hasModelRestriction) then path — with only one grant to combine
-// from, the two checks can never disagree about which grant authorized
-// what, so there is nothing to couple.
-//
-// For a Gemini provider, rest is appended to base() exactly as the client
-// sent it: there is no URL rewriting here, so a
-// Gemini passthrough client must address it with Gemini's own native URL
-// structure, including its "/v1beta/models/{model}:generateContent"
-// paths — injectAuth still sets the same x-goog-api-key header it sets
-// for every other Gemini request.
+// For Gemini, rest is appended unchanged, so clients use Gemini's native
+// "/v1beta/models/{model}:generateContent" paths.
 func (g *Gateway) handlePassthrough(w http.ResponseWriter, r *http.Request, u *user, grp *group, providerName, rest string) {
 	if !grp.allowsProvider(providerName) {
 		writeOAIError(w, http.StatusForbidden, "invalid_request_error", "provider access denied")
@@ -1959,11 +1553,8 @@ func (g *Gateway) handlePassthrough(w http.ResponseWriter, r *http.Request, u *u
 	}
 
 	if grp.grantCount() > 1 {
-		// Multi-grant principal (HIGH fix, review round 3): path checked
-		// BEFORE model — cheaper than peeking a body, and it lets
-		// hasModelRestrictionForProviderPath/allowsPassthroughModelForPath
-		// below scope themselves to exactly the grants that already
-		// matched provider+path, never a grant that only matched provider.
+		// Multi-grant: the path is checked before the model, so the model check
+		// only considers grants that already match provider and path.
 		if !grp.allowsPassthroughPathForProvider(providerName, rest) {
 			writeOAIError(w, http.StatusForbidden, "invalid_request_error", "path access denied")
 			return
@@ -1979,10 +1570,8 @@ func (g *Gateway) handlePassthrough(w http.ResponseWriter, r *http.Request, u *u
 			}
 		}
 	} else {
-		// Single-grant principal: unchanged pre-round-3 order (model, then
-		// path), checked INDEPENDENTLY of each other — with only one grant
-		// to combine from, this can never produce the cross-grant leak the
-		// branch above exists to prevent.
+		// Single grant: two independent checks cannot disagree about which
+		// grant authorized.
 		if grp.hasModelRestriction() {
 			model, ok := g.passthroughGrantedModel(w, r, providerName, rest)
 			if !ok {
@@ -2027,27 +1616,21 @@ func (g *Gateway) handlePassthrough(w http.ResponseWriter, r *http.Request, u *u
 		writeLimitViolation(w, violation)
 		return
 	}
-	// P9 fix (admin dashboard redesign verify round): last-seen only for
-	// an admitted request — recordLastSeen's own doc comment (limits.go).
+	// Last-seen is recorded for admitted requests only.
 	g.limiter.recordLastSeen(scopes, g.limiter.now())
 	defer g.limiter.releaseReservations(scopes)
 
-	// providerName is only ever passed here by ServeHTTP's dispatch, which
-	// already confirmed it is a key of g.adapters before calling in.
+	// ServeHTTP already checked that providerName is configured.
 	adapter := g.adapters[providerName]
 
-	// Finding 6 fix (review-routes.md): the same unpriced-model-under-a-
-	// cost-budget refusal runMeteredCall applies to /v1/chat/completions
-	// must cover native passthrough, or a tenant whose cost budget is
-	// exhausted on the unified routes can keep spending through
-	// "/{provider}/...". A model the path names is the one gated and
-	// billed. Otherwise a first 64KiB peek of the body settles it when the object closes
-	// there; otherwise the body is read up to min(maxRequestBytes, the
-	// passthrough cap) and the request is refused (402 missing or repeated
-	// model, 413 object not closed) rather than served unpriced. Still
-	// ungated: Gemini passthrough (model in the URL) and, off the token-billed
-	// paths, a binary content type or a body under 64KiB that is not a JSON
-	// object.
+	// Cost budgets need a price for native passthrough too, or a tenant with an
+	// exhausted budget could spend through "/{provider}/...". A model named by
+	// the path is gated and billed. Otherwise the first 64KiB settle it if the
+	// object closes there; else up to min(maxRequestBytes, the passthrough cap)
+	// is read and the request refused (402 missing or repeated model, 413
+	// object not closed). Still ungated: Gemini passthrough and, off
+	// token-billed paths, a binary content type or a non-object body under
+	// 64KiB.
 	upstreamBase, baseErr := passthroughUpstreamBase(r, adapter, rest)
 	if baseErr != nil {
 		writeOAIError(w, http.StatusBadRequest, "invalid_request_error", "cannot read request body")
@@ -2080,10 +1663,9 @@ func (g *Gateway) handlePassthrough(w http.ResponseWriter, r *http.Request, u *u
 		model, hasModel, truncated, duplicate, unparseable, isObject, peekErr := peekPassthroughModelUpTo(r, maxModelPeekBytes, billed)
 		widened := peekErr == nil && truncated
 		if widened {
-			// The first window cannot settle the model (a later key may add or
-			// repeat it): look at the rest of the body, up to the smaller of
-			// maxRequestBytes and the route cap. The body is restored for
-			// forwarding.
+			// The first window cannot settle the model, because a later key may
+			// add or repeat it: read more, up to the smaller of maxRequestBytes
+			// and the route cap, and restore the body.
 			if r.ContentLength > maxPassthroughBytes {
 				writeOAIError(w, http.StatusRequestEntityTooLarge, "invalid_request_error", "request body exceeds the maximum allowed size")
 				return
@@ -2171,24 +1753,14 @@ func (g *Gateway) handlePassthrough(w http.ResponseWriter, r *http.Request, u *u
 		upstreamURL += "?" + r.URL.RawQuery
 	}
 
-	// Feature A (v0.22): provider-level only — unlike runUnified/the media
-	// routes, the upstream model here lives in the response body
-	// (extractPassthroughUsage, below), read only after this attempt
-	// already resolved, so there is no model to attribute it to yet. See
-	// recordProviderAttempt's own doc comment (limits.go).
+	// Provider-level only: the model is known only from the reply.
 	clientCtx := r.Context()
 	trackedCtx, endUpstream := g.trackUpstream(clientCtx, w, providerName, "")
 	defer endUpstream()
 	trackedCtx, sent := trackSent(trackedCtx)
 	r = r.WithContext(trackedCtx)
-	// feat: instrument upstream latency — gated on metricsEnabled OR
-	// admin.stats.latency (admin-redesign WP-A), same reasoning as
-	// runUnified's identical wiring (routes_unified.go). No model here
-	// either, for the identical reason the attemptRecorder above passes
-	// "": the upstream model lives in the response body, read only after
-	// this attempt already resolved (comment above) — so accountWith's own
-	// opt-in latency block below only ever writes this request's PROVIDER
-	// bucket, never a model one, for native passthrough.
+	// Latency is measured when metrics or admin.stats.latency is on. It reaches
+	// the provider bucket only, because the model is not known yet.
 	var latSample latencySample
 	var hasLat bool
 	if metricsEnabled(g.cfg) || g.limiter.statsLatency {
@@ -2208,27 +1780,16 @@ func (g *Gateway) handlePassthrough(w http.ResponseWriter, r *http.Request, u *u
 	result, complete := g.proxyUpstream(w, withConfiguredURL(r, upstreamBase), upstreamURL, adapter.httpClient(), adapter.injectAuth, providerCredentialRetargetHeaders, true, "passthrough (provider "+providerName+")", adapter.requestTimeout(), false)
 	defer result.tee.release()
 	defer result.sseTee.release()
-	g.recordProxyEvent(scopes, providerName, routePassthrough, result, record.requestID()) // F3 hook 3 (v0.3 dashboard task)
+	g.recordProxyEvent(scopes, providerName, routePassthrough, result, record.requestID())
 	if result.refusal != nil {
 		record.setUpstreamError(providerName, result.refusal)
 	}
 
-	// Finding 2 fix (review-routes.md): a build/dial failure that never
-	// produced any response at all (result.status == 0 — proxyUpstream
-	// returned before ever writing headers to the client: a connection
-	// failure, or the client canceling before the request was even sent)
-	// has nothing to account beyond the request itself, already counted
-	// by checkAndCount above — the same "a connection failure before any
-	// write always carries zero usage by contract" rule runMeteredCall
-	// applies (routes_unified.go). Every OTHER outcome below — a complete
-	// or truncated JSON body, a complete or aborted SSE stream — now
-	// falls through to at least the request-body-size estimate, so a
-	// streamed or malformed response can no longer be billed zero just by
-	// never finishing cleanly. A binary/other response (audio, image, a
-	// content type this gateway does not parse at all) is unchanged from
-	// before this finding: it never carries a token-shaped usage object
-	// and this gateway has no basis to estimate one for it.
-	// The client left before the reply to a model call: the prompt is still owed.
+	// status 0 means no response was ever written: nothing to bill beyond the
+	// counted request, except a model call the client abandoned, whose prompt
+	// is still owed. Every other outcome is billed at least the request-size
+	// estimate, so a cut stream is not free. Binary replies carry no usage and
+	// get no estimate.
 	abandoned := result.status == 0 && result.clientCanceled && result.requestBytes > 0 && sent.owed() &&
 		r.Method == http.MethodPost && billsPrompt(normalPath(rest)) && clientLeft(clientCtx, record, context.Canceled)
 	if !abandoned && (result.status == 0 || (!result.isJSON && !result.isSSE)) {
@@ -2263,27 +1824,16 @@ func (g *Gateway) handlePassthrough(w http.ResponseWriter, r *http.Request, u *u
 	}
 
 	is2xx := result.status >= 200 && result.status < 300
-	// An SSE reply that delivered events but no completion usage (no
-	// include_usage, or a hang-up before the final usage event) must not
-	// record zero output tokens: Anthropic delta text is sized, else one
-	// token per data event is the floor.
+	// An SSE reply with events but no completion usage (no include_usage, or an
+	// early hang-up) must not record zero output: Anthropic delta text is
+	// sized, else one token per data event is the floor.
 	sseNoCompletion := is2xx && result.isSSE && respUsage.completion == 0 && result.sseTee.events > 0
 	if respUsage.total() == 0 || sseNoCompletion {
-		// Verify-core fix (round 4): the estimate below is only a valid
-		// stand-in for real usage when the upstream actually accepted
-		// the request (2xx) AND either the response is SSE (whose usage
-		// event may simply not have arrived yet in the parsed window) or
-		// the JSON body was cut short — by the tee cap (result.tee.
-		// truncated) or by the copy itself aborting (!complete: a client
-		// cancel mid-copy, or a watchdog/transport error after headers
-		// were already written). A complete 2xx JSON body that simply
-		// has no usage field (file uploads, audio transcriptions,
-		// moderations, batches, assistants) must stay a true accounting
-		// no-op, exactly as before this fix — estimating from its body
-		// size charged a 4 MiB upload roughly 1M phantom prompt tokens.
-		// A 4xx/5xx JSON error body must never be estimated either: the
-		// upstream billed nothing for a rejected request, so neither
-		// should this gateway.
+		// Estimate only when the upstream accepted the request (2xx) and the
+		// usage may be missing through no fault of the reply: SSE, or JSON cut
+		// short by the tee cap or an aborted copy. A complete 2xx JSON without
+		// usage (uploads, transcriptions, batches) stays unbilled, and so does
+		// a 4xx/5xx body: the upstream billed nothing.
 		copyAborted := !complete
 		canEstimate := is2xx && (result.isSSE || (result.isJSON && (result.tee.truncated || copyAborted)))
 		if !canEstimate || (respUsage.prompt == 0 && result.requestBytes <= 0) {
@@ -2339,28 +1889,15 @@ func (g *Gateway) handlePassthrough(w http.ResponseWriter, r *http.Request, u *u
 		record.servedModel = bounded(respModel)
 	}
 	record.addUsage(respUsage, cost)
-	// Only ids the provider is known to serve get a model scope: the id is
-	// read from the upstream response body, so any other value would mint
-	// counter keys without bound.
+	// Only ids the provider is known to serve get a model scope: this id comes
+	// from the upstream body, so other values would create counter keys without
+	// bound.
 	if !g.registry.providerHasModel(providerName, respModel) {
 		canonical = ""
 	}
-	// withModelScope drops the model scope when respModel is empty (the
-	// upstream reported no model id), so a passthrough reply the gateway
-	// cannot attribute still accounts to user/group/total as before.
-	//
-	// noModelHistograms: true (P13 fix, admin dashboard redesign verify
-	// round; plan §2(c): passthrough gets "provider histograms only") —
-	// canonical here is providerName + "/" + an upstream-ECHOED model id,
-	// not one of this gateway's own configured/catalogued models, so
-	// keying the opt-in latency and umodel counter families off it would
-	// grow both families' cardinality by whatever an upstream (or a
-	// client spoofing its response shape) chooses to report, for entries
-	// that can never appear in usage/models or usermodel totals anyway —
-	// both rank off the configured catalog, never an arbitrary passthrough
-	// id. The base model-scope req/tokin/tokout/cost counters below are
-	// unaffected; only the two per-model-keyed opt-in families are
-	// suppressed.
+	// withModelScope adds no model scope for an empty respModel.
+	// noModelHistograms suppresses the per-model latency and umodel families:
+	// an upstream-echoed id would grow their cardinality without bound.
 	extras := accountExtras{provider: providerName, noModelHistograms: true}
 	if hasLat {
 		extras.lat = latSample
@@ -2385,99 +1922,45 @@ func sseUsageTypeOf(ctx context.Context) string {
 	return v
 }
 
-// proxyResult is what proxyUpstream reports back to its caller once it has
-// streamed a response to the client: enough for a caller that wants
-// best-effort JSON/SSE usage accounting (handlePassthrough) to run it,
-// without proxyUpstream itself knowing anything about usage or pricing.
-// tee is nil unless accountJSON was true and the response's Content-Type
-// was application/json (finding 2 fix, review-routes.md). sseTee is its
-// SSE counterpart (verify-core fix, round 4): non-nil exactly when isSSE
-// is true, nil whenever tee is non-nil and vice versa — a response is
-// teed through at most one of the two buffer types, never both.
+// proxyResult is what proxyUpstream reports after it streamed the reply, so
+// that handlePassthrough can do usage accounting. At most one of tee
+// (non-streaming JSON) and sseTee (SSE, non-nil when isSSE) is set, and only
+// when accountJSON was true.
 type proxyResult struct {
 	tee    *cappedAccountingBuffer
 	sseTee *sseAccountingBuffer
 	// refusal is a provider's 401 or 403 that was not relayed, for the request log.
 	refusal *providerHTTPError
-	// status is the upstream response's own status code, once headers
-	// were actually written to w — 0 when proxyUpstream returned before
-	// ever writing them (a build/connection failure, or a client cancel
-	// before the request was even sent). Additive field for
-	// feat/target-health's passive recording (recordTargetProxyHealth,
-	// target_health.go): ok=false alone conflates "the upstream never
-	// answered at all" with "it answered with a 5xx", which that
-	// feature's failure rule needs to distinguish. Field order (pointer,
-	// then the int fields, then the bools last) is fieldalignment-
-	// sensitive, the same convention this package's other structs
-	// already follow.
+	// status is the upstream status once headers were written, 0 before that.
+	// Target health needs it to tell no answer from a 5xx. The field order
+	// satisfies fieldalignment.
 	status int
-	// requestBytes is the total number of bytes actually read from the
-	// client's own request body while forwarding it upstream (finding 2
-	// fix, review-routes.md) — cappedBodyReader's own running count,
-	// captured once the upstream call completes. It is the best
-	// available proxy for the client's own request size: proxyUpstream
-	// never buffers the request body into memory the way the unified
-	// routes' own decode step does, so there is no other length signal
-	// to derive a zero-usage response's own prompt-token estimate from.
-	// 0 whenever the request never had a body, or the upstream call
-	// failed before any of it was sent.
+	// requestBytes counts the client body bytes read while forwarding. It is
+	// the only request-size signal for the zero-usage prompt estimate, since
+	// the body is never buffered.
 	requestBytes int64
 	isJSON       bool
-	// isSSE mirrors isJSON for a text/event-stream response (finding 2
-	// fix): a streamed response is teed into result.tee the identical
-	// way a non-streaming JSON one already was, so handlePassthrough can
-	// parse usage out of the captured raw SSE bytes once the copy ends,
-	// instead of never accounting a streamed passthrough response at
-	// all.
+	// isSSE marks a text/event-stream reply, teed into sseTee.
 	isSSE bool
 	// refused means the gateway rejected the upstream's reply, so the upstream is at fault.
 	refused bool
-	// clientCanceled is true exactly when either of proxyUpstream's own
-	// errors.Is(err, context.Canceled) branches fired — the CLIENT, not
-	// the upstream, ended the request, whether before the upstream call
-	// was even sent or mid-copy of an already-started response.
-	// feat/target-health's passive recording must record NOTHING for
-	// this case (handleTargetProxy's own doc comment, mcp_a2a.go): a
-	// client hanging up says nothing about the target's own health.
+	// clientCanceled is true when the client, not the upstream, ended the
+	// request. Passive target health must then record nothing.
 	clientCanceled bool
 	// clientFault is true when the client's own request or connection ended
 	// the attempt, so it says nothing about the upstream's health.
 	clientFault bool
 }
 
-// errPassthroughBodyTooLarge is cappedBodyReader's (below) terminal
-// error, surfacing through client.Do once a passthrough request body
-// delivers more than maxPassthroughBytes total (finding 8 fix, review-
-// routes.md): io.LimitReader, the previous mechanism, truncates silently
-// at its cap and reports a clean EOF regardless of whether the
-// underlying reader actually had more to give — so an oversized body
-// with unknown Content-Length (chunked transfer) previously completed as
-// a valid, silently-truncated upstream request instead of failing
-// loudly. A multipart audio upload over the cap, for instance, still
-// parsed a valid, truncated prefix and got transcribed with no error at
-// all.
+// errPassthroughBodyTooLarge is cappedBodyReader's error once a body exceeds
+// maxPassthroughBytes. io.LimitReader is not used: it reports a clean EOF at
+// the cap, so a truncated upload would be accepted silently.
 var errPassthroughBodyTooLarge = errors.New("llmgateway: passthrough request body exceeds the configured limit")
 
-// cappedBodyReader wraps r, tracking every byte actually read (via
-// bytesRead) and erroring with errPassthroughBodyTooLarge once more than
-// limit bytes have been delivered (finding 8 fix). It deliberately
-// requests one byte beyond limit from the underlying reader before
-// erroring — limit+1, not limit — so a body of EXACTLY limit bytes still
-// completes normally: the underlying reader's own clean EOF is what ends
-// it, never this cap, while a body with anything left beyond limit is
-// caught here as an error instead of a silent truncation.
-//
-// read is accessed via atomic.AddInt64/LoadInt64, not a bare field
-// (matching this package's own established convention — see
-// watchdogBody's identical reasoning, timeout.go): proxyUpstream reads
-// bytesRead() from a different goroutine's perspective than Read() runs
-// in, in the sense that Go's http.Transport can still be finishing a
-// request-body write in its own internal goroutine at the exact moment
-// client.Do returns and proxyUpstream inspects the total (verified
-// empirically: Go's Transport does not guarantee the body write
-// goroutine has fully synchronized before RoundTrip returns for every
-// response-arrives-early shape), so every access goes through atomic
-// operations to guarantee the caller sees the true final count.
+// cappedBodyReader counts the bytes read and fails past limit. It reads up to
+// limit+1, so a body of exactly limit bytes still completes. read is atomic
+// because http.Transport can still be writing the body in its own goroutine
+// when client.Do returns.
 type cappedBodyReader struct {
 	r     io.Reader
 	limit int64
@@ -2508,92 +1991,29 @@ func (c *cappedBodyReader) Read(p []byte) (int, error) {
 // readFailed reports that the client's side of the body broke.
 func (c *cappedBodyReader) readFailed() bool { return atomic.LoadInt32(&c.fail) != 0 }
 
-// bytesRead reports the total number of bytes read so far, capped
-// implicitly at limit+1 by Read's own contract above — proxyUpstream's
-// own best-effort request-size signal (finding 2 fix) for
-// handlePassthrough's zero-usage estimate fallback.
+// bytesRead returns the bytes read so far, at most limit+1.
 func (c *cappedBodyReader) bytesRead() int64 {
 	return atomic.LoadInt64(&c.read)
 }
 
-// proxyUpstream is the shared reverse-proxy core behind both native
-// provider passthrough (handlePassthrough, above) and the MCP/A2A target
-// proxy (handleTargetProxy, mcp_a2a.go): it builds an upstream request
-// from r's method/body/headers, sends it over client, and streams the
-// response back to w incrementally through a flushWriter — so an SSE or
-// other chunked upstream body reaches the client as each chunk arrives,
-// never buffered until the copy finishes.
+// proxyUpstream is the reverse-proxy core of provider passthrough and the
+// MCP/A2A target proxy. It streams the reply to w chunk by chunk, never
+// buffered.
 //
-// Every hop-by-hop header (hopByHopHeaders) and the client's own gateway
-// credential (gatewayCredentialHeaders) are stripped from the outgoing
-// request, and Accept-Encoding (clientNegotiationHeaders) besides, so
-// Transport can negotiate and transparently decompress compression
-// itself — plus, additively (security+performance audit, 2026-08-22),
-// every client-supplied identity/forwarding header (dangerousClientHeaders,
-// dangerousClientHeaderPrefixes: Forwarded, X-Forwarded-*, X-Auth-*,
-// X-Remote-User, X-Remote-Groups, Cookie) on BOTH callers, and every
-// header in extraStrip on top of that — handlePassthrough passes
-// providerCredentialRetargetHeaders (OpenAI-Organization, OpenAI-Project,
-// anthropic-beta: a tenant must not retarget the operator's own upstream
-// billing/attribution), handleTargetProxy passes nil, since an MCP/A2A
-// target never carries a provider credential to retarget in the first
-// place. injectAuth, when non-nil, is called on the built request before
-// it is sent — handlePassthrough passes its adapter's injectAuth to swap
-// the client's key for the provider's own; handleTargetProxy passes nil,
-// since an MCP server or A2A agent is an in-cluster target that receives
-// no injected credential at all.
+// Request: hop-by-hop, gateway credential, Accept-Encoding, client identity and
+// forwarding headers, and extraStrip are removed. injectAuth, when non-nil,
+// adds the provider's credential; targets pass nil and get none. Reply:
+// hop-by-hop, dangerousResponseHeaders and Access-Control-* are removed.
 //
-// The RESPONSE side is hardened too (security review finding 5, round 3,
-// 2026-08-22; account-identity headers added, review-routes finding 17,
-// 2026-09 review): every hop-by-hop header AND dangerousResponseHeaders
-// (Set-Cookie, Strict-Transport-Security, Content-Security-Policy,
-// Openai-Organization, Openai-Project, Anthropic-Organization-Id) plus
-// dangerousResponseHeaderPrefixes (Access-Control-*) are stripped before
-// the upstream's response headers reach the client, for BOTH callers —
-// an upstream provider or an in-cluster MCP/A2A target must never get to
-// plant a cookie, dictate a security/CORS policy on this gateway's own
-// origin, or leak the operator's own upstream account identity to the
-// tenant, merely by setting it on a response this function was only ever
-// asked to relay. See dangerousResponseHeaders' own doc comment for why
-// this is a narrow deny-list, not an allowlist.
+// On a build or connection failure it writes a 502 and returns ok=false. On
+// client cancel it writes nothing and returns ok=false. A copy failure after
+// the headers also returns ok=false. logPrefix labels log lines.
 //
-// A build failure or a dead upstream writes a 502 envelope to w and
-// returns ok=false; a canceled client context (errors.Is context.Canceled)
-// is logged, not surfaced, and also returns ok=false, writing nothing —
-// the client is already gone. A response-copy failure after headers were
-// already written also returns ok=false, since nothing further can be
-// written to w at that point either way. logPrefix labels every
-// logf/errorf line this call emits, so passthrough and target-proxy
-// failures stay distinguishable in the log.
-//
-// accountJSON gates whether a non-streaming application/json response
-// gets teed off into result.tee for the caller's own best-effort usage
-// parse afterward: handlePassthrough passes true; handleTargetProxy
-// passes false, since target-proxy accounting never goes past the
-// request-count checkAndCount already ran before calling in, and teeing a
-// response nobody will ever read back would only cost memory for nothing.
-//
-// timeout (feature: request timeout) arms an idle-progress watchdog
-// (watchdogBody, timeout.go) around resp.Body: handlePassthrough passes
-// its adapter's own requestTimeout(), handleTargetProxy passes
-// g.targetTimeout (mcp_a2a.go) — both share the SAME defect this feature
-// fixes (client, above, built via newAdapterHTTPClient, previously had no
-// timeout at all), so both are covered the same way. The Transport-level
-// half (ResponseHeaderTimeout) is already set on client itself and needs
-// no separate wiring here.
-//
-// BODY SIZE (finding 8 fix, review-routes.md): a request whose declared
-// Content-Length already exceeds maxPassthroughBytes is rejected up
-// front with 413, before any request is even built — the cheapest
-// possible rejection. An unknown length (chunked transfer) is caught
-// mid-copy instead (net/http never reads past a declared Content-Length,
-// so an understated length cannot reach here), by cappedBodyReader (below): unlike the previous plain
-// io.LimitReader, which silently truncates at the cap and reports a
-// clean EOF regardless of whether more data actually existed, it errors
-// once more than the cap has been delivered, aborting the upstream
-// request instead of completing it against a silently truncated prefix
-// (a multipart audio upload over the cap previously still parsed a
-// valid, truncated body and got transcribed with no error at all).
+// accountJSON tees JSON and SSE replies for usage parsing; the target proxy
+// passes false. timeout arms an idle-progress watchdog on the reply body
+// (ResponseHeaderTimeout is already on client). A declared Content-Length over
+// maxPassthroughBytes is refused with 413 first; an unknown length is stopped
+// by cappedBodyReader.
 func (g *Gateway) proxyUpstream(w http.ResponseWriter, r *http.Request, upstreamURL string, client *http.Client, injectAuth func(*http.Request), extraStrip map[string]bool, accountJSON bool, logPrefix string, timeout time.Duration, idleEventStreams bool) (result proxyResult, ok bool) {
 	if r.ContentLength > maxPassthroughBytes {
 		writeOAIError(w, http.StatusRequestEntityTooLarge, "invalid_request_error", "request body exceeds the maximum allowed size")
@@ -2601,28 +2021,10 @@ func (g *Gateway) proxyUpstream(w http.ResponseWriter, r *http.Request, upstream
 	}
 	configuredURL := configuredURLOf(r)
 	body := &cappedBodyReader{r: r.Body, limit: maxPassthroughBytes}
-	// gosec G704 (SSRF via taint analysis) flags upstreamURL as
-	// request-derived: it is, by design — this is a reverse proxy, and its
-	// whole job is to forward a client-supplied path/query onto the
-	// upstream. The host component is never request-derived: every caller
-	// builds upstreamURL as an operator-configured base (a provider's
-	// adapter.base(), or an MCP-server/agent TargetConfig.URL validated at
-	// construction — see validateTargetURLs) plus "/"+rest — string
-	// concatenation, not a second url.Parse of rest alone — so no
-	// client-supplied value can change the scheme or host url.Parse
-	// resolves for the final string. rest is additionally
-	// traversal-checked by every caller before this point is reached
-	// (hasTraversalSegment rejects any ".." segment in its decoded form)
-	// and is forwarded here in its original escaped form — see
-	// passthroughRoute's and targetRoute's EscapedPath()-based splits — so
-	// a client cannot smuggle an encoded "/" (%2f) past this gateway's own
-	// routing only to have a permissive upstream reinterpret it as a real
-	// separator.
-	// reqCtx/cancel bound the response body to timeout via watchdogBody
-	// (timeout.go), the same idle-progress mechanism upstreamBytes
-	// (providers.go) applies to every provider-adapter call — cancel is
-	// released either by watchdogBody (once resp.Body exists) or directly
-	// below, on a build/send failure that never produced a body to wrap.
+	// gosec G704: upstreamURL is request-derived by design. The host is never:
+	// callers concatenate an operator-configured base with "/"+rest, which is
+	// traversal-checked and forwarded escaped. cancel is released by
+	// watchdogBody, or below when no body exists.
 	reqCtx, cancel := context.WithCancel(r.Context())
 	// #nosec G704 -- operator-fixed host; rest is traversal-checked and forwarded escaped, see above
 	upstreamReq, err := http.NewRequestWithContext(reqCtx, r.Method, upstreamURL, body) //nolint:gosec // see above
@@ -2632,10 +2034,8 @@ func (g *Gateway) proxyUpstream(w http.ResponseWriter, r *http.Request, upstream
 		writeOAIError(w, http.StatusBadGateway, "server_error", "upstream connection error")
 		return proxyResult{}, false
 	}
-	// r.ContentLength is already <= maxPassthroughBytes here (the known-
-	// oversize case returned 413 above) or -1/unknown, so it is forwarded
-	// verbatim — no further adjustment needed now that cappedBodyReader,
-	// not a truncating io.LimitReader, is what actually bounds the body.
+	// ContentLength is within the cap or unknown here; cappedBodyReader bounds
+	// the body.
 	upstreamReq.ContentLength = r.ContentLength
 	copyHeadersExcept(upstreamReq.Header, r.Header, hopByHopHeaders, gatewayCredentialHeaders, clientNegotiationHeaders, dangerousClientHeaders, extraStrip, connectionNamedHeaders(r.Header))
 	stripHeaderPrefixes(upstreamReq.Header, dangerousClientHeaderPrefixes)
@@ -2650,45 +2050,24 @@ func (g *Gateway) proxyUpstream(w http.ResponseWriter, r *http.Request, upstream
 		return redactSecrets(sanitizeProviderErr(err.Error(), configuredURL), secrets)
 	}
 
-	// start: captured just before the request is actually sent, matching
-	// upstreamBytes' own identical capture (providers.go) — see
-	// watchdogBody.armLatency's doc comment (timeout.go) for why this,
-	// not whatever moment newWatchdogBody itself runs at, is what "just
-	// before the upstream request is sent" (task brief) means here.
+	// The latency clock starts just before the request is sent.
 	start := time.Now()
 	// #nosec G704 -- the request built above, on an operator-fixed host
 	resp, err := client.Do(upstreamReq) //nolint:gosec // see above
-	// Feature A (v0.22): proxyUpstream makes exactly one attempt (no
-	// retry.go policy wraps this path), so this fires once per call,
-	// whichever way it resolves. Only handlePassthrough's own context ever
-	// carries a recorder (attemptRecorderFromContext, providers.go) —
-	// handleTargetProxy (mcp_a2a.go), this function's other caller, never
-	// wraps r's context this way, so an MCP/A2A target proxy attempt is
-	// correctly never accounted as provider traffic. rec is kept in scope
-	// (not just checked inline) so the watchdogBody below can reuse it
-	// too — a mid-body stall must reach the SAME provider-health
-	// accounting a build/send failure already does (coordinator
-	// adversarial review, 2026-08-23, finding F4).
+	// One attempt, no retry. Only handlePassthrough's context carries a
+	// recorder, so target proxy calls are not counted as provider traffic. rec
+	// also feeds the watchdog, so a mid-body stall counts against provider
+	// health.
 	rec := attemptRecorderFromContext(r.Context())
-	// latRec: nil for the MCP/A2A target proxy (handleTargetProxy,
-	// mcp_a2a.go, never wraps r's context this way — the SAME exclusion
-	// rec's own doc comment above already documents for attemptRecorder),
-	// non-nil for native passthrough whenever metrics collection is
-	// enabled (handlePassthrough's own withLatencyRecorder wiring, above
-	// in this file).
+	// latRec is nil for the target proxy and when metrics collection is off.
 	latRec := latencyRecorderFromContext(r.Context())
 	bodyTooLarge := errors.Is(err, errPassthroughBodyTooLarge)
 	cutOff := err != nil && body.readFailed()
 	if rec != nil && !bodyTooLarge && !cutOff {
 		rec(resp, err)
 	}
-	// requestBytes is captured now, regardless of how this call resolves:
-	// client.Do fully drains a request body with a Content-Length (or
-	// hits the reader's own terminal error/EOF for a chunked one) before
-	// it can return at all, so cappedBodyReader's running count is
-	// already final by this point (finding 2 fix, review-routes.md —
-	// this is proxyUpstream's own best-effort request-size signal for
-	// handlePassthrough's zero-usage estimate fallback).
+	// client.Do has drained the request body or hit its error, so the count is
+	// final.
 	requestBytes := body.bytesRead()
 	if err != nil {
 		cancel()
@@ -2697,12 +2076,7 @@ func (g *Gateway) proxyUpstream(w http.ResponseWriter, r *http.Request, upstream
 			return proxyResult{clientCanceled: true, requestBytes: requestBytes}, false
 		}
 		if bodyTooLarge {
-			// Finding 8 fix (review-routes.md): the client's body exceeded
-			// maxPassthroughBytes with an unknown (chunked)
-			// Content-Length — cappedBodyReader's own error aborted the
-			// upstream request before it could complete against a
-			// silently truncated prefix. 413, not the generic 502 the
-			// branch below would otherwise answer with.
+			// A chunked body over the cap is a 413, not the generic 502.
 			g.logf("%s: request body exceeded %d bytes; rejecting", logPrefix, maxPassthroughBytes)
 			writeOAIError(w, http.StatusRequestEntityTooLarge, "invalid_request_error", "request body exceeds the maximum allowed size")
 			return proxyResult{clientFault: true}, false
@@ -2712,14 +2086,8 @@ func (g *Gateway) proxyUpstream(w http.ResponseWriter, r *http.Request, upstream
 			writeOAIError(w, http.StatusBadRequest, "invalid_request_error", "cannot read request body")
 			return proxyResult{clientFault: true}, false
 		}
-		// P4 (review round 4): upstreamURL carries the merged target
-		// query string — this gateway's own credential channel for an
-		// MCP/A2A target (mcp_a2a.go), and for a provider it is
-		// adapter.base() plus the client's own path/query — and err
-		// here is commonly a *url.Error wrapping it verbatim. Scrubbed
-		// the same way every other target/upstream-URL-bearing log line
-		// in this codebase is (sanitizeBaseURL/sanitizeProviderErr,
-		// admin.go).
+		// err is commonly a *url.Error that quotes upstreamURL, which can carry
+		// a configured credential in its query, so scrub it.
 		g.errorf("%s: upstream connection error: %v", logPrefix, scrub(err))
 		writeOAIError(w, http.StatusBadGateway, "server_error", "upstream connection error")
 		return proxyResult{}, false
@@ -2734,10 +2102,7 @@ func (g *Gateway) proxyUpstream(w http.ResponseWriter, r *http.Request, upstream
 		writeOAIError(w, http.StatusBadGateway, "server_error", "upstream answered with a redirect, which the gateway does not relay")
 		return proxyResult{}, false
 	}
-	// logPrefix, not a hardcoded "provider %q": handleTargetProxy's own
-	// calls here (mcp_a2a.go) pass "mcp target (name ...)"/"a2a target
-	// (name ...)" — an MCP/A2A target is not a provider, and the watchdog
-	// error text must not claim it is (finding F9).
+	// logPrefix, not "provider", because this can be an MCP/A2A target.
 	wb := newWatchdogBody(resp.Body, cancel, timeout, logPrefix, rec)
 	// An MCP server-to-client stream (a GET answered with text/event-stream) is
 	// silent until the server has something to send, so the progress watchdog
@@ -2791,21 +2156,10 @@ func (g *Gateway) proxyUpstream(w http.ResponseWriter, r *http.Request, upstream
 		fw.f.Flush()
 	}
 
-	// A non-streaming JSON response, or an SSE stream (isSSE — finding 2
-	// fix, review-routes.md: previously only isJSON was teed at all, so a
-	// streamed passthrough response was never accounted for anything past
-	// the request itself), gets teed off for best-effort accounting, and
-	// only when the caller wants that at all (accountJSON); every other
-	// response streams straight through fw with no extra buffering — a
-	// large or slow upstream body must never sit waiting for full receipt
-	// before the client sees its first byte. Bytes reaching the CLIENT
-	// are unaffected either way: the tee only ever observes a copy of
-	// what fw already wrote. JSON keeps the flat, 4MiB-capped
-	// cappedAccountingBuffer; SSE uses the bounded head+tail
-	// sseAccountingBuffer instead (verify-core fix, round 4 —
-	// sseAccountingHeadBytes' own doc comment), since a streamed usage
-	// event arrives at the very END and a single front-loaded cap loses
-	// it on any stream longer than that cap.
+	// Tee JSON and SSE replies for accounting when asked; the client bytes are
+	// unaffected. JSON uses the head-capped cappedAccountingBuffer. SSE uses
+	// sseAccountingBuffer, which parses as it passes, because usage arrives at
+	// the end.
 	isJSON := accountJSON && strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "application/json")
 	isSSE := accountJSON && strings.Contains(strings.ToLower(resp.Header.Get("Content-Type")), "text/event-stream")
 	var tee *cappedAccountingBuffer
@@ -2831,13 +2185,8 @@ func (g *Gateway) proxyUpstream(w http.ResponseWriter, r *http.Request, upstream
 	}()
 
 	if _, err := io.Copy(fw, reader); err != nil {
-		// errors.Is(err, context.Canceled) here means the CLIENT went away
-		// mid-copy — reader wraps resp.Body, which is now a watchdogBody
-		// (above): its own Read never lets a timeout error wrap
-		// context.Canceled (watchdogBody's own doc comment, timeout.go),
-		// so this check still correctly separates a genuine client
-		// disconnect from this gateway's own idle-progress watchdog firing
-		// — the latter falls through to the errorf below, unchanged.
+		// context.Canceled means the client left: watchdogBody never wraps a
+		// timeout in it.
 		if errors.Is(err, context.Canceled) {
 			g.logf("%s: %s: %v", logPrefix, recordOf(r.Context()).cancelCause(), scrub(err))
 			return proxyResult{isJSON: isJSON, isSSE: isSSE, tee: tee, sseTee: sseTee, status: resp.StatusCode, clientCanceled: true, requestBytes: requestBytes}, false
