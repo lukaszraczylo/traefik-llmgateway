@@ -19,11 +19,7 @@ import (
 
 // --- unit: resolveFederatedTool ---
 
-// TestResolveFederatedTool covers good/bad/edge cases: an unambiguous
-// match, the longest-prefix disambiguation between two configured server
-// names where one is a prefix of the other, and an unresolvable prefix
-// (unconfigured server, or one simply not in the allowed set — the same
-// thing from this function's point of view).
+// TestResolveFederatedTool: the longest configured server prefix wins when one name is a prefix of another.
 func TestResolveFederatedTool(t *testing.T) {
 	cases := []struct {
 		name           string
@@ -58,7 +54,7 @@ func TestResolveFederatedTool(t *testing.T) {
 		{
 			name:         "prefix belongs to a real server not in the allowed set (authz-excluded)",
 			fullName:     "beta_tool",
-			allowedNames: []string{"alpha"}, // beta exists in config elsewhere but is not allowed here
+			allowedNames: []string{"alpha"}, // beta is configured but not allowed
 			wantOK:       false,
 		},
 		{
@@ -85,7 +81,7 @@ func TestResolveFederatedTool(t *testing.T) {
 	}
 }
 
-// --- unit: parseBackendJSONRPC (JSON and SSE-shaped backend responses) ---
+// --- unit: parseBackendJSONRPC (JSON and SSE responses) ---
 
 func TestParseBackendJSONRPC(t *testing.T) {
 	cases := []struct {
@@ -176,10 +172,7 @@ func mcpToolsToRaw(t *testing.T, tools []mcpTool) []map[string]json.RawMessage {
 	return out
 }
 
-// mustToolName decodes tool's own "name" field, failing the test if it is
-// missing or not a JSON string — used everywhere a test needs to compare
-// mcpFederatedToolsList's own merged output (now []map[string]json.RawMessage,
-// F2) against an expected name string.
+// mustToolName decodes a tool's "name".
 func mustToolName(t *testing.T, tool map[string]json.RawMessage) string {
 	t.Helper()
 	var name string
@@ -189,12 +182,8 @@ func mustToolName(t *testing.T, tool map[string]json.RawMessage) string {
 	return name
 }
 
-// TestPrefixMCPTool_SkipsInvalidName is the P3 regression test (review
-// round 4): json.Unmarshal("null", &toolName) succeeds and leaves
-// toolName as its zero value (""), identical to an explicit "name":"" —
-// without the fix, either one mints and lists a bare "<server>_" tool
-// with no real name behind it, rather than being skipped like the
-// already-handled missing-field and non-string-name cases.
+// TestPrefixMCPTool_SkipsInvalidName: "name": null decodes to "" without an error, and must be skipped, not
+// listed as "<server>_".
 func TestPrefixMCPTool_SkipsInvalidName(t *testing.T) {
 	cases := []struct {
 		tool map[string]json.RawMessage
@@ -213,8 +202,6 @@ func TestPrefixMCPTool_SkipsInvalidName(t *testing.T) {
 			}
 		})
 	}
-	// Good case, alongside the bad ones above (table style): a real name
-	// still prefixes normally.
 	t.Run("valid name", func(t *testing.T) {
 		out, fullName, ok := prefixMCPTool("srv", map[string]json.RawMessage{"name": json.RawMessage(`"search"`)})
 		if !ok || fullName != "srv_search" {
@@ -227,13 +214,8 @@ func TestPrefixMCPTool_SkipsInvalidName(t *testing.T) {
 	})
 }
 
-// mockJSONRPCServer is a minimal MCP-shaped backend for federation tests:
-// it answers "tools/list" with a fixed tool set and "tools/call" by
-// echoing back the resolved (prefix-stripped) name/arguments it was
-// actually called with, so a test can assert routing stripped the prefix
-// correctly. called counts every request this server received, so a test
-// can assert a server the caller's group must NOT reach was never
-// contacted at all.
+// mockJSONRPCServer is a minimal MCP backend: tools/list returns fixed tools, tools/call echoes the received
+// name and arguments, and called counts requests.
 type mockJSONRPCServer struct {
 	srv    *httptest.Server
 	tools  []mcpTool
@@ -267,14 +249,8 @@ func newMockJSONRPCServer(t *testing.T, tools []mcpTool) *mockJSONRPCServer {
 	return m
 }
 
-// sessionRequiredMockServer simulates a backend that rejects a bare
-// (session-less) call with a JSON-RPC error but honors a proper
-// initialize -> session -> retry handshake — modeling readitall/fetch's
-// real, live-probed behavior (mcpBackendCall's own doc comment). It
-// records the exact sequence of calls it received (method plus whichever
-// session header, if any, accompanied it) so a test can assert the
-// handshake shape precisely: bare attempt, initialize, retried real call
-// carrying the session header, best-effort DELETE.
+// sessionRequiredMockServer rejects a session-less call with a JSON-RPC error and accepts it after initialize,
+// as the readitall/fetch backend does. It records each method with its session header.
 type sessionRequiredMockServer struct {
 	srv       *httptest.Server
 	sessionID string
@@ -345,10 +321,8 @@ func (m *sessionRequiredMockServer) callSequence() []string {
 	return append([]string(nil), m.calls...)
 }
 
-// newFederationTestConfig builds a Config with two MCP servers ("alpha",
-// "beta"), a group whose mcpServers glob restricts it to alphaAllowed
-// only when alphaOnly is true (otherwise unrestricted), and one inline
-// user "alice" in that group.
+// newFederationTestConfig builds MCP servers "alpha" and "beta" and user "alice". With alphaOnly her group
+// reaches only alpha.
 func newFederationTestConfig(alphaURL, betaURL string, alphaOnly bool) *Config {
 	cfg := CreateConfig()
 	cfg.Providers = map[string]*ProviderConfig{"openai": {Type: "openai", APIKey: "k"}}
@@ -541,13 +515,8 @@ func TestHandleMCPFederated_Ping_AnsweredLocally(t *testing.T) {
 	}
 }
 
-// TestHandleMCPFederated_ToolsList_AggregatesPrefixesAndRespectsGroupAccess
-// is the core aggregation test: two mock MCP servers ("alpha", "beta"),
-// each with their own distinctly-named tool. A group unrestricted to
-// mcpServers sees both, prefixed and merged, sorted by name; a group
-// restricted to "alpha" only sees alpha's own tool, beta is never even
-// contacted, and per-target counters land only on the server(s) actually
-// reached.
+// TestHandleMCPFederated_ToolsList_AggregatesPrefixesAndRespectsGroupAccess: a server outside the group's
+// mcpServers is never contacted and gets no counter.
 func TestHandleMCPFederated_ToolsList_AggregatesPrefixesAndRespectsGroupAccess(t *testing.T) {
 	cases := []struct {
 		name          string
@@ -618,8 +587,7 @@ func TestHandleMCPFederated_ToolsList_AggregatesPrefixesAndRespectsGroupAccess(t
 				t.Errorf("beta server called %d times, want %d", beta.called.Load(), tc.wantBetaCalls)
 			}
 
-			// Per-target counter attribution (Feature B machinery reused
-			// by Feature C): alpha is always contacted in both cases.
+			// Per-target counters: alpha is contacted in both cases.
 			now := time.Now()
 			alphaReq, ok := gw.limiter.getCounter(targetKindMCP, "alpha", metricReq, windowDay, now)
 			if !ok || alphaReq != 1 {
@@ -633,12 +601,10 @@ func TestHandleMCPFederated_ToolsList_AggregatesPrefixesAndRespectsGroupAccess(t
 	}
 }
 
-// TestHandleMCPFederated_ToolsList_UnreachableServerDegradesNotFails proves
-// one failing/unreachable allowed server never fails the whole aggregate —
-// the other server's tools still come back.
+// TestHandleMCPFederated_ToolsList_UnreachableServerDegradesNotFails: one dead server does not fail the
+// aggregate.
 func TestHandleMCPFederated_ToolsList_UnreachableServerDegradesNotFails(t *testing.T) {
 	alpha := newMockJSONRPCServer(t, []mcpTool{{Name: "lookup"}})
-	// "beta" points at a URL nothing listens on.
 	cfg := newFederationTestConfig(alpha.srv.URL, "http://127.0.0.1:1", false)
 	h, err := New(context.Background(), http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}), cfg, "llmgw")
 	if err != nil {
@@ -855,18 +821,11 @@ func TestHandleMCPFederated_ToolsList_CollisionDropsLaterDeterministically(t *te
 	if err := json.Unmarshal(got.Result, &result); err != nil {
 		t.Fatalf("decode result: %v", err)
 	}
-	// Exactly one "a_b_c" survives — never two entries sharing one name,
-	// which some client-side LLM tool APIs reject outright, and never
-	// zero (the collision must resolve to a deterministic winner, not
-	// drop both).
+	// Exactly one "a_b_c": duplicate names are rejected by some LLM tool APIs, and dropping both is wrong too.
 	if len(result.Tools) != 1 || mustToolName(t, result.Tools[0]) != "a_b_c" {
 		t.Fatalf("tools = %+v, want exactly one entry named a_b_c", result.Tools)
 	}
-	// P2: the listed description must belong to server "a_b" (FROM_A_B) —
-	// the one resolveFederatedTool actually routes "a_b_c" calls to —
-	// never server "a"'s (FROM_A), which the old alphabetical tiebreak
-	// would have kept despite tools/call never reaching it under that
-	// name.
+	// The description must be that of server "a_b", which resolveFederatedTool routes to.
 	var desc string
 	if err := json.Unmarshal(result.Tools[0]["description"], &desc); err != nil {
 		t.Fatalf("tool has no valid \"description\" field: %+v (%v)", result.Tools[0], err)
@@ -879,11 +838,8 @@ func TestHandleMCPFederated_ToolsList_CollisionDropsLaterDeterministically(t *te
 	}
 }
 
-// TestHandleMCPFederated_ToolsCall_RoutesToCorrectServer_StripsPrefix
-// proves tools/call resolves the server prefix, strips it before
-// forwarding, contacts ONLY the resolved server (beta must never be
-// called for an alpha-prefixed tool), relays the backend's result, and
-// re-attaches the CLIENT's own id (never mcpBackendCall's synthetic one).
+// TestHandleMCPFederated_ToolsCall_RoutesToCorrectServer_StripsPrefix: only the resolved server is called, and
+// the reply carries the client's id, not mcpBackendCall's.
 func TestHandleMCPFederated_ToolsCall_RoutesToCorrectServer_StripsPrefix(t *testing.T) {
 	alpha := newMockJSONRPCServer(t, nil)
 	beta := newMockJSONRPCServer(t, nil)
@@ -986,10 +942,8 @@ func TestHandleMCPFederated_ToolsCall_ForwardsMeta(t *testing.T) {
 	}
 }
 
-// TestHandleMCPFederated_ToolsCall_BackendError_RelayedToClient proves a
-// backend's own JSON-RPC error (e.g. a tool execution failure) is relayed
-// to the client verbatim, under the client's own id — not swallowed or
-// replaced with a generic gateway error.
+// TestHandleMCPFederated_ToolsCall_BackendError_RelayedToClient: a backend JSON-RPC error is relayed under the
+// client's id.
 func TestHandleMCPFederated_ToolsCall_BackendError_RelayedToClient(t *testing.T) {
 	alpha := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var req jsonrpcRequest
@@ -1025,9 +979,8 @@ func TestHandleMCPFederated_ToolsCall_BackendError_RelayedToClient(t *testing.T)
 	}
 }
 
-// TestHandleMCPFederated_ToolsCall_UnreachableServer_ReturnsInternalError
-// proves a resolved-but-unreachable backend server is a JSON-RPC internal
-// error, not a raw connection failure surfaced to the client.
+// TestHandleMCPFederated_ToolsCall_UnreachableServer_ReturnsInternalError: a JSON-RPC internal error, not a raw
+// connection failure.
 func TestHandleMCPFederated_ToolsCall_UnreachableServer_ReturnsInternalError(t *testing.T) {
 	cfg := newFederationTestConfig("http://127.0.0.1:1", "http://beta.invalid", false)
 	h, err := New(context.Background(), http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}), cfg, "llmgw")
@@ -1052,10 +1005,8 @@ func TestHandleMCPFederated_ToolsCall_UnreachableServer_ReturnsInternalError(t *
 	}
 }
 
-// TestHandleMCPFederated_ToolsCall_UnknownPrefix_ReturnsJSONRPCError proves
-// an unresolvable tool name is a JSON-RPC invalid-params error (still HTTP
-// 200), not an HTTP 404 — the request reached a real route and a real
-// method, it just named a tool nothing could route.
+// TestHandleMCPFederated_ToolsCall_UnknownPrefix_ReturnsJSONRPCError: an unroutable tool name is invalid params
+// at HTTP 200, not a 404.
 func TestHandleMCPFederated_ToolsCall_UnknownPrefix_ReturnsJSONRPCError(t *testing.T) {
 	cases := []struct {
 		name       string
@@ -1119,7 +1070,7 @@ func TestHandleMCPFederated_RateLimited_Returns429(t *testing.T) {
 	}
 }
 
-// --- MF1: per-backend-call timeouts ---
+// --- per-backend-call timeouts ---
 
 func TestBackendTimeoutConstants(t *testing.T) {
 	if toolsListBackendTimeout != 20*time.Second {
@@ -1130,23 +1081,15 @@ func TestBackendTimeoutConstants(t *testing.T) {
 	}
 }
 
-// TestHandleMCPFederated_ToolsList_SlowBackend_BoundedByRequestContext
-// proves the per-server context.WithTimeout(r.Context(), toolsListBackendTimeout)
-// (MF1) actually derives its deadline from the INCOMING request's own
-// context, not a freestanding timer: context.WithTimeout always resolves
-// to the EARLIER of its parent's existing deadline and its own duration,
-// so giving the incoming request a context with a much shorter deadline
-// than toolsListBackendTimeout (20s) and confirming the whole call
-// returns in well under a second — against a backend that hangs
-// indefinitely — proves the wiring without ever waiting anywhere near the
-// real 20s budget in this test suite.
+// TestHandleMCPFederated_ToolsList_SlowBackend_BoundedByRequestContext: the backend timeout derives from the
+// request context, so a short request deadline proves the wiring without waiting for toolsListBackendTimeout.
 func TestHandleMCPFederated_ToolsList_SlowBackend_BoundedByRequestContext(t *testing.T) {
 	block := make(chan struct{})
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		<-block
 	}))
 	t.Cleanup(srv.Close)
-	t.Cleanup(func() { close(block) }) // must unblock the handler BEFORE srv.Close (which waits for it) — registered after, so it runs first (t.Cleanup is LIFO)
+	t.Cleanup(func() { close(block) }) // registered after srv.Close, so it runs first and unblocks the handler
 
 	cfg := newFederationTestConfig(srv.URL, "http://beta.invalid", true) // alphaOnly: only the hanging server is reachable
 	h, err := New(context.Background(), http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}), cfg, "llmgw")
@@ -1176,10 +1119,8 @@ func TestHandleMCPFederated_ToolsList_SlowBackend_BoundedByRequestContext(t *tes
 	}
 }
 
-// TestHandleMCPFederated_ToolsCall_SlowBackend_BoundedByRequestContext
-// mirrors the tools/list timeout test above for tools/call's own,
-// separate context.WithTimeout(r.Context(), toolsCallBackendTimeout) call
-// site.
+// TestHandleMCPFederated_ToolsCall_SlowBackend_BoundedByRequestContext is the tools/call case of the tools/list
+// timeout test.
 func TestHandleMCPFederated_ToolsCall_SlowBackend_BoundedByRequestContext(t *testing.T) {
 	block := make(chan struct{})
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1223,13 +1164,10 @@ func TestHandleMCPFederated_ToolsCall_SlowBackend_BoundedByRequestContext(t *tes
 	}
 }
 
-// --- MF2: non-2xx status and empty-envelope guards ---
+// --- non-2xx status and empty-envelope guards ---
 
-// TestHandleMCPFederated_ToolsCall_BackendNon2xxStatus_IsError proves a
-// non-2xx upstream response is always an error, even when its body
-// happens to be a validly-shaped JSON-RPC success object — a 5xx (or any
-// non-2xx) status is a transport-level failure the body's own content can
-// never override.
+// TestHandleMCPFederated_ToolsCall_BackendNon2xxStatus_IsError: non-2xx is an error even with a valid success
+// body.
 func TestHandleMCPFederated_ToolsCall_BackendNon2xxStatus_IsError(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -1259,12 +1197,8 @@ func TestHandleMCPFederated_ToolsCall_BackendNon2xxStatus_IsError(t *testing.T) 
 	}
 }
 
-// TestHandleMCPFederated_ToolsCall_BackendEmptyEnvelope_ConvertsToInternalError
-// is the reviewer's named silent-failure scenario (MF2): a backend answers
-// 200 with valid JSON that is NOT a real JSON-RPC response (neither
-// "result" nor "error") — without the guard, this decodes into an
-// all-zero-fields jsonrpcResponse and the client would silently receive
-// {"jsonrpc":"2.0","id":1} with no indication anything went wrong.
+// TestHandleMCPFederated_ToolsCall_BackendEmptyEnvelope_ConvertsToInternalError: JSON with neither "result" nor
+// "error" would otherwise reach the client as an empty success.
 func TestHandleMCPFederated_ToolsCall_BackendEmptyEnvelope_ConvertsToInternalError(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -1299,7 +1233,7 @@ func TestHandleMCPFederated_ToolsCall_BackendEmptyEnvelope_ConvertsToInternalErr
 	}
 }
 
-// --- MF3: bare-first-with-fallback handshake retry ---
+// --- bare-first with fallback handshake retry ---
 
 // TestMcpBackendCall_HandshakeFallbackTrigger: the handshake retry runs only on a session-missing signal,
 // never on a 429 or a tool error, which would execute a non-idempotent tools/call twice. tools/list (the
@@ -1350,11 +1284,7 @@ func TestMcpBackendCall_HandshakeFallbackTrigger(t *testing.T) {
 			wantHandshake: false,
 		},
 		{
-			// The F1 scenario itself: a tools/call answered with an
-			// ordinary, unrelated JSON-RPC error (a real tool-level
-			// failure, e.g. bad arguments) must be called exactly ONCE —
-			// retrying it could silently double-execute a non-idempotent
-			// tool's side effect.
+			// An ordinary tool error must not be retried: that could run a non-idempotent tool twice.
 			name:   "tools/call: arbitrary JSON-RPC error does not trigger the handshake (tool called once)",
 			method: "tools/call",
 			bareHandler: func(w http.ResponseWriter, r *http.Request) {
@@ -1366,9 +1296,7 @@ func TestMcpBackendCall_HandshakeFallbackTrigger(t *testing.T) {
 			wantHandshake: false,
 		},
 		{
-			// The narrow allow-case for tools/call: the SAME JSON-RPC
-			// error shape, but its own message clearly names a session
-			// problem, still gets the handshake.
+			// The same error naming a session problem does trigger the handshake.
 			name:   "tools/call: JSON-RPC error naming a session problem still triggers the handshake",
 			method: "tools/call",
 			bareHandler: func(w http.ResponseWriter, r *http.Request) {
@@ -1428,11 +1356,7 @@ func TestMcpBackendCall_HandshakeFallbackTrigger(t *testing.T) {
 	}
 }
 
-// TestMcpBackendCall_NetworkFailure_NeverAttemptsHandshake proves a
-// connection-level failure (nothing listening at all) never triggers the
-// handshake fallback either — the same "not retry-eligible" rule as a
-// 5xx, verified against a genuinely different failure shape (doBackendJSONRPC
-// never even gets an HTTP status back).
+// TestMcpBackendCall_NetworkFailure_NeverAttemptsHandshake: a connection failure is not retry-eligible.
 func TestMcpBackendCall_NetworkFailure_NeverAttemptsHandshake(t *testing.T) {
 	cfg := newFederationTestConfig("http://alpha.invalid", "http://beta.invalid", false)
 	h, err := New(context.Background(), http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}), cfg, "llmgw")
@@ -1450,15 +1374,10 @@ func TestMcpBackendCall_NetworkFailure_NeverAttemptsHandshake(t *testing.T) {
 	}
 }
 
-// --- dual response caps ---
+// --- response caps ---
 
-// TestMcpBackendCall_ResponseExceedsCap_ReturnsDistinctTooLargeError is a
-// fast, small-scale unit test of doBackendJSONRPC's own maxBytes
-// mechanism, using an artificially tiny cap so the test needs no
-// multi-megabyte payload: a backend response over the cap must be
-// reported by wrapping errMCPResponseTooLarge — distinguishable via
-// errors.Is from an ordinary network/parse failure — never silently
-// truncated into a confusing parse error.
+// TestMcpBackendCall_ResponseExceedsCap_ReturnsDistinctTooLargeError: an oversized response wraps
+// errMCPResponseTooLarge and is never truncated into a parse error.
 func TestMcpBackendCall_ResponseExceedsCap_ReturnsDistinctTooLargeError(t *testing.T) {
 	const tinyCap = 64
 	big := strings.Repeat("x", tinyCap*4) // well past tinyCap once JSON-encoded
@@ -1490,9 +1409,7 @@ func TestMcpBackendCall_ResponseExceedsCap_ReturnsDistinctTooLargeError(t *testi
 	}
 }
 
-// TestMcpBackendCall_ResponseAtOrUnderCap_Succeeds proves the cap+1 read
-// technique does not false-positive: a response exactly AT the cap must
-// still succeed, not be mistaken for oversized.
+// TestMcpBackendCall_ResponseAtOrUnderCap_Succeeds: a response exactly at the cap is not oversized.
 func TestMcpBackendCall_ResponseAtOrUnderCap_Succeeds(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var req jsonrpcRequest
@@ -1513,8 +1430,6 @@ func TestMcpBackendCall_ResponseAtOrUnderCap_Succeeds(t *testing.T) {
 		t.Fatal("handler is not *Gateway")
 	}
 
-	// A generous cap comfortably above this tiny response — must succeed
-	// cleanly, not be flagged as too-large.
 	resp, err := gw.mcpBackendCall(context.Background(), srv.URL, "tools/list", struct{}{}, 4096)
 	if err != nil {
 		t.Fatalf("unexpected error: %v", err)
@@ -1524,13 +1439,8 @@ func TestMcpBackendCall_ResponseAtOrUnderCap_Succeeds(t *testing.T) {
 	}
 }
 
-// TestHandleMCPFederated_ToolsCall_ResponseBetween4And10MiB_Succeeds is
-// the end-to-end regression for important finding 4: a real tool result
-// between mcpBackendResponseMaxBytes (4MiB, the fan-out-only cap) and
-// mcpBackendCallResponseMaxBytes (10MiB, tools/call's own cap) — legal
-// under the pre-finding-1c budget, and a realistic size for an image or
-// extracted-document tool result — must succeed on the tools/call path,
-// proving that path was never shrunk to the fan-out's smaller cap.
+// TestHandleMCPFederated_ToolsCall_ResponseBetween4And10MiB_Succeeds: tools/call allows
+// mcpBackendCallResponseMaxBytes, above the fan-out cap, for image and document results.
 func TestHandleMCPFederated_ToolsCall_ResponseBetween4And10MiB_Succeeds(t *testing.T) {
 	const payloadBytes = 6 << 20 // 6MiB: over the 4MiB fan-out cap, under the 10MiB tools/call cap
 	big := strings.Repeat("y", payloadBytes)
@@ -1572,15 +1482,11 @@ func TestHandleMCPFederated_ToolsCall_ResponseBetween4And10MiB_Succeeds(t *testi
 	}
 }
 
-// TestHandleMCPFederated_ToolsList_HandshakeFallback_SucceedsAfterSessionRetry
-// is MF3's core proof: a server that rejects a bare tools/list call
-// (readitall/fetch's real, live-probed behavior — sessionRequiredMockServer's
-// own doc comment) still ends up contributing its tools to the federated
-// aggregate, via exactly the documented bare -> initialize -> retry ->
-// close sequence.
+// TestHandleMCPFederated_ToolsList_HandshakeFallback_SucceedsAfterSessionRetry: a server that rejects a
+// session-less tools/list still contributes its tools.
 func TestHandleMCPFederated_ToolsList_HandshakeFallback_SucceedsAfterSessionRetry(t *testing.T) {
 	strict := newSessionRequiredMockServer(t, []mcpTool{{Name: "search"}})
-	cfg := newFederationTestConfig(strict.srv.URL, "http://beta.invalid", true) // alphaOnly: only "alpha" (the strict server) is reachable
+	cfg := newFederationTestConfig(strict.srv.URL, "http://beta.invalid", true) // only the strict server "alpha" is reachable
 	h, err := New(context.Background(), http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}), cfg, "llmgw")
 	if err != nil {
 		t.Fatalf("New: %v", err)
@@ -1665,14 +1571,12 @@ func TestMcpBackendCall_SendsNotificationsInitialized_AfterHandshake(t *testing.
 			_ = json.NewEncoder(w).Encode(jsonrpcResponse{ID: req.ID, Error: &jsonrpcError{Code: jsonrpcMethodNotFound, Message: "not implemented"}})
 		default:
 			if r.Header.Get(mcpSessionHeader) == "sess-f5" {
-				// The retried real call, now carrying the session the
-				// handshake returned: succeeds.
+				// The retried call with the session succeeds.
 				result, _ := json.Marshal(mcpToolsListResult{})
 				_ = json.NewEncoder(w).Encode(jsonrpcResponse{ID: req.ID, Result: result})
 				return
 			}
-			// The bare attempt: reject with a session-required signal so
-			// the handshake fires.
+			// The bare attempt is rejected as session-required.
 			_ = json.NewEncoder(w).Encode(jsonrpcResponse{ID: req.ID, Error: &jsonrpcError{Code: -32000, Message: "session required"}})
 		}
 	}))
@@ -1705,10 +1609,8 @@ func TestMcpBackendCall_SendsNotificationsInitialized_AfterHandshake(t *testing.
 	}
 }
 
-// TestHandleMCPFederated_ToolsCall_HandshakeFallback_SucceedsAfterSessionRetry
-// mirrors the tools/list handshake test above for tools/call's own
-// single-target path, additionally asserting the best-effort session
-// close (DELETE) actually happened.
+// TestHandleMCPFederated_ToolsCall_HandshakeFallback_SucceedsAfterSessionRetry: tools/call does the handshake
+// too and closes the session with DELETE.
 func TestHandleMCPFederated_ToolsCall_HandshakeFallback_SucceedsAfterSessionRetry(t *testing.T) {
 	strict := newSessionRequiredMockServer(t, nil)
 	cfg := newFederationTestConfig(strict.srv.URL, "http://beta.invalid", true)
@@ -1749,12 +1651,8 @@ func TestHandleMCPFederated_ToolsCall_HandshakeFallback_SucceedsAfterSessionRetr
 	}
 }
 
-// TestHandleMCPFederated_ToolsList_HandshakeFallback_GivesUpWhenInitializeAlsoFails
-// proves a server that rejects the handshake's own initialize call too
-// ends up in the failed/skipped list (not a crash, not a hang) — and,
-// since it is the only allowed server, the aggregate degrades all the way
-// to the "no MCP server reachable" loud failure (MF3), not an empty
-// success.
+// TestHandleMCPFederated_ToolsList_HandshakeFallback_GivesUpWhenInitializeAlsoFails: a failed initialize skips
+// the server; with no other server the call is an error, not an empty list.
 func TestHandleMCPFederated_ToolsList_HandshakeFallback_GivesUpWhenInitializeAlsoFails(t *testing.T) {
 	strict := newSessionRequiredMockServer(t, []mcpTool{{Name: "search"}})
 	strict.failInit = true
@@ -1778,10 +1676,8 @@ func TestHandleMCPFederated_ToolsList_HandshakeFallback_GivesUpWhenInitializeAls
 	}
 }
 
-// TestHandleMCPFederated_ToolsList_AllServersFail_ReturnsInternalError
-// proves that when every attempted server fails, the response is a loud
-// JSON-RPC error, not a silently-empty tools list that would look
-// identical to "this caller's group has no MCP access at all".
+// TestHandleMCPFederated_ToolsList_AllServersFail_ReturnsInternalError: an empty list would look like "no MCP
+// access".
 func TestHandleMCPFederated_ToolsList_AllServersFail_ReturnsInternalError(t *testing.T) {
 	cfg := newFederationTestConfig("http://127.0.0.1:1", "http://127.0.0.1:2", false)
 	h, err := New(context.Background(), http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}), cfg, "llmgw")
@@ -1803,21 +1699,10 @@ func TestHandleMCPFederated_ToolsList_AllServersFail_ReturnsInternalError(t *tes
 	}
 }
 
-// --- security audit finding 1a: fan-out concurrency bound ---
+// --- fan-out concurrency bound ---
 
-// TestHandleMCPFederated_ToolsList_FanoutBoundedConcurrency proves
-// mcpFederatedFanoutConcurrency actually caps how many backend servers a
-// single tools/list call contacts AT ONCE — not just that it eventually
-// contacts all of them. numServers is comfortably above the cap so the
-// first wave of goroutines through the semaphore must stall on it: the
-// test blocks every mock server's handler until every one of them
-// observes exactly mcpFederatedFanoutConcurrency requests in flight
-// simultaneously, then releases them all. If the fan-out were unbounded
-// (the pre-fix behavior), every server's handler would receive its
-// request immediately and this test would deadlock waiting for
-// concurrency to reach a ceiling nothing ever enforces — a real
-// regression here hangs the test until it times out, it does not
-// silently pass.
+// TestHandleMCPFederated_ToolsList_FanoutBoundedConcurrency: at most mcpFederatedFanoutConcurrency backends are
+// in flight at once.
 func TestHandleMCPFederated_ToolsList_FanoutBoundedConcurrency(t *testing.T) {
 	const numServers = mcpFederatedFanoutConcurrency + 4
 
@@ -1873,9 +1758,7 @@ func TestHandleMCPFederated_ToolsList_FanoutBoundedConcurrency(t *testing.T) {
 		case <-time.After(time.Millisecond):
 		}
 	}
-	// Give any wrongly-unbounded extra goroutines a chance to also reach
-	// the handler before we sample — if the bound were missing, ALL
-	// numServers requests would already be in flight by now.
+	// Let extra goroutines reach the handler before sampling.
 	time.Sleep(20 * time.Millisecond)
 	if got := atomic.LoadInt32(&current); got > mcpFederatedFanoutConcurrency {
 		t.Fatalf("current in-flight backends = %d, want <= %d (fan-out is not bounded)", got, mcpFederatedFanoutConcurrency)
@@ -1896,15 +1779,10 @@ func TestHandleMCPFederated_ToolsList_FanoutBoundedConcurrency(t *testing.T) {
 	}
 }
 
-// --- security audit finding 2: unrecovered panic in the fan-out ---
+// --- panic in the fan-out ---
 
-// panicOnHostRoundTripper panics for any request to panicHost — simulating
-// an unrecovered interpreter-level panic reached deep inside one backend's
-// own call path (mcpBackendCall -> doBackendJSONRPC -> g.targetClient.Do)
-// — and delegates every other request to next unchanged. This exercises
-// the REAL code path a genuine Yaegi interpreter panic would take,
-// through the actual HTTP client the gateway uses, rather than adding any
-// test-only hook to production code.
+// panicOnHostRoundTripper panics for requests to panicHost, which puts a panic inside one backend call without a
+// production test hook.
 type panicOnHostRoundTripper struct {
 	next      http.RoundTripper
 	panicHost string
@@ -1917,16 +1795,8 @@ func (rt panicOnHostRoundTripper) RoundTrip(r *http.Request) (*http.Response, er
 	return rt.next.RoundTrip(r)
 }
 
-// TestHandleMCPFederated_ToolsList_PanickingBackendDegradesNotCrashes is
-// the regression for the missing recover() in mcpFederatedToolsList's own
-// fan-out goroutine (security audit finding 2, 2026-08-22): that goroutine
-// runs off the request's own goroutine, so an unrecovered panic there has
-// no ServeHTTP caller to unwind into and would crash the whole shared
-// Traefik process, not just fail one backend. Reaching the end of this
-// test at all is part of the proof: if the recover() were missing, beta's
-// panicking RoundTrip call below would already have crashed the test
-// binary — exactly the registry.go precedent this fix follows
-// (TestModelRegistry_RefreshProvider_AdapterPanics_RecoversAndReleasesInFlight).
+// TestHandleMCPFederated_ToolsList_PanickingBackendDegradesNotCrashes: a fan-out goroutine has no ServeHTTP
+// caller, so without its recover a panic crashes Traefik.
 func TestHandleMCPFederated_ToolsList_PanickingBackendDegradesNotCrashes(t *testing.T) {
 	alpha := newMockJSONRPCServer(t, []mcpTool{{Name: "lookup"}})
 	beta := newMockJSONRPCServer(t, []mcpTool{{Name: "search"}}) // never actually reached; RoundTrip panics first
@@ -1967,9 +1837,7 @@ func TestHandleMCPFederated_ToolsList_PanickingBackendDegradesNotCrashes(t *test
 	}
 }
 
-// betaHost extracts the host:port a RoundTripper sees on r.URL.Host for
-// requests aimed at rawURL — httptest.Server URLs are already in that
-// exact "http://host:port" form, so this just strips the scheme.
+// betaHost returns the host:port of an "http://" URL, as r.URL.Host shows it.
 func betaHost(rawURL string) (string, error) {
 	const prefix = "http://"
 	if !strings.HasPrefix(rawURL, prefix) {
@@ -1980,10 +1848,10 @@ func betaHost(rawURL string) (string, error) {
 
 // --- tools/list is not weighted by backend count ---
 
-// TestHandleMCPFederated_ToolsList_NotWeightedByBackendCount_BudgetBuysNCalls: one tools/list costs one
-// request whatever the server count; weighting cut a budget of N to N/servers without a config change.
+// TestHandleMCPFederated_ToolsList_NotWeightedByBackendCount_BudgetBuysNCalls: one tools/list costs one request
+// whatever the server count; weighting cut a budget of N to N/servers without a config change.
 func TestHandleMCPFederated_ToolsList_NotWeightedByBackendCount_BudgetBuysNCalls(t *testing.T) {
-	const numServers = 11 // matches the live fleet's own MCP server count
+	const numServers = 11
 	const rpmBudget = 5
 
 	cfg := CreateConfig()
@@ -2052,7 +1920,7 @@ func TestHandleMCPFederated_ToolsList_AmplificationVisibleAtTargetScopeOnly(t *t
 	}
 }
 
-// --- MF3: legacy HTTP+SSE transport exclusion ---
+// --- legacy HTTP+SSE transport exclusion ---
 
 func TestIsLegacySSETransportURL(t *testing.T) {
 	cases := []struct {
@@ -2094,9 +1962,8 @@ func TestAllowedMCPServerNames_ExcludesLegacySSETransport(t *testing.T) {
 	}
 }
 
-// TestHandleMCPFederated_ToolsList_ExcludesLegacySSEServer_NeverContacted
-// proves a legacy-SSE-transport server is not merely omitted from the
-// aggregate's RESULT, but never contacted by the fan-out at all.
+// TestHandleMCPFederated_ToolsList_ExcludesLegacySSEServer_NeverContacted: a legacy SSE server is never
+// contacted, not only left out of the result.
 func TestHandleMCPFederated_ToolsList_ExcludesLegacySSEServer_NeverContacted(t *testing.T) {
 	alpha := newMockJSONRPCServer(t, []mcpTool{{Name: "lookup"}})
 	legacy := newMockJSONRPCServer(t, []mcpTool{{Name: "browse"}})
@@ -2132,9 +1999,8 @@ func TestHandleMCPFederated_ToolsList_ExcludesLegacySSEServer_NeverContacted(t *
 	}
 }
 
-// TestHandleMCPFederated_ToolsCall_LegacySSEServer_UnresolvableLikeUnconfigured
-// proves tools/call cannot route to a legacy-SSE-transport server either —
-// unresolvable, same as an unconfigured name, and never contacted.
+// TestHandleMCPFederated_ToolsCall_LegacySSEServer_UnresolvableLikeUnconfigured: tools/call treats a legacy SSE
+// server as unconfigured.
 func TestHandleMCPFederated_ToolsCall_LegacySSEServer_UnresolvableLikeUnconfigured(t *testing.T) {
 	legacy := newMockJSONRPCServer(t, nil)
 	cfg := CreateConfig()
@@ -2162,7 +2028,7 @@ func TestHandleMCPFederated_ToolsCall_LegacySSEServer_UnresolvableLikeUnconfigur
 	}
 }
 
-// --- SF6: protocol-version allowlist ---
+// --- protocol-version allowlist ---
 
 func TestHandleMCPFederated_Initialize_AllowlistedVersionsEchoedVerbatim(t *testing.T) {
 	for version := range knownMCPProtocolVersions {
@@ -2218,7 +2084,7 @@ func TestHandleMCPFederated_Initialize_UnrecognizedVersion_FallsBackToDefault(t 
 	}
 }
 
-// --- SF8: explicit 405 for a disallowed method on exactly /mcp ---
+// --- 405 for a disallowed method on /mcp ---
 
 func TestHandleMCPFederated_DisallowedMethod_Returns405WithAllowHeader(t *testing.T) {
 	cfg := newFederationTestConfig("http://alpha.invalid", "http://beta.invalid", false)
@@ -2252,21 +2118,13 @@ func TestHandleMCPFederated_DisallowedMethod_Returns405WithAllowHeader(t *testin
 	})
 }
 
-// TestMcpBackendCall_SessionCloseFailure_NeverSurfacedToCaller proves
-// mcpBackendCloseSession's own "best-effort... failure logged, never
-// surfaced" contract: the server accepts the handshake and the retried
-// real call normally, but drops the connection outright on the
-// best-effort DELETE — the caller must still see the real call's own
-// successful result, not a failure manufactured by cleanup.
+// TestMcpBackendCall_SessionCloseFailure_NeverSurfacedToCaller: the session DELETE is best-effort and must not
+// turn a successful call into an error.
 func TestMcpBackendCall_SessionCloseFailure_NeverSurfacedToCaller(t *testing.T) {
 	const sessionID = "sess-close-fail"
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodDelete {
-			// A network-level failure on close, not merely a non-2xx
-			// status: mcpBackendCloseSession never even inspects the
-			// response status, only whether Do() itself returned an
-			// error — hijacking and dropping the raw connection is what
-			// actually exercises that path.
+			// Drop the connection: mcpBackendCloseSession checks only the Do error, not the status.
 			hj, ok := w.(http.Hijacker)
 			if !ok {
 				t.Fatal("mock server: ResponseWriter does not support Hijack")
@@ -2327,10 +2185,7 @@ func TestMcpBackendCall_SessionCloseFailure_NeverSurfacedToCaller(t *testing.T) 
 // *url.Error embeds the URL, so both URL and error are scrubbed.
 func TestMcpBackendCloseSession_LogScrubsCredentialFromTargetURL(t *testing.T) {
 	gw := newTestGatewayForLogger(t)
-	// 127.0.0.1:1 is a reserved, always-refused port — Do() fails fast
-	// with a real *url.Error wrapping this exact URL, no network flake
-	// risk and no server to stand up for a pure "the log scrubs its own
-	// error text" assertion.
+	// Nothing listens on port 1, so Do fails with a *url.Error that embeds this URL.
 	const targetURL = "http://127.0.0.1:1/mcp?api-key=SUPERSECRET123"
 
 	logOutput := captureStderr(t, func() {
@@ -2345,15 +2200,10 @@ func TestMcpBackendCloseSession_LogScrubsCredentialFromTargetURL(t *testing.T) {
 	}
 }
 
-// --- feat/target-health: passive recording from federation traffic ---
+// --- passive target health from federation traffic ---
 
-// TestHandleMCPFederated_ToolsList_TargetHealth_RecordsPerServer proves
-// tools/list's own fan-out records a failure for the one server that
-// could not be reached, and a healthy observation for every server that
-// answered — independent of the aggregate response degrading rather
-// than failing (TestHandleMCPFederated_ToolsList_UnreachableServerDegradesNotFails
-// already covers the response shape; this proves the target-health side
-// effect).
+// TestHandleMCPFederated_ToolsList_TargetHealth_RecordsPerServer: unreachable servers record a failure,
+// answering ones a success.
 func TestHandleMCPFederated_ToolsList_TargetHealth_RecordsPerServer(t *testing.T) {
 	alpha := newMockJSONRPCServer(t, []mcpTool{{Name: "lookup"}})
 	cfg := newFederationTestConfig(alpha.srv.URL, "http://127.0.0.1:1", false)
@@ -2378,11 +2228,8 @@ func TestHandleMCPFederated_ToolsList_TargetHealth_RecordsPerServer(t *testing.T
 	}
 }
 
-// TestHandleMCPFederated_ToolsList_TargetHealth_JSONRPCError_StillHealthy
-// proves a server that ANSWERS with its own JSON-RPC-level error is
-// still recorded healthy — it responded, which is what target-health
-// cares about; only a transport-level failure (err != nil from
-// mcpBackendCall) counts against it.
+// TestHandleMCPFederated_ToolsList_TargetHealth_JSONRPCError_StillHealthy: a JSON-RPC error is an answer; only a
+// transport failure counts against the server.
 func TestHandleMCPFederated_ToolsList_TargetHealth_JSONRPCError_StillHealthy(t *testing.T) {
 	alpha := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var req jsonrpcRequest
@@ -2410,9 +2257,6 @@ func TestHandleMCPFederated_ToolsList_TargetHealth_JSONRPCError_StillHealthy(t *
 	}
 }
 
-// TestHandleMCPFederated_ToolsCall_TargetHealth_RecordsResolvedServerOnly
-// proves tools/call records health for the ONE resolved server, never
-// the other configured-but-uncontacted one.
 func TestHandleMCPFederated_ToolsCall_TargetHealth_RecordsResolvedServerOnly(t *testing.T) {
 	alpha := newMockJSONRPCServer(t, nil)
 	beta := newMockJSONRPCServer(t, nil)
@@ -2440,10 +2284,6 @@ func TestHandleMCPFederated_ToolsCall_TargetHealth_RecordsResolvedServerOnly(t *
 	}
 }
 
-// TestHandleMCPFederated_ToolsCall_TargetHealth_UnreachableServer_RecordsUnhealthy
-// proves a resolved-but-unreachable backend records a failure even
-// though the client sees a generic JSON-RPC internal error, not a raw
-// transport error.
 func TestHandleMCPFederated_ToolsCall_TargetHealth_UnreachableServer_RecordsUnhealthy(t *testing.T) {
 	cfg := newFederationTestConfig("http://127.0.0.1:1", "http://127.0.0.1:1", false)
 	cfg.TargetHealth = TargetHealthConfig{FailureThreshold: 1}
@@ -2467,20 +2307,10 @@ func TestHandleMCPFederated_ToolsCall_TargetHealth_UnreachableServer_RecordsUnhe
 	}
 }
 
-// --- feat/target-health F2: context-caused fan-out errors record nothing ---
-//
-// A plain connection-refused server still recording a failure is already
-// covered by TestHandleMCPFederated_ToolsList_TargetHealth_RecordsPerServer
-// (tools/list) and TestHandleMCPFederated_ToolsCall_TargetHealth_UnreachableServer_RecordsUnhealthy
-// (tools/call) above — both must keep passing unchanged by the F2 fix
-// below, which only special-cases context.Canceled/context.DeadlineExceeded.
+// --- client cancel records no health ---
 
-// TestHandleMCPFederated_ToolsList_ClientCanceled_RecordsNothing proves F2:
-// a client cancel mid-fan-out — context.Canceled propagating from
-// r.Context() into fanoutCtx — records nothing for the servers still in
-// flight, mirroring recordTargetProxyHealth's own client-cancel rule
-// (target_health.go): a caller hanging up says nothing about the target's
-// own health.
+// TestHandleMCPFederated_ToolsList_ClientCanceled_RecordsNothing: a client hang-up says nothing about target
+// health.
 func TestHandleMCPFederated_ToolsList_ClientCanceled_RecordsNothing(t *testing.T) {
 	reached := make(chan struct{}, 2)
 	release := make(chan struct{})
@@ -2490,10 +2320,7 @@ func TestHandleMCPFederated_ToolsList_ClientCanceled_RecordsNothing(t *testing.T
 	})
 	alpha := httptest.NewServer(blocking)
 	beta := httptest.NewServer(blocking)
-	// Registered in this order so t.Cleanup's LIFO order unblocks both
-	// handlers (closing release) BEFORE either server's Close is called —
-	// httptest.Server.Close blocks until outstanding requests complete, so
-	// closing it first would deadlock until the test's own timeout (F6).
+	// t.Cleanup is LIFO: release must close before the servers do, because Server.Close waits for open requests.
 	t.Cleanup(alpha.Close)
 	t.Cleanup(beta.Close)
 	t.Cleanup(func() { close(release) })
@@ -2560,21 +2387,9 @@ func TestHandleMCPFederated_ToolsList_HungDialedServer_RecordsFailure(t *testing
 	}
 }
 
-// TestHandleMCPFederated_ToolsList_NeverDialedSemaphoreStarved_RecordsNothing
-// proves G4's other half: a server still parked behind the fan-out
-// semaphore when the shared deadline fires — never actually dialed —
-// must still record nothing, unlike a server that WAS dialed (the test
-// above). One more server than the fan-out semaphore has slots for
-// (mcpFederatedFanoutConcurrency) guarantees at least one is never
-// dialed; draining exactly mcpFederatedFanoutConcurrency sends on
-// reached first proves which servers WERE actually dialed before any
-// assertion runs, rather than assuming which specific names win the
-// race. snapshot's own "observed" field (target_health.go), not stateOf,
-// is what actually distinguishes "recorded a failure, still below
-// failureThreshold" from "never recorded at all" — both read state
-// targetHealthUnknown (F4), so FailureThreshold: 1 below also makes a
-// dialed server's single failure visible as targetHealthUnhealthy
-// through stateOf too, for a belt-and-suspenders check.
+// TestHandleMCPFederated_ToolsList_NeverDialedSemaphoreStarved_RecordsNothing: a server still waiting on the
+// fan-out semaphore at the deadline was never dialed and records nothing. snapshot().observed tells "never
+// recorded" from "failed below threshold"; stateOf shows both as unknown.
 func TestHandleMCPFederated_ToolsList_NeverDialedSemaphoreStarved_RecordsNothing(t *testing.T) {
 	reached := make(chan struct{}, mcpFederatedFanoutConcurrency)
 	block := make(chan struct{})
@@ -2658,10 +2473,8 @@ func TestHandleMCPFederated_ToolsList_NeverDialedSemaphoreStarved_RecordsNothing
 	}
 }
 
-// TestHandleMCPFederated_ToolsCall_ClientCanceled_RecordsNothing mirrors
-// TestHandleMCPFederated_ToolsList_ClientCanceled_RecordsNothing for
-// tools/call's own, separate context.WithTimeout(r.Context(), ...) call
-// site.
+// TestHandleMCPFederated_ToolsCall_ClientCanceled_RecordsNothing is the tools/call case of the tools/list cancel
+// test.
 func TestHandleMCPFederated_ToolsCall_ClientCanceled_RecordsNothing(t *testing.T) {
 	reached := make(chan struct{})
 	release := make(chan struct{})
@@ -2703,10 +2516,8 @@ func TestHandleMCPFederated_ToolsCall_ClientCanceled_RecordsNothing(t *testing.T
 
 // --- target x caller (federated routes) ---
 
-// TestHandleMCPFederated_ToolsCall_CountsTargetCaller proves
-// mcpFederatedToolsCall threads handleMCPFederated's own u.name into
-// countTargetRequestBy — the resolved server's own tcaller counter must
-// move when admin stats are on.
+// TestHandleMCPFederated_ToolsCall_CountsTargetCaller: with admin stats on, the resolved server counts the
+// caller.
 func TestHandleMCPFederated_ToolsCall_CountsTargetCaller(t *testing.T) {
 	alpha := newMockJSONRPCServer(t, nil)
 	beta := newMockJSONRPCServer(t, nil)
@@ -2737,10 +2548,8 @@ func TestHandleMCPFederated_ToolsCall_CountsTargetCaller(t *testing.T) {
 	}
 }
 
-// TestHandleMCPFederated_ToolsList_CountsTargetCaller_ForEveryDialedServer
-// proves the fan-out threads the caller through to EVERY server actually
-// dialed, not just one — mirroring countTargetRequests' own "dialed, not
-// merely attempted" accounting (mcpFederatedToolsList's own doc comment).
+// TestHandleMCPFederated_ToolsList_CountsTargetCaller_ForEveryDialedServer: the fan-out counts the caller on
+// every dialed server.
 func TestHandleMCPFederated_ToolsList_CountsTargetCaller_ForEveryDialedServer(t *testing.T) {
 	alpha := newMockJSONRPCServer(t, []mcpTool{{Name: "lookup", Description: "alpha's tool"}})
 	beta := newMockJSONRPCServer(t, []mcpTool{{Name: "search", Description: "beta's tool"}})

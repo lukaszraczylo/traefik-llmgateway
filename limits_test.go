@@ -16,12 +16,9 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestLimiterRequestWindow is the brief's Step-1 case: a per-minute
-// request limit blocks the third request in a window and resets on the
-// next window.
 func TestLimiterRequestWindow(t *testing.T) {
 	now := time.Date(2026, 8, 20, 10, 0, 30, 0, time.UTC)
-	l := newLimiter(nil, true) // nil store → uses fallback memoryStore
+	l := newLimiter(nil, true) // nil store: the in-memory fallback
 	l.nowFn = func() time.Time { return now }
 	scopes := []limitScope{{kind: "user", id: "a", limits: &LimitsConfig{RequestsPerMinute: 2}}}
 	if v := l.checkAndCount(scopes); v != nil {
@@ -39,9 +36,6 @@ func TestLimiterRequestWindow(t *testing.T) {
 	}
 }
 
-// TestLimiterCostBudget is the cost-budget case:
-// accounting micro-USD cost past a day budget makes the next check refuse,
-// and the violation carries the day window's Retry-After.
 func TestLimiterCostBudget(t *testing.T) {
 	now := time.Date(2026, 8, 20, 10, 0, 30, 0, time.UTC)
 	l := newLimiter(nil, true)
@@ -62,9 +56,7 @@ func TestLimiterCostBudget(t *testing.T) {
 	}
 }
 
-// TestLimiterNilLimitsUnlimited asserts a scope with limits == nil never
-// blocks a request, however many times it is checked — request counters
-// still climb unboundedly but nothing evaluates them.
+// TestLimiterNilLimitsUnlimited: a scope with nil limits never blocks.
 func TestLimiterNilLimitsUnlimited(t *testing.T) {
 	l := newLimiter(nil, true)
 	scopes := []limitScope{{kind: "user", id: "unlimited", limits: nil}}
@@ -75,10 +67,8 @@ func TestLimiterNilLimitsUnlimited(t *testing.T) {
 	}
 }
 
-// TestLimiterUserOverridesAlongsideGroup asserts checkAndCount evaluates
-// every scope it is given in one call: a tight user limit blocks the
-// request even though the group scope in the same call is unlimited, and
-// an unlimited user scope still lets a tight group limit block.
+// TestLimiterUserOverridesAlongsideGroup: every scope passed to checkAndCount is evaluated, so the tightest
+// one blocks.
 func TestLimiterUserOverridesAlongsideGroup(t *testing.T) {
 	now := time.Date(2026, 8, 20, 10, 0, 0, 0, time.UTC)
 
@@ -115,9 +105,6 @@ func TestLimiterUserOverridesAlongsideGroup(t *testing.T) {
 	})
 }
 
-// TestLimiterRetryAfter checks the Retry-After computation directly for
-// each window kind: seconds to the next minute boundary, next UTC
-// midnight, and the first of next month UTC.
 func TestLimiterRetryAfter(t *testing.T) {
 	cases := []struct {
 		name   string
@@ -139,9 +126,6 @@ func TestLimiterRetryAfter(t *testing.T) {
 	}
 }
 
-// TestLimiterRequestLimitRetryAfter asserts a request-limit violation
-// (not a budget violation) also carries the correct Retry-After for its
-// window.
 func TestLimiterRequestLimitRetryAfter(t *testing.T) {
 	now := time.Date(2026, 8, 20, 10, 0, 30, 0, time.UTC)
 	l := newLimiter(nil, true)
@@ -160,10 +144,8 @@ func TestLimiterRequestLimitRetryAfter(t *testing.T) {
 	}
 }
 
-// TestWindowKeyFormat pins the exact key layout every store operation
-// depends on: llmgw:{kind}:{id}:{metric}:{window}:{bucket}, with bucket
-// formatted from t.UTC() at each window's granularity — including hour
-// (v0.2 data-layer task).
+// TestWindowKeyFormat pins the key layout llmgw:{kind}:{id}:{metric}:{window}:{bucket}, with the bucket taken
+// from t.UTC().
 func TestWindowKeyFormat(t *testing.T) {
 	tm := time.Date(2026, 8, 20, 10, 4, 59, 0, time.FixedZone("UTC+1", 3600)) // 09:04:59 UTC
 	cases := []struct {
@@ -182,11 +164,8 @@ func TestWindowKeyFormat(t *testing.T) {
 	}
 }
 
-// TestWindowKeyFormat_HourUTCBoundary pins the hour bucket rolling over
-// exactly at the UTC hour boundary, and proves a non-UTC input is
-// converted to UTC first (an input at 00:04:59 in a UTC+1 zone is 23:04:59
-// UTC the PREVIOUS day — a bug converting the hour field alone without
-// re-deriving the date would produce "...23" glued onto the wrong day).
+// TestWindowKeyFormat_HourUTCBoundary: a non-UTC input is converted to UTC before the date is derived, not
+// only the hour.
 func TestWindowKeyFormat_HourUTCBoundary(t *testing.T) {
 	justBefore := time.Date(2026, 8, 20, 8, 59, 59, 0, time.UTC)
 	justAfter := time.Date(2026, 8, 20, 9, 0, 0, 0, time.UTC)
@@ -204,12 +183,7 @@ func TestWindowKeyFormat_HourUTCBoundary(t *testing.T) {
 	}
 }
 
-// TestWindowEnd_HourBoundary asserts windowEnd's new hour case (v0.2
-// data-layer task) returns the next UTC hour boundary, and that a value
-// exactly on the boundary reports zero seconds remaining in that boundary
-// (retryAfterSeconds rounds a zero duration up to 0, distinct from
-// rounding a fractional second up to 1 — see TestLimiterRetryAfter for
-// the day/month/min cases this mirrors).
+// TestWindowEnd_HourBoundary: a time exactly on an hour boundary ends at the next boundary.
 func TestWindowEnd_HourBoundary(t *testing.T) {
 	t.Run("mid-hour", func(t *testing.T) {
 		got := windowEnd(time.Date(2026, 8, 20, 9, 30, 0, 0, time.UTC), windowHour)
@@ -227,9 +201,6 @@ func TestWindowEnd_HourBoundary(t *testing.T) {
 	})
 }
 
-// TestHistoryStepBack_HourAndDay asserts the fixed-duration step-back
-// cases (hour, day) land i units before now exactly, including across a
-// UTC day boundary.
 func TestHistoryStepBack_HourAndDay(t *testing.T) {
 	now := time.Date(2026, 8, 20, 1, 30, 0, 0, time.UTC)
 
@@ -247,15 +218,8 @@ func TestHistoryStepBack_HourAndDay(t *testing.T) {
 	}
 }
 
-// TestHistoryStepBack_MonthAnchorsOnDayOne is the month-arithmetic trap
-// TestLimiterRetryAfter's own month case does not exercise: stepping back
-// from a high day-of-month (the 31st) with a naive
-// now.AddDate(0, -i, 0) overflows a shorter target month (e.g. "Mar 31"
-// minus one month normalizes to "Mar 3", not "Feb 28") and would land in
-// the WRONG calendar month's bucket. historyStepBack avoids this by
-// anchoring on day 1 first — this test drives it from Mar 31 and Jan 31
-// specifically because those are the inputs that would expose a
-// regression back to the naive form.
+// TestHistoryStepBack_MonthAnchorsOnDayOne: now.AddDate(0, -i, 0) from a 31st overflows a shorter month (Mar
+// 31 minus one month is Mar 3), so historyStepBack anchors on day 1.
 func TestHistoryStepBack_MonthAnchorsOnDayOne(t *testing.T) {
 	cases := []struct {
 		now  time.Time
@@ -278,11 +242,8 @@ func TestHistoryStepBack_MonthAnchorsOnDayOne(t *testing.T) {
 	}
 }
 
-// TestHistoryBucketKeys_OldestFirstInclusiveOfCurrent asserts
-// historyBucketKeys returns span buckets oldest-first, with the LAST
-// entry being now's own (current, possibly partial) bucket — the
-// "inclusive of current bucket" contract GET /admin/api/usage/history
-// promises.
+// TestHistoryBucketKeys_OldestFirstInclusiveOfCurrent: the last bucket is the current, possibly partial one,
+// as GET /admin/api/usage/history promises.
 func TestHistoryBucketKeys_OldestFirstInclusiveOfCurrent(t *testing.T) {
 	now := time.Date(2026, 8, 20, 14, 0, 0, 0, time.UTC)
 	keys, buckets := historyBucketKeys("total", "all", "req", windowHour, now, 4)
@@ -302,10 +263,7 @@ func TestHistoryBucketKeys_OldestFirstInclusiveOfCurrent(t *testing.T) {
 	}
 }
 
-// TestLimiterHistory_OneBatchCallOldestFirst drives limiter.history
-// against a counting stub store: it must issue exactly ONE getMulti call
-// for the whole span, and the returned points must be oldest-first with
-// the seeded values in the right buckets.
+// TestLimiterHistory_OneBatchCallOldestFirst: the whole span costs one getMulti call.
 func TestLimiterHistory_OneBatchCallOldestFirst(t *testing.T) {
 	now := time.Date(2026, 8, 20, 10, 0, 0, 0, time.UTC)
 	countStore := &historyCountingStore{values: map[string]int64{
@@ -336,10 +294,7 @@ func TestLimiterHistory_OneBatchCallOldestFirst(t *testing.T) {
 	}
 }
 
-// historyCountingStore is a counterStore stub whose getMulti serves fixed
-// values and counts its own calls — mirrors admin_test.go's
-// countingMultiStore, defined separately here since limits_test.go must
-// not depend on admin_test.go's test-only types.
+// historyCountingStore serves fixed values from getMulti and counts the calls.
 type historyCountingStore struct {
 	values        map[string]int64
 	getMultiCalls int
@@ -361,10 +316,8 @@ func (s *historyCountingStore) incrAndGetMulti(entries []counterIncr, reads []st
 	return make([]int64, len(entries)), readVals, err
 }
 
-// TestLimiterHistory_StoreDown asserts limiter.history reports ok=false
-// when the configured store errors and failOpen is false — the caller
-// (GET /admin/api/usage/history) must answer 503, never a silently-zero
-// series.
+// TestLimiterHistory_StoreDown: with failOpen false, a store error gives ok=false (the admin API answers
+// 503), not a zero series.
 func TestLimiterHistory_StoreDown(t *testing.T) {
 	l := newLimiter(alwaysErrStore{}, false)
 	points, ok := l.history("total", "all", "req", windowDay, time.Now(), 5)
@@ -376,18 +329,10 @@ func TestLimiterHistory_StoreDown(t *testing.T) {
 	}
 }
 
-// TestLimiterHistory_ConfiguredStoreDown_FailOpen_ReturnsNotOK is finding
-// F5, 2026-09 review: with the default failOpen=true, storeGetMulti's own
-// ok stays true during a store outage — it silently serves the in-process
-// fallback instead — so history must ALSO check configuredStoreDown, not
-// just ok, or a Redis blip would present the fallback's near-empty data
-// as a genuine drop on the usage-history chart instead of the 503 this
-// function's own doc comment promises. alwaysErrStore's first call opens
-// the store-down latch (recordStoreFailure) synchronously, before
-// configuredStoreDown is checked below, so this single call already
-// exercises the fail-open-AND-latched path.
+// TestLimiterHistory_ConfiguredStoreDown_FailOpen_ReturnsNotOK: with failOpen true, storeGetMulti silently
+// reads the fallback, so history must also check configuredStoreDown or the chart shows a false drop.
 func TestLimiterHistory_ConfiguredStoreDown_FailOpen_ReturnsNotOK(t *testing.T) {
-	l := newLimiter(alwaysErrStore{}, true) // failOpen: true, unlike TestLimiterHistory_StoreDown above
+	l := newLimiter(alwaysErrStore{}, true)
 	points, ok := l.history("total", "all", "req", windowDay, time.Now(), 5)
 	if ok {
 		t.Fatal("want ok=false: the store is down even though failOpen silently served the fallback")
@@ -397,9 +342,6 @@ func TestLimiterHistory_ConfiguredStoreDown_FailOpen_ReturnsNotOK(t *testing.T) 
 	}
 }
 
-// TestWithTotalScope_AppendsUnlimitedTotalScope asserts withTotalScope
-// appends exactly one {kind: totalScopeKind, id: totalScopeID, limits:
-// nil} scope after whatever buildLimitScopes already returned.
 func TestWithTotalScope_AppendsUnlimitedTotalScope(t *testing.T) {
 	base := []limitScope{{kind: "user", id: "u", limits: &LimitsConfig{RequestsPerMinute: 1}}}
 	got := withTotalScope(base)
@@ -416,13 +358,8 @@ func TestWithTotalScope_AppendsUnlimitedTotalScope(t *testing.T) {
 	}
 }
 
-// TestWithTotalScope_CountedButNeverEvaluated drives checkAndCount many
-// times against a scopes slice built via withTotalScope: the total
-// scope's own limits are always nil, so no volume of traffic can ever
-// make it violate — checkAndCount's own nil-limits check skips it — while its
-// req counter still climbs by exactly one per call, proving
-// checkAndCount's counting loop does not skip a nil-limits scope the way
-// evaluation does.
+// TestWithTotalScope_CountedButNeverEvaluated: the total scope has no limits and never blocks, but its
+// request counter still climbs.
 func TestWithTotalScope_CountedButNeverEvaluated(t *testing.T) {
 	l := newLimiter(nil, true)
 	now := time.Date(2026, 8, 20, 12, 0, 0, 0, time.UTC)
@@ -446,10 +383,6 @@ func TestWithTotalScope_CountedButNeverEvaluated(t *testing.T) {
 	}
 }
 
-// TestWithTotalScope_AccountWritesHourBuckets asserts account (v0.2
-// data-layer task) writes the total scope's hour-window tokin/tokout/cost
-// counters, not just day/month — checkAndCount's own hour write is
-// covered by TestWithTotalScope_CountedButNeverEvaluated above.
 func TestWithTotalScope_AccountWritesHourBuckets(t *testing.T) {
 	l := newLimiter(nil, true)
 	now := time.Date(2026, 8, 20, 12, 0, 0, 0, time.UTC)
@@ -472,9 +405,6 @@ func TestWithTotalScope_AccountWritesHourBuckets(t *testing.T) {
 	}
 }
 
-// TestMemoryStoreIncrAndGet exercises the fallback store directly: fresh
-// keys start at n, repeated incrBy accumulates, and get on an unknown key
-// returns 0 with no error.
 func TestMemoryStoreIncrAndGet(t *testing.T) {
 	m := newMemoryStore()
 
@@ -498,8 +428,6 @@ func TestMemoryStoreIncrAndGet(t *testing.T) {
 	}
 }
 
-// TestMemoryStoreExpiry asserts a counter reset to 0 (as a fresh key) once
-// its TTL has elapsed, rather than continuing to accumulate forever.
 func TestMemoryStoreExpiry(t *testing.T) {
 	m := newMemoryStore()
 	if _, err := m.incrBy("k", 5, time.Nanosecond); err != nil {
@@ -518,11 +446,8 @@ func TestMemoryStoreExpiry(t *testing.T) {
 	}
 }
 
-// TestMemoryStore_TTLClampedToMax is the perf-review (2026-08-21) case:
-// a TTL beyond memoryStoreMaxTTL (48h) — e.g. dayWindowTTL at 35 days or
-// monthWindowTTL at 400 days — must be clamped down to 48h before it is
-// ever applied, so the fallback's own live-key count stays bounded
-// independent of which window a caller writes.
+// TestMemoryStore_TTLClampedToMax: without an enforcement floor, a TTL above memoryStoreMaxTTL is cut to it,
+// which bounds the fallback's live keys.
 func TestMemoryStore_TTLClampedToMax(t *testing.T) {
 	m := newMemoryStore()
 	fake := time.Date(2026, 8, 21, 0, 0, 0, 0, time.UTC)
@@ -553,11 +478,7 @@ func TestMemoryStore_TTLClampedToMax(t *testing.T) {
 	}
 }
 
-// TestMemoryStore_TTLBelowMaxIsUnaffected asserts the clamp is a ceiling,
-// not a rewrite: a TTL already at or under memoryStoreMaxTTL passes
-// through exactly as requested — hourWindowTTL (48h) sits precisely at
-// the clamp boundary and must round-trip unchanged, not get pushed under
-// it by an off-by-one comparison.
+// TestMemoryStore_TTLBelowMaxIsUnaffected: the clamp is a ceiling only, including exactly at memoryStoreMaxTTL.
 func TestMemoryStore_TTLBelowMaxIsUnaffected(t *testing.T) {
 	m := newMemoryStore()
 	fake := time.Date(2026, 8, 21, 0, 0, 0, 0, time.UTC)
@@ -587,26 +508,18 @@ func TestMemoryStore_TTLBelowMaxIsUnaffected(t *testing.T) {
 	}
 }
 
-// TestMemoryStoreSweepTimeGated asserts the sweep gate is purely
-// time-based (sweepEvery), independent of how many keys memoryStore
-// holds: an incrBy call before the gate elapses leaves an already-expired
-// key physically in place (no scan happened), and the first incrBy at or
-// past the gate reclaims it. Time is injected via m.nowFn so the test
-// needs no real sleep and no size threshold to trigger the behavior.
+// TestMemoryStoreSweepTimeGated: the sweep gate depends only on elapsed time (sweepEvery), not on the key count.
 func TestMemoryStoreSweepTimeGated(t *testing.T) {
 	m := newMemoryStore()
 	fake := time.Date(2026, 8, 20, 0, 0, 0, 0, time.UTC)
 	m.nowFn = func() time.Time { return fake }
 
-	// lastSweep starts at the zero time, so this first incrBy always
-	// sweeps (a no-op on an empty store) and sets lastSweep to fake.
+	// The zero lastSweep makes this first write sweep.
 	if _, err := m.incrBy("k1", 1, time.Nanosecond); err != nil {
 		t.Fatal(err)
 	}
 
-	// k1 is already expired (ttl was 1ns), but stay well inside the
-	// sweepEvery gate — the next incrBy must not scan, so k1 survives as
-	// a physical (if stale) map entry.
+	// k1 has expired, but the gate is closed, so it stays in the map.
 	fake = fake.Add(time.Millisecond)
 	if _, err := m.incrBy("k2", 1, time.Minute); err != nil {
 		t.Fatal(err)
@@ -615,8 +528,7 @@ func TestMemoryStoreSweepTimeGated(t *testing.T) {
 		t.Fatal("k1 must still be present: the sweep gate has not elapsed yet")
 	}
 
-	// Cross the sweepEvery boundary from the last sweep: this incrBy must
-	// scan and reclaim k1.
+	// Past sweepEvery the next write reclaims k1.
 	fake = fake.Add(sweepEvery)
 	if _, err := m.incrBy("k3", 1, time.Minute); err != nil {
 		t.Fatal(err)
@@ -626,8 +538,7 @@ func TestMemoryStoreSweepTimeGated(t *testing.T) {
 	}
 }
 
-// memoryStoreHasKey reports whether key is physically present in m.data,
-// bypassing get's expiry check — used to observe sweep timing directly.
+// memoryStoreHasKey reads m.data directly, without get's expiry check.
 func memoryStoreHasKey(m *memoryStore, key string) bool {
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -635,12 +546,7 @@ func memoryStoreHasKey(m *memoryStore, key string) bool {
 	return ok
 }
 
-// TestLimiterCostBudgetRoundsUSDConversion pins usdToMicros' rounding
-// against a value (8.2) where float64 representation sits just under the
-// true value: a truncating int64(8.2*1e6) would undershoot to 8_199_999,
-// making a spend of exactly $8.199999 look already over an intended
-// $8.20 budget. With rounding, 8_199_999 must stay under budget and only
-// the exact $8.20 spend violates.
+// TestLimiterCostBudgetRoundsUSDConversion: int64(8.2*1e6) truncates to 8_199_999, so usdToMicros must round.
 func TestLimiterCostBudgetRoundsUSDConversion(t *testing.T) {
 	now := time.Date(2026, 8, 20, 10, 0, 0, 0, time.UTC)
 	l := newLimiter(nil, true)
@@ -658,10 +564,6 @@ func TestLimiterCostBudgetRoundsUSDConversion(t *testing.T) {
 	}
 }
 
-// TestAccountSkipsZeroMetrics asserts account writes no tokin/tokout
-// counter when the matching usage direction is 0, and no cost counter
-// when costMicros is 0 — each metric's absence is independently
-// observable via get.
 func TestAccountSkipsZeroMetrics(t *testing.T) {
 	now := time.Date(2026, 8, 20, 10, 0, 0, 0, time.UTC)
 	l := newLimiter(nil, true)
@@ -684,19 +586,15 @@ func TestAccountSkipsZeroMetrics(t *testing.T) {
 	}
 }
 
-// TestAccountSplitsTokensIndependently asserts account writes prompt
-// tokens to metricTokIn and completion tokens to metricTokOut
-// independently — including the asymmetric case (prompt only, no
-// completion yet) the estimation fallback and a dropped stream both rely
-// on: a nonzero prompt with a zero completion must still write tokin
-// alone, never skip it because completion is 0.
+// TestAccountSplitsTokensIndependently: prompt tokens are written even when completion is 0 (estimation
+// fallback, dropped stream), and the reverse.
 func TestAccountSplitsTokensIndependently(t *testing.T) {
 	now := time.Date(2026, 8, 20, 10, 0, 0, 0, time.UTC)
 	l := newLimiter(nil, true)
 	l.nowFn = func() time.Time { return now }
 	scopes := []limitScope{{kind: "user", id: "split", limits: nil}}
 
-	l.account(scopes, usage{prompt: 25}, 0) // completion left at zero
+	l.account(scopes, usage{prompt: 25}, 0)
 
 	tokIn, ok := l.getCounter("user", "split", metricTokIn, windowDay, now)
 	if !ok || tokIn != 25 {
@@ -707,7 +605,7 @@ func TestAccountSplitsTokensIndependently(t *testing.T) {
 		t.Errorf("tokout counter = %d, ok=%v, want 0, true (no completion tokens reported)", tokOut, ok)
 	}
 
-	l.account(scopes, usage{completion: 9}, 0) // prompt left at zero this time
+	l.account(scopes, usage{completion: 9}, 0)
 	tokIn, ok = l.getCounter("user", "split", metricTokIn, windowDay, now)
 	if !ok || tokIn != 25 {
 		t.Errorf("tokin counter = %d, ok=%v, want still 25 (this call reported no prompt tokens)", tokIn, ok)
@@ -718,10 +616,7 @@ func TestAccountSplitsTokensIndependently(t *testing.T) {
 	}
 }
 
-// TestTokenBudgetSumsInAndOut asserts a TokensPerDay/TokensPerMonth limit
-// enforces a TOTAL budget across metricTokIn and metricTokOut combined —
-// the operator directive's "limits stay total-token (limiter sums both at
-// read)": neither direction alone crosses the budget, but their sum does.
+// TestTokenBudgetSumsInAndOut: TokensPerDay bounds prompt plus completion, not each direction.
 func TestTokenBudgetSumsInAndOut(t *testing.T) {
 	l := newLimiter(nil, true)
 	scopes := []limitScope{{kind: "group", id: "g", limits: &LimitsConfig{TokensPerDay: 100}}}
@@ -732,9 +627,6 @@ func TestTokenBudgetSumsInAndOut(t *testing.T) {
 	}
 }
 
-// TestLimiterRequestPerDayLimit is carried-item (b): a per-day request
-// limit blocks once the day's count exceeds it, independent of the
-// (unset, unlimited) per-minute limit.
 func TestLimiterRequestPerDayLimit(t *testing.T) {
 	now := time.Date(2026, 8, 20, 10, 0, 30, 0, time.UTC)
 	l := newLimiter(nil, true)
@@ -756,9 +648,6 @@ func TestLimiterRequestPerDayLimit(t *testing.T) {
 	}
 }
 
-// TestLimiterTokensPerMonthBudget covers the
-// month window: accounting tokens past a month budget makes the next
-// check refuse.
 func TestLimiterTokensPerMonthBudget(t *testing.T) {
 	l := newLimiter(nil, true)
 	scopes := []limitScope{{kind: "group", id: "g", limits: &LimitsConfig{TokensPerMonth: 100}}}
@@ -768,9 +657,6 @@ func TestLimiterTokensPerMonthBudget(t *testing.T) {
 	}
 }
 
-// TestLimiterCostPerMonthBudget mirrors TestLimiterCostBudget for the
-// month window, and checks the violation carries the month window's
-// Retry-After.
 func TestLimiterCostPerMonthBudget(t *testing.T) {
 	now := time.Date(2026, 8, 20, 10, 0, 30, 0, time.UTC)
 	l := newLimiter(nil, true)
@@ -791,10 +677,7 @@ func TestLimiterCostPerMonthBudget(t *testing.T) {
 	}
 }
 
-// erroringStore is a counterStore stub that always fails, used to test the
-// limiter's fail-open/fail-closed handling on a store error without a
-// real network dependency (see redis_store_test.go for the equivalent
-// end-to-end test against an unreachable redisStore).
+// erroringStore is a counterStore stub that always fails.
 type erroringStore struct {
 	err error
 }
@@ -805,11 +688,7 @@ func (s *erroringStore) incrAndGetMulti([]counterIncr, []string) ([]int64, []int
 	return nil, nil, s.err
 }
 
-// TestLimiter_FailOpen_StoreErrorUsesFallback is carried-item (c): a store
-// error with failOpen=true must not block the request — the operation
-// transparently falls back to the limiter's in-process memoryStore, and
-// the fallback counter actually advances (proving the write really
-// happened somewhere, not just that no violation was reported).
+// TestLimiter_FailOpen_StoreErrorUsesFallback: the fallback counter must advance, not only the request pass.
 func TestLimiter_FailOpen_StoreErrorUsesFallback(t *testing.T) {
 	store := &erroringStore{err: errors.New("boom")}
 	l := newLimiter(store, true)
@@ -827,9 +706,6 @@ func TestLimiter_FailOpen_StoreErrorUsesFallback(t *testing.T) {
 	}
 }
 
-// TestLimiter_FailClosed_StoreErrorReturnsStoreDownViolation is
-// carried-item (c): failOpen=false refuses the request outright on a
-// store error, rather than silently using the fallback.
 func TestLimiter_FailClosed_StoreErrorReturnsStoreDownViolation(t *testing.T) {
 	store := &erroringStore{err: errors.New("boom")}
 	l := newLimiter(store, false)
@@ -847,15 +723,8 @@ func TestLimiter_FailClosed_StoreErrorReturnsStoreDownViolation(t *testing.T) {
 	}
 }
 
-// succeedIncrFailGetStore is a counterStore stub whose incrMulti always
-// succeeds and whose getMulti/incrAndGetMulti always error. Its
-// incrMulti/getMulti stay independently overridable (used by any
-// OTHER caller — account, currentUsage, and so on — that still calls them
-// separately) even though checkAndCount itself, since the round-3 fusion
-// (2026-08-22), calls incrAndGetMulti exclusively: a store that cannot
-// serve a read reliably fails that ONE combined round trip as a whole,
-// there being no longer a separate "increment succeeded, read failed"
-// split to isolate at the store level for checkAndCount specifically.
+// succeedIncrFailGetStore is a counterStore stub whose incrMulti succeeds while getMulti and incrAndGetMulti
+// fail. checkAndCount uses only incrAndGetMulti.
 type succeedIncrFailGetStore struct {
 	getErr error
 }
@@ -874,8 +743,8 @@ func (s *succeedIncrFailGetStore) incrAndGetMulti([]counterIncr, []string) ([]in
 	return nil, nil, s.getErr
 }
 
-// TestLimiter_FailClosed_BudgetReadReturnsStoreDownViolation: with failOpen false, an unreadable budget
-// refuses the request. The TokensPerDay limit is what makes checkAndCount read a budget for the scope.
+// TestLimiter_FailClosed_BudgetReadReturnsStoreDownViolation: the TokensPerDay limit is what makes
+// checkAndCount read a budget for the scope.
 func TestLimiter_FailClosed_BudgetReadReturnsStoreDownViolation(t *testing.T) {
 	store := &succeedIncrFailGetStore{getErr: errors.New("boom")}
 	l := newLimiter(store, false)
@@ -890,12 +759,8 @@ func TestLimiter_FailClosed_BudgetReadReturnsStoreDownViolation(t *testing.T) {
 	}
 }
 
-// TestLimiter_FailClosed_AccountDropsSampleOnStoreError asserts account
-// drops a sample entirely — writes it nowhere — when failOpen=false and
-// the store errors, rather than falling back to counting it locally (which
-// would double-count once the store recovers). account has no error
-// return to signal the drop, so this is observed via the fallback staying
-// at 0.
+// TestLimiter_FailClosed_AccountDropsSampleOnStoreError: the sample must not go to the fallback either, or it
+// is counted twice after the store recovers.
 func TestLimiter_FailClosed_AccountDropsSampleOnStoreError(t *testing.T) {
 	store := &erroringStore{err: errors.New("boom")}
 	l := newLimiter(store, false)
@@ -1063,10 +928,7 @@ func TestLimitsConfigValidate(t *testing.T) {
 	}
 }
 
-// TestLimiter_FailPolicyGet covers failPolicyGet's own fail-open/fail-closed
-// branching in isolation (storeGet's error/latched paths already drive it
-// indirectly elsewhere in this file): failOpen=true reads through to the
-// in-process fallback, failOpen=false refuses outright.
+// TestLimiter_FailPolicyGet: failOpen reads the fallback, fail-closed refuses.
 func TestLimiter_FailPolicyGet(t *testing.T) {
 	cases := []struct {
 		name     string
@@ -1088,19 +950,8 @@ func TestLimiter_FailPolicyGet(t *testing.T) {
 	}
 }
 
-// TestLimiter_FailPolicyIncrBy mirrors TestLimiter_FailPolicyGet for the
-// write side: failOpen=true counts n into the in-process fallback and
-// returns its real post-increment value; failOpen=false refuses outright
-// (0, false) WITHOUT touching the fallback at all — a caller must not
-// double-count once the store recovers by having silently counted
-// locally on the refused path too.
-//
-// MUTATION PROVEN: removing the `if !l.failOpen { return 0, false }`
-// guard (falling straight through to the fallback increment regardless of
-// failOpen) made the "failOpen false" case return ok=true and leave a
-// nonzero fallback counter instead of refusing untouched — confirmed via
-// `go test -run TestLimiter_FailPolicyIncrBy`, then reverted with `git
-// checkout -- limits.go`.
+// TestLimiter_FailPolicyIncrBy: the refused path must not count in the fallback, or the sample is counted
+// twice after the store recovers.
 func TestLimiter_FailPolicyIncrBy(t *testing.T) {
 	cases := []struct {
 		name     string
@@ -1133,12 +984,7 @@ func TestLimiter_FailPolicyIncrBy(t *testing.T) {
 	}
 }
 
-// fixedStore is a counterStore stub whose incrMulti/getMulti always
-// succeed with a fixed value per entry/key, independent of key/n/ttl —
-// used to prove storeIncrBy/storeGet (helpers_test.go, built on
-// the batched storeIncrMulti/storeGetMulti production paths) return the
-// STORE's own reported value on success, rather than silently
-// substituting the in-process fallback's.
+// fixedStore returns fixed values, so a test can tell the store's answer from the fallback's.
 type fixedStore struct {
 	incrVal int64
 	getVal  int64
@@ -1162,23 +1008,8 @@ func (s *fixedStore) incrAndGetMulti([]counterIncr, []string) ([]int64, []int64,
 	return nil, nil, nil
 }
 
-// TestLimiter_StoreIncrBy_DirectPaths exercises storeIncrBy's four
-// branches directly. storeIncrBy has no production caller since
-// checkAndCount/account moved to the batched storeIncrMulti (its own doc
-// comment) — its only caller, incrCounter, is itself only called from
-// tests for direct counter seeding, which is why the existing suite only
-// ever drove it through the nil-store path (30% baseline coverage): a nil
-// store always uses the in-process fallback; a configured store's
-// successful call returns the STORE's own value; a store error records
-// the failure and falls through to the fail-open/fail-closed policy; and
-// once the store-down latch opens from a prior failure, the store is
-// never called again until the latch expires.
-//
-// MUTATION PROVEN: deleting the `if l.storeLatched() { return
-// l.failPolicyIncrBy(key, n, ttl) }` branch made the "latched skips the
-// network call" subtest fail (the erroring store's incrBy was invoked a
-// second time instead of being skipped) — confirmed via `go test -run
-// TestLimiter_StoreIncrBy_DirectPaths/latched`, then reverted.
+// TestLimiter_StoreIncrBy_DirectPaths drives the test helper storeIncrBy over storeIncrMulti; an open
+// store-down latch must skip the store.
 func TestLimiter_StoreIncrBy_DirectPaths(t *testing.T) {
 	t.Run("nil store uses the fallback", func(t *testing.T) {
 		l := newLimiter(nil, true)
@@ -1241,17 +1072,7 @@ func TestLimiter_StoreIncrBy_DirectPaths(t *testing.T) {
 	})
 }
 
-// TestLimiter_StoreGet_DirectPaths mirrors
-// TestLimiter_StoreIncrBy_DirectPaths for the read side. The round-3 perf
-// fusion moved checkAndCount's own reads onto storeGetMulti/
-// incrAndGetMulti, so a direct call is storeGet's only remaining exercise
-// of its store!=nil branches (70% baseline coverage, from other tests
-// that only drove it through account/currentUsage's own indirect paths).
-//
-// MUTATION PROVEN: deleting the `if l.storeLatched() { return
-// l.failPolicyGet(key) }` branch made the "latched skips the network
-// call" subtest fail (the erroring store's get was invoked a second time)
-// — confirmed, then reverted.
+// TestLimiter_StoreGet_DirectPaths is the read side of TestLimiter_StoreIncrBy_DirectPaths.
 func TestLimiter_StoreGet_DirectPaths(t *testing.T) {
 	t.Run("nil store uses the fallback", func(t *testing.T) {
 		l := newLimiter(nil, true)
@@ -1295,19 +1116,8 @@ func TestLimiter_StoreGet_DirectPaths(t *testing.T) {
 	})
 }
 
-// TestLimiter_LogSpawnDrop_RateLimited proves logSpawnDrop logs one line
-// describing the dropped telemetry write, rate-limited to once per
-// storeErrorLogEvery regardless of how many drops happen in between —
-// mirroring TestLimiter_LogsStoreErrorOncePerRateLimit, since logSpawnDrop
-// deliberately shares lastLogAt with logStoreError (logSpawnDrop's own
-// doc comment: "a stressed store... is the same 'the store is struggling'
-// story").
-//
-// MUTATION PROVEN: removing the `if shouldLog { ... }` guard around the
-// l.logf call (logging unconditionally on every drop) made the
-// "still inside the window" assertion fail (2 lines logged after the
-// second call instead of 1) — confirmed via `go test -run
-// TestLimiter_LogSpawnDrop_RateLimited`, then reverted.
+// TestLimiter_LogSpawnDrop_RateLimited: one line per storeErrorLogEvery; logSpawnDrop shares lastLogAt with
+// logStoreError.
 func TestLimiter_LogSpawnDrop_RateLimited(t *testing.T) {
 	l := newLimiter(nil, true)
 	now := time.Date(2026, 8, 20, 10, 0, 0, 0, time.UTC)
@@ -1335,17 +1145,8 @@ func TestLimiter_LogSpawnDrop_RateLimited(t *testing.T) {
 	}
 }
 
-// --- perf review, 2026-08-21: single-batch counter writes ---
-
-// countingIncrStore is a counterStore stub whose incrMulti/getMulti/
-// incrAndGetMulti all succeed against a real backing map (so repeated
-// calls actually accumulate, proving checkAndCount/account read back
-// correct values after batching, not just that batching happened at all),
-// counting how many times each was called. account still calls incrMulti
-// directly; checkAndCount, since the round-3 fusion (2026-08-22, perf
-// review), calls incrAndGetMulti exclusively — so the two counters below
-// track genuinely different callers, not the same round trip under two
-// names.
+// countingIncrStore is a working counterStore that counts calls. account uses incrMulti, checkAndCount uses
+// incrAndGetMulti.
 type countingIncrStore struct {
 	values               map[string]int64
 	incrMultiCalls       int
@@ -1437,19 +1238,12 @@ func TestCheckAndCount_OneIncrAndGetMultiCallRegardlessOfScopeCount(t *testing.T
 	if store.incrAndGetMultiCalls != 3 {
 		t.Errorf("incrAndGetMultiCalls after 3rd checkAndCount = %d, want 3", store.incrAndGetMultiCalls)
 	}
-	// Finding F1, 2026-09 review: a violation now fires ONE compensating
-	// incrMulti call (rollbackOtherScopeCounts) to undo the OTHER
-	// scopes' increments for this rejected request — see this test's own
-	// updated value assertions below for why.
+	// The violation costs one incrMulti that rolls back the other scopes' counts.
 	if store.incrMultiCalls != 1 {
 		t.Errorf("incrMultiCalls after the violation = %d, want 1 (rollbackOtherScopeCounts' own compensating batch)", store.incrMultiCalls)
 	}
 
-	// Values correct: batching three scopes into one call must not
-	// corrupt any one scope's own counter, AND (finding F1) the group and
-	// total scopes' req:min/day/hour counters must be rolled back to what
-	// they were before this rejected 3rd request — only the VIOLATING
-	// scope ("user") keeps counting a request that was never admitted.
+	// Only the violating scope ("user") keeps the count of the rejected request.
 	uMin, ok := l.getCounter("user", "u", metricReq, windowMin, now)
 	if !ok || uMin != 3 {
 		t.Errorf("user req:min = %d, ok=%v, want 3 (the violating scope's own count is not rolled back)", uMin, ok)
@@ -1464,11 +1258,8 @@ func TestCheckAndCount_OneIncrAndGetMultiCallRegardlessOfScopeCount(t *testing.T
 	}
 }
 
-// TestAccount_OneIncrMultiCallRegardlessOfScopeOrMetricCount is the
-// perf-review (2026-08-21) case for account: a 3-scope request with all
-// three metrics nonzero (27 counters: 3 scopes x 3 metrics x 3 windows)
-// must cost exactly ONE incrMulti round trip, and the batched reply must
-// land every value in the right scope/metric/window slot.
+// TestAccount_OneIncrMultiCallRegardlessOfScopeOrMetricCount: 3 scopes x 3 metrics x 3 windows cost one
+// incrMulti, each value in its own slot.
 func TestAccount_OneIncrMultiCallRegardlessOfScopeOrMetricCount(t *testing.T) {
 	store := &countingIncrStore{}
 	l := newLimiter(store, true)
@@ -1499,8 +1290,6 @@ func TestAccount_OneIncrMultiCallRegardlessOfScopeOrMetricCount(t *testing.T) {
 		t.Errorf("group cost:month = %d, ok=%v, want 700", gCostMonth, ok)
 	}
 
-	// A second call accumulates rather than overwrites, and still costs
-	// exactly one more round trip.
 	l.account(scopes, usage{prompt: 2}, 0)
 	if store.incrMultiCalls != 2 {
 		t.Errorf("incrMultiCalls after 2nd account = %d, want 2", store.incrMultiCalls)
@@ -1511,13 +1300,7 @@ func TestAccount_OneIncrMultiCallRegardlessOfScopeOrMetricCount(t *testing.T) {
 	}
 }
 
-// TestTokenBudget_ExactBoundaryViolates asserts budgetViolation/
-// tokenBudgetViolation's ">= limit" semantics at the exact boundary: a
-// scope whose accumulated tokin+tokout lands EXACTLY on the limit (not
-// merely over it) must still violate. budgetViolation's own "used <
-// limit passes" check makes "used == limit" the smallest value that
-// violates; this pins that boundary directly rather than only exercising
-// values already over it (TestTokenBudgetSumsInAndOut).
+// TestTokenBudget_ExactBoundaryViolates: usage equal to the limit violates.
 func TestTokenBudget_ExactBoundaryViolates(t *testing.T) {
 	l := newLimiter(nil, true)
 	scopes := []limitScope{{kind: "group", id: "g", limits: &LimitsConfig{TokensPerDay: 100}}}
@@ -1536,8 +1319,6 @@ func TestTokenBudget_ExactBoundaryViolates(t *testing.T) {
 		t.Error("storeDown must be false for a real limit breach")
 	}
 }
-
-// --- fused admission round trip ---
 
 // TestCheckAndCount_FusedViolationPrecedence pins which violation is reported: within a scope
 // requests/minute, requests/day, tokens/day, tokens/month, cost/day, cost/month; across scopes the earlier
@@ -1642,12 +1423,8 @@ func TestCheckAndCount_FusedViolationPrecedence(t *testing.T) {
 	})
 }
 
-// TestCheckAndCount_FusedRoundTrip_MemoryFallback proves the fused
-// admission round trip works correctly end to end against memoryStore —
-// the limiter's ALWAYS-available in-process fallback (newLimiter(nil, _)
-// uses it directly; a configured store also falls back to it on error or
-// while store-latched) — covering both an increment-only scope and a
-// scope with every budget type configured at once, in one round trip.
+// TestCheckAndCount_FusedRoundTrip_MemoryFallback: one round trip against memoryStore serves an
+// increment-only scope and a scope with every budget.
 func TestCheckAndCount_FusedRoundTrip_MemoryFallback(t *testing.T) {
 	l := newLimiter(nil, true)
 	now := time.Date(2026, 8, 22, 9, 0, 0, 0, time.UTC)
@@ -1662,9 +1439,7 @@ func TestCheckAndCount_FusedRoundTrip_MemoryFallback(t *testing.T) {
 		{kind: totalScopeKind, id: totalScopeID, limits: nil},
 	}
 
-	// Well under every budget: must pass and must have actually
-	// incremented every request counter (proving the fused write side
-	// still lands correctly, not just that no violation was reported).
+	// Under every budget: the request counters must also have moved.
 	if v := l.checkAndCount(scopes); v != nil {
 		t.Fatalf("want no violation comfortably under every limit, got %+v", v)
 	}
@@ -1677,8 +1452,6 @@ func TestCheckAndCount_FusedRoundTrip_MemoryFallback(t *testing.T) {
 		t.Errorf("total req:min = %d, ok=%v, want 1 (the unlimited total scope is still counted)", totalMin, ok)
 	}
 
-	// Push tokens over budget via account, then confirm the SAME fused
-	// round trip catches it on the very next call.
 	l.account(scopes, usage{prompt: 2000}, 0)
 	v := l.checkAndCount(scopes)
 	if v == nil {
@@ -1702,15 +1475,11 @@ func TestCheckAndCount_RejectionRollsBackOtherScopes_MemoryFallback(t *testing.T
 		{kind: "group", id: "g", limits: &LimitsConfig{RequestsPerMinute: 100}},
 	}
 
-	// 1st call: user count 1 <= its own limit of 1, group count 1 <= its
-	// own limit of 100 — admitted.
+	// 1st call: admitted by both limits.
 	if v := l.checkAndCount(scopes); v != nil {
 		t.Fatalf("1st call: want no violation, got %+v", v)
 	}
-	// 2nd call: user count reaches 2, over its own limit of 1 — rejected.
-	// Without the fix, the group's own req:min counter would also land at
-	// 2 here and stay there, even though the group never actually
-	// admitted a 2nd request.
+	// 2nd call: rejected by the user limit, so the group counter must not stay at 2.
 	v := l.checkAndCount(scopes)
 	if v == nil {
 		t.Fatal("2nd call: want a requests-per-minute violation on the user scope")
@@ -1730,9 +1499,7 @@ func TestCheckAndCount_RejectionRollsBackOtherScopes_MemoryFallback(t *testing.T
 		t.Errorf("user req:min after its own rejection = %d, ok=%v, want 2 (the violating scope's own count is not rolled back)", userMin, ok)
 	}
 
-	// A 3rd request, from a DIFFERENT user in the SAME group, must still
-	// be admitted — proving the group is not locked out by the first
-	// user's rejected attempts.
+	// Another user of the group is still admitted.
 	otherUserScopes := []limitScope{
 		{kind: "user", id: "other", limits: &LimitsConfig{RequestsPerMinute: 1}},
 		{kind: "group", id: "g", limits: &LimitsConfig{RequestsPerMinute: 100}},
@@ -1742,14 +1509,8 @@ func TestCheckAndCount_RejectionRollsBackOtherScopes_MemoryFallback(t *testing.T
 	}
 }
 
-// --- enforcement-aware fallback TTL clamp ---
-
-// TestClampTTL_ExactMathTable pins clampTTL's ceiling-vs-floor precedence
-// for every window's real (ttl, enforceTTL) pair. Round 1's clamp applied
-// memoryStoreMaxTTL unconditionally; round 2 corrects it so a window's
-// own enforceTTL floor always wins a conflict with that ceiling — this is
-// the exact math that keeps min/hour/day capped at 48h while month lands
-// back at its own ~32-day floor.
+// TestClampTTL_ExactMathTable: the enforceTTL floor wins over the memoryStoreMaxTTL ceiling, so month keeps
+// 32 days while min, hour and day stay within 48h.
 func TestClampTTL_ExactMathTable(t *testing.T) {
 	cases := []struct {
 		name       string
@@ -1773,12 +1534,6 @@ func TestClampTTL_ExactMathTable(t *testing.T) {
 	}
 }
 
-// TestEnforceTTLFor_MatchesTheOriginalPreHistoryBumpValues pins
-// enforceTTLFor's four values directly — they are not arbitrary, they
-// match dayWindowTTL/monthWindowTTL's values from before the v0.2
-// data-layer task's history-retention bump (25h/32d), which were
-// themselves already windowLength+margin for correct single-window
-// enforcement.
 func TestEnforceTTLFor_MatchesTheOriginalPreHistoryBumpValues(t *testing.T) {
 	cases := []struct {
 		window string
@@ -1796,15 +1551,8 @@ func TestEnforceTTLFor_MatchesTheOriginalPreHistoryBumpValues(t *testing.T) {
 	}
 }
 
-// TestMemoryStore_IncrMulti_MonthCounterSurvivesPast48hAndStillEnforces
-// is the review-round-2 regression case: a month counter written via
-// incrMulti — the real production path, checkAndCount/account — must
-// stay alive, not silently reset to 0, well past 48h, and a
-// TokensPerMonth limit must still enforce correctly at that point. This
-// is exactly what round 1's unconditional 48h ceiling broke: a month
-// counter's key would have expired and reset roughly every two days,
-// turning the budget into a rolling ~48h one instead of a true
-// calendar-month one whenever Redis is absent or down.
+// TestMemoryStore_IncrMulti_MonthCounterSurvivesPast48hAndStillEnforces: a 48h ceiling without the floor
+// turns the month budget into a 48h one when Redis is absent or down.
 func TestMemoryStore_IncrMulti_MonthCounterSurvivesPast48hAndStillEnforces(t *testing.T) {
 	l := newLimiter(nil, true) // nil store -> every operation uses the in-process fallback
 	now := time.Date(2026, 8, 1, 0, 0, 0, 0, time.UTC)
@@ -1813,8 +1561,7 @@ func TestMemoryStore_IncrMulti_MonthCounterSurvivesPast48hAndStillEnforces(t *te
 
 	l.account(scopes, usage{prompt: 60, completion: 20}, 0) // 80 tokens on day 1
 
-	// Advance 5 days: well past memoryStoreMaxTTL's 48h ceiling, far short
-	// of monthWindowTTL's own natural rollover.
+	// 5 days: past memoryStoreMaxTTL, inside the month.
 	now = now.Add(5 * 24 * time.Hour)
 	l.nowFn = func() time.Time { return now }
 
@@ -1823,21 +1570,15 @@ func TestMemoryStore_IncrMulti_MonthCounterSurvivesPast48hAndStillEnforces(t *te
 		t.Fatalf("tokin:month after 5 days = %d, ok=%v, want 60 (the key must not have expired at 48h)", tokIn, ok)
 	}
 
-	// Push the total over budget and confirm enforcement still fires —
-	// proves the surviving counter is actually read by
-	// tokenBudgetViolation, not merely present.
+	// The surviving counter must also enforce.
 	l.account(scopes, usage{completion: 21}, 0) // 60 + 41 = 101 > 100
 	if v := l.checkAndCount(scopes); v == nil {
 		t.Fatal("want a TokensPerMonth violation 5 days in; the round-1 clamp bug would have reset the counter well before this")
 	}
 }
 
-// TestMemoryStore_IncrMulti_DayCounterStillClampsAt48h asserts the
-// round-1 clamp's original goal — bounding the fallback's own live-key
-// growth — still holds for day, whose own enforcement floor (25h) sits
-// below the 48h ceiling: a day counter written via incrMulti expires and
-// resets once its key crosses 48h, well before dayWindowTTL's own 35-day
-// retention would otherwise have kept it alive.
+// TestMemoryStore_IncrMulti_DayCounterStillClampsAt48h: the day floor (25h) is below the ceiling, so a day
+// key expires at 48h, not at dayWindowTTL.
 func TestMemoryStore_IncrMulti_DayCounterStillClampsAt48h(t *testing.T) {
 	m := newMemoryStore()
 	now := time.Date(2026, 8, 1, 0, 0, 0, 0, time.UTC)
@@ -1859,8 +1600,6 @@ func TestMemoryStore_IncrMulti_DayCounterStillClampsAt48h(t *testing.T) {
 		t.Errorf("day counter at 49h past write = %d, want 0 (expired at the 48h ceiling; day's own 25h floor never raises it)", got)
 	}
 }
-
-// --- Feature A (v0.22): per-provider/per-(provider,model) success-rate accounting ---
 
 // newSyncLimiter is newLimiter with a synchronous spawn, so counter writes have landed when a test reads
 // them.
@@ -1913,8 +1652,7 @@ func TestRecordProviderAttempt_ClassifiesUsingIsTransient(t *testing.T) {
 				t.Errorf("provider fails/day = %d, want %d", fails, wantFails)
 			}
 
-			// Minute window and the (provider, model) scope both mirror the
-			// provider/day counters exactly.
+			// The minute window mirrors the day counters.
 			attemptsMin, _ := l.getCounter(kindProvider, "openai", metricProvAttempt, windowMin, now)
 			if attemptsMin != 1 {
 				t.Errorf("provider attempts/min = %d, want 1", attemptsMin)
@@ -1941,11 +1679,8 @@ func TestRecordProviderAttempt_ClassifiesUsingIsTransient(t *testing.T) {
 	}
 }
 
-// TestRecordProviderAttempt_EmptyModel_ProviderScopeOnly proves a caller
-// that cannot cheaply know the upstream model before the attempt resolves
-// (native passthrough, routes_passthrough.go's handlePassthrough: the
-// model lives in the response body, read only afterward) gets
-// provider-level accounting only when it passes model="".
+// TestRecordProviderAttempt_EmptyModel_ProviderScopeOnly: model="" (native passthrough, where the model is
+// unknown before the response) records at provider level only.
 func TestRecordProviderAttempt_EmptyModel_ProviderScopeOnly(t *testing.T) {
 	l := newSyncLimiter(nil, true)
 	now := time.Date(2026, 8, 21, 12, 0, 0, 0, time.UTC)
@@ -1963,16 +1698,14 @@ func TestRecordProviderAttempt_EmptyModel_ProviderScopeOnly(t *testing.T) {
 	}
 }
 
-// TestRecordProviderAttempt_EmptyProvider_NoOp proves a caller with no
-// resolved provider name (should never happen in production traffic, but
-// must never panic) is a silent no-op.
+// TestRecordProviderAttempt_EmptyProvider_NoOp: an empty provider name records nothing and does not panic.
 func TestRecordProviderAttempt_EmptyProvider_NoOp(t *testing.T) {
 	l := newSyncLimiter(nil, true)
 	l.recordProviderAttempt("", "some-model", &http.Response{StatusCode: http.StatusOK}, nil) // must not panic
 }
 
-// TestRecordProviderAttempt_ProductionSpawn_WriteEventuallyLandsAsync is the one test with the real async
-// spawn, for the race detector. It polls with a deadline instead of sleeping.
+// TestRecordProviderAttempt_ProductionSpawn_WriteEventuallyLandsAsync keeps the real async spawn, for the
+// race detector.
 func TestRecordProviderAttempt_ProductionSpawn_WriteEventuallyLandsAsync(t *testing.T) {
 	l := newLimiter(nil, true) // production default spawn — deliberately NOT newSyncLimiter
 	now := time.Date(2026, 8, 21, 12, 0, 0, 0, time.UTC)
@@ -2041,9 +1774,7 @@ func TestIsDeadlineExceeded_Classification(t *testing.T) {
 	}
 }
 
-// TestProviderModelScopeID proves the "provider/model" id convention
-// providerUsage/recordProviderAttempt share with pricing.go's own
-// unifiedCostMicros and the admin API.
+// TestProviderModelScopeID pins the "provider/model" id shared by usage accounting, pricing and the admin API.
 func TestProviderModelScopeID(t *testing.T) {
 	if got := providerModelScopeID("openai", "gpt-4o"); got != "openai/gpt-4o" {
 		t.Errorf("providerModelScopeID = %q, want %q", got, "openai/gpt-4o")
@@ -2060,7 +1791,7 @@ func TestProviderUsage_BatchedSingleRoundTrip(t *testing.T) {
 		windowKey(kindProvider, "openai", metricProvAttempt, windowDay, now):             30,
 		windowKey(kindProvider, "openai", metricProvFail, windowDay, now):                2,
 		windowKey(kindProviderModel, "openai/gpt-4o", metricProvAttempt, windowDay, now): 10,
-		// Must never be read: a (provider, model) scope has no minute keys.
+		// A (provider, model) scope has no minute keys, so this value is never read.
 		windowKey(kindProviderModel, "openai/gpt-4o", metricProvAttempt, windowMin, now): 999,
 	}}
 	l := newLimiter(countStore, true)
@@ -2135,8 +1866,6 @@ func TestProviderUsage_OffsetSlicing_ScopeOrderIndependent(t *testing.T) {
 	}
 }
 
-// TestProviderUsage_EmptyScopes_ReturnsEmptyWithoutTouchingStore mirrors
-// targetUsage's own empty-input short circuit.
 func TestProviderUsage_EmptyScopes_ReturnsEmptyWithoutTouchingStore(t *testing.T) {
 	countStore := &historyCountingStore{}
 	l := newLimiter(countStore, true)
@@ -2166,15 +1895,8 @@ func TestProviderUsage_StoreDown_ReturnsZeroCounters(t *testing.T) {
 	}
 }
 
-// --- rejectionCounter: bounding, rotation, pruning ---
-
-// TestRejectionCounter_BoundsMemoryViaRotation mirrors
-// TestAuthFailureTracker_BoundsMemoryViaRotation (auth_test.go) exactly:
-// filling current past rejectionCounterMapCap distinct scopes must
-// trigger an O(1) generation rotation, not unbounded growth — a
-// deployment that renames or churns users over a long process lifetime
-// must never grow this map (and the resulting Prometheus series count)
-// without bound.
+// TestRejectionCounter_BoundsMemoryViaRotation: scopes beyond rejectionCounterMapCap rotate generations,
+// which bounds memory and Prometheus series.
 func TestRejectionCounter_BoundsMemoryViaRotation(t *testing.T) {
 	var c rejectionCounter
 	for i := 0; i < rejectionCounterMapCap+10; i++ {
@@ -2193,9 +1915,6 @@ func TestRejectionCounter_BoundsMemoryViaRotation(t *testing.T) {
 	}
 }
 
-// TestRejectionCounter_Increment_AccumulatesPerScope proves the ordinary
-// path: repeated increments for the same (kind, id) accumulate in one
-// series rather than creating a new one each time.
 func TestRejectionCounter_Increment_AccumulatesPerScope(t *testing.T) {
 	var c rejectionCounter
 	c.increment("user", "alice")
@@ -2215,13 +1934,8 @@ func TestRejectionCounter_Increment_AccumulatesPerScope(t *testing.T) {
 	}
 }
 
-// TestLimiter_PruneRejections_RemovesDeletedUserScope is the mutation-
-// proofing test for pruneRejections/pruneUserScopes: a user's rejection
-// series must disappear once that user is no longer in keep (the shape
-// a real file-sourced hot-reload produces, via Gateway.
-// pruneRejectionsAfterReload, metrics.go), while an unrelated user's
-// series, and every non-"user" scope kind (group, the synthetic total
-// and store_down entries), must survive untouched.
+// TestLimiter_PruneRejections_RemovesDeletedUserScope: only "user" scopes absent from keep are dropped (users
+// file reload); group, total and store_down survive.
 func TestLimiter_PruneRejections_RemovesDeletedUserScope(t *testing.T) {
 	l := newLimiter(nil, true)
 	l.rejections.increment("user", "alice")
@@ -2374,12 +2088,8 @@ func TestBucketsFor_MatchesBucketForEachWindow(t *testing.T) {
 	assert.Equal(t, bucketFor(now, windowMonth), wb.month)
 }
 
-// TestEnforceTTLsFor_MatchesEnforceTTLForEachWindow pins enforceTTLsFor's
-// four fields against enforceTTLFor called directly per window — the two
-// must never drift apart, since checkAndCount/account/countTargetRequests/
-// recordProviderAttempt all build their counterIncr entries from
-// enforceTTLsFor's single shared value instead of calling enforceTTLFor
-// per entry.
+// TestEnforceTTLsFor_MatchesEnforceTTLForEachWindow: writers take enforceTTL from the shared enforceTTLsFor
+// value, which must match enforceTTLFor per window.
 func TestEnforceTTLsFor_MatchesEnforceTTLForEachWindow(t *testing.T) {
 	et := enforceTTLsFor()
 	assert.Equal(t, enforceTTLFor(windowMin), et.min)
@@ -2388,13 +2098,6 @@ func TestEnforceTTLsFor_MatchesEnforceTTLForEachWindow(t *testing.T) {
 	assert.Equal(t, enforceTTLFor(windowMonth), et.month)
 }
 
-// TestWindowKeyForBucket_MatchesWindowKey pins windowKeyForBucket (the
-// building block windowKey and every checkAndCount/account/
-// countTargetRequests/recordProviderAttempt call site now use directly
-// with a bucket from their own bucketsFor(now) call) against windowKey's
-// own output for the equivalent bucketFor(t, window) — the two must
-// produce byte-identical keys, since windowKey is now defined in terms of
-// this function.
 func TestWindowKeyForBucket_MatchesWindowKey(t *testing.T) {
 	now := time.Date(2026, 8, 20, 9, 0, 30, 0, time.UTC)
 	for _, window := range []string{windowMin, windowHour, windowDay, windowMonth} {
@@ -2404,14 +2107,9 @@ func TestWindowKeyForBucket_MatchesWindowKey(t *testing.T) {
 	}
 }
 
-// --- window, bucket, TTL and enforceTTL must match: every counterIncr literal pairs them by hand ---
+// --- every counterIncr literal pairs window, bucket, ttl and enforceTTL by hand ---
 
-// recordingStore is a counterStore that records every counterIncr entry
-// passed to incrMulti/incrAndGetMulti and otherwise behaves like a
-// trivially successful backend — used by
-// TestCounterIncrEntries_WindowBucketTTLInvariant to capture exactly what
-// each of the four methods hands the store, without a real Redis or the
-// in-process fallback's own bucketing in the way.
+// recordingStore records every counterIncr entry passed to it and otherwise succeeds.
 type recordingStore struct {
 	entries []counterIncr
 }
@@ -2428,15 +2126,8 @@ func (s *recordingStore) incrAndGetMulti(entries []counterIncr, reads []string) 
 	return make([]int64, len(entries)), make([]int64, len(reads)), nil
 }
 
-// TestCounterIncrEntries_WindowBucketTTLInvariant asserts, for every entry
-// each of the four methods produces: its enforceTTL equals
-// enforceTTLFor of the WINDOW embedded in its own key (key shape
-// llmgw:kind:id:metric:window:bucket, so strings.Split(e.key, ":")[4] is
-// the window), and its key ends in the bucket that window actually has
-// for now (bucketFor(now, window)) — catching a hand-paired mismatch like
-// a windowDay entry built with et.month, which nothing else in the suite
-// would notice (the wrong enforceTTL only ever changes memoryStore's
-// clampTTL floor, never the value counted).
+// TestCounterIncrEntries_WindowBucketTTLInvariant catches a hand-paired mismatch, such as a day entry with
+// et.month, that only changes memoryStore's clamp floor and no counted value.
 func TestCounterIncrEntries_WindowBucketTTLInvariant(t *testing.T) {
 	now := time.Date(2026, 8, 20, 9, 30, 0, 0, time.UTC)
 	scopes := []limitScope{{kind: "user", id: "u1", limits: &LimitsConfig{RequestsPerMinute: 1000, RequestsPerDay: 1000}}}
@@ -2457,7 +2148,7 @@ func TestCounterIncrEntries_WindowBucketTTLInvariant(t *testing.T) {
 			store := &recordingStore{}
 			l := newLimiter(store, true)
 			l.nowFn = func() time.Time { return now }
-			l.spawn = func(f func()) { f() } // recordProviderAttempt's write must land synchronously to be captured
+			l.spawn = func(f func()) { f() } // synchronous, so recordProviderAttempt's write is captured
 
 			c.run(l)
 
@@ -2477,12 +2168,8 @@ func TestCounterIncrEntries_WindowBucketTTLInvariant(t *testing.T) {
 	}
 }
 
-// TestModelTotals_ConfiguredStoreDown_FailOpen_ReturnsNotOK is finding
-// F5, 2026-09 review — modelTotals' own counterpart of
-// TestLimiterHistory_ConfiguredStoreDown_FailOpen_ReturnsNotOK above: with
-// failOpen=true, a store outage must still report ok=false via
-// configuredStoreDown rather than silently presenting the empty fallback
-// as a genuine "these models were barely used" ranking.
+// TestModelTotals_ConfiguredStoreDown_FailOpen_ReturnsNotOK: with failOpen true, an outage gives ok=false,
+// not the empty fallback as a real ranking.
 func TestModelTotals_ConfiguredStoreDown_FailOpen_ReturnsNotOK(t *testing.T) {
 	l := newLimiter(alwaysErrStore{}, true)
 	got, ok := l.modelTotals([]string{"a/one"}, metricCost, windowDay)
@@ -2494,16 +2181,12 @@ func TestModelTotals_ConfiguredStoreDown_FailOpen_ReturnsNotOK(t *testing.T) {
 	}
 }
 
-// TestModelSpanTotalsSumsBuckets is F2 (v0.3 dashboard task):
-// modelSpanTotals sums span buckets ending at now, per id, positionally
-// — the arithmetic GET /admin/api/usage/models' ?span= parameter relies
-// on. It also proves modelTotals (its span=1 special case) reads only
-// today's own bucket, byte-for-byte the pre-F2 behavior.
+// TestModelSpanTotalsSumsBuckets: span buckets ending at now are summed per id (GET /admin/api/usage/models
+// ?span=), and span 1 reads only today.
 func TestModelSpanTotalsSumsBuckets(t *testing.T) {
 	l := newLimiter(nil, true)
 	now := time.Date(2026, 9, 23, 10, 0, 0, 0, time.UTC)
-	// Pin the limiter clock: modelTotals would otherwise read the real date and miss the buckets written for
-	// `now`.
+	// Pin the limiter clock, or the read uses the real date and misses these buckets.
 	l.nowFn = func() time.Time { return now }
 	id := "openai/gpt-4o"
 
@@ -2525,9 +2208,7 @@ func TestModelSpanTotalsSumsBuckets(t *testing.T) {
 	}
 }
 
-// TestModelSpanTotalsSumsBuckets_MultipleIDsPositional proves the
-// flattened storeGetMulti's reply is sliced back per id in the SAME
-// order ids was given, not just correct for a single id.
+// TestModelSpanTotalsSumsBuckets_MultipleIDsPositional: the flattened reply is sliced per id in the order of ids.
 func TestModelSpanTotalsSumsBuckets_MultipleIDsPositional(t *testing.T) {
 	l := newLimiter(nil, true)
 	now := time.Date(2026, 9, 23, 10, 0, 0, 0, time.UTC)
@@ -2546,23 +2227,16 @@ func TestModelSpanTotalsSumsBuckets_MultipleIDsPositional(t *testing.T) {
 	}
 }
 
-// TestModelSpanTotals_EmptyIDs_NoStoreRead proves an empty ids slice
-// never touches the store at all — matches modelTotals' own pre-existing
-// contract, unaffected by F2's span extension.
 func TestModelSpanTotals_EmptyIDs_NoStoreRead(t *testing.T) {
-	l := newLimiter(alwaysErrStore{}, false) // fail-closed AND always-erroring: any store read would fail the test
+	l := newLimiter(alwaysErrStore{}, false) // any store read fails the test
 	got, ok := l.modelSpanTotals(nil, metricReq, windowDay, time.Now(), 5)
 	if !ok || got != nil {
 		t.Errorf("got = %v, ok = %v, want nil, true (no store read for an empty ids slice)", got, ok)
 	}
 }
 
-// TestCheckAndCountRejectionFoldedIntoRollbackBatch is F4 (v0.3 dashboard
-// task): the fleet-wide rejectionsPerDay counter for the violated scope
-// AND the synthetic total scope rides the SAME storeIncrMulti batch
-// settleRejection already pays to compensate every other scope's
-// increments (see TestCheckAndCount_OneIncrAndGetMultiCallRegardlessOfScopeCount
-// above) — a rejection never costs a SECOND round trip beyond that one.
+// TestCheckAndCountRejectionFoldedIntoRollbackBatch: the rejection counters of the violating and total scopes
+// ride the rollback batch, with no extra round trip.
 func TestCheckAndCountRejectionFoldedIntoRollbackBatch(t *testing.T) {
 	store := &countingIncrStore{}
 	l := newLimiter(store, true)
@@ -2603,11 +2277,8 @@ func TestCheckAndCountRejectionFoldedIntoRollbackBatch(t *testing.T) {
 	}
 }
 
-// TestCheckAndCount_StoreDownRejection_NoRejCounterWrite proves the
-// store-down branch stays purely in-process (limits.go's own checkAndCount
-// doc comment): a storeDown violation never reaches settleRejection at
-// all — it fires before any per-scope evaluation loop — so it costs no
-// further store round trip beyond the one failed incrAndGetMulti attempt.
+// TestCheckAndCount_StoreDownRejection_NoRejCounterWrite: a store-down refusal returns before
+// settleRejection, so it makes no further store call.
 func TestCheckAndCount_StoreDownRejection_NoRejCounterWrite(t *testing.T) {
 	store := &erroringStore{err: errStoreDownStub}
 	l := newLimiter(store, false) // fail-closed
@@ -2622,9 +2293,6 @@ func TestCheckAndCount_StoreDownRejection_NoRejCounterWrite(t *testing.T) {
 	}
 }
 
-// TestCurrentUsage_RejectionsPerDay proves currentUsage reads the
-// rej:day counter into scopeUsage.rejectionsPerDay — F4's usageKeysPerScope
-// 8->9 growth (v0.3 dashboard task).
 func TestCurrentUsage_RejectionsPerDay(t *testing.T) {
 	l := newLimiter(nil, true)
 	now := time.Date(2026, 9, 23, 9, 0, 0, 0, time.UTC)
@@ -2644,12 +2312,8 @@ func TestCurrentUsage_RejectionsPerDay(t *testing.T) {
 	}
 }
 
-// TestTargetUsage_ConfiguredStoreDown_FailOpen_ReturnsZeroCounters is
-// finding F5, 2026-09 review — targetUsage's own counterpart: with
-// failOpen=true, a store outage must fall back to the same zero-value
-// targetCounters this function's own doc comment already promises for
-// the fail-closed case, rather than presenting the empty in-process
-// fallback's data as confirmed current usage.
+// TestTargetUsage_ConfiguredStoreDown_FailOpen_ReturnsZeroCounters: with failOpen true, an outage reports
+// zero counters, not the fallback's data.
 func TestTargetUsage_ConfiguredStoreDown_FailOpen_ReturnsZeroCounters(t *testing.T) {
 	l := newLimiter(alwaysErrStore{}, true)
 	got := l.targetUsage([]limitScope{{kind: targetKindMCP, id: "alpha"}})
@@ -2661,10 +2325,7 @@ func TestTargetUsage_ConfiguredStoreDown_FailOpen_ReturnsZeroCounters(t *testing
 	}
 }
 
-// --- admin counters: set, last seen, stats ---
-
-// TestMemoryStore_ApplySet_OverwritesRatherThanAdds: an absolute entry (last-seen SET) replaces the value, it
-// does not add.
+// An absolute entry (last-seen SET) replaces the value, it does not add.
 func TestMemoryStore_ApplySet_OverwritesRatherThanAdds(t *testing.T) {
 	m := newMemoryStore()
 	m.nowFn = func() time.Time { return time.Unix(1000, 0) }
@@ -2680,10 +2341,6 @@ func TestMemoryStore_ApplySet_OverwritesRatherThanAdds(t *testing.T) {
 	}
 }
 
-// TestMemoryStore_IncrMulti_AbsoluteEntry_DispatchesToApplySet proves
-// incrMulti routes an absolute counterIncr through applySet (overwrite),
-// never applyIncr (add) — a non-absolute entry in the same batch still
-// increments normally.
 func TestMemoryStore_IncrMulti_AbsoluteEntry_DispatchesToApplySet(t *testing.T) {
 	m := newMemoryStore()
 	m.nowFn = func() time.Time { return time.Unix(2000, 0) }
@@ -2712,10 +2369,7 @@ func TestMemoryStore_IncrMulti_AbsoluteEntry_DispatchesToApplySet(t *testing.T) 
 	}
 }
 
-// TestLastSeenGate_ThrottlesWithin60Seconds is Q6's own throttle contract:
-// two due() calls for the same scope inside lastSeenGateThrottle yield
-// exactly one true; a different scope is never throttled by another
-// scope's own state.
+// TestLastSeenGate_ThrottlesWithin60Seconds: due is true once per scope within lastSeenGateThrottle.
 func TestLastSeenGate_ThrottlesWithin60Seconds(t *testing.T) {
 	g := &lastSeenGate{}
 	t0 := time.Unix(10_000, 0)
@@ -2734,23 +2388,8 @@ func TestLastSeenGate_ThrottlesWithin60Seconds(t *testing.T) {
 	}
 }
 
-// TestLastSeenGate_ThrottlesPastMapCap is P8 (admin dashboard redesign
-// verify round): due()'s two-map rotation wrote a scope forward into
-// `previous` once `current` filled past lastSeenGateMapCapBase, but
-// nothing ever CONSULTED previous on lookup — every scope that had been
-// rotated out was treated as brand new on its very next call, so
-// throttling silently stopped working once more than
-// lastSeenGateMapCapBase (4,096) distinct scopes were active. 5,000
-// distinct scopes, each looked up twice within the same second (round 2
-// repeats round 1's exact scopes, same instant), must produce exactly
-// 5,000 due()=true calls total — the pre-fix code produced far more,
-// since round 2 mostly missed both the (rotated) previous map's own
-// throttle and its freshly-empty current map. 5,000 stays below the N5
-// adaptive-growth threshold (it only crosses ONE rotation, and growth
-// only triggers on a SECOND rotation within lastSeenGateThrottle — see
-// TestLastSeenGate_AdaptiveCapacityHoldsPastEightThousandScopes for the
-// scope count that exercises growth itself), so this keeps proving the
-// original fixed-cap rotation path unchanged.
+// TestLastSeenGate_ThrottlesPastMapCap: due must also consult the rotated-out previous map, or throttling
+// stops above lastSeenGateMapCapBase scopes. 5000 scopes rotate once, below the growth of the cap.
 func TestLastSeenGate_ThrottlesPastMapCap(t *testing.T) {
 	g := &lastSeenGate{}
 	now := time.Unix(1_800_000_000, 0)
@@ -2771,9 +2410,8 @@ func TestLastSeenGate_ThrottlesPastMapCap(t *testing.T) {
 	}
 }
 
-// TestLastSeenGate_AdaptiveCapacityHoldsPastEightThousandScopes: with a fixed 4,096 cap the gate rotated
-// entries out before lastSeenGateThrottle above about 8,192 live scopes. 20,000 scopes looked up twice must
-// be due about once each.
+// TestLastSeenGate_AdaptiveCapacityHoldsPastEightThousandScopes: a fixed 4096 cap rotates entries out within
+// lastSeenGateThrottle above about 8192 live scopes, so the cap must grow.
 func TestLastSeenGate_AdaptiveCapacityHoldsPastEightThousandScopes(t *testing.T) {
 	g := &lastSeenGate{}
 	now := time.Unix(1_800_000_000, 0)
@@ -2789,13 +2427,7 @@ func TestLastSeenGate_AdaptiveCapacityHoldsPastEightThousandScopes(t *testing.T)
 			}
 		}
 	}
-	// "~20000": round 1 always writes scopeCount times (every scope is
-	// new). Round 2 may add a handful more only if a scope's write fell
-	// right before the growth threshold was reached, never a large
-	// fraction of scopeCount — the old, pre-fix behaviour wrote roughly
-	// scopeCount MORE on round 2 alone (P8's "far more" regression, at
-	// this population size), so a generous 1% slack still tells the two
-	// behaviours apart with room to spare.
+	// Round 1 is due for every scope. Round 2 can add a few around the growth step, so allow 1%.
 	maxWant := scopeCount + scopeCount/100
 	if writes < scopeCount || writes > maxWant {
 		t.Errorf("due()=true across 2 rounds of %d scopes within the same second = %d, want in [%d, %d]", scopeCount, writes, scopeCount, maxWant)
@@ -2809,8 +2441,8 @@ func TestLastSeenGate_AdaptiveCapacityHoldsPastEightThousandScopes(t *testing.T)
 	}
 }
 
-// TestCheckAndCount_NeverWritesLastSeen: last seen is written only after admission, by recordLastSeen.
-// checkAndCount's batch holds exactly 3*checkAndCountKeysPerScope entries, whatever statsAdmin is.
+// TestCheckAndCount_NeverWritesLastSeen: recordLastSeen writes last seen after admission; checkAndCount's
+// batch never does.
 func TestCheckAndCount_NeverWritesLastSeen(t *testing.T) {
 	store := &recordingStore{}
 	l := newLimiter(store, true)
@@ -2837,15 +2469,15 @@ func TestCheckAndCount_NeverWritesLastSeen(t *testing.T) {
 	}
 }
 
-// TestRecordLastSeen_WritesTailEntriesForUserAndGroupScopesOnly pins one absolute SET per user and group
-// scope, none for the total scope.
+// TestRecordLastSeen_WritesTailEntriesForUserAndGroupScopesOnly: one absolute SET per user and group scope,
+// none for the total scope.
 func TestRecordLastSeen_WritesTailEntriesForUserAndGroupScopesOnly(t *testing.T) {
 	store := &recordingStore{}
 	l := newLimiter(store, true)
 	now := time.Date(2026, 9, 23, 10, 0, 0, 0, time.UTC)
 	l.nowFn = func() time.Time { return now }
 	l.statsAdmin = true
-	l.spawn = func(f func()) { f() } // synchronous for the test to observe entries
+	l.spawn = func(f func()) { f() } // synchronous
 
 	scopes := []limitScope{
 		{kind: "user", id: "alice"},
@@ -2872,8 +2504,6 @@ func TestRecordLastSeen_WritesTailEntriesForUserAndGroupScopesOnly(t *testing.T)
 	}
 }
 
-// TestRecordLastSeen_OffWithoutStatsAdmin pins that with statsAdmin off (the default) no entries are built
-// and nothing is spawned.
 func TestRecordLastSeen_OffWithoutStatsAdmin(t *testing.T) {
 	store := &recordingStore{}
 	l := newLimiter(store, true)
@@ -2883,12 +2513,7 @@ func TestRecordLastSeen_OffWithoutStatsAdmin(t *testing.T) {
 	}
 }
 
-// TestCheckAndCount_LastSeen_OffWithoutStatsAdmin proves checkAndCount
-// itself never writes a last-seen entry, with or without statsAdmin — P9
-// fix, admin dashboard redesign verify round: last-seen no longer rides
-// checkAndCount's batch at all (TestCheckAndCount_NeverWritesLastSeen,
-// above, pins the statsAdmin=true case; this pins the default-off case
-// the pre-fix name of this test originally covered).
+// TestCheckAndCount_LastSeen_OffWithoutStatsAdmin: checkAndCount writes no last-seen entry with statsAdmin off.
 func TestCheckAndCount_LastSeen_OffWithoutStatsAdmin(t *testing.T) {
 	store := &recordingStore{}
 	l := newLimiter(store, true)
@@ -2898,11 +2523,8 @@ func TestCheckAndCount_LastSeen_OffWithoutStatsAdmin(t *testing.T) {
 	}
 }
 
-// TestRecordLastSeen_ThrottledSecondCallWithinWindowSkipsEntry proves the
-// SAME replica calling recordLastSeen twice in immediate succession (the
-// P9-fix call site, admin dashboard redesign verify round — every
-// admission call site invokes it once per admitted request) writes the
-// last-seen SET only once, via lastSeenGate.due's own throttle.
+// TestRecordLastSeen_ThrottledSecondCallWithinWindowSkipsEntry: a second admission inside the throttle writes
+// nothing.
 func TestRecordLastSeen_ThrottledSecondCallWithinWindowSkipsEntry(t *testing.T) {
 	store := &recordingStore{}
 	l := newLimiter(store, true)
@@ -2923,11 +2545,8 @@ func TestRecordLastSeen_ThrottledSecondCallWithinWindowSkipsEntry(t *testing.T) 
 	}
 }
 
-// TestSettleRejection_RejHour_OnlyWhenStatsAdmin proves settleRejection's
-// rej:hour addition (rej/hour, always-on-with-admin) rides the same
-// compensation batch only when statsAdmin is true, alongside the
-// pre-existing, unconditional rej:day entry — and that the compensation
-// entries for OTHER scopes (the rollback half) are unaffected either way.
+// TestSettleRejection_RejHour_OnlyWhenStatsAdmin: statsAdmin adds rej:hour to the rollback batch; rej:day is
+// unconditional.
 func TestSettleRejection_RejHour_OnlyWhenStatsAdmin(t *testing.T) {
 	now := time.Date(2026, 9, 23, 10, 30, 0, 0, time.UTC)
 	wb := bucketsFor(now)
@@ -2965,11 +2584,8 @@ func TestSettleRejection_RejHour_OnlyWhenStatsAdmin(t *testing.T) {
 	}
 }
 
-// TestAccountWith_UserModel_RequiresOneUserScopeAndModelScope is (a),
-// plan §2: the opt-in per-(user, model) breakdown fires only when
-// statsUserModel is on, exactly one "user" scope is present, and a
-// kindModel scope is present — writing <=8 entries (req always,
-// tokin/tokout/cost only when nonzero) at day+month, never hour.
+// TestAccountWith_UserModel_RequiresOneUserScopeAndModelScope: the per-(user, model) counters need
+// statsUserModel, exactly one user scope and a model scope, and use day and month only.
 func TestAccountWith_UserModel_RequiresOneUserScopeAndModelScope(t *testing.T) {
 	id := userModelScopeID("alice", "openai/gpt-4o")
 
@@ -3015,9 +2631,7 @@ func TestAccountWith_UserModel_RequiresOneUserScopeAndModelScope(t *testing.T) {
 	}
 }
 
-// TestAccountWith_UserModel_ReqAlwaysEvenWithZeroUsage proves the req pair
-// is written unconditionally (mirroring kindModel's own unconditional req
-// write), even for a served request with zero reported usage.
+// TestAccountWith_UserModel_ReqAlwaysEvenWithZeroUsage: req is written for a served request with zero usage.
 func TestAccountWith_UserModel_ReqAlwaysEvenWithZeroUsage(t *testing.T) {
 	store := &recordingStore{}
 	l := newLimiter(store, true)
@@ -3038,9 +2652,8 @@ func TestAccountWith_UserModel_ReqAlwaysEvenWithZeroUsage(t *testing.T) {
 	}
 }
 
-// TestAccountWith_Failover_IncrementsFromProvider is (c), plan §2: a
-// non-empty accountExtras.failoverFrom writes prov/{from}:fover at
-// hour+day when statsAdmin is on, never when it is off.
+// TestAccountWith_Failover_IncrementsFromProvider: failoverFrom writes prov/{from}:fover at hour and day,
+// only with statsAdmin.
 func TestAccountWith_Failover_IncrementsFromProvider(t *testing.T) {
 	for _, statsAdmin := range []bool{false, true} {
 		store := &recordingStore{}
@@ -3064,11 +2677,8 @@ func TestAccountWith_Failover_IncrementsFromProvider(t *testing.T) {
 	}
 }
 
-// TestLatencyBucketIndex_MatchesObserveLatencyBucket proves accountWith's
-// own bucket-index helper (limits.go) never disagrees with
-// observeLatencyBucket's in-process histogram (metrics.go) about which
-// bucket a duration belongs to — both must derive from the identical
-// latencyBucketIndex.
+// TestLatencyBucketIndex_MatchesObserveLatencyBucket: the counters and the in-process histogram must put a
+// duration in the same bucket.
 func TestLatencyBucketIndex_MatchesObserveLatencyBucket(t *testing.T) {
 	durations := []time.Duration{
 		0, 50 * time.Millisecond, 100 * time.Millisecond, 999 * time.Millisecond,
@@ -3100,13 +2710,8 @@ func TestLatencyBucketIndex_MatchesObserveLatencyBucket(t *testing.T) {
 	}
 }
 
-// TestAccountWith_Latency_WritesProviderAndModelBuckets is (c), plan §2:
-// hasLat && statsLatency writes the serving provider's own duration
-// bucket (hour+day) plus the served model's own (when a kindModel scope
-// is present), and TTFB buckets too when the sample carries one — riding
-// the SAME storeIncrMulti batch account already builds (never a second
-// round trip: this test's own recordingStore records exactly one
-// incrMulti call for the whole accountWith invocation).
+// TestAccountWith_Latency_WritesProviderAndModelBuckets: provider and model duration and TTFB buckets ride
+// account's single incrMulti.
 func TestAccountWith_Latency_WritesProviderAndModelBuckets(t *testing.T) {
 	store := &recordingStore{}
 	l := newLimiter(store, true)
@@ -3133,9 +2738,7 @@ func TestAccountWith_Latency_WritesProviderAndModelBuckets(t *testing.T) {
 		for _, window := range []string{windowHour, windowDay} {
 			for _, metric := range []string{wantDur, wantTTFB} {
 				key := windowKeyForBucket(kind, id, metric, window, "x")
-				// windowKeyForBucket's own bucket arg is fixed to "x" here
-				// only to build a comparable prefix; match by prefix minus
-				// bucket instead of exact key.
+				// "x" is a placeholder bucket; match by the prefix without it.
 				prefix := key[:len(key)-1]
 				var found bool
 				for k := range counts {
@@ -3151,9 +2754,8 @@ func TestAccountWith_Latency_WritesProviderAndModelBuckets(t *testing.T) {
 	}
 }
 
-// TestAccountWith_CacheMiss_TotalHourDayAndModelDayOnly is (d), plan §2:
-// cacheMiss writes total cmiss at hour+day, and the served model's own
-// cmiss at day ONLY (never hour) — gated on statsAdmin.
+// TestAccountWith_CacheMiss_TotalHourDayAndModelDayOnly: cmiss goes to total (hour, day) and model (day
+// only), only with statsAdmin.
 func TestAccountWith_CacheMiss_TotalHourDayAndModelDayOnly(t *testing.T) {
 	store := &recordingStore{}
 	l := newLimiter(store, true)
@@ -3181,8 +2783,6 @@ func TestAccountWith_CacheMiss_TotalHourDayAndModelDayOnly(t *testing.T) {
 	}
 }
 
-// TestRecordCacheHit_ChitAlwaysCsaveSkippedWhenZero: total chit per hour and day; csave only when savedMicros
-// != 0; model counters per day only.
 func TestRecordCacheHit_ChitAlwaysCsaveSkippedWhenZero(t *testing.T) {
 	store := &recordingStore{}
 	l := newLimiter(store, true)
@@ -3220,8 +2820,6 @@ func TestRecordCacheHit_ChitAlwaysCsaveSkippedWhenZero(t *testing.T) {
 	}
 }
 
-// TestRecordCacheHit_OffWithoutStatsAdmin proves recordCacheHit spawns
-// nothing at all when admin stats are off.
 func TestRecordCacheHit_OffWithoutStatsAdmin(t *testing.T) {
 	store := &recordingStore{}
 	l := newLimiter(store, true)
@@ -3232,11 +2830,7 @@ func TestRecordCacheHit_OffWithoutStatsAdmin(t *testing.T) {
 	}
 }
 
-// TestRecordUnpriced402_TotalAndModelHourDay proves recordUnpriced402
-// writes total r402 hour+day plus the refused model's own r402 hour+day,
-// gated on statsAdmin — the counter events.go's recordUnpricedRefusalEvent
-// drives from its own single chokepoint (both routes_unified.go's and
-// routes_passthrough.go's identical 402 guard).
+// TestRecordUnpriced402_TotalAndModelHourDay: r402 goes to total and model at hour and day, only with statsAdmin.
 func TestRecordUnpriced402_TotalAndModelHourDay(t *testing.T) {
 	store := &recordingStore{}
 	l := newLimiter(store, true)
@@ -3266,11 +2860,8 @@ func TestRecordUnpriced402_TotalAndModelHourDay(t *testing.T) {
 	}
 }
 
-// TestRecordProviderAttempt_HourlyAndTimeout_OnlyWithStatsAdmin proves
-// step 3: prov/provmodel attempt+fail at HOUR granularity, and prov's own
-// timeout hour+day, are added only when statsAdmin is on — riding
-// recordProviderAttempt's SAME async batch (one spawn call either way,
-// never a second round trip).
+// TestRecordProviderAttempt_HourlyAndTimeout_OnlyWithStatsAdmin: statsAdmin adds hour counters and the
+// timeout counter to the same async batch.
 func TestRecordProviderAttempt_HourlyAndTimeout_OnlyWithStatsAdmin(t *testing.T) {
 	for _, statsAdmin := range []bool{false, true} {
 		store := &recordingStore{}
@@ -3306,10 +2897,8 @@ func TestRecordProviderAttempt_HourlyAndTimeout_OnlyWithStatsAdmin(t *testing.T)
 	}
 }
 
-// TestCountTargetRequestsBy_CallerID_OnlyWithStatsAdmin proves step 8:
-// a non-empty caller writes kindTargetCaller req entries at day+month
-// (targetCallerScopeID("mcp", target, caller)) only when statsAdmin is
-// on, in the SAME batch countTargetRequests already builds.
+// TestCountTargetRequestsBy_CallerID_OnlyWithStatsAdmin: a caller adds kindTargetCaller entries (day, month)
+// to the same batch, only with statsAdmin.
 func TestCountTargetRequestsBy_CallerID_OnlyWithStatsAdmin(t *testing.T) {
 	for _, statsAdmin := range []bool{false, true} {
 		store := &recordingStore{}
@@ -3334,10 +2923,8 @@ func TestCountTargetRequestsBy_CallerID_OnlyWithStatsAdmin(t *testing.T) {
 	}
 }
 
-// TestCountTargetRequestsBy_EmptyCaller_MatchesCountTargetRequests proves
-// countTargetRequests (no caller) is byte-for-byte countTargetRequestsBy's
-// own caller="" special case — no behavior change for any pre-existing
-// caller of the old name.
+// TestCountTargetRequestsBy_EmptyCaller_MatchesCountTargetRequests: caller "" equals the test helper
+// countTargetRequests.
 func TestCountTargetRequestsBy_EmptyCaller_MatchesCountTargetRequests(t *testing.T) {
 	scopes := []limitScope{{kind: targetKindMCP, id: "fetch"}}
 
@@ -3363,8 +2950,6 @@ func TestCountTargetRequestsBy_EmptyCaller_MatchesCountTargetRequests(t *testing
 	}
 }
 
-// TestHistoryBucketKeysAt_OffsetZero_MatchesHistoryBucketKeys proves
-// offset=0 is byte-for-byte historyBucketKeys' own pre-existing output.
 func TestHistoryBucketKeysAt_OffsetZero_MatchesHistoryBucketKeys(t *testing.T) {
 	now := time.Date(2026, 9, 23, 10, 30, 0, 0, time.UTC)
 	wantKeys, wantBuckets := historyBucketKeys(kindModel, "openai/gpt-4o", metricReq, windowDay, now, 5)
@@ -3373,18 +2958,13 @@ func TestHistoryBucketKeysAt_OffsetZero_MatchesHistoryBucketKeys(t *testing.T) {
 	assert.Equal(t, wantBuckets, gotBuckets)
 }
 
-// TestHistoryBucketKeysAt_Offset_ShiftsWholeSpanBack proves an offset
-// shifts the ENTIRE span back that many window units — the span=3,
-// offset=2 window ends exactly 2 days before the span=3, offset=0
-// window's own oldest bucket.
+// TestHistoryBucketKeysAt_Offset_ShiftsWholeSpanBack: offset moves the whole span back by that many windows.
 func TestHistoryBucketKeysAt_Offset_ShiftsWholeSpanBack(t *testing.T) {
 	now := time.Date(2026, 9, 23, 10, 30, 0, 0, time.UTC)
 	_, baseBuckets := historyBucketKeysAt(kindModel, "m", metricReq, windowDay, now, 3, 0)
 	_, offsetBuckets := historyBucketKeysAt(kindModel, "m", metricReq, windowDay, now, 3, 2)
 
-	// offsetBuckets' newest bucket must equal baseBuckets' oldest bucket
-	// shifted back one more day (span=3 starting 2 days earlier ends 2
-	// days earlier too).
+	// The newest offset bucket is 2 days before now.
 	wantNewest := bucketFor(historyStepBack(now, windowDay, 2), windowDay)
 	if offsetBuckets[len(offsetBuckets)-1] != wantNewest {
 		t.Errorf("offset span's newest bucket = %s, want %s", offsetBuckets[len(offsetBuckets)-1], wantNewest)
@@ -3394,8 +2974,7 @@ func TestHistoryBucketKeysAt_Offset_ShiftsWholeSpanBack(t *testing.T) {
 	}
 }
 
-// TestSpanTotalsMulti_Offset_ReadsAnEarlierSpan pins that offset reads earlier buckets, on the one production
-// span reader.
+// TestSpanTotalsMulti_Offset_ReadsAnEarlierSpan: offset reads earlier buckets through spanTotalsMulti.
 func TestSpanTotalsMulti_Offset_ReadsAnEarlierSpan(t *testing.T) {
 	l := newLimiter(nil, true)
 	now := time.Date(2026, 9, 23, 10, 0, 0, 0, time.UTC)
@@ -3415,12 +2994,8 @@ func TestSpanTotalsMulti_Offset_ReadsAnEarlierSpan(t *testing.T) {
 	}
 }
 
-// TestAccountWith_ZeroValueExtras_AddsNoFailoverLatencyOrCacheEntries is a
-// smoke test that account (accountWith with a zero-value accountExtras)
-// never adds a fover/latency/cmiss entry — those three are gated purely by
-// accountExtras fields, unlike umodel (gated by limiter flags + scope
-// shape, exercised separately above), so they must stay silent regardless
-// of statsAdmin/statsLatency when the caller passes no extras at all.
+// TestAccountWith_ZeroValueExtras_AddsNoFailoverLatencyOrCacheEntries: with zero accountExtras there is no
+// fover, latency or cmiss entry.
 func TestAccountWith_ZeroValueExtras_AddsNoFailoverLatencyOrCacheEntries(t *testing.T) {
 	store := &recordingStore{}
 	l := newLimiter(store, true)

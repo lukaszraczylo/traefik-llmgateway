@@ -16,9 +16,7 @@ import (
 	"time"
 )
 
-// fakeAdapter is a providerAdapter test double whose listModels behavior is
-// scripted per test via listModelsFn. Its other methods are never exercised
-// by registry.go, so they return harmless zero values.
+// fakeAdapter is a providerAdapter double with a scripted listModels.
 type fakeAdapter struct {
 	listModelsFn func(context.Context) ([]string, error)
 	adapterName  string
@@ -59,8 +57,7 @@ func (f *fakeAdapter) listModels(ctx context.Context) ([]string, error) {
 func (f *fakeAdapter) httpClient() *http.Client      { return nil }
 func (f *fakeAdapter) requestTimeout() time.Duration { return defaultRequestTimeout }
 
-// recordingLog is a thread-safe log func for tests, capturing formatted
-// lines instead of writing to stderr.
+// recordingLog is a thread-safe log func that captures lines.
 type recordingLog struct {
 	lines []string
 	mu    sync.Mutex
@@ -78,9 +75,6 @@ func (r *recordingLog) count() int {
 	return len(r.lines)
 }
 
-// linesCopy returns a snapshot of every line recorded so far — for a test
-// that needs to assert on a specific line's CONTENT (e.g. the
-// warm-fill-retry "recovered after retry" text), not merely its count.
 func (r *recordingLog) linesCopy() []string {
 	r.mu.Lock()
 	defer r.mu.Unlock()
@@ -89,7 +83,6 @@ func (r *recordingLog) linesCopy() []string {
 	return out
 }
 
-// waitUntil polls cond every millisecond and fails the test after timeout.
 func waitUntil(t *testing.T, timeout time.Duration, cond func() bool) {
 	t.Helper()
 	deadline := time.Now().Add(timeout)
@@ -104,10 +97,9 @@ func waitUntil(t *testing.T, timeout time.Duration, cond func() bool) {
 	}
 }
 
-// allowAllGroup has no provider/model restrictions.
 func allowAllGroup() *group { return &group{name: "all"} }
 
-// --- resolve: prefix vs bare-id disambiguation (ruling a) ---
+// --- resolve: prefixed and bare ids ---
 
 func TestModelRegistry_Resolve_ProviderPrefixed_ResolvesDirect(t *testing.T) {
 	t.Parallel()
@@ -133,11 +125,7 @@ func TestModelRegistry_Resolve_ProviderPrefixed_ResolvesDirect(t *testing.T) {
 	}
 }
 
-// TestModelRegistry_Resolve_BareIDContainingSlash_UnconfiguredPrefix_ResolvesAsBareID
-// is the real-case regression from ruling (a): an upstream model id
-// ("uni/deepseek-v4-flash-0731") that itself contains a slash must resolve
-// as a bare id against whichever configured provider lists it, because
-// "uni" itself is not a configured provider name.
+// An upstream id with a slash, whose prefix is no configured provider, resolves as a bare id.
 func TestModelRegistry_Resolve_BareIDContainingSlash_UnconfiguredPrefix_ResolvesAsBareID(t *testing.T) {
 	t.Parallel()
 	adapters := map[string]providerAdapter{
@@ -169,20 +157,9 @@ func TestModelRegistry_Resolve_BareIDContainingSlash_UnconfiguredPrefix_Resolves
 	}
 }
 
-// TestModelRegistry_ListFor_DiscoveredIDPrefixMatchesConfiguredProvider_NeverListedBare
-// is the H3 regression test. "openrouter" discovers a model id that
-// itself begins with another configured provider's own name — the real
-// OpenRouter convention, where upstream ids look like "openai/gpt-4o".
-// splitConfiguredProvider (registry.go), used by BOTH resolve and
-// listFor, peels a "configuredProvider/rest" prefix off any id string
-// shaped that way, with no way to tell "this happens to start with a
-// provider's name" apart from "a client addressed this id with an
-// explicit provider/ prefix". Listing "openai/gpt-4o" bare (attributed
-// to openrouter) would hand a client an id that resolve(), given that
-// same id back, routes to provider "openai" instead — the wrong
-// provider, or a 404 if "openai" never heard of "gpt-4o". listFor must
-// list it ONLY in its "provider/id" disambiguating form, and resolve
-// must route that form back to the provider that actually owns it.
+// TestModelRegistry_ListFor_DiscoveredIDPrefixMatchesConfiguredProvider_NeverListedBare: resolve reads
+// "provider/rest" as explicit addressing (splitConfiguredProvider), so listing openrouter's "openai/gpt-4o" bare
+// would route it to openai. listFor must list only the "openrouter/openai/gpt-4o" form.
 func TestModelRegistry_ListFor_DiscoveredIDPrefixMatchesConfiguredProvider_NeverListedBare(t *testing.T) {
 	t.Parallel()
 	adapters := map[string]providerAdapter{
@@ -217,10 +194,7 @@ func TestModelRegistry_ListFor_DiscoveredIDPrefixMatchesConfiguredProvider_Never
 		t.Fatalf(`listFor = %v, want an "openrouter/openai/gpt-4o" entry owned_by "openrouter"`, got)
 	}
 
-	// resolve() must agree with the listing: the exact id listFor emitted
-	// must resolve back to the provider it named as owner, carrying the
-	// original discovered id (itself containing a "/") as the upstream
-	// model unchanged.
+	// resolve must accept the listed id and keep the discovered id as the upstream model.
 	adapter, upstreamModel, canonical, err := reg.resolve("openrouter/openai/gpt-4o", grp)
 	if err != nil {
 		t.Fatalf("resolve(%q): %v", "openrouter/openai/gpt-4o", err)
@@ -267,7 +241,7 @@ func TestModelRegistry_Resolve_EmptyProviderModelSet_ResolvesNothing(t *testing.
 	}
 }
 
-// --- resolve: authorization pairing (ruling c) ---
+// --- resolve: authorization ---
 
 func TestModelRegistry_Resolve_KnownModel_ProviderDenied_ReturnsErrModelDenied(t *testing.T) {
 	t.Parallel()
@@ -284,8 +258,7 @@ func TestModelRegistry_Resolve_KnownModel_ProviderDenied_ReturnsErrModelDenied(t
 		t.Fatalf("newModelRegistry: %v", err)
 	}
 
-	// providers:[openai] restricts the provider; models:[claude-*] would
-	// match claude-x on its own — the provider gate must still deny it.
+	// The provider gate denies claude-x even though the model glob matches.
 	grp := &group{name: "openai-only", providers: []string{"openai"}, models: []string{"claude-*"}}
 	if _, _, _, err := reg.resolve("anthropic/claude-x", grp); err != errModelDenied {
 		t.Errorf("err = %v, want errModelDenied", err)
@@ -322,8 +295,7 @@ func TestModelRegistry_Resolve_AllowedByBothProviderAndModel_Succeeds(t *testing
 	}
 }
 
-// --- resolve: exact-glob model authorization, no spurious prefix-strip
-// (fix(registry) ruling 3) ---
+// --- resolve: no prefix strip in model authorization ---
 
 // TestModelRegistry_Resolve_BareIDWithSlash_ModelGlobMustNotMatchViaSpuriousStrip: in "uni/deepseek-..." the
 // "uni" is no provider, so a "deepseek-*" glob must not match after stripping it.
@@ -342,19 +314,15 @@ func TestModelRegistry_Resolve_BareIDWithSlash_ModelGlobMustNotMatchViaSpuriousS
 		t.Errorf("err = %v, want errModelDenied (deepseek-* must not spuriously match via a bare-suffix strip)", err)
 	}
 
-	// Positive control: a pattern that legitimately targets the full bare
-	// id, slash included, still matches via plain exact-glob.
+	// Positive control: a glob on the full id, slash included, matches.
 	grp.models = []string{"uni/deepseek*"}
 	if _, _, _, err := reg.resolve(id, grp); err != nil {
 		t.Errorf("resolve with a full-string-matching pattern: %v, want success", err)
 	}
 }
 
-// TestModelRegistry_Resolve_ProviderPrefixed_ModelGlobMatchesViaBareCandidate
-// is the positive half of the same ruling: a provider-prefixed request's
-// bare suffix is still checked against the model glob — resolveAgainst
-// generates that candidate itself now that allowsProviderModel's
-// model-matching no longer strips.
+// TestModelRegistry_Resolve_ProviderPrefixed_ModelGlobMatchesViaBareCandidate: resolveAgainst also offers the
+// bare suffix of a prefixed request to the model glob, because allowsProviderModel does not strip.
 func TestModelRegistry_Resolve_ProviderPrefixed_ModelGlobMatchesViaBareCandidate(t *testing.T) {
 	t.Parallel()
 	adapters := map[string]providerAdapter{"openai": newFakeAdapter("openai")}
@@ -370,11 +338,6 @@ func TestModelRegistry_Resolve_ProviderPrefixed_ModelGlobMatchesViaBareCandidate
 	}
 }
 
-// --- resolve: multi-group / personal-grant authorization ---
-
-// TestModelRegistry_Resolve_MultiGroup_UnionAcrossMemberGroups proves a
-// multi-group principal (effectiveGroup, auth.go) is authorized through
-// EITHER member group's own grant — the union rule.
 func TestModelRegistry_Resolve_MultiGroup_UnionAcrossMemberGroups(t *testing.T) {
 	t.Parallel()
 	adapters := map[string]providerAdapter{
@@ -402,13 +365,9 @@ func TestModelRegistry_Resolve_MultiGroup_UnionAcrossMemberGroups(t *testing.T) 
 	}
 }
 
-// TestModelRegistry_Resolve_MultiGroup_CrossGrantLeakDenied is the
-// feature's core safety rule: grant A {providers:[minimax], models:[]}
-// (models unrestricted, but only within minimax) must never combine with
-// grant B {providers:[gx10], models:[gx10/only]} to authorize
-// "gx10/other" — a naive "any grant allows the provider AND any grant
-// allows the model" check would wrongly allow it, since A's own empty
-// Models list matches anything on its own.
+// TestModelRegistry_Resolve_MultiGroup_CrossGrantLeakDenied: provider and model must be allowed by the same
+// grant. Checking "any grant allows the provider" and "any grant allows the model" separately authorizes
+// gx10/other.
 func TestModelRegistry_Resolve_MultiGroup_CrossGrantLeakDenied(t *testing.T) {
 	t.Parallel()
 	adapters := map[string]providerAdapter{
@@ -436,11 +395,6 @@ func TestModelRegistry_Resolve_MultiGroup_CrossGrantLeakDenied(t *testing.T) {
 	}
 }
 
-// TestModelRegistry_Resolve_PersonalProvidersGrant_AddsProviderKeepsGroupIntact
-// covers a personal Providers-only grant layered on top of a group: group
-// friends{providers:[minimax,uni]} plus a personal grant of
-// providers:[gx10] must allow gx10 in addition to minimax/uni, unchanged,
-// and deny every other provider.
 func TestModelRegistry_Resolve_PersonalProvidersGrant_AddsProviderKeepsGroupIntact(t *testing.T) {
 	t.Parallel()
 	adapters := map[string]providerAdapter{
@@ -473,10 +427,6 @@ func TestModelRegistry_Resolve_PersonalProvidersGrant_AddsProviderKeepsGroupInta
 	}
 }
 
-// TestModelRegistry_Resolve_PersonalModelsOnlyGrant_ExactModelAllowedOthersDenied
-// covers a personal Models-only grant: models:["gx10/GLM-5.3-Flash-EXL3"]
-// allows exactly that id and denies "gx10/other", independent of the
-// user's own group's (unrelated) model restriction.
 func TestModelRegistry_Resolve_PersonalModelsOnlyGrant_ExactModelAllowedOthersDenied(t *testing.T) {
 	t.Parallel()
 	adapters := map[string]providerAdapter{"gx10": newFakeAdapter("gx10")}
@@ -499,11 +449,6 @@ func TestModelRegistry_Resolve_PersonalModelsOnlyGrant_ExactModelAllowedOthersDe
 	}
 }
 
-// TestModelRegistry_ListFor_MultiGroup_ShowsUnionOfMemberGroupAndPersonalGrant
-// proves GET /v1/models (listFor) shows exactly the union: a member
-// group's own unrestricted-model provider, and the personal grant's own
-// restricted model, with everything the personal grant does not list
-// absent.
 func TestModelRegistry_ListFor_MultiGroup_ShowsUnionOfMemberGroupAndPersonalGrant(t *testing.T) {
 	t.Parallel()
 	adapters := map[string]providerAdapter{
@@ -537,9 +482,8 @@ func TestModelRegistry_ListFor_MultiGroup_ShowsUnionOfMemberGroupAndPersonalGran
 	}
 }
 
-// TestModelRegistry_Resolve_MultiGrant_BareWinnerPrefersGrantThatActuallyAuthorizes: a personal grant must
-// never take away access. bareWinner and listFor skip a provider whose visible grant does not cover the
-// model.
+// TestModelRegistry_Resolve_MultiGrant_BareWinnerPrefersGrantThatActuallyAuthorizes: a personal grant must never
+// take away access. bareWinner and listFor skip a provider whose visible grant does not cover the model.
 func TestModelRegistry_Resolve_MultiGrant_BareWinnerPrefersGrantThatActuallyAuthorizes(t *testing.T) {
 	t.Parallel()
 	adapters := map[string]providerAdapter{
@@ -578,7 +522,7 @@ func TestModelRegistry_Resolve_MultiGrant_BareWinnerPrefersGrantThatActuallyAuth
 	}
 }
 
-// --- resolve: collision precedence (ruling g) ---
+// --- resolve: bare-id collisions ---
 
 func TestModelRegistry_Resolve_BareIDCollision_PicksSortedFirstProvider(t *testing.T) {
 	t.Parallel()
@@ -634,8 +578,6 @@ func TestModelRegistry_Resolve_ProviderPrefixed_AlwaysReachesLosingProvider(t *t
 	}
 }
 
-// --- resolve: GROUP-AWARE collision precedence (2026-08-27 fix) ---
-
 // TestModelRegistry_Resolve_BareIDCollision_GroupAwareWinner: "alpha" and "zeta" both serve "shared"; a group
 // allowed only zeta must get zeta, not a denial because alpha sorts first.
 func TestModelRegistry_Resolve_BareIDCollision_GroupAwareWinner(t *testing.T) {
@@ -669,8 +611,6 @@ func TestModelRegistry_Resolve_BareIDCollision_GroupAwareWinner(t *testing.T) {
 	}
 }
 
-// TestModelRegistry_Resolve_BareIDCollision_BothAllowed_MatchesGlobalWinner: a group allowed both keeps the
-// sorted-first provider.
 func TestModelRegistry_Resolve_BareIDCollision_BothAllowed_MatchesGlobalWinner(t *testing.T) {
 	t.Parallel()
 	adapters := map[string]providerAdapter{
@@ -699,18 +639,8 @@ func TestModelRegistry_Resolve_BareIDCollision_BothAllowed_MatchesGlobalWinner(t
 	}
 }
 
-// TestModelRegistry_Resolve_BareIDCollision_NeitherAllowed_SameDenialAsToday
-// covers the other required non-regression: a group authorized for
-// NEITHER colliding provider must still get errModelDenied — the same
-// sentinel a known-but-unauthorized model returns today — never the wrong
-// errModelUnknown a "no owner found" result would produce.
-// Mutation that must make this test fail: make bareWinner return ("",
-// false) when grp allows none of id's owners, instead of falling back to
-// the global sorted-first owner — resolve's `if !ok { return ...,
-// errModelUnknown }` branch then fires, and this test's errModelDenied
-// assertion fails against the wrong sentinel. Verified: that change turns
-// this failure red (err = errModelUnknown, want errModelDenied) before
-// restoring the fallback.
+// TestModelRegistry_Resolve_BareIDCollision_NeitherAllowed_SameDenialAsToday: a group allowed neither owner gets
+// errModelDenied, not errModelUnknown, so bareWinner must fall back to the sorted-first owner.
 func TestModelRegistry_Resolve_BareIDCollision_NeitherAllowed_SameDenialAsToday(t *testing.T) {
 	t.Parallel()
 	adapters := map[string]providerAdapter{
@@ -743,14 +673,8 @@ func TestNewModelRegistry_InvalidDiscoveryInterval_ReturnsConstructorError(t *te
 	}
 }
 
-// TestNewModelRegistry_NonPositiveDiscoveryInterval_ReturnsConstructorError
-// is the L5 regression test: "0s" and a negative value both parse
-// successfully via time.ParseDuration, so without an explicit d<=0 check
-// they would silently pass through as the refresh interval. With
-// interval<=0, tryBeginRefresh's own throttle gate (registry.go) never
-// suppresses a same-window re-probe, so every request would spawn a new
-// listModels the instant the previous one finishes — the config must be
-// rejected at construction instead.
+// TestNewModelRegistry_NonPositiveDiscoveryInterval_ReturnsConstructorError: "0s" and negative values parse, and
+// would disable tryBeginRefresh's throttle, so every request would re-probe.
 func TestNewModelRegistry_NonPositiveDiscoveryInterval_ReturnsConstructorError(t *testing.T) {
 	t.Parallel()
 	for _, interval := range []string{"0s", "0", "-1h", "-30s"} {
@@ -778,7 +702,7 @@ func TestNewModelRegistry_EmptyDiscoveryInterval_DefaultsOneHour(t *testing.T) {
 	}
 }
 
-// --- warmFill: synchronous initial discovery (ruling e) ---
+// --- warmFill: synchronous initial discovery ---
 
 func TestModelRegistry_WarmFill_MergesExplicitAndDiscovered(t *testing.T) {
 	t.Parallel()
@@ -844,18 +768,9 @@ func TestModelRegistry_WarmFill_NonDiscoveryProvider_NeverCallsListModels(t *tes
 	}
 }
 
-// TestModelRegistry_WarmFill_EachProviderGetsFullBudget_NotSharedAcrossProviders
-// is the regression for llmgateway.go's old outer 5s wrap around the whole
-// warmFill call (fix(registry) ruling 2): that outer wrap made
-// warmFillTimeout a total budget shared across every discovery-enabled
-// provider instead of a fresh one per provider, so a slow first provider
-// ate into a later provider's deadline and could leave it resolving
-// nothing for the whole first interval. warmFill derives each provider's
-// timeout via context.WithTimeout(ctx, warmFillTimeout) fresh per
-// iteration; this proves that yields close to the full budget for a later
-// provider even after an earlier one took real wall-clock time, as long as
-// ctx itself (as llmgateway.go now passes it) carries no deadline of its
-// own.
+// TestModelRegistry_WarmFill_EachProviderGetsFullBudget_NotSharedAcrossProviders: warmFillTimeout is per
+// provider, so a slow first provider must not eat a later one's deadline. The parent ctx must carry no deadline
+// of its own.
 func TestModelRegistry_WarmFill_EachProviderGetsFullBudget_NotSharedAcrossProviders(t *testing.T) {
 	t.Parallel()
 	slow := newFakeAdapter("a-slow")
@@ -873,8 +788,7 @@ func TestModelRegistry_WarmFill_EachProviderGetsFullBudget_NotSharedAcrossProvid
 	}
 	adapters := map[string]providerAdapter{"a-slow": slow, "b-fast": fast}
 	cfg := &Config{Providers: map[string]*ProviderConfig{
-		// Sorted provider-name order drives warmFill's iteration: "a-slow"
-		// runs before "b-fast" for this test to be meaningful.
+		// warmFill iterates in sorted name order, so "a-slow" runs first.
 		"a-slow": {Discovery: true},
 		"b-fast": {Discovery: true},
 	}}
@@ -883,8 +797,7 @@ func TestModelRegistry_WarmFill_EachProviderGetsFullBudget_NotSharedAcrossProvid
 		t.Fatalf("newModelRegistry: %v", err)
 	}
 
-	// Mirrors llmgateway.go's fixed call site: an unbounded parent ctx, not
-	// one pre-wrapped to warmFillTimeout.
+	// Unbounded parent ctx, as at the llmgateway.go call site.
 	reg.warmFill(context.Background())
 
 	if fastRemaining < 4*time.Second {
@@ -892,15 +805,10 @@ func TestModelRegistry_WarmFill_EachProviderGetsFullBudget_NotSharedAcrossProvid
 	}
 }
 
-// --- warmFill retry: one-shot background recovery for a cold-start blip
-// (production incident: "openai-audio"/"anthropic" initial discovery
-// occasionally exceeds warmFillTimeout on pod start) ---
+// --- warmFill retry: background recovery from a cold-start discovery failure ---
 
-// TestModelRegistry_WarmFillRetry_FailedThenSuccessful_PopulatesModelsAndClosesBreaker
-// is the core recovery case: warmFill's synchronous fetch fails, tripping
-// a threshold-1 breaker, and the scheduled retry succeeds — the provider
-// must end up with the retried models AND a closed breaker, exactly as if
-// its very first discovery attempt had simply succeeded a little late.
+// TestModelRegistry_WarmFillRetry_FailedThenSuccessful_PopulatesModelsAndClosesBreaker: a successful retry
+// restores the models and closes the breaker.
 func TestModelRegistry_WarmFillRetry_FailedThenSuccessful_PopulatesModelsAndClosesBreaker(t *testing.T) {
 	t.Parallel()
 	fa := newFakeAdapter("openai")
@@ -914,9 +822,7 @@ func TestModelRegistry_WarmFillRetry_FailedThenSuccessful_PopulatesModelsAndClos
 	adapters := map[string]providerAdapter{"openai": fa}
 	cfg := &Config{
 		Providers: map[string]*ProviderConfig{"openai": {Discovery: true}},
-		// FailureThreshold 1: the failed warm fill alone trips the breaker,
-		// so a successful retry closing it again is actually exercised —
-		// at the package default (3) a single failure would never open it.
+		// FailureThreshold 1, so the failed warm fill alone opens the breaker.
 		Breaker: BreakerConfig{FailureThreshold: 1, OpenDuration: "1m", MaxOpenDuration: "10m"},
 	}
 	rl := &recordingLog{}
@@ -963,12 +869,8 @@ func TestModelRegistry_WarmFillRetry_FailedThenSuccessful_PopulatesModelsAndClos
 	})
 }
 
-// TestModelRegistry_WarmFillRetry_RetryAlsoFails_FallsBackToExistingBreakerBehavior
-// proves the retry adds no special-casing to the breaker: two consecutive
-// failures (the warm fill, then its retry) against a threshold-2 breaker
-// open it exactly as two ordinary consecutive discovery failures already
-// would, and the existing ERROR line (not the success INFO line) is what
-// logs.
+// TestModelRegistry_WarmFillRetry_RetryAlsoFails_FallsBackToExistingBreakerBehavior: the first retry's failure
+// counts towards the breaker like any discovery failure, and logs the ERROR line.
 func TestModelRegistry_WarmFillRetry_RetryAlsoFails_FallsBackToExistingBreakerBehavior(t *testing.T) {
 	t.Parallel()
 	fa := newFakeAdapter("openai")
@@ -1021,10 +923,7 @@ func TestModelRegistry_WarmFillRetry_RetryAlsoFails_FallsBackToExistingBreakerBe
 	}
 }
 
-// TestModelRegistry_WarmFillRetry_NoRetry_WhenWarmFillSucceeds proves
-// scheduleWarmFillRetry is never invoked for a provider whose synchronous
-// warm fill already succeeded: listModels must not be called a second
-// time just because a retry window happened to elapse.
+// TestModelRegistry_WarmFillRetry_NoRetry_WhenWarmFillSucceeds: a successful warm fill schedules no retry.
 func TestModelRegistry_WarmFillRetry_NoRetry_WhenWarmFillSucceeds(t *testing.T) {
 	t.Parallel()
 	fa := newFakeAdapter("openai")
@@ -1043,9 +942,7 @@ func TestModelRegistry_WarmFillRetry_NoRetry_WhenWarmFillSucceeds(t *testing.T) 
 
 	reg.warmFill(context.Background())
 
-	// Sleep comfortably past the retry window: proving an ABSENCE of a
-	// second call needs to outlast the delay that would have fired it,
-	// not just poll for a positive condition.
+	// Outlast the retry delay to show that no second call happens.
 	time.Sleep(10 * reg.warmFillRetryDelay)
 
 	if got := atomic.LoadInt32(&calls); got != 1 {
@@ -1053,13 +950,8 @@ func TestModelRegistry_WarmFillRetry_NoRetry_WhenWarmFillSucceeds(t *testing.T) 
 	}
 }
 
-// TestModelRegistry_WarmFillRetry_BoundedByOwnTimeout_NoGoroutineLeak
-// proves the retry goroutine is bounded by its own context timeout
-// (m.warmFillTimeout) rather than depending on any external shutdown
-// signal — this plugin has none (llmgateway.go's Close doc comment) — so
-// an upstream that never responds at all still cannot leak the goroutine
-// forever: retryWarmFill's own context.WithTimeout cuts it off and
-// finishRefresh still runs.
+// TestModelRegistry_WarmFillRetry_BoundedByOwnTimeout_NoGoroutineLeak: Traefik never calls Close, so only
+// retryWarmFill's context.WithTimeout ends an attempt against a hung upstream.
 func TestModelRegistry_WarmFillRetry_BoundedByOwnTimeout_NoGoroutineLeak(t *testing.T) {
 	t.Parallel()
 	fa := newFakeAdapter("openai")
@@ -1068,8 +960,7 @@ func TestModelRegistry_WarmFillRetry_BoundedByOwnTimeout_NoGoroutineLeak(t *test
 		if atomic.AddInt32(&calls, 1) == 1 {
 			return nil, fmt.Errorf("cold-start egress timeout")
 		}
-		// The retry attempt: never returns on its own, exactly like a
-		// hung upstream connection — only ctx's own timeout can end it.
+		// The retry attempt hangs until its ctx times out.
 		<-ctx.Done()
 		return nil, ctx.Err()
 	}
@@ -1080,10 +971,7 @@ func TestModelRegistry_WarmFillRetry_BoundedByOwnTimeout_NoGoroutineLeak(t *test
 		t.Fatalf("newModelRegistry: %v", err)
 	}
 	reg.warmFillRetryDelay = 20 * time.Millisecond
-	// Shortened from the package default (5s, registry.go's warmFillTimeout
-	// const) via the injectable m.warmFillTimeout field: this test only
-	// needs the retry's own context to expire, not the production budget,
-	// so there is no reason to actually wait out 5s of real time here.
+	// Shorter than the warmFillTimeout default.
 	reg.warmFillTimeout = 50 * time.Millisecond
 
 	// Count goroutines before the retry goroutine exists, so returning to the baseline proves that it exited.
@@ -1092,19 +980,13 @@ func TestModelRegistry_WarmFillRetry_BoundedByOwnTimeout_NoGoroutineLeak(t *test
 
 	reg.warmFill(context.Background())
 
-	// warmFillRetryDelay (20ms) + reg.warmFillTimeout (50ms, shortened
-	// above) + slack for a loaded (e.g. -race) test machine.
+	// warmFillRetryDelay + warmFillTimeout + slack for a loaded -race run.
 	waitUntil(t, 2*time.Second, func() bool {
 		_, _, lastErr, _, _ := reg.states["openai"].snapshot()
 		return strings.Contains(lastErr, context.DeadlineExceeded.Error())
 	})
 
-	// The state change above (finishRefresh recording lastErr) happens
-	// BEFORE retryWarmFill's goroutine actually returns and exits — its
-	// deferred log call still runs after. Poll NumGoroutine back down to
-	// (at most) the baseline instead of asserting immediately, so the
-	// test proves the goroutine itself ends, not just that its result was
-	// recorded.
+	// lastErr is recorded before the retry goroutine exits, so poll the goroutine count.
 	waitUntil(t, 2*time.Second, func() bool {
 		runtime.GC()
 		return runtime.NumGoroutine() <= before
@@ -1142,10 +1024,7 @@ func TestModelRegistry_WarmFillRetry_GuardSkipsWhenRefreshInFlightOrDone(t *test
 	st := reg.states["openai"]
 	warmFillTime := reg.now()
 
-	// Simulate a request-driven refresh already claiming inFlight — exactly
-	// what maybeRefresh's own tryBeginRefresh call, ahead of spawning
-	// refreshProvider, already does in production — and let it block
-	// mid-fetch so a concurrent retry has something real to race against.
+	// A request-driven refresh holds inFlight and blocks mid-fetch.
 	if !st.tryBeginRefresh(reg.now()) {
 		t.Fatal("tryBeginRefresh on a fresh provider must succeed")
 	}
@@ -1157,7 +1036,7 @@ func TestModelRegistry_WarmFillRetry_GuardSkipsWhenRefreshInFlightOrDone(t *test
 		t.Fatal("refreshProvider's listModels call never started")
 	}
 
-	// The retry must skip: a refresh is already inFlight.
+	// The retry must skip: a refresh is in flight.
 	reg.retryWarmFill("openai", st, fa, warmFillTime)
 	if got := atomic.LoadInt32(&calls); got != 1 {
 		t.Fatalf("calls = %d after the in-flight guard should have skipped the retry, want 1 (only the request-driven refresh)", got)
@@ -1168,8 +1047,7 @@ func TestModelRegistry_WarmFillRetry_GuardSkipsWhenRefreshInFlightOrDone(t *test
 		return st.hasModel("gpt-a")
 	})
 
-	// The retry must ALSO skip now that the refresh has completed: its
-	// lastRefresh has already moved past warmFillTime.
+	// The retry must also skip: lastRefresh is now after warmFillTime.
 	reg.retryWarmFill("openai", st, fa, warmFillTime)
 	if got := atomic.LoadInt32(&calls); got != 1 {
 		t.Fatalf("calls = %d after the retry should have skipped (a refresh already completed since the warm fill), want 1", got)
@@ -1202,10 +1080,7 @@ func TestModelRegistry_WarmFillRetry_NoRetry_WhenParentCtxCanceled(t *testing.T)
 
 	reg.warmFill(ctx)
 
-	// Sleep comfortably past the retry window: proving an ABSENCE of a
-	// scheduled retry needs to outlast the delay that would have fired
-	// it, not just poll for a positive condition — same shape as
-	// NoRetry_WhenWarmFillSucceeds above.
+	// Outlast the retry delay to show that no retry is scheduled.
 	time.Sleep(10 * reg.warmFillRetryDelay)
 
 	if got := atomic.LoadInt32(&calls); got != 1 {
@@ -1229,14 +1104,7 @@ func TestModelRegistry_MaybeRefresh_Throttled_OnePerInterval(t *testing.T) {
 	if err != nil {
 		t.Fatalf("newModelRegistry: %v", err)
 	}
-	// clockMu guards clock: reg.nowFn runs on maybeRefresh's own
-	// background refresh goroutine (registry.go), concurrently with this
-	// test's own goroutine advancing the clock below a few lines down. A
-	// plain `now` variable closed over by both was a genuine data race
-	// (coordinator adversarial review, 2026-08-23) — the 10ms sleep below
-	// gave the background goroutine a chance to finish reading it first,
-	// but that is a race won by scheduling luck, not a happens-before
-	// guarantee, and -race caught it in roughly 14% of full-suite runs.
+	// clockMu: the background refresh goroutine reads reg.nowFn while the test advances the clock.
 	var clockMu sync.Mutex
 	clock := time.Now()
 	reg.nowFn = func() time.Time {
@@ -1265,11 +1133,8 @@ func TestModelRegistry_MaybeRefresh_Throttled_OnePerInterval(t *testing.T) {
 	waitUntil(t, time.Second, func() bool { return atomic.LoadInt32(&calls) == 2 })
 }
 
-// TestModelRegistry_MaybeRefresh_InFlightGuard_BlocksConcurrentFetch proves
-// the guard is the inFlight flag, not just the interval check: the first
-// fetch is held open (lastRefresh never advances while it's in flight), so
-// the interval check alone would spuriously allow a second concurrent
-// fetch. Only the inFlight flag prevents it.
+// TestModelRegistry_MaybeRefresh_InFlightGuard_BlocksConcurrentFetch: lastRefresh does not advance while a fetch
+// is in flight, so only the inFlight flag stops a second one.
 func TestModelRegistry_MaybeRefresh_InFlightGuard_BlocksConcurrentFetch(t *testing.T) {
 	t.Parallel()
 	var calls int32
@@ -1309,15 +1174,8 @@ func TestModelRegistry_MaybeRefresh_InFlightGuard_BlocksConcurrentFetch(t *testi
 	waitUntil(t, time.Second, func() bool { return atomic.LoadInt32(&calls) == 1 && reg.states["openai"].hasModel("m1") })
 }
 
-// TestModelRegistry_RefreshProvider_AdapterPanics_RecoversAndReleasesInFlight
-// is the regression for the missing recover() in refreshProvider (fix
-// (registry) ruling 1): refreshProvider's "go" statement is the plugin's
-// only background goroutine, running off any request's stack. An
-// unrecovered panic there would crash the whole Traefik process, not just
-// fail one refresh — there is no ServeHTTP caller above it to catch it.
-// Reaching the end of this test at all is part of the proof: if recover()
-// were missing, the panicking listModels call below would have already
-// crashed the test binary.
+// TestModelRegistry_RefreshProvider_AdapterPanics_RecoversAndReleasesInFlight: refreshProvider runs on a
+// background goroutine with no ServeHTTP caller, so an unrecovered panic would crash Traefik.
 func TestModelRegistry_RefreshProvider_AdapterPanics_RecoversAndReleasesInFlight(t *testing.T) {
 	t.Parallel()
 	var calls int32
@@ -1340,20 +1198,13 @@ func TestModelRegistry_RefreshProvider_AdapterPanics_RecoversAndReleasesInFlight
 	reg.nowFn = func() time.Time { return now }
 
 	reg.maybeRefresh(context.Background())
-	// The log write happens strictly after finishRefresh inside
-	// refreshProvider's deferred recover handler (both under the same
-	// goroutine, in that order), so waiting for it also proves inFlight was
-	// released and lastRefresh advanced — not merely that the panic
-	// occurred. recordingLog's own mutex gives this a proper happens-before
-	// edge with the write, so this is race-safe without touching
-	// providerState's fields directly.
+	// The log line is written after finishRefresh, so waiting for it also proves inFlight was released.
 	waitUntil(t, time.Second, func() bool { return rl.count() > 0 })
 	if got := atomic.LoadInt32(&calls); got != 1 {
 		t.Fatalf("listModels called %d times, want exactly 1 before the panic", got)
 	}
 
-	// The guard was released, not left stuck true: a second attempt after
-	// the interval elapses retries rather than being throttled forever.
+	// A later attempt is not blocked.
 	now = now.Add(2 * time.Hour)
 	reg.maybeRefresh(context.Background())
 	waitUntil(t, time.Second, func() bool { return reg.states["openai"].hasModel("m1") })
@@ -1443,12 +1294,8 @@ func TestModelRegistry_Snapshot_ModelsStaleWhileError(t *testing.T) {
 	}
 }
 
-// TestModelRegistry_Snapshot_DiscoveryEnabledReflectsConfig proves
-// providerSnapshot.discoveryEnabled (Feature B, v0.22 — last-refresh label
-// honesty) mirrors each provider's own configured Discovery flag exactly,
-// read straight from providerState rather than through providerState.
-// snapshot()'s mutex-guarded fields, since it never changes after
-// construction.
+// TestModelRegistry_Snapshot_DiscoveryEnabledReflectsConfig: providerSnapshot.discoveryEnabled mirrors the
+// configured Discovery flag.
 func TestModelRegistry_Snapshot_DiscoveryEnabledReflectsConfig(t *testing.T) {
 	t.Parallel()
 	adapters := map[string]providerAdapter{
@@ -1476,7 +1323,7 @@ func TestModelRegistry_Snapshot_DiscoveryEnabledReflectsConfig(t *testing.T) {
 	}
 }
 
-// --- listFor: group filtering, sorting, collision presentation (ruling h) ---
+// --- listFor: group filtering, sorting, collision presentation ---
 
 func TestModelRegistry_ListFor_GroupFiltered(t *testing.T) {
 	t.Parallel()
@@ -1557,9 +1404,8 @@ func TestModelRegistry_ListFor_Collision_ListsBareWinnerPlusAllPrefixedForms(t *
 	}
 }
 
-// TestModelRegistry_ListFor_Collision_LogsWarningOnceRegardlessOfCallCount
-// covers ruling (g)'s "log warn once per colliding id": repeated listFor
-// calls over the same collision must not re-emit the warning.
+// TestModelRegistry_ListFor_Collision_LogsWarningOnceRegardlessOfCallCount: the collision warning is logged once
+// per id.
 func TestModelRegistry_ListFor_Collision_LogsWarningOnceRegardlessOfCallCount(t *testing.T) {
 	t.Parallel()
 	adapters := map[string]providerAdapter{
@@ -1612,21 +1458,8 @@ func TestModelRegistry_ListFor_Collision_SingleVisibleProviderGetsBareID(t *test
 	}
 }
 
-// TestModelRegistry_ListFor_Collision_TwoVisibleProvidersKeepBothPrefixedForms
-// covers the OTHER half of the same fix: when a group can see two or more
-// of an id's owning providers, the collision is real FROM THAT GROUP'S OWN
-// VIEW, so both "provider/id" forms stay listed (letting the group reach
-// either explicitly) alongside a bare-id entry attributed to whichever of
-// the group's own visible providers sorts first — "alpha" is configured
-// but invisible to this group entirely and must not appear anywhere in the
-// output, including as the bare id's owner.
-// Mutation that must make this test fail: change listFor's prefixed-form
-// gate back to the global `len(provs) < 2` (this commit's registry.go
-// diff) — with alpha invisible but still counted, the gate does not
-// change here (provs already has 2 entries either way), so instead mutate
-// the winner used for the bare entry back to the unconditional
-// `provs[0]` — the bare entry's owned_by becomes "alpha", a provider this
-// group is never authorized to reach.
+// TestModelRegistry_ListFor_Collision_TwoVisibleProvidersKeepBothPrefixedForms: with two visible owners, both
+// "provider/id" forms stay, and the bare id is owned by the first visible one, never the invisible "alpha".
 func TestModelRegistry_ListFor_Collision_TwoVisibleProvidersKeepBothPrefixedForms(t *testing.T) {
 	t.Parallel()
 	adapters := map[string]providerAdapter{
@@ -1669,13 +1502,10 @@ func TestModelRegistry_ListFor_Collision_TwoVisibleProvidersKeepBothPrefixedForm
 	}
 }
 
-// --- modelsJSON: cached encoded /v1/models body (perf finding 3) ---
+// --- modelsJSON: cached encoded /v1/models body ---
 
-// TestModelRegistry_ModelsJSON_CachesUntilFinishRefresh proves the perf
-// fix: a group's encoded body is the SAME []byte (not merely
-// byte-equal — literally not re-marshaled) across repeated calls, until
-// finishRefresh actually records a refresh attempt for some provider
-// (modelsGen bumps), at which point the next call reflects the change.
+// TestModelRegistry_ModelsJSON_CachesUntilFinishRefresh: a group gets the same []byte, not re-marshaled, until
+// finishRefresh bumps modelsGen.
 func TestModelRegistry_ModelsJSON_CachesUntilFinishRefresh(t *testing.T) {
 	t.Parallel()
 	adapters := map[string]providerAdapter{"openai": newFakeAdapter("openai")}
@@ -1698,10 +1528,7 @@ func TestModelRegistry_ModelsJSON_CachesUntilFinishRefresh(t *testing.T) {
 		t.Errorf("body = %s, want it to contain %q", first, "gpt-test")
 	}
 
-	// A discovery refresh — even for a provider whose own discovery is
-	// disabled here, driven directly via the registry's own finishRefresh
-	// wrapper rather than a real background goroutine — must invalidate
-	// the cache.
+	// Any finishRefresh invalidates the cache.
 	reg.finishRefresh(reg.states["openai"], reg.now(), []string{"gpt-test", "gpt-new"}, nil)
 
 	third := reg.modelsJSON(grp)
@@ -1713,10 +1540,7 @@ func TestModelRegistry_ModelsJSON_CachesUntilFinishRefresh(t *testing.T) {
 	}
 }
 
-// TestModelRegistry_ModelsJSON_PerGroupIsolation proves the cache never
-// leaks one group's catalog to another: two groups authorized for
-// disjoint providers must each get their own encoded body, keyed by
-// *group pointer identity (modelsJSON's own doc comment).
+// TestModelRegistry_ModelsJSON_PerGroupIsolation: groups with different providers never share a cached body.
 func TestModelRegistry_ModelsJSON_PerGroupIsolation(t *testing.T) {
 	t.Parallel()
 	adapters := map[string]providerAdapter{
@@ -1771,31 +1595,9 @@ func TestGroup_ModelsCacheKey_NoAmbiguityBetweenMemberNamesAndPersonalGrantMarke
 	}
 }
 
-// TestGroup_ModelsCacheKey_LengthPrefixPreventsSplitPointAmbiguity is the
-// round-4 regression: the test above already distinguishes its two
-// signatures by member COUNT alone (4 vs 1), so it stays green even if
-// writeLengthPrefixed's own length prefix were removed entirely — the
-// count prefix ahead of the member list would still differ. This test
-// isolates the length prefix's OWN job with two adversarial pairs:
-//
-//   - members=["ab","c"] vs members=["a","bc"]: both concatenate to the
-//     IDENTICAL "abc" once a split point moves, so with NO separator at
-//     all (raw concatenation), both would produce "s2:abcN".
-//   - members=["a:b","c"] vs members=["a","b:c"] (round-6 regression):
-//     both concatenate to "a:b:c" — this pair specifically catches a
-//     WEAKER mutation than "no separator at all": writeLengthPrefixed
-//     keeping ONLY a bare ":" separator, with the length DIGITS dropped,
-//     would still produce ":a:b" + ":c" = ":a:b:c" for the first and
-//     ":a" + ":b:c" = ":a:b:c" for the second — identical
-//     ("s2::a:b:cN" either way) — because a bare ":" is not
-//     self-delimiting the way "<len>:" is; it does not tell a reader
-//     where the CURRENT component ends if the component's own value can
-//     itself contain ":".
-//
-// Only writeLengthPrefixed's own length-then-colon-then-value encoding
-// (a netstring) keeps every pair apart: "2:ab1:c" is never confusable
-// with "1:a2:bc", and "3:a:b1:c" is never confusable with "1:a3:b:c",
-// regardless of what either component contains.
+// TestGroup_ModelsCacheKey_LengthPrefixPreventsSplitPointAmbiguity: member names are joined as netstrings. Raw
+// concatenation collides for ["ab","c"] and ["a","bc"], and a bare ":" separator collides for ["a:b","c"] and
+// ["a","b:c"].
 func TestGroup_ModelsCacheKey_LengthPrefixPreventsSplitPointAmbiguity(t *testing.T) {
 	t.Parallel()
 	splitAbC := effectiveGroup([]*group{{name: "ab"}, {name: "c"}}, nil)
@@ -1876,8 +1678,6 @@ func TestModelRegistry_ModelsJSON_MatchesUncachedListFor(t *testing.T) {
 	}
 }
 
-// --- end-to-end: GET /v1/models through Gateway.ServeHTTP ---
-
 func TestGateway_ServeHTTP_GetV1Models_ReturnsGroupFilteredList(t *testing.T) {
 	t.Parallel()
 	next := http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})
@@ -1954,10 +1754,8 @@ func TestGateway_ServeHTTP_GetV1Models_Unauthenticated_Returns401(t *testing.T) 
 	}
 }
 
-// TestNewGateway_WarmFill_PopulatesDiscoveredModels_BeforeAnyRequest proves
-// newGateway's synchronous first-fill wiring: a discovery-enabled
-// provider's models are known immediately after New returns, with no
-// request ever sent.
+// TestNewGateway_WarmFill_PopulatesDiscoveredModels_BeforeAnyRequest: discovered models are known when New
+// returns.
 func TestNewGateway_WarmFill_PopulatesDiscoveredModels_BeforeAnyRequest(t *testing.T) {
 	t.Parallel()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1985,11 +1783,10 @@ func TestNewGateway_WarmFill_PopulatesDiscoveredModels_BeforeAnyRequest(t *testi
 	}
 }
 
-// --- model aliases (spec §5, v0.2) ---
+// --- model aliases ---
 
-// newAliasTestRegistry builds a registry with one "openai" provider
-// (explicit model "gpt-test") and the given aliases, failing the test on
-// any construction error. log defaults to a no-op when nil.
+// newAliasTestRegistry builds a registry with one "openai" provider (model "gpt-test") and the given aliases. A
+// nil log is a no-op.
 func newAliasTestRegistry(t *testing.T, aliases map[string]string, log func(string, ...any)) *modelRegistry {
 	t.Helper()
 	if log == nil {
@@ -2007,8 +1804,6 @@ func newAliasTestRegistry(t *testing.T, aliases map[string]string, log func(stri
 	return reg
 }
 
-// TestNewModelRegistry_ModelAliases_ValidationTable covers every row of
-// spec §5's validation table, plus a positive control.
 func TestNewModelRegistry_ModelAliases_ValidationTable(t *testing.T) {
 	t.Parallel()
 	baseProviders := map[string]*ProviderConfig{"openai": {Models: []string{"gpt-test"}}}
@@ -2083,14 +1878,8 @@ func TestNewModelRegistry_ModelAliases_ValidationTable(t *testing.T) {
 	}
 }
 
-// TestModelRegistry_Resolve_Alias_SlashLikeID_NotMistakenForProviderPrefix
-// is the resolve-precedence regression from spec §5: an alias id
-// containing "/" whose prefix names NO configured provider ("team" is not
-// configured here — a prefix that IS configured is rejected at
-// construction, so this is the only shape available to prove the alias
-// map is checked, and wins, ahead of splitConfiguredProvider/bareWinner)
-// must still resolve through the alias table, not fall through to
-// errModelUnknown.
+// TestModelRegistry_Resolve_Alias_SlashLikeID_NotMistakenForProviderPrefix: the alias table is checked before
+// splitConfiguredProvider and bareWinner.
 func TestModelRegistry_Resolve_Alias_SlashLikeID_NotMistakenForProviderPrefix(t *testing.T) {
 	t.Parallel()
 	reg := newAliasTestRegistry(t, map[string]string{"team/coding": "openai/gpt-test"}, nil)
@@ -2110,10 +1899,8 @@ func TestModelRegistry_Resolve_Alias_SlashLikeID_NotMistakenForProviderPrefix(t 
 	}
 }
 
-// TestModelRegistry_Resolve_Alias_BareTarget_ResolvesViaCollisionWinner
-// proves resolveAliasTarget's bareWinner branch (a target with no
-// provider prefix) applies the identical sorted-first collision rule a
-// direct bare-id request already gets (ruling g).
+// TestModelRegistry_Resolve_Alias_BareTarget_ResolvesViaCollisionWinner: a bare alias target follows the
+// sorted-first collision rule.
 func TestModelRegistry_Resolve_Alias_BareTarget_ResolvesViaCollisionWinner(t *testing.T) {
 	t.Parallel()
 	adapters := map[string]providerAdapter{
@@ -2144,21 +1931,8 @@ func TestModelRegistry_Resolve_Alias_BareTarget_ResolvesViaCollisionWinner(t *te
 	}
 }
 
-// TestModelRegistry_Resolve_Alias_BareTarget_GroupAwareWinner is the alias
-// path's counterpart to TestModelRegistry_Resolve_BareIDCollision_
-// GroupAwareWinner (2026-08-27 fix): resolveAliasTarget's own bareWinner
-// call must apply the identical group-aware collision rule the direct
-// bare-id path does, not the pre-fix, group-blind one — the brief
-// explicitly calls out this call site since it is easy to fix bareWinner
-// itself and forget one of its two callers.
-// Mutation that must make this test fail: hardcode resolveAliasTarget's
-// `m.bareWinner(target, grp)` call to pass `&group{}` (allow-all) instead
-// of the real grp — resolveAliasTarget would then always prefer "alpha"
-// (the global winner) regardless of what this group may use, and this
-// test's zeta assertion fails. Verified: that change turns this failure
-// red (adapter = alpha, want zeta; also errModelDenied surfaces once
-// resolveAgainst's own provider check runs against alpha) before
-// restoring the real grp parameter.
+// TestModelRegistry_Resolve_Alias_BareTarget_GroupAwareWinner: resolveAliasTarget must pass the real group to
+// bareWinner.
 func TestModelRegistry_Resolve_Alias_BareTarget_GroupAwareWinner(t *testing.T) {
 	t.Parallel()
 	adapters := map[string]providerAdapter{
@@ -2190,15 +1964,12 @@ func TestModelRegistry_Resolve_Alias_BareTarget_GroupAwareWinner(t *testing.T) {
 	}
 }
 
-// --- resolve: alias authorization (spec §5's "alias name OR target,
-// either grants") ---
+// --- resolve: the alias name or the target grants access ---
 
 func TestModelRegistry_Resolve_Alias_AuthorizedViaAliasNameOnly(t *testing.T) {
 	t.Parallel()
 	reg := newAliasTestRegistry(t, map[string]string{"aliased/coding": "openai/gpt-test"}, nil)
 
-	// Matches the alias name; matches neither "openai/gpt-test" nor its
-	// bare suffix "gpt-test".
 	grp := &group{name: "narrow", models: []string{"aliased/coding"}}
 	if _, _, _, err := reg.resolve("aliased/coding", grp); err != nil {
 		t.Errorf("resolve: %v, want success (authorized via the alias name alone)", err)
@@ -2209,7 +1980,6 @@ func TestModelRegistry_Resolve_Alias_AuthorizedViaTargetOnly(t *testing.T) {
 	t.Parallel()
 	reg := newAliasTestRegistry(t, map[string]string{"aliased/coding": "openai/gpt-test"}, nil)
 
-	// Matches the target's bare suffix; does not match the alias name.
 	grp := &group{name: "narrow", models: []string{"gpt-*"}}
 	if _, _, _, err := reg.resolve("aliased/coding", grp); err != nil {
 		t.Errorf("resolve: %v, want success (authorized via the resolved target alone)", err)
@@ -2230,19 +2000,14 @@ func TestModelRegistry_Resolve_Alias_ProviderDenied_OverridesModelAuthz(t *testi
 	t.Parallel()
 	reg := newAliasTestRegistry(t, map[string]string{"aliased/coding": "openai/gpt-test"}, nil)
 
-	// The model glob would allow it via the alias name, but the group's
-	// providers list excludes "openai" entirely — allowsProvider still
-	// gates the resolved target's provider (spec §5's "allowsProvider
-	// still applies to the target's provider").
+	// The provider gate applies to the target's provider even when the alias name matches the glob.
 	grp := &group{name: "no-openai", providers: []string{"anthropic"}, models: []string{"aliased/coding"}}
 	if _, _, _, err := reg.resolve("aliased/coding", grp); err != errModelDenied {
 		t.Errorf("err = %v, want errModelDenied (provider gate must still apply)", err)
 	}
 }
 
-// TestModelRegistry_Resolve_Alias_UnresolvedTarget_ReturnsAliasTargetError
-// is spec §5's lazy-resolution 404: a target naming no currently-known
-// model returns *aliasTargetError, whose message names both the alias and
+// TestModelRegistry_Resolve_Alias_UnresolvedTarget_ReturnsAliasTargetError: aliasTargetError names the alias and
 // the missing target.
 func TestModelRegistry_Resolve_Alias_UnresolvedTarget_ReturnsAliasTargetError(t *testing.T) {
 	t.Parallel()
@@ -2261,10 +2026,8 @@ func TestModelRegistry_Resolve_Alias_UnresolvedTarget_ReturnsAliasTargetError(t 
 	}
 }
 
-// TestModelRegistry_Resolve_Alias_TargetBecomesKnown_ResolvesAfterDiscovery
-// proves the lazy side of "resolve lazily": a target that was unresolvable
-// at construction succeeds once its provider's discovered set catches up
-// (no re-validation needed — discovery mutates providerState directly).
+// TestModelRegistry_Resolve_Alias_TargetBecomesKnown_ResolvesAfterDiscovery: targets resolve lazily, so later
+// discovery is enough.
 func TestModelRegistry_Resolve_Alias_TargetBecomesKnown_ResolvesAfterDiscovery(t *testing.T) {
 	t.Parallel()
 	reg := newAliasTestRegistry(t, map[string]string{"aliased/future": "openai/not-yet-discovered"}, nil)
@@ -2284,13 +2047,8 @@ func TestModelRegistry_Resolve_Alias_TargetBecomesKnown_ResolvesAfterDiscovery(t
 	}
 }
 
-// TestModelRegistry_Resolve_Alias_PrecedesDiscoveredCollision_WarnsOnce
-// covers the documented precedence edge (registry.go's resolve doc
-// comment): an alias id that also happens to name a model discovered
-// AFTER construction (impossible for an explicit model — that is a
-// construction error) still resolves to the ALIAS's own target, and the
-// gateway logs exactly one warning about the shadowed id, regardless of
-// how many times resolve is called for it.
+// TestModelRegistry_Resolve_Alias_PrecedesDiscoveredCollision_WarnsOnce: a model discovered after construction
+// under an alias id is shadowed by the alias, with one warning.
 func TestModelRegistry_Resolve_Alias_PrecedesDiscoveredCollision_WarnsOnce(t *testing.T) {
 	t.Parallel()
 	adapters := map[string]providerAdapter{
@@ -2309,9 +2067,7 @@ func TestModelRegistry_Resolve_Alias_PrecedesDiscoveredCollision_WarnsOnce(t *te
 	if err != nil {
 		t.Fatalf("newModelRegistry: %v", err)
 	}
-	// acme's discovery finds a model literally named "shared-id" — the
-	// same string as the configured alias, discovered only after
-	// construction, so validateModelAliases never saw it.
+	// Discovered after construction, so validateModelAliases never saw it.
 	reg.states["acme"].finishRefresh(reg.now(), []string{"shared-id"}, nil)
 
 	adapter, _, canonical, err := reg.resolve("shared-id", allowAllGroup())
@@ -2333,7 +2089,7 @@ func TestModelRegistry_Resolve_Alias_PrecedesDiscoveredCollision_WarnsOnce(t *te
 	}
 }
 
-// --- listFor: alias visibility (spec §5) ---
+// --- listFor: alias visibility ---
 
 func TestModelRegistry_ListFor_Alias_ListedWhenAuthorized_OwnedByTargetProvider(t *testing.T) {
 	t.Parallel()
@@ -2399,9 +2155,7 @@ func TestModelRegistry_ListFor_Alias_DedupedAgainstDiscoveredCollision(t *testin
 	if err != nil {
 		t.Fatalf("newModelRegistry: %v", err)
 	}
-	// acme's discovery finds a model literally named "shared-id" — the
-	// same string as the configured alias, discovered only after
-	// construction, so validateModelAliases never saw it.
+	// Discovered after construction, so validateModelAliases never saw it.
 	reg.states["acme"].finishRefresh(reg.now(), []string{"shared-id"}, nil)
 
 	got := reg.listFor(allowAllGroup())
@@ -2415,8 +2169,7 @@ func TestModelRegistry_ListFor_Alias_DedupedAgainstDiscoveredCollision(t *testin
 		t.Errorf("listFor has %d entries for id %q, want exactly 1 (deduped)", count, "shared-id")
 	}
 
-	// resolve must still prefer the alias, per its documented precedence,
-	// regardless of which single entry the listing showed above.
+	// resolve still prefers the alias.
 	adapter, _, canonical, err := reg.resolve("shared-id", allowAllGroup())
 	if err != nil {
 		t.Fatalf("resolve: %v", err)
@@ -2428,12 +2181,7 @@ func TestModelRegistry_ListFor_Alias_DedupedAgainstDiscoveredCollision(t *testin
 		t.Errorf("canonical = %q, want %q", canonical, "openai/gpt-test")
 	}
 
-	// Provider-denied variant: grp can reach only "openai" — "acme", the
-	// colliding discovered model's own provider, is denied, so its raw
-	// entry is never emitted at all. The alias must still be listed
-	// exactly once, owned by its own target's provider ("openai") — the
-	// earlier owners-keyed dedupe would have wrongly skipped it too here,
-	// vanishing "shared-id" from the listing entirely.
+	// Here grp cannot reach "acme", so the colliding entry is never listed. The alias must still be listed once.
 	narrowGrp := &group{name: "openai-only", providers: []string{"openai"}}
 	gotNarrow := reg.listFor(narrowGrp)
 	var narrowCount int
@@ -2452,25 +2200,9 @@ func TestModelRegistry_ListFor_Alias_DedupedAgainstDiscoveredCollision(t *testin
 	}
 }
 
-// TestModelRegistry_ListFor_Alias_ShadowedCollisionKeepsAliasEntry proves the
-// listing follows resolve's OWN precedence when a discovered model's bare id
-// collides with a configured alias id: the single bare entry must be the
-// ALIAS's (its target's owner and its resolved metadata), never the
-// discovered model's, because every request for that id lands on the alias
-// target instead (resolve's doc comment). The shadowed provider's own copy
-// stays listed in "provider/id" form so it remains both visible and
-// addressable.
-//
-// Live-fleet regression this fixes (2026-09-10): the alias
-// "deepseek-v4-flash-vision-exp" -> "gx10/current" was listed as the cloud
-// provider's identically-named model, owned_by that cloud provider and
-// carrying NO context_window at all, while every request for the id ran
-// against the local 1M-context model — so clients silently fell back to their
-// own 128k default.
-//
-// Mutation that must make this test fail: restore listFor's old
-// listed[alias]-keyed skip, which emitted the discovered model's entry and
-// dropped the alias's.
+// TestModelRegistry_ListFor_Alias_ShadowedCollisionKeepsAliasEntry: the bare entry must carry the alias target's
+// owner and metadata, because requests for that id go to the target. Listing the discovered model instead hides
+// the real context_window from clients. The shadowed model stays listed as "provider/id".
 func TestModelRegistry_ListFor_Alias_ShadowedCollisionKeepsAliasEntry(t *testing.T) {
 	t.Parallel()
 	adapters := map[string]providerAdapter{
@@ -2491,9 +2223,7 @@ func TestModelRegistry_ListFor_Alias_ShadowedCollisionKeepsAliasEntry(t *testing
 	if err != nil {
 		t.Fatalf("newModelRegistry: %v", err)
 	}
-	// acme's discovery finds a model literally named "shared-id" — the same
-	// string as the configured alias, discovered only after construction, so
-	// validateModelAliases never saw it.
+	// Discovered after construction, so validateModelAliases never saw it.
 	reg.states["acme"].finishRefresh(reg.now(), []string{"shared-id"}, nil)
 
 	got := reg.listFor(allowAllGroup())
@@ -2522,8 +2252,6 @@ func TestModelRegistry_ListFor_Alias_ShadowedCollisionKeepsAliasEntry(t *testing
 	}
 }
 
-// TestProviderState_FinishRefresh_EmptyAnswerKeepsKnownModels pins that a
-// successful but empty discovery answer never erases a known model set.
 func TestProviderState_FinishRefresh_EmptyAnswerKeepsKnownModels(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
