@@ -159,8 +159,7 @@ func TestSmartSizeBonus(t *testing.T) {
 	}
 }
 
-// TestSizeBonusConformance pins the constants and the smartScaled values that
-// formal/Gateway/SmartRouterV2.lean (section "Size bonus") depends on.
+// TestSizeBonusConformance pins the size bonus constants and the smartScaled values.
 func TestSizeBonusConformance(t *testing.T) {
 	t.Parallel()
 	assert.Equal(t, 32000, smartBonusPromptTokens)

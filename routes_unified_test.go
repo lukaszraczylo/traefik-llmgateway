@@ -715,7 +715,7 @@ func TestHandleChat_AnthropicProviderPrefixedModel_EchoesAliasInResponse(t *test
 	}
 }
 
-// --- model aliases end-to-end (spec §5, v0.2) ---
+// --- model aliases end to end ---
 
 // An alias to an anthropic target: the upstream gets the target's model id, the response echoes the
 // alias.

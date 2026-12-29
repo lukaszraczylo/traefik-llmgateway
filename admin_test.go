@@ -2866,7 +2866,7 @@ func TestAdminUsage_LastSeen(t *testing.T) {
 	}
 }
 
-// Pins adminUsageChunkScopes, so that chunkScopes*usageKeysPerScope stays at most 1600.
+// Pins adminUsageChunkScopes, so that adminUsageChunkScopes*usageKeysPerScope stays at most 1600.
 func TestAdminUsage_ChunkScopesLoweredForLastSeenKey(t *testing.T) {
 	t.Parallel()
 	if adminUsageChunkScopes != 123 {

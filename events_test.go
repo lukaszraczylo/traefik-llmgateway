@@ -341,7 +341,7 @@ func getAdminEvents(t *testing.T, h http.Handler, query string) adminEventsRespo
 	return got
 }
 
-// --- gate (spec §4, same as every other /admin/api/* route) ---
+// --- gate, as on every /admin/api/* route ---
 
 func TestAdminEvents_Gate(t *testing.T) {
 	t.Parallel()

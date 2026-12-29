@@ -755,7 +755,7 @@ func TestNewGateway_MetricsPath_Validation(t *testing.T) {
 		{"metrics", true, false},          // no leading "/": still a hard error
 		{"/admin", false, true},           // exact collision: now just a warning
 		{"/admin/api/usage", false, true}, // under the admin namespace
-		{"/v1/metrics", false, true},      // under the OpenAI-compatible namespace — previously working; must still build
+		{"/v1/metrics", false, true},      // under the OpenAI-compatible namespace: must still build
 		{"/mcp/prometheus", false, true},  // under the MCP target-proxy namespace
 		{"/a2a/prometheus", false, true},  // under the A2A target-proxy namespace
 		{"/administrivia", false, false},  // string prefix only, not a path-segment collision

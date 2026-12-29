@@ -156,7 +156,7 @@ func TestHandleImagesGenerations_OpenAI_HappyPath_NativeForward(t *testing.T) {
 		t.Errorf("user tokout/day counter = %d, want 0 (images are never token-accounted)", tokOut)
 	}
 
-	// resolveMediaRequest adds the total scope too.
+	// admitRequestForRoute adds the total scope too.
 	totalReq, ok := gw.limiter.getCounter(totalScopeKind, totalScopeID, metricReq, windowMin, time.Now())
 	if !ok || totalReq != 1 {
 		t.Errorf("total request/min counter = %d (ok=%v), want 1", totalReq, ok)
@@ -960,7 +960,7 @@ func TestAnthropicMediaEndpoints_Return501_NeverCallUpstream(t *testing.T) {
 	})
 }
 
-// ---- resolveMediaRequest failure branches, tested through images.generations ----
+// ---- resolve and limit failures, tested through images.generations ----
 
 func TestHandleImagesGenerations_UnknownModel_404(t *testing.T) {
 	gw := newMediaTestGateway(t, newMediaTestConfig("http://127.0.0.1:1", "img-test"))
