@@ -1,27 +1,14 @@
-// Command gateway runs the LLM gateway as a standalone compiled binary,
-// sitting behind a reverse proxy rather than inside Traefik.
+// Command gateway runs the LLM gateway as a standalone binary behind a reverse
+// proxy. The Yaegi Traefik plugin is built from the same root package, so the
+// root package must never import this directory.
 //
-// This is deployment form (B). Form (A) — the Yaegi-interpreted Traefik
-// middleware plugin — is unchanged and remains the default; both forms are
-// built from the same root package, which is why nothing in this directory
-// may ever be imported by it.
+// The binary exists because Yaegi's ResponseWriter does not pass Flush through,
+// so the plugin delivers SSE in one burst (traefik/traefik#10269). Compiled,
+// streams arrive chunk by chunk.
 //
-// Why a binary exists at all: Yaegi hands the interpreted plugin a
-// synthetic http.ResponseWriter that does not carry Traefik's own
-// http.Flusher through the reflect boundary, so every per-chunk flush the
-// plugin performs is a no-op and an SSE stream arrives in one burst once
-// the handler returns (README's "Known limitations", and the upstream
-// traefik/traefik#10269 it links). Compiled, the identical code's
-// assertion in statusTrackingWriter.Flush (errors.go) succeeds against a
-// real *http.response, so chunks reach the client as they are produced.
-//
-// THE yaml IMPORT BELOW MUST STAY IN THIS PACKAGE. The root package is
-// interpreted by Yaegi in form (A) and by the Plugin Catalog's analyzer
-// (piceus) at release time; keeping its non-stdlib surface to
-// oss-telemetry alone is what makes both work. Nothing enforces this
-// automatically — `make yaegi-check` resolves go.yaml.in/yaml/v3 out of
-// vendor/ perfectly well and stays green even with the import at the root
-// — so the rule lives here, in a comment, and in review.
+// THE yaml IMPORT MUST STAY IN THIS PACKAGE. The root package is interpreted by
+// Yaegi and by the Plugin Catalog analyzer, so its only non-stdlib import is
+// oss-telemetry. `make yaegi-check` does not catch a violation.
 package main
 
 import (
@@ -47,23 +34,13 @@ import (
 	traefikllmgateway "github.com/lukaszraczylo/traefik-llmgateway"
 )
 
-// version is this BINARY's version, stamped at build time with
-// `-ldflags "-X main.version=1.2.3"`.
-//
-// It is deliberately a var, not a const: the root package's own
-// pluginVersion is a const (version.go), which `-X` silently refuses to
-// write — verified, the build succeeds and the value never lands in the
-// binary. The root package gets its version the only way a const can, by
-// workflow-prepare.sh rewriting the source literal before the build, so
-// the two can disagree unless the same stamping runs for both. -version
-// reports this string; the admin API and telemetry report pluginVersion.
+// version is the binary's version (-ldflags "-X main.version=..."). The root
+// pluginVersion is a const, which -X silently ignores; only workflow-prepare.sh
+// stamps it. -version reports this string, the admin API and telemetry report
+// pluginVersion.
 var version = "dev"
 
-// Default flag values. Each is overridable by the matching LLMGW_* env
-// var, which in turn is overridden by an explicitly-passed flag — the
-// house rule that an explicit override always wins, implemented by
-// feeding the env value in as the flag's DEFAULT rather than reading it
-// after parsing.
+// Flag defaults. LLMGW_* env overrides them and an explicit flag overrides env.
 const (
 	defaultConfigPath     = "/etc/llmgateway/config.yaml"
 	defaultListenAddr     = ":8080"
@@ -81,12 +58,8 @@ const (
 	defaultReloadDrain    = 10 * time.Minute
 )
 
-// telemetryOptOutVars are the environment variables oss-telemetry itself
-// reads to suppress the anonymous startup ping (its telemetry.go). The
-// binary never reimplements that decision — shouldSendTelemetry is
-// unexported and the real gate also depends on whether the build was
-// version-stamped — it only reports at startup which opt-out an operator
-// actually set, so a deployment that believes it opted out can confirm it.
+// telemetryOptOutVars are the variables oss-telemetry reads to suppress its
+// startup ping. The binary only reports which one is set.
 var telemetryOptOutVars = []string{
 	"DO_NOT_TRACK",
 	"OSS_TELEMETRY_DISABLED",
@@ -116,9 +89,7 @@ type options struct {
 	check        bool
 }
 
-// parseOptions defines and parses the binary's flags. Every flag's
-// default is the matching env var's value when set, so precedence reads
-// flag > env > built-in default.
+// parseOptions parses the flags; precedence is flag > env > default.
 func parseOptions(args []string, stderr *os.File) (*options, error) {
 	fs := flag.NewFlagSet("gateway", flag.ContinueOnError)
 	fs.SetOutput(stderr)
@@ -169,10 +140,8 @@ func parseOptions(args []string, stderr *os.File) (*options, error) {
 	return o, nil
 }
 
-// envOr returns the environment variable's value, or def when it is unset
-// or empty. An empty value is treated as unset deliberately: a Kubernetes
-// env entry with an empty `value:` is far more often an accident than a
-// request for an empty listen address.
+// envOr returns the env value, or def when unset or empty: an empty Kubernetes
+// `value:` is usually an accident.
 func envOr(key, def string) string {
 	if v := os.Getenv(key); v != "" {
 		return v
@@ -180,10 +149,8 @@ func envOr(key, def string) string {
 	return def
 }
 
-// envDurationOr is envOr for a Go duration string. An unparseable value is
-// NOT silently ignored — it is reported and the default used, since
-// swallowing it would leave an operator believing a timeout applies that
-// never did.
+// envDurationOr is envOr for a Go duration; a bad value is reported and def is
+// used.
 func envDurationOr(key string, def time.Duration) time.Duration {
 	v := os.Getenv(key)
 	if v == "" {
@@ -197,24 +164,9 @@ func envDurationOr(key string, def time.Duration) time.Duration {
 	return d
 }
 
-// metricsCIDRWarning reports the startup warning run() logs, below, when
-// cfg.Metrics.AllowedCIDRs is set (F5, review-auth.md finding 5) — split
-// out as its own pure function, matching how passthroughUnknown's own
-// warning stays inline in run(), so the DECISION (warn or not, and with
-// what message) is unit-testable without capturing this binary's real
-// os.Stderr.
-//
-// metrics.allowedCIDRs is an OPTIONAL bypass of the /metrics admin-key
-// check for a caller whose SOURCE ADDRESS is trusted (MetricsConfig's
-// own doc comment, metrics.go) — meaningful only when that source
-// address is the real caller's. In THIS deployment form, it never is:
-// Traefik sits in FRONT of this binary (this file's own package doc
-// comment), so every request this process sees arrives with RemoteAddr
-// set to Traefik's own address, not the original client's. An allowlist
-// entry that matches Traefik's pod/service CIDR — an easy mistake, since
-// that is exactly the CIDR an operator might expect to "trust" —
-// bypasses the admin key for every client that can reach Traefik, not
-// just a co-located scraper.
+// metricsCIDRWarning warns when metrics.allowedCIDRs is set. The allowlist
+// skips the admin key by source address, and behind Traefik that address is
+// always Traefik's, so a matching CIDR opens /metrics to every client.
 func metricsCIDRWarning(cfg *traefikllmgateway.Config) (msg string, warn bool) {
 	if cfg.Metrics == nil || len(cfg.Metrics.AllowedCIDRs) == 0 {
 		return "", false
@@ -225,8 +177,7 @@ func metricsCIDRWarning(cfg *traefikllmgateway.Config) (msg string, warn bool) {
 		"Traefik. Confirm the allowlist is scoped to this binary's actual peer address before relying on it.", true
 }
 
-// run is main's body, split out so every exit path returns an error
-// instead of calling os.Exit from inside nested logic.
+// run is main's body; every exit returns an error.
 func run() error {
 	opts, err := parseOptions(os.Args[1:], os.Stderr)
 	if err != nil {
@@ -244,11 +195,8 @@ func run() error {
 	log.info("starting version=%s name=%s config=%s listen=%s", version, opts.name, opts.configPath, opts.listenAddr)
 	logTelemetryOptOut(log)
 
-	// signal.NotifyContext, not context.Background(): New blocks on the
-	// registry's synchronous warm-fill, which with a large provider set
-	// can run for minutes before the listener ever opens. A SIGTERM
-	// arriving inside that window has to abort startup rather than be
-	// ignored until it finishes.
+	// New can block for minutes on the discovery warm-fill, and SIGTERM must
+	// abort it.
 	ctx, stop := signal.NotifyContext(context.Background(), syscall.SIGINT, syscall.SIGTERM)
 	defer stop()
 
@@ -289,23 +237,16 @@ func run() error {
 		BaseContext: func(net.Listener) context.Context { return reqCtx },
 		// Bounds a Slowloris header trickle (and satisfies gosec G112).
 		ReadHeaderTimeout: defaultReadHeaderWait,
-		// ReadTimeout and WriteTimeout stay zero. net/http sets each as an
-		// ABSOLUTE deadline, not an idle one: a write timeout truncates long
-		// streams, a read timeout truncates large uploads over slow links.
-		//
-		// Other bounds apply instead. Config.RequestTimeout watches upstream
-		// progress. Config.BodyReadTimeout limits the read of an accepted
-		// request body (body_slots.go). BoundUnreadBody limits the body of a
-		// refused request.
+		// ReadTimeout and WriteTimeout stay zero: they are absolute deadlines
+		// that would cut long streams and slow uploads. Config.RequestTimeout,
+		// Config.BodyReadTimeout and BoundUnreadBody bound those instead.
 		ReadTimeout:    0,
 		WriteTimeout:   0,
 		IdleTimeout:    defaultIdleTimeout,
 		MaxHeaderBytes: defaultMaxHeaderBytes,
 	}
 
-	// Shutdown waits for open handlers, and an idle MCP event stream never
-	// ends by itself; ending those once the listener closes lets their
-	// clients reconnect to another replica.
+	// An idle MCP event stream never ends by itself and would block Shutdown.
 	srv.RegisterOnShutdown(sw.drainIdleStreams)
 
 	ready.Store(true)
@@ -333,37 +274,25 @@ func run() error {
 	case <-ctx.Done():
 	}
 
-	// Ordering below is load-bearing and must not be reordered.
-	//
-	// stop() first restores the default signal disposition, so an
-	// impatient operator's SECOND SIGTERM kills the process immediately
-	// instead of being swallowed by the handler that is already draining.
+	// The order below must not change. stop() restores default signal handling,
+	// so a second SIGTERM kills the process at once.
 	stop()
 	log.info("signal received; draining")
 
-	// Fail readiness BEFORE the listener stops accepting. Without the
-	// delay in between, the listener closes while the load balancer still
-	// routes to this pod, which turns every rollout into a burst of 503s.
+	// Fail readiness before closing the listener, else rollouts produce 503s
+	// while the load balancer still routes here.
 	ready.Store(false)
 	time.Sleep(opts.drainDelay)
 
-	// Shutdown WAITS for in-flight handlers rather than interrupting
-	// them, so shutdownWait is really "how long before we cut a
-	// long generation". Raise it together with the pod's
-	// terminationGracePeriodSeconds where long streams matter.
+	// Shutdown waits for in-flight handlers, so shutdownWait is how long a long
+	// generation may run. Raise terminationGracePeriodSeconds with it.
 	shutdownServer(srv, &running, cancelRequests, opts.shutdownWait, cutGrace, log)
 
 	// The reloader exits on ctx; waiting for it means no swap lands after the close below.
 	<-reloadDone
 
-	// STRICTLY after shutdownServer returns, which cancels the requests that
-	// outlast the timeout so that they can write their accounting. Close releases the pooled Redis
-	// connections shared by the limiter's store and the response cache;
-	// closing them while requests are still draining would pull Redis out
-	// from under in-flight handlers, and under the common redis.failOpen
-	// default those requests would silently fall back to in-process
-	// counters rather than fail — a correctness regression invisible in
-	// the logs.
+	// Only after shutdownServer: Close drops the Redis pool that draining
+	// requests still need for accounting, and failOpen would hide the loss.
 	sw.closeCurrent()
 	log.info("stopped")
 	return nil
@@ -371,14 +300,8 @@ func run() error {
 
 // logConfigWarnings logs the config settings that mean something else, or nothing, in a standalone binary.
 func logConfigWarnings(cfg *traefikllmgateway.Config, log *logger) {
-	// passthroughUnknown routes an unrecognized path to the `next`
-	// handler. In form (A) that is the Traefik router's own backing
-	// service; in form (B) Traefik is IN FRONT of this process and there
-	// is no downstream at all, so the flag cannot mean what it means in
-	// the plugin. This is a warning rather than a hard error because the
-	// terminal handler below keeps the behaviour well-defined (a clean
-	// 404) — an operator carrying a working plugin config across should
-	// not be blocked, only told.
+	// passthroughUnknown forwards unknown paths to `next`, which does not exist
+	// in a standalone binary: they get a 404. Warn, do not block.
 	if cfg.PassthroughUnknown {
 		log.warn("passthroughUnknown is set, but a standalone binary has no downstream to pass through to: " +
 			"unknown routes return 404. Route non-gateway paths in Traefik instead.")
@@ -389,14 +312,8 @@ func logConfigWarnings(cfg *traefikllmgateway.Config, log *logger) {
 	}
 }
 
-// closeGateway releases the Gateway's pooled resources when the handler
-// New returned exposes Close.
-//
-// The assertion is comma-ok against a locally declared interface rather
-// than a bare *traefikllmgateway.Gateway assertion: New's declared return
-// type is http.Handler, so a bare assertion would panic the moment that
-// return is ever wrapped, and matching on the method actually needed
-// keeps this command uncoupled from the concrete type.
+// closeGateway closes h when it has Close. Comma-ok on a local interface: New
+// returns http.Handler, which may be a wrapper.
 func closeGateway(h http.Handler, log *logger) {
 	c, ok := h.(interface{ Close() error })
 	if !ok {
@@ -407,20 +324,12 @@ func closeGateway(h http.Handler, log *logger) {
 	}
 }
 
-// terminalHandler is the `next` handler passed to New.
+// terminalHandler is the `next` passed to New. It must not be nil
+// (passthroughUnknown dereferences it) and Traefik is in front, so it answers
+// 404.
 //
-// It is never nil: g.next is dereferenced unconditionally once
-// passthroughUnknown is true (llmgateway.go), and a nil next there would
-// be recovered by recoverPanic into a permanent, confusing 500 on every
-// unknown path rather than an outright crash. It is never a reverse proxy
-// either — in form (B) Traefik sits in front of this process, so there is
-// no downstream by construction.
-//
-// The envelope is byte-shaped to match the root package's own unknown-route
-// reply (writeOAIError, errors.go), which is unexported and so cannot be
-// called from here: OpenAI-compatible SDKs parse this JSON shape, and
-// http.NotFoundHandler's text/plain "404 page not found" breaks them.
-// main_test.go pins the shape so the hand-copy cannot drift silently.
+// The body mirrors writeOAIError (errors.go): OpenAI SDKs cannot parse a
+// text/plain 404. main_test.go pins the shape.
 func terminalHandler() http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -435,23 +344,12 @@ func terminalHandler() http.Handler {
 	})
 }
 
-// withHealth serves the liveness and readiness paths ahead of the
-// gateway, and delegates everything else VERBATIM.
+// withHealth serves the health and ready paths and passes everything else
+// through unchanged. No http.ServeMux: it cleans and redirects paths, which
+// would break passthrough's raw EscapedPath handling.
 //
-// Deliberately hand-written rather than an http.ServeMux: ServeMux
-// path-cleans and 301-redirects (collapsing "//" and resolving "..")
-// before it dispatches, while the gateway routes on r.URL.EscapedPath()
-// and routes_passthrough.go's traversal handling is built on that raw
-// escaped form. Interposing a ServeMux would normalize paths before the
-// gateway ever saw them, changing passthrough semantics and defeating
-// those checks.
-//
-// Liveness is unconditional: making it depend on a provider or on Redis
-// would turn any upstream outage into a restart loop. Readiness tracks
-// only "constructed, and not yet shutting down" — warm-fill failures are
-// non-fatal by design and Redis loss degrades to in-process counters
-// under failOpen, so gating readiness on either would evict the pod for a
-// condition the gateway is built to survive.
+// Liveness is unconditional: a provider or Redis outage must not restart pods.
+// Readiness means "constructed and not shutting down".
 func withHealth(next http.Handler, ready *atomic.Bool, healthPath, readyPath string) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodGet || r.Method == http.MethodHead {
@@ -472,9 +370,7 @@ func withHealth(next http.Handler, ready *atomic.Bool, healthPath, readyPath str
 	})
 }
 
-// writePlain writes a health/readiness body. These endpoints are
-// unauthenticated, so they carry a literal word and nothing else — no
-// version, no provider list, no configuration.
+// writePlain answers the unauthenticated health endpoints with one word only.
 func writePlain(w http.ResponseWriter, status int, body string) {
 	w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 	w.Header().Set("Cache-Control", "no-store")
@@ -482,29 +378,10 @@ func writePlain(w http.ResponseWriter, status int, body string) {
 	_, _ = w.Write([]byte(body + "\n"))
 }
 
-// loadConfig reads path and decodes it into a *Config.
-//
-// THE ROUND-TRIP IS MANDATORY — see yamlToJSON. A .json file skips the
-// YAML stage, which is safe because the JSON form is already the target
-// shape (it is what `kubectl get middleware llmgateway -o json` emits)
-// and decodes to an identical Config.
-//
-// Decoding starts from CreateConfig() for form parity with what Traefik
-// itself does, so the two deployment forms cannot drift. It does NOT
-// depend on CreateConfig pre-seeding anything: it returns a bare
-// &Config{}, and every default in this codebase is applied at
-// construction from a zero value rather than by pre-population.
-//
-// The decoder runs with DisallowUnknownFields (F12, review-auth.md
-// finding 12): a plain json.Unmarshal silently drops a key that matches
-// no Config field at any level, which is exactly the failure class this
-// file already documents one incident of below (yamlToJSON's own doc
-// comment) and cfg.PassthroughUnknown's own history repeats — a typo
-// like "allowedCidrs" for "allowedCIDRs" would otherwise boot with that
-// setting silently disabled rather than refusing to start. This is the
-// STANDALONE BINARY's own decode only; the Traefik-plugin form (form A)
-// stays on Traefik's own lenient decoder, which this package cannot
-// change and does not attempt to here.
+// loadConfig reads path into a *Config. The YAML-to-JSON round trip is
+// mandatory (yamlToJSON); a .json file skips it. Unknown fields are rejected,
+// so a typo such as "allowedCidrs" fails startup. The plugin form stays on
+// Traefik's lenient decoder.
 func loadConfig(path string) (*traefikllmgateway.Config, error) {
 	raw, err := os.ReadFile(path) // #nosec G304 -- the operator names the config file
 	if err != nil {
@@ -534,25 +411,11 @@ func decodeConfig(path string, raw []byte) (*traefikllmgateway.Config, error) {
 	return cfg, nil
 }
 
-// yamlToJSON converts a YAML document to JSON by way of a generic map.
-//
-// THIS INDIRECTION IS THE WHOLE POINT, AND IS NOT A STYLE CHOICE. The
-// Config structs carry json tags only — there is not one yaml tag in the
-// repository — so yaml.v3 falls back to lowercasing the entire Go field
-// name when it decodes straight into a *Config: APIKey becomes "apikey",
-// BaseURL "baseurl", MCPServers "mcpservers". Every all-lowercase key in a
-// production config then matches by accident and every camelCase key
-// misses, WITH A NIL ERROR.
-//
-// Measured against the live cluster's own config: the direct path returns
-// no error and still produces a Config that boots, with all 18 providers
-// present but every apiKey and baseUrl empty, mcpServers/modelAliases/
-// modelMeta dropped wholesale, and metrics.allowedCIDRs emptied. Empty
-// BaseURLs then fall back to defaultBaseURLByType, so every openai-type
-// provider silently retargets api.openai.com and the mounted file:
-// secrets are never read. 84 leaves differ from the correct decode.
-// main_test.go asserts both halves of that so no future "simplification"
-// can reintroduce it quietly.
+// yamlToJSON converts YAML to JSON through a generic map. Required: Config has
+// json tags only, so yaml.v3 decoding it directly lowercases field names and
+// drops every camelCase key (apiKey, baseUrl) with a nil error. Empty base URLs
+// then fall back to the defaults, such as api.openai.com. main_test.go pins
+// this.
 func yamlToJSON(raw []byte) ([]byte, error) {
 	var doc map[string]any
 	dec := yaml.NewDecoder(bytes.NewReader(raw))
@@ -573,11 +436,8 @@ func yamlToJSON(raw []byte) ([]byte, error) {
 	}
 	j, err := json.Marshal(doc)
 	if err != nil {
-		// The realistic trigger is a nested mapping key that YAML parses
-		// as a non-string — a model id like `4.1:` or `3.5:` written
-		// unquoted under modelMeta or pricing. The underlying error names
-		// an offset or an unsupported map type rather than the block, so
-		// it is wrapped with the fix rather than passed through bare.
+		// Usually a non-string nested key, for example an unquoted model id
+		// `4.1:` under modelMeta or pricing.
 		return nil, fmt.Errorf("convert yaml to json: %w "+
 			"(a mapping key that YAML reads as a number or boolean cannot become a JSON object key — "+
 			"quote it, e.g. \"4.1\": under modelMeta or pricing)", err)
@@ -585,11 +445,8 @@ func yamlToJSON(raw []byte) ([]byte, error) {
 	return j, nil
 }
 
-// logTelemetryOptOut confirms an opt-out only when the client will act on it,
-// so a deployment that believes it opted out can trust the startup log. A
-// non-empty value the client ignores gets a warning instead. It does not
-// claim a ping will be sent: that also depends on the build being
-// version-stamped, and the root package's decision function is unexported.
+// logTelemetryOptOut confirms an opt-out only for a value the client honours,
+// and warns for any other non-empty value.
 func logTelemetryOptOut(log *logger) {
 	for _, k := range telemetryOptOutVars {
 		if v := os.Getenv(k); telemetryTruthy(v) {
@@ -615,19 +472,13 @@ func telemetryTruthy(s string) bool {
 	return false
 }
 
-// logger is this binary's own leveled logger. It governs ONLY the
-// lifecycle lines written here — the gateway's own output goes straight
-// to stderr from the root package's unexported helpers and cannot be
-// filtered from outside it without reassigning os.Stderr, which would
-// reorder interleaved writes and is not worth a goroutine and a pipe.
-// The prefix is llmgw-bin, distinct from the gateway's own llmgw[name],
-// so the two are never confused in one stream.
+// logger levels only this binary's lifecycle lines; the gateway writes to
+// stderr itself. Prefix llmgw-bin tells the two apart.
 type logger struct {
 	level int
 }
 
-// Log levels, ordered so a message is written when its own level is at or
-// above the configured threshold.
+// Log levels in threshold order.
 const (
 	levelDebug = iota
 	levelInfo
@@ -635,9 +486,8 @@ const (
 	levelError
 )
 
-// newLogger resolves a level name. An unrecognized name falls back to
-// info and says so, rather than silently picking a level the operator did
-// not ask for.
+// newLogger resolves a level name; an unknown one falls back to info and says
+// so.
 func newLogger(name string) *logger {
 	switch strings.ToLower(strings.TrimSpace(name)) {
 	case "debug":
