@@ -31,24 +31,10 @@ describe('yamlKeyNeedsQuoting / emitYamlKey', () => {
   })
 })
 
-/**
- * P2 item 11 — a table of tricky scalars a naive quoting rule gets wrong,
- * checked against BOTH emitYamlKey and emitYamlScalar (one shared rule,
- * needsQuoting — the fix instruction's own "apply the same rule to
- * keys"). Every "needs quoting: true" row here was independently
- * sanity-checked with PyYAML's own safe_load round trip during the
- * verify pass this fixes (no network access needed to reason about it:
- * PyYAML, like every YAML 1.1-lineage parser, resolves a flow-indicator
- * character anywhere in a plain scalar, a leading special/digit
- * character, a "key: value"-shaped substring, or a case-insensitive
- * boolean/null spelling, the same way regardless of position — this
- * table exercises each category at least once).
- */
+/** Scalars that naive quoting gets wrong, checked for keys and values with the one needsQuoting rule. */
 describe('needsQuoting (P2 item 11): tricky inputs table', () => {
   it.each([
-    // Flow indicators ANYWHERE, not just leading (auth.go:492 path.Match
-    // globs are legitimate config — `gpt-[45]*` used to break a flow
-    // list because only a LEADING `[`/`]` was quoted).
+    // A flow indicator anywhere breaks a flow list; path.Match globs contain them.
     ['gpt-[45]*', 'glob bracket mid-string', true],
     ['a]b', 'closing bracket mid-string', true],
     ['a}b', 'closing brace mid-string', true],
@@ -56,8 +42,7 @@ describe('needsQuoting (P2 item 11): tricky inputs table', () => {
     ['*m', 'leading flow/alias indicator', true],
     ['{m}', 'leading brace', true],
     ['- x', 'leading "- " (block sequence indicator)', true],
-    // Leading/trailing space, and a comment start that used to be
-    // truncated mid-scalar rather than quoted away entirely.
+    // Spaces at the ends and a comment start.
     [' leading-space', 'leading space', true],
     ['trailing-space ', 'trailing space', true],
     ['x #y', 'space then "#" (comment start)', true],
@@ -127,12 +112,8 @@ describe('emitYamlScalar', () => {
     expect(emitYamlScalar('a: b')).toBe('"a: b"')
   })
 
-  // N6 (verify-redesign-final.md): JSON.stringify leaves these four code
-  // points as literal bytes/code units — valid JSON, but a YAML 1.1
-  // scanner (PyYAML, go-yaml v3) treats U+0085/U+2028/U+2029 as line
-  // breaks (folded into whitespace, or a scanner error on a key) and
-  // rejects U+007F outright as non-printable. Each must come back
-  // escaped, never as a raw character.
+  // A YAML 1.1 scanner reads U+0085, U+2028 and U+2029 as line breaks and rejects U+007F; JSON.stringify
+  // leaves them literal.
   it.each([
     ['NEL (U+0085)', '\u0085', '\\x85'],
     ['a C1 control (U+009F)', '\u009f', '\\x9f'],

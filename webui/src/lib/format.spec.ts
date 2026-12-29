@@ -23,12 +23,7 @@ describe('refreshLabel', () => {
   })
 })
 
-// TestAdminOverview_ProviderLastErrAfterFailedRefresh's webui counterpart:
-// the accordion DETAIL row (folded review minor, v0.22 review round) must
-// share refreshLabel's own three-state logic instead of calling
-// formatTimestamp directly — the bug this closes was a discovery-off
-// provider's expanded row still reading the raw "never" right next to a
-// trigger row that correctly said "discovery off".
+// The detail row uses the same three states as refreshLabel: a discovery-off provider must not read "never".
 describe('refreshDetailLabel', () => {
   it('reads "discovery off" when discovery is disabled, regardless of lastRefresh', () => {
     expect(refreshDetailLabel(false, ZERO_TIME)).toBe('discovery off')
@@ -48,17 +43,7 @@ describe('refreshDetailLabel', () => {
   })
 })
 
-// Feature v0.23: per-model metadata exposure (context window, per-token
-// cost). formatContextWindow is table-driven over good/edge cases;
-// formatModelCostHover covers the free/priced split of the
-// hover-detail.
-//
-// Review fix: binary-K/M (÷1024) applies ONLY when tokens is an exact
-// power of two; a decimal, round-thousands count uses decimal-K/M
-// (÷1000) instead — see formatContextWindow's own doc comment for why a
-// plain "tokens % 1024 == 0" check cannot tell these two cases apart
-// (128000 divides evenly by 1024 too, yet must render as decimal "128k",
-// not binary "125k").
+// formatContextWindow uses base 1024 only for a power of two: 128000 divides by 1024 but must read "128k".
 describe('formatContextWindow', () => {
   it.each([
     // Genuine binary sizes (exact powers of two) — binary-K/M.
@@ -146,11 +131,7 @@ describe('formatCompactCount', () => {
     { n: 1_234_567, want: '1.23M' },
     { n: 45_600_000, want: '45.6M' },
     { n: 999_999_999, want: '999M' }, // just under the 1e9 boundary
-    // Review fix: IEEE-754 precision regressions. 8_700_000 / 1_000_000
-    // is not exactly representable in binary floating point (the double
-    // closest to 8.7 sits a hair BELOW it); the old
-    // `Math.floor(scaled*factor)/factor` implementation floored that
-    // slightly-under value to 869 instead of 870, rendering "8.69M".
+    // Floating point: flooring 8_700_000 / 1e6 * 100 gives 869, "8.69M".
     { n: 8_700_000, want: '8.7M' },
     { n: 1_130_000, want: '1.13M' },
     // B tier.
@@ -196,11 +177,7 @@ describe('formatLatencyMs', () => {
   })
 })
 
-// History chart bucket labels (limits.go's windowKey: hour/day/month
-// fixed-width digit strings, bucketFor always formats in UTC). Review
-// finding: the hour case previously rendered its bucket's bare hour digits
-// with no timezone indicator, reading as local time to a reader outside
-// UTC even though bucketFor never buckets in local time.
+// Buckets are UTC, so the hour label says so.
 describe('formatBucketLabel', () => {
   it('labels an hour bucket with an explicit "UTC" suffix, not a bare local-looking hour', () => {
     expect(formatBucketLabel('2026082114', 'hour')).toBe('14:00 UTC')

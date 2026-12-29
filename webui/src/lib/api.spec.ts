@@ -31,11 +31,7 @@ describe('adminFetch', () => {
     await expect(adminFetch('/admin/api/overview')).resolves.toEqual({ hello: 'world' })
   })
 
-  // Review finding: a failed response's own error envelope (errors.go's
-  // writeOAIError: {"error":{"message","type","code"}}) was previously
-  // discarded entirely — every failure surfaced as a bare
-  // "/admin/api/...: HTTP 503", regardless of what the server actually said
-  // went wrong.
+  // The server's error envelope message must reach the caller, not just the HTTP status.
   it('surfaces the server error envelope\'s message instead of a bare "HTTP <status>"', async () => {
     vi.mocked(fetch).mockResolvedValue(
       jsonResponse(503, { error: { message: 'usage history store unavailable', type: 'server_error', code: '503' } }),

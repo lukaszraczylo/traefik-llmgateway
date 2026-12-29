@@ -70,13 +70,7 @@ describe('isRangeKey / isCmpMode', () => {
   })
 })
 
-// dayOrMonthWindow (P2 item 2): the shared clamp GET /admin/api/usage/
-// totals?kind=usermodel|modeluser|targetcaller needs — moved here from
-// lib/target-columns.ts so stores/consumers.ts (usermodel) and
-// stores/spend.ts (usermodel drilldown) share the identical clamp
-// TargetCallers.vue already used, rather than each re-deriving it (or,
-// before this fix, not clamping at all and 400ing on an hour-window
-// range).
+// The day/month clamp of the usermodel, modeluser and targetcaller totals: an hour window gets a 400.
 describe('dayOrMonthWindow', () => {
   it('passes a day window through unchanged, with its own span', () => {
     expect(dayOrMonthWindow('day', 14)).toEqual({ window: 'day', span: 14 })
@@ -92,9 +86,7 @@ describe('dayOrMonthWindow', () => {
   })
 })
 
-// dayOrMonthClampNotice (N3, verify-redesign-final.md): the shared
-// "this view silently clamped your range" note text for every reader of
-// dayOrMonthWindow above that surfaces the clamp to a screen.
+// The note shown when the range was clamped.
 describe('dayOrMonthClampNotice', () => {
   it('is null for a day window — dayOrMonthWindow passes it through unchanged', () => {
     expect(dayOrMonthClampNotice('day', 14)).toBeNull()

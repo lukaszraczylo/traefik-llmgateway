@@ -65,14 +65,7 @@ describe('joinPricingHealth', () => {
     expect(joinPricingHealth([], catalog)).toEqual([])
   })
 
-  // N1 (verify-redesign-final.md): an override-priced model must join
-  // with its billed inputPerMTokUsd/outputPerMTokUsd present, not
-  // undefined — PricingHealthTable.vue's own priceCell renders "—"
-  // whenever either is undefined, which used to fire for EVERY
-  // 'override' row regardless of whether a `pricing:` override was
-  // actually configured (admin_catalog.go filled these fields from a
-  // separate display resolution that an override-only model never
-  // populated).
+  // An override-priced model joins with its billed prices present.
   it('joins an override-priced model with its billed price present, not "—"', () => {
     const overrideCatalog = new Map<string, AdminCatalogModel>([
       ['a/override', { id: 'a/override', model: 'override', priceSource: 'override', inputPerMTokUsd: 5, outputPerMTokUsd: 10 }],

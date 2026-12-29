@@ -77,11 +77,7 @@ describe('topUsersCapExceeded', () => {
   })
 })
 
-// verify-ui-states-2.md #4: HomePage.vue's own configuredUserCount is now
-// an EXACT count (dashboard.usage.users.length), but is null before that
-// store has ever loaded — topUsersCapCheckResult is the wrapper that
-// decides what to do with that null case (skip the predictive check
-// entirely, rather than treating null as 0 or guessing).
+// An unknown user count (null) skips the cap check instead of counting as 0.
 describe('topUsersCapCheckResult', () => {
   it('skips the predictive check (returns false) when configuredUserCount is null', () => {
     // Would trip the cap if it were treated as any real number here.

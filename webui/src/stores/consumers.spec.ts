@@ -135,12 +135,7 @@ describe('useConsumersStore.fetchUserDetail', () => {
     expect(store.detail.alice.modelTotals).toEqual(emptyTotals)
   })
 
-  // P1 item 2: usermodel only accepts day/month (no hour bucket at all) —
-  // a bare `window=hour` 400s server-side BEFORE the 404-disabled-feature
-  // gate even runs. The previous spec matched adminFetch by path PREFIX
-  // only and never passed an hour-resolution window, so it never caught
-  // this. This test asserts the exact usermodel URL when the caller
-  // passes an hour window (the 24h/48h global ranges).
+  // usermodel has no hour window, so 24h and 48h must be clamped; assert the exact URL.
   it('clamps an hour-resolution window to day/month (span 7) for the usermodel totals call, never window=hour', async () => {
     let usermodelUrl = ''
     mockedAdminFetch.mockImplementation((async (path: string) => {
@@ -156,9 +151,7 @@ describe('useConsumersStore.fetchUserDetail', () => {
     expect(usermodelUrl).toBe('/admin/api/usage/totals?kind=usermodel&window=day&span=7&metrics=req%2Ccost&user=alice')
   })
 
-  // P1 item 2: the req/cost series calls are UNCLAMPED — they legitimately
-  // accept any window (h/d/m), unlike usermodel. This pins that the fix
-  // above did not over-broadly clamp every call this action makes.
+  // The req and cost series are not clamped.
   it('does NOT clamp the req/cost series calls — they pass the caller\'s window straight through', async () => {
     const paths: string[] = []
     mockedAdminFetch.mockImplementation((async (path: string) => {
@@ -189,10 +182,7 @@ describe('useConsumersStore.fetchUserDetail', () => {
     expect(store.detail.bob.costError).toBe('boom')
   })
 
-  // verify-ui-states.md #4: a failure in only ONE of the three parallel
-  // requests must set only THAT field's own error, never a shared field
-  // the req/cost charts both read — an unrelated modelTotals failure used
-  // to replace two perfectly valid, already-loaded charts with ErrorState.
+  // One failed request sets only its own error field.
   it('scopes each request\'s failure to its own error field, never a shared one', async () => {
     mockedAdminFetch.mockImplementation((async (path: string) => {
       if (path.includes('kind=usermodel')) throw new Error('usermodel boom')
@@ -208,12 +198,7 @@ describe('useConsumersStore.fetchUserDetail', () => {
     expect(store.detail.alice.costSeries).toEqual(emptySeries)
   })
 
-  // verify-ui-states.md #4: re-fetching the SAME range (a retry, or the
-  // featuresUserModelStats-triggered follow-up UserDetail.vue's own watch
-  // fires) must keep the previous series in `detail` while `loading` is
-  // true, so the caller's own `loading && !reqSeries` skeleton condition
-  // does not flip back on over data already on screen — this is also
-  // exactly what makes re-opening a cached user show its data immediately.
+  // A same-range refetch keeps the old series while loading.
   it('keeps the previous series while loading is true for a SAME-range refetch', async () => {
     mockedAdminFetch.mockResolvedValue(emptySeries)
     const store = useConsumersStore()
@@ -240,9 +225,7 @@ describe('useConsumersStore.fetchUserDetail', () => {
     await inFlight
   })
 
-  // verify-ui-states.md #4: a genuine RANGE change for the same user
-  // clears the previous range's own series before the new fetch starts,
-  // so a stale (wrong-range) chart never sits under the new heading.
+  // A range change clears the old series before the fetch.
   it('clears the previous series when the range genuinely changes', async () => {
     mockedAdminFetch.mockResolvedValue(emptySeries)
     const store = useConsumersStore()
@@ -265,12 +248,7 @@ describe('useConsumersStore.fetchUserDetail', () => {
     await inFlight
   })
 
-  // verify-ui-states-2.md #7: a genuine RANGE change must also clear the
-  // PREVIOUS range's own per-section errors, not just its series/totals —
-  // otherwise loadState's own "error beats loading" precedence keeps the
-  // old range's ErrorState on screen under the new range's heading instead
-  // of the skeleton the cleared reqSeries/costSeries/modelTotals is meant
-  // to produce.
+  // A range change also clears the old errors, which would outrank the skeleton.
   it('clears reqError/costError/modelError when the range genuinely changes', async () => {
     mockedAdminFetch.mockImplementation((async (path: string) => {
       if (path.includes('kind=usermodel')) throw new Error('usermodel boom')

@@ -93,12 +93,7 @@ describe('useModelsStore.fetch', () => {
     expect(models.error).toBe('')
   })
 
-  // P1 item 1: the ranking fetch used to omit `metric` entirely, which
-  // admin.go's validHistoryMetric rejects as a 400 "unknown metric" — the
-  // previous version of this spec matched adminFetch by path PREFIX only
-  // (`path.startsWith('/admin/api/usage/models')`), which is why it never
-  // caught a missing/wrong query parameter. This test asserts the exact
-  // URL string.
+  // The ranking needs `metric` (400 without it); assert the exact URL.
   it('requests the ranking with metric=req (not omitted, not the Spend page\'s own metric)', async () => {
     let rankingUrl = ''
     mockedAdminFetch.mockImplementation((async (path: string) => {
@@ -218,14 +213,7 @@ describe('useModelsStore.fetch', () => {
     expect(models.error).toContain('catalog boom')
   })
 
-  // P2 item 6: fetch() used to have an `if (this.loading) return` guard,
-  // which silently dropped a fetch() call started during a range change
-  // mid-flight (a reader on Models who changes the range twice quickly
-  // saw the SECOND range change simply do nothing). The replacement is
-  // latest-request-wins (reqId), matching stores/catalog.ts's own
-  // convention — this test exercises the actual property that matters: a
-  // SLOWER, earlier fetch() resolving AFTER a faster, later one must
-  // never overwrite the later (more current) result with stale data.
+  // Latest request wins: a slow earlier fetch must not overwrite a newer result.
   it('discards a slower first fetch() result once a newer fetch() has already resolved (latest-request-wins)', async () => {
     const staleRanking: AdminUsageModelsResponse = {
       ...rankingResponse,

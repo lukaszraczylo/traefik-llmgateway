@@ -47,9 +47,7 @@ describe('providerAccessCell', () => {
     expect(providerAccessCell(g, 'minimax')).toEqual({ allowed: true, detail: undefined })
   })
 
-  // P3 item 18: allowed but 0 of the provider's models are reachable
-  // (a `models` glob matching none of it) must NOT render identically to
-  // an ordinary, genuinely-unrestricted allowed cell.
+  // An allowed provider with 0 reachable models must not look like an unrestricted one.
   it('sets zero: true when the provider is allowed but 0 of its models are reachable', () => {
     const g = group({ allowedProviders: ['minimax'], modelAccess: { minimax: { allowed: 0, total: 5 } } })
     expect(providerAccessCell(g, 'minimax')).toEqual({ allowed: true, detail: '0/5 models', zero: true })

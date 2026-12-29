@@ -131,10 +131,7 @@ describe('modelMetaSnippet: golden YAML flow map, matches middleware.yaml modelM
     expect(snippet.split('\n').at(-1)).toBe('        "gx10/current": { free: true }')
   })
 
-  // P2 item 11: modelMeta keys are ALWAYS quoted in production, even a
-  // bare id with no "/" — unlike pricingSnippet below, whose own golden
-  // test (examples/kubernetes.yaml, read this session) shows an
-  // unquoted bare id in that DIFFERENT config section.
+  // modelMeta keys are always quoted; `pricing` keys are not (examples/kubernetes.yaml).
   it('a bare model id with no "/" or ":" is still quoted — modelMeta always quotes, unlike pricing', () => {
     const snippet = modelMetaSnippet('ornith-397b', { contextTokens: 262144, free: true })
     expect(snippet.split('\n').at(-1)).toBe('        "ornith-397b": { contextTokens: 262144, free: true }')
@@ -277,10 +274,7 @@ describe('isValidNonNegative', () => {
   })
 })
 
-// P2 item 12: LimitsConfig.requestsPerMinute/requestsPerDay/tokensPerDay/
-// tokensPerMonth and ModelMetaConfig.ContextTokens are Go int64/int —
-// isValidNonNegative alone (fractions allowed) lets a value through that
-// json.Unmarshal rejects server-side.
+// int64 and int fields reject fractions in json.Unmarshal.
 describe('isValidNonNegativeInt', () => {
   it.each([
     [0, true],
@@ -295,10 +289,7 @@ describe('isValidNonNegativeInt', () => {
   })
 })
 
-// P3 item 27: auth.go's buildEntry only requires a non-empty user name —
-// no configNamePattern character restriction (that pattern exists only
-// because provider/mcpServers/agents names are embedded as URL path
-// segments; a user name never is).
+// auth.go only requires a non-empty user name.
 describe('isValidUserName', () => {
   it.each([
     ['alice', true],

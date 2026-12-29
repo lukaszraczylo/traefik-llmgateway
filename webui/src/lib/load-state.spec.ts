@@ -11,9 +11,7 @@ describe('loadState', () => {
     expect(loadState({ loading: true, hasData: true, error: '' })).toBe('ready')
   })
 
-  // states-plan.md item 1: a background refresh failure must never blank
-  // already-rendered data into an error state — that surfaces via a
-  // toast instead (stores/toasts.ts), not by switching away from 'ready'.
+  // A failed background refresh keeps the data on screen.
   it('is "ready" when there is data even if a background refresh just failed (error set)', () => {
     expect(loadState({ loading: false, hasData: true, error: 'usage: fetch failed' })).toBe('ready')
   })

@@ -90,10 +90,7 @@ describe('useSpendStore.fetchModelRanking', () => {
   })
 })
 
-// verify-ui-states-3.md pre-existing fix: fetchModelRanking's failures used
-// to fold into breakdownError, which a later, unrelated fetchBreakdown
-// success then cleared unconditionally — silently wiping a real ranking
-// failure. rankingError is its own field, never touched by fetchBreakdown.
+// rankingError is its own field: a later breakdown success must not clear a ranking failure.
 describe('useSpendStore.fetchModelRanking: rankingError', () => {
   it('sets rankingError on failure, and a later breakdown success never clears it', async () => {
     mockRoutes({
@@ -128,12 +125,7 @@ describe('useSpendStore.fetchModelRanking: rankingError', () => {
   })
 })
 
-// P3 item 21: PricingHealthTable.vue's "unpriced first" ordering needs a
-// ranking sorted by TRAFFIC (req), independent of whatever metric the
-// Spend breakdown chart currently sorts by — sorting by `cost` (the
-// default `this.metric`) cuts the top-100 ranking off BY COST, and an
-// unpriced model bills $0, so it is one of the first rows a cost-sorted
-// cutoff drops.
+// Always ranked by req: a cost ranking would drop unpriced models first.
 describe('useSpendStore.fetchPricingHealthRanking', () => {
   it('always requests metric=req, regardless of the currently-selected Spend metric', async () => {
     let requestedUrl = ''
@@ -357,12 +349,7 @@ describe('useSpendStore.fetchBreakdown: comparison', () => {
   })
 })
 
-// verify-ui-states-3.md NEW-1: a genuine selection change (by, metric,
-// window, span, or scope) clears `buckets` SYNCHRONOUSLY, before the new
-// fetch resolves — SpendPage.vue's breakdownState (hasData: buckets.length
-// > 0) must flip to 'skeleton' immediately, never keep the OLD selection's
-// series on screen mislabeled under the NEW selection. A same-selection
-// refetch (a poll tick, or a Retry) must leave `buckets` alone.
+// A selection change clears `buckets` before the fetch resolves; a same-selection refetch keeps them.
 describe('useSpendStore.fetchBreakdown: NEW-1 buckets-clear-on-selection-change', () => {
   it('clears buckets synchronously on a genuine selection change, before the fetch resolves', async () => {
     mockRoutes({ models: () => rankingWith([]), series: () => seriesFor(['total'], 5) })
@@ -456,11 +443,7 @@ describe('useSpendStore.fetchBurndown', () => {
   })
 })
 
-// verify-ui-states-3.md NEW-2: the scope===null (provider-scope) branch
-// must also reset burndownError/burndownLoading, not just buckets/points/
-// budget — otherwise a stale error/loading from a PREVIOUS scope's failed
-// fetch survives a detour through a provider scope (chart hidden) and
-// reappears once the reader switches back to a scope with a chart.
+// A provider scope also resets the burndown error and loading flags.
 describe('useSpendStore.fetchBurndown: NEW-2 provider-scope reset', () => {
   it('resets burndownError and burndownLoading when scope narrows to a provider', async () => {
     mockRoutes({
@@ -525,14 +508,7 @@ describe('useSpendStore.fetchDrilldown', () => {
     expect(spend.drilldownDisabled).toBe(false)
   })
 
-  // P1 item 2: usermodel only accepts day/month (no hour bucket at all).
-  // The two tests above both pass with the default global range (7d ->
-  // window=day) regardless of whether a clamp exists at all — this is
-  // EXACTLY how the original bug (a bare, unclamped `window=hour` 400ing
-  // server-side) went unnoticed: the previous spec never exercised an
-  // hour-resolution global range against this request. This test asserts
-  // the EXACT window/span the URL carries, not just that it contains
-  // "kind=usermodel".
+  // A 24h range must be clamped for kind=usermodel; assert the exact window and span.
   it('clamps an hour-resolution global range (24h) to day/month for kind=usermodel, never window=hour', async () => {
     useFiltersStore().setFilters({ range: '24h' })
     let requestedUrl = ''
@@ -584,9 +560,7 @@ describe('useSpendStore.setSelection', () => {
   })
 })
 
-// verify-ui-states-2.md #3: breakdownError/pricingHealthError/drilldownError/
-// burndownError replace one shared `error` field — each leg's own failure
-// must never surface under, or get silently cleared by, an unrelated leg.
+// Each request has its own error field.
 describe('useSpendStore: per-request error fields', () => {
   it('a pricing-health failure sets only pricingHealthError, leaving the other three legs at \'\'', async () => {
     mockRoutes({
@@ -653,11 +627,7 @@ describe('useSpendStore: per-request error fields', () => {
   })
 })
 
-// verify-ui-states-2.md #2: pricingHealthLoaded/drilldownLoaded are "has a
-// fetch completed for the CURRENT selection", reset only on a genuine
-// selection change (window/span for pricing health; window/span/drill for
-// the drilldown) — never on a same-selection refetch (a 60s poll tick),
-// which must not flash a skeleton back on over an already-settled result.
+// The loaded flags reset only on a selection change, not on a poll.
 describe('useSpendStore: pricingHealthLoaded / drilldownLoaded', () => {
   it('pricingHealthLoaded flips true on a successful fetch, even with zero ranked models', async () => {
     mockRoutes({ models: () => rankingWith([]) })
@@ -739,9 +709,7 @@ describe('useSpendStore: pricingHealthLoaded / drilldownLoaded', () => {
   })
 })
 
-// verify-ui-states-2.md #10: an overlapping poll-tick refresh() and a
-// selection/filter-change refresh() can resolve in either order — only the
-// LATEST refresh call may clear `loading`.
+// Only the latest refresh may clear `loading`.
 describe('useSpendStore.refresh: overlapping calls', () => {
   it('an earlier refresh finishing after a newer one has started does not clear loading', async () => {
     const spend = useSpendStore()

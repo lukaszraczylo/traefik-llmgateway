@@ -40,9 +40,7 @@ describe('usageCsv', () => {
     expect(csv).toBe(`${HEADER.replace('Group', 'Members')}\r\n`)
   })
 
-  // P6 review fix: every numeric cell is now a PLAIN machine-readable
-  // number — no thousands separators (formatExactInt) and no "$" prefix
-  // (formatCost) — and the trailing cost/month (proj.) column is present.
+  // Numeric cells are plain numbers, and the projected month-end column is last.
   it('renders one data row per entry, as plain numbers (no locale grouping, no currency symbol), including the projected month-end cost and last-seen unix seconds', () => {
     const entries = [testEntry({ id: 'alice', lastSeen: 1_700_000_000 }), testEntry({ id: 'bob' })]
     const csv = usageCsv(entries, 'users', (e) => `group-of-${e.id}`, NOW)
@@ -90,9 +88,6 @@ describe('usageCsv', () => {
   })
 })
 
-// modelRankingCsv/modelDetailCsv (and their own describe blocks here)
-// were removed with the functions themselves (P3 item 25, dead code) —
-// see usage-csv.ts's own doc comment.
 
 describe('breakdownCsv', () => {
   it('exports id, selected metric and share', () => {

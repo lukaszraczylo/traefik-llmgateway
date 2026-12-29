@@ -14,10 +14,7 @@ function event(overrides: Partial<AdminEventView> = {}): AdminEventView {
   }
 }
 
-// P11 review fix: EVENT_KINDS is derived from EVENT_KIND_LABEL's own keys
-// (the single source of truth), not a third independent literal array —
-// this pins that it actually contains every known kind, in the same order
-// EVENT_KIND_LABEL's own keys were declared.
+// EVENT_KINDS holds every known kind in EVENT_KIND_LABEL order.
 describe('EVENT_KINDS', () => {
   it('contains every known AdminEventKind, derived from EVENT_KIND_LABEL', () => {
     expect(EVENT_KINDS).toEqual(Object.keys(EVENT_KIND_LABEL))

@@ -26,9 +26,7 @@ describe('parseTargetCallerId', () => {
     expect(parseTargetCallerId('mcp/fetch')).toEqual({ kind: 'mcp', target: 'fetch', caller: '' })
   })
 })
-// --- resolveTargetRef (P2 item: a hand-typed #targets?target=demo-mcp
-// 400ed — parseTargetRef, stats_read.go, only accepts "mcp/{name}"/
-// "agent/{name}") ---
+// --- resolveTargetRef: the API rejects a bare target name ---
 
 function namedTarget(name: string): AdminTargetView {
   return {

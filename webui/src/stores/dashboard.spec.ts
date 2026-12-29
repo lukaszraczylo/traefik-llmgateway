@@ -1,16 +1,5 @@
-// dashboard.spec.ts covers useDashboardStore.refresh's per-section
-// resilience (review round 2, v0.21 fix, SF7): GET /admin/api/overview,
-// /usage, and /targets are fetched via Promise.allSettled and assigned
-// independently — one endpoint failing must never blank the OTHER two,
-// already-populated sections, and must never wipe an already-successful
-// section's PREVIOUS value on a later failed poll.
-//
-// This is the first Pinia store under vitest in this package (vite.config.ts's
-// own `test` block comment — "no snapshot/DOM/component testing this
-// round" — predates this file). A Pinia store needs no DOM: it is plain
-// reactive state and actions, well within the 'node' test environment
-// already configured; adminFetch (lib/api.ts) is mocked entirely, so no
-// real network or sessionStorage access ever happens.
+// Covers useDashboardStore: each section is assigned on its own, so one failing endpoint blanks neither the
+// others nor earlier values. adminFetch is mocked.
 
 import { createPinia, setActivePinia } from 'pinia'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -141,9 +130,7 @@ describe('useDashboardStore.refresh', () => {
     expect(dashboard.error).toBe('')
   })
 
-  // Review finding: the 5s poll interval had no in-flight guard, so a round
-  // trip slower than POLL_MS could stack a second refresh() on top of the
-  // first — twice the requests, free to resolve in either order.
+  // A poll slower than POLL_MS must not stack a second refresh.
   it('skips a refresh() call that starts while one is already in flight', async () => {
     let resolveOverview!: (v: AdminOverviewResponse) => void
     mockedAdminFetch.mockImplementation((async (path: string) => {
@@ -167,10 +154,6 @@ describe('useDashboardStore.refresh', () => {
   })
 })
 
-// F5 (dashboard-plan.md): startPolling now drives refresh() through the
-// shared createVisibilityPoller (lib/polling.ts) instead of a bare
-// setInterval — same observable "fetch once, then poll" shape as before,
-// just built on the tested shared primitive.
 describe('useDashboardStore.startPolling', () => {
   beforeEach(() => {
     setActivePinia(createPinia())
@@ -214,9 +197,4 @@ describe('useDashboardStore.startPolling', () => {
       vi.useRealTimers()
     }
   })
-  // P11 review fix: a `stopPolling` test used to live here too — the
-  // action itself was dead application-facing API surface (nothing outside
-  // this spec ever called it, App.vue polls this store for the app's whole
-  // session) and has been removed from stores/dashboard.ts; see that
-  // file's own comment.
 })

@@ -196,10 +196,6 @@ describe('useEventsStore.startPolling / stopPolling', () => {
   })
 })
 
-// initFromParams was removed (P2 item 10): ReliabilityPage.vue now keeps
-// kindFilter/userFilter synced with nav.params via its own reactive
-// `watch(() => [nav.params.kind, nav.params.user], ...)`, rather than a
-// one-shot mount-time seed — that watch's own doc comment covers why.
 
 describe('useEventsStore.setKindFilter / setUserFilter', () => {
   beforeEach(() => {

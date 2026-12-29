@@ -1,10 +1,4 @@
-// reliability.spec.ts covers the pure helpers (hourOrDayWindow,
-// errorRateSeries) directly, plus useReliabilityStore.fetch's
-// provider-scope-list-from-dashboard-overview wiring and its zero-providers
-// short-circuit — mirroring dashboard.spec.ts's own mocked-adminFetch,
-// Pinia-under-vitest approach (that file's own doc comment). seriesColor/
-// CHART_SERIES_COLORS live in, and are covered by, lib/chart-palette.spec.ts
-// — this store no longer re-exports them (reuse-audit.md F13).
+// Covers hourOrDayWindow, errorRateSeries and the provider scopes of useReliabilityStore.fetch.
 
 import { createPinia, setActivePinia } from 'pinia'
 import { beforeEach, describe, expect, it, vi } from 'vitest'
@@ -126,12 +120,7 @@ describe('useReliabilityStore.fetch', () => {
     expect(reliability.error).toBe('')
   })
 
-  // Live-preview fix: dashboard.overview being null means the fleet's
-  // provider list is UNKNOWN, not genuinely zero — fetch() must not resolve
-  // as "loaded, empty" (the bug above's own short-circuit used to do this
-  // BEFORE dashboard.overview had ever landed too), or ReliabilityPage.vue's
-  // per-provider charts briefly render an empty grid on a cold reload
-  // instead of staying on their skeleton.
+  // A null dashboard.overview means providers unknown, not zero: nothing is marked loaded.
   it('no-ops with no adminFetch calls and leaves state untouched when dashboard.overview has not loaded yet', async () => {
     // useDashboardStore().overview defaults to null — never assigned here.
     const reliability = useReliabilityStore()
@@ -193,12 +182,7 @@ describe('useReliabilityStore.fetch', () => {
     expect(reliability.error).toBe('')
   })
 
-  // P2 item 6: fetch() used to have an `if (this.loading) return` guard,
-  // which silently dropped a range change that started while a fetch was
-  // already in flight. The replacement is latest-request-wins (reqId) —
-  // this test exercises the property that actually matters: a SLOWER,
-  // earlier fetch() resolving AFTER a faster, later one must never
-  // overwrite the later (more current) result with stale data.
+  // Latest request wins: a slow earlier fetch must not overwrite a newer result.
   it('discards a slower first fetch() result once a newer fetch() has already resolved (latest-request-wins)', async () => {
     useDashboardStore().overview = providerOverview(['openai'])
     const reliability = useReliabilityStore()
@@ -255,8 +239,7 @@ describe('useReliabilityStore.fetch', () => {
   })
 })
 
-// fetchProviderPerf (N3 fix, verify-redesign-final.md: "performance
-// series=1 for the selected provider" was never wired up).
+// fetchProviderPerf.
 describe('useReliabilityStore.fetchProviderPerf', () => {
   beforeEach(() => {
     setActivePinia(createPinia())

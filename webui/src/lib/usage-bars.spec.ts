@@ -83,9 +83,7 @@ describe('budgetRatios', () => {
     expect(ratios).toEqual([{ id: 'costMonth', used: 12_000_000, limit: 10_000_000, ratio: 1.2 }])
   })
 
-  // P11 review fix: a configured cost limit tiny enough to round to 0
-  // micro-USD must be SKIPPED, exactly like Go does (limits.go/metrics.go:
-  // `limit <= 0` skips the check) — never pushed as a ratio dividing by 0.
+  // A cost limit that rounds to 0 micro-USD is skipped, as in Go.
   it('skips a costDay limit that rounds to 0 micro-USD, instead of dividing by 0', () => {
     const ratios = budgetRatios(testEntry({ limits: { costPerDayUSD: 0.0000001 }, costPerDayMicroUsd: 5 }))
     expect(ratios).toEqual([])
@@ -132,8 +130,3 @@ describe('budgetValueText', () => {
   })
 })
 
-// estimatedRunOutDate was removed (P2 item 14 — it disagreed with
-// lib/burndown.ts's runOutDate on an already-exceeded budget and on day 1
-// of the month; UserDetail.vue and BurnDownChart.vue now both call the
-// one function in lib/burndown.ts, which owns this coverage —
-// lib/burndown.spec.ts's own `describe('runOutDate', ...)`).
