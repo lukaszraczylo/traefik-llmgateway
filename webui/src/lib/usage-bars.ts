@@ -9,7 +9,7 @@ export const BAR_RED_THRESHOLD = 1.0
 
 export type RatioTier = 'normal' | 'amber' | 'red'
 
-/** Negative or NaN reads as 'normal'. */
+/** A non-finite ratio reads as 'normal'. */
 export function ratioTier(ratio: number): RatioTier {
   if (!Number.isFinite(ratio) || ratio < BAR_AMBER_THRESHOLD) return 'normal'
   if (ratio < BAR_RED_THRESHOLD) return 'amber'
@@ -42,8 +42,8 @@ function ratioOf(id: string, used: number, limit: number): BudgetRatio {
 }
 
 /**
- * One ratio per configured limit (0 or omitted is unlimited). Token limits apply to in + out. A storeDown
- * entry yields none: its counters are unknown.
+ * One ratio per configured limit except tokensPerMinute (0 or omitted is unlimited). Token limits apply to
+ * in + out. A storeDown entry yields none: its counters are unknown.
  */
 export function budgetRatios(entry: AdminUsageEntryView): BudgetRatio[] {
   const limits = entry.limits

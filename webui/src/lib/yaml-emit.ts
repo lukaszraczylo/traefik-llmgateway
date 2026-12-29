@@ -1,5 +1,5 @@
-// A small deterministic YAML emitter for the redacted config view and the helper snippets. It covers only
-// this config's shape: no anchors, multiline scalars or comments, and no arrays of objects.
+// A small deterministic YAML emitter for the redacted config view and the helper snippets. No anchors,
+// multiline scalars or comments; an object inside an array is written as inline JSON.
 
 export type YamlPrimitive = string | number | boolean | null
 
@@ -15,7 +15,7 @@ const INDENT_UNIT = '  '
  */
 const SAFE_UNQUOTED_PATTERN = /^[A-Za-z_][A-Za-z0-9._-]*$/
 
-/** Plain words that YAML 1.1 reads as a boolean or null; matched case-insensitively. */
+/** Plain words that a YAML reader can take as a boolean, null or number; matched case-insensitively. */
 const RESERVED_WORDS = new Set(['true', 'false', 'yes', 'no', 'y', 'n', 'on', 'off', 'null', 'nil', 'nan', 'inf'])
 
 /** Numbers and dates fail SAFE_UNQUOTED_PATTERN, so only the reserved words need a second check. */
@@ -66,7 +66,7 @@ export function emitYamlScalar(value: YamlPrimitive): string {
   return needsQuoting(value) ? escapeYamlUnsafeControls(JSON.stringify(value)) : value
 }
 
-/** emitYamlFlowList renders a primitive list as one flow-style line — "[]" empty, "[a, b, c]" otherwise — matching the production file's own short-list convention (middleware.yaml: `providers: []`, `models: ["qwen3.8-max", "qwen3.8-flash"]`). */
+/** One flow-style line: "[]" or "[a, b]". */
 export function emitYamlFlowList(values: YamlValue[]): string {
   if (values.length === 0) return '[]'
   return `[${values.map(emitYamlFlow).join(', ')}]`
@@ -78,7 +78,7 @@ function emitYamlFlow(value: YamlValue): string {
   return emitYamlFlowMap(Object.entries(value))
 }
 
-/** emitYamlFlowMap renders a map as one flow-style line — "{}" empty, "{ k: v, k2: v2 }" otherwise (note the padding spaces inside the braces) — matching modelMeta's own production convention (`{ free: true }`, `{ contextTokens: 16384, free: true }`). */
+/** One flow-style line: "{}" or "{ k: v }" with padding inside the braces. */
 export function emitYamlFlowMap(entries: [string, YamlValue | undefined][]): string {
   const parts = entries.flatMap(([k, v]) => (v === undefined ? [] : [`${emitYamlKey(k)}: ${emitYamlFlow(v)}`]))
   return parts.length === 0 ? '{}' : `{ ${parts.join(', ')} }`

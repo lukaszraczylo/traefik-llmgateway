@@ -3,7 +3,7 @@ import { useAuthStore } from '@/stores/auth'
 /** Upper bound on one admin request; a hung socket would otherwise pin a store's in-flight guard and freeze polling. */
 const ADMIN_FETCH_TIMEOUT_MS = 15_000
 
-/** Concurrent GETs for the same key and path share one request (spend.ts asks twice for the default metric). */
+/** Concurrent GETs for the same key and path share one request. */
 const inFlight = new Map<string, Promise<unknown>>()
 
 /** Carries the HTTP status so callers can tell an auth failure from other errors. */
@@ -62,8 +62,7 @@ async function doAdminFetch<T>(path: string, key: string): Promise<T> {
   if (!resp.ok) {
     const message = await serverErrorMessage(resp, path)
     if (resp.status === 401 || resp.status === 403) {
-      // Late-401 guard: only reject the key that is STILL the one stored —
-      // see authStore.reject's own doc comment for why.
+      // A late 401 for an old key must not clear a newer one.
       if (auth.apiKey === key) {
         auth.reject('invalid key, or not an admin')
       }

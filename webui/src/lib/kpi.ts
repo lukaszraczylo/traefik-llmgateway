@@ -47,7 +47,7 @@ export interface FleetErrorRate {
   failures: number
 }
 
-/** Sums the per-replica minute counters of every provider. */
+/** Sums every provider's current-minute attempt counters. */
 export function fleetErrorRate(providers: AdminProviderView[]): FleetErrorRate {
   let attempts = 0
   let failures = 0

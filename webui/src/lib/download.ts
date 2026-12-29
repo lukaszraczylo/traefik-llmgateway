@@ -13,8 +13,8 @@ export type DownloadOutcome = 'downloaded' | 'copied' | 'selected' | 'failed'
 const REVOKE_DELAY_MS = 1000
 
 /**
- * Saves `content` as a file through a Blob and `<a download>`. Falls back to copyText only when that
- * machinery is missing or throws; a silently blocked download is not detected.
+ * Saves `content` as a file through a Blob and `<a download>`. Falls back to copyText when that
+ * throws; a silently blocked download is not detected.
  */
 export async function downloadText(filename: string, content: string, mimeType = CSV_MIME_TYPE): Promise<DownloadOutcome> {
   if (typeof document === 'undefined') return 'failed'

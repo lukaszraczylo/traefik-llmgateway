@@ -13,7 +13,7 @@ function unquote(raw: string): string {
   return (q === '"' || q === "'") && raw.endsWith(q) ? raw.slice(1, -1) : raw
 }
 
-/** Splits a block-style YAML document at its column-0 keys; joining the section texts with newlines gives the document back. */
+/** Splits a block-style YAML document at its column-0 keys; lines before the first key are dropped. */
 export function splitConfigSections(yaml: string): ConfigSection[] {
   if (yaml === '') return []
   const out: ConfigSection[] = []

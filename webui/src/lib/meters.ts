@@ -1,7 +1,7 @@
 import { formatCompactCount, formatCostDisplay, usdToMicros } from '@/lib/format'
 import type { AdminUsageEntryView, LimitSources, LimitsConfig } from '@/types/api'
 
-/** Pacing starts here when a scope sets no pacing block; matches the budget bars' amber tier. */
+/** isHot's threshold for a scope without a pacing block; equals BAR_AMBER_THRESHOLD (usage-bars.ts). */
 const DEFAULT_HOT_FRACTION = 0.8
 const PERCENT = 100
 
@@ -38,7 +38,7 @@ function minuteMarkers(limit: number, limits: LimitsConfig, live: boolean): Mete
   return pacing ? [pacing, limitMarker(limit)] : [limitMarker(limit)]
 }
 
-/** meterModel builds one meter per set limit; pacing applies to minute meters only, and needs a live reading. */
+/** One meter per set req/min, req/day and tok/min limit; pacing marks minute meters with a live reading only. */
 export function meterModel(entry: LiveEntry, limits: LimitsConfig | undefined): Meter[] {
   if (!limits) return []
   const out = liveMeters(entry, limits)

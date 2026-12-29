@@ -4,7 +4,7 @@
 import { usdToMicros } from '@/lib/usage-bars'
 
 /**
- * No projection below this fraction of the month (about the first 14 to 15 hours): one early request
+ * No projection below this fraction of the month (about the first 13 to 15 hours): one early request
  * would extrapolate wildly.
  */
 export const MIN_PROJECTION_FRACTION = 0.02

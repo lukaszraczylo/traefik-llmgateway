@@ -18,7 +18,7 @@ export interface ModelCatalogRow {
   inputPerMTokUsd?: number
   outputPerMTokUsd?: number
   priceSource: PriceSource
-  /** True for a ':free' suffix model — display-only; priceSource carries the real billing truth regardless (types/api.ts's own AdminCatalogModel doc comment). */
+  /** Display only; priceSource is the billing truth. */
   displayFree?: boolean
   aliases: string[]
   /** Smart routers that target this model. */

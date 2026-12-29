@@ -2,11 +2,11 @@
 export type LoadState = 'skeleton' | 'error' | 'empty' | 'ready'
 
 export interface LoadStateInput {
-  /** Whether a fetch for the CURRENT selection is in flight (or has never yet completed) — a background refresh of data already on screen does not count (see hasData's own precedence below). */
+  /** A fetch for the current selection is in flight or has not completed yet. */
   loading: boolean
-  /** Whether there is currently displayable data for the CURRENT selection — false right after a filter/selection change clears the previous selection's data, not just on a cold first load. */
+  /** Data for the current selection is displayable; false again after a selection change clears it. */
   hasData: boolean
-  /** The store's current error message, '' when there is none. */
+  /** '' when there is no error. */
   error: string
 }
 

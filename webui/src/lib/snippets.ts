@@ -40,8 +40,8 @@ export function listValue(text: string, original: string[] | undefined): string[
 }
 
 /**
- * auth.go only requires a non-empty user name, so names such as "jan@x" must pass. All output goes
- * through JSON.stringify.
+ * A user name has no character rule in the gateway (checkUserName reserves only the anonymous and OIDC
+ * names), so names such as "jan@x" must pass. All output goes through JSON.stringify.
  */
 export function isValidUserName(name: string): boolean {
   return name.trim() !== ''
@@ -119,12 +119,12 @@ function limitsBody(limits: LimitsConfig, base: Entry | undefined): { [key: stri
   return body
 }
 
-/** groupLimitsSnippet builds a group's YAML limits block, nested at spec.plugin.llmgateway.groups.<name>.limits — LimitsForm's group-target output. `base` is the running block. */
+/** YAML for groups.<name>.limits; `base` is the running block. */
 export function groupLimitsSnippet(groupName: string, limits: LimitsConfig, base?: Entry): string {
   return emitConfigSnippet(['groups', groupName], { limits: limitsBody(limits, base) })
 }
 
-/** groupMemberLimitsSnippet builds a group's per-member YAML block at spec.plugin.llmgateway.groups.<name>.memberLimits — each member user gets their own counter with these values. */
+/** YAML for groups.<name>.memberLimits: each member user gets an own counter with these values. */
 export function groupMemberLimitsSnippet(groupName: string, limits: LimitsConfig, base?: Entry): string {
   return emitConfigSnippet(['groups', groupName], { memberLimits: limitsBody(limits, base) })
 }
@@ -148,7 +148,7 @@ export function userLimitsJsonFragment(limits: LimitsConfig, base?: Entry): stri
   return `"limits": {${parts.join(', ')}}`
 }
 
-/** GroupGrant is the four access lists GroupConfig carries (llmgateway.go) — GrantForm's group-target input. */
+/** The GroupConfig access lists that GrantForm edits for a group. */
 export interface GroupGrant {
   providers: string[]
   models: string[]
@@ -190,8 +190,8 @@ export function userGrantJsonFragment(grant: { providers: string[]; models: stri
 }
 
 /**
- * One modelMeta entry. Its cost fields only change the exposed metadata; billing overrides are in
- * `pricing` (pricingSnippet).
+ * The modelMeta fields the form edits. A modelMeta cost field only changes the exposed metadata; billing
+ * overrides are in `pricing` (pricingSnippet).
  */
 export interface ModelMeta {
   contextTokens?: number
@@ -212,7 +212,7 @@ export function modelMetaSnippet(modelId: string, meta: ModelMeta, base?: Entry)
   return ['spec:', '  plugin:', '    llmgateway:', '      modelMeta:', `        ${JSON.stringify(modelId)}: ${flow}`].join('\n')
 }
 
-/** Mirrors Go ModelPricing; both prices are required. */
+/** The input and output price of Go ModelPricing; the form requires both. */
 export interface ModelPricingOverride {
   inputPerM: number
   outputPerM: number
@@ -237,7 +237,7 @@ export function generateApiKey(): string {
   return `sk-llmgw-${base64.replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '')}`
 }
 
-/** UserSnippetInput is UserForm's full input shape — mirrors AdminConsumerUser (types/api.ts) plus the two config-only fields (groups plural, limits) that view never carries but users.json itself supports. */
+/** The users.json fields a new line can set. */
 export interface UserSnippetInput {
   name: string
   apiKey: string
@@ -251,10 +251,7 @@ export interface UserSnippetInput {
   admin?: boolean
 }
 
-/**
- * One users.json line in the style of the production file: fixed key order, a space after each ":" and
- * ",", only set fields, `admin` only when true.
- */
+/** One users.json line: fixed key order, only set fields, `admin` only when true. */
 export function userJsonLine(user: UserSnippetInput): string {
   const parts: string[] = [`"name": ${jsonString(user.name)}`, `"apiKey": ${jsonString(user.apiKey)}`]
   if (user.group) parts.push(`"group": ${jsonString(user.group)}`)
@@ -296,7 +293,7 @@ export interface RouterInput {
   contextEscalation: boolean
 }
 
-/** Mirrors smart_router.go validateSmartRouters. Returns every problem. */
+/** Mirrors part of the router validation in smart_router.go; returns every problem it finds. */
 export function validateRouter(router: RouterInput): string[] {
   const errors: string[] = []
   if (router.models) {

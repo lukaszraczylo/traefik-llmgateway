@@ -22,15 +22,7 @@ function csvField(value: unknown): string {
   return `"${s.replace(/"/g, '""')}"`
 }
 
-/**
- * toCsv renders a header row plus data rows as one RFC 4180 CSV string:
- * CRLF between every row (including after the final one, matching most
- * spreadsheet tools' own export convention), each field quoted only when
- * it needs to be (csvField above). Every export in this panel
- * (usage-csv.ts, and WP-B2's model-ranking export) funnels through this
- * one function so quoting/line-ending behavior is defined and tested in
- * exactly one place.
- */
+/** Header plus rows as one CSV string, with CRLF after every row including the last. */
 export function toCsv(headers: string[], rows: unknown[][]): string {
   const lines = [headers, ...rows].map((row) => row.map(csvField).join(','))
   return lines.join(CSV_LINE_ENDING) + CSV_LINE_ENDING

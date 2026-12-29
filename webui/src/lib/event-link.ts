@@ -15,7 +15,7 @@ function modelId(provider: string | undefined, model: string): string {
   return model.includes('/') || !provider ? model : `${provider}/${model}`
 }
 
-/** Where an event row leads: the user, group or provider it names, else the events page; null for a kind this build does not know. */
+/** Where an event row leads: an unpriced event to its model, else the user, group or provider, else the events page; null for an unknown kind. */
 export function eventLink(event: AdminEventView): AttentionLink | null {
   if (!(EVENT_KINDS as readonly string[]).includes(event.kind)) return null
   if (event.kind === UNPRICED && event.model) {

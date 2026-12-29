@@ -1,4 +1,4 @@
-/** The ChangeHelper forms, in picker order; the single source for the Config page's `sel=helper:<id>` hash and the form switch. */
+/** The ChangeHelperPanel forms in picker order; the single source for the `sel=helper:<id>` hash and the form switch. */
 export const HELPER_IDS = ['limits', 'grant', 'pricing', 'model', 'provider', 'router', 'user'] as const
 
 export type HelperId = (typeof HELPER_IDS)[number]

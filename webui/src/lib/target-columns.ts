@@ -46,11 +46,7 @@ export function resolveTargetRef(raw: string, targets: Pick<AdminTargetsResponse
   return { kind: 'notice', message: `No MCP server or agent named "${raw}" is configured.` }
 }
 
-/**
- * ParsedTargetCallerId is one targetcaller row's `id`
- * ("mcp/fetch/alice" — AdminTotalsResponse's own doc comment) split into
- * its three parts.
- */
+/** A targetcaller row id such as "mcp/fetch/alice", split. */
 export interface ParsedTargetCallerId {
   kind: string
   target: string

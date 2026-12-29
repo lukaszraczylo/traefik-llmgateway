@@ -2,10 +2,10 @@
 
 import type { AdminProviderView, ProviderHealthState } from '@/types/api'
 
-/** Below this day-window success rate (0 to 1) a badge turns amber. */
+/** A success rate (0 to 1) below this is degraded. */
 export const PROVIDER_RATE_AMBER_THRESHOLD = 0.99
 
-/** Below this it turns destructive. */
+/** Below this it is severe. */
 export const PROVIDER_RATE_DESTRUCTIVE_THRESHOLD = 0.9
 
 /** Attempts needed today before a failure rate says anything about a provider. */
@@ -33,7 +33,7 @@ export function providerRateStatus(rate: number | null): ProviderRateStatus {
   return 'healthy'
 }
 
-/** True only for a degraded model with traffic; healthy models get no badge. */
+/** True for a model with traffic below the amber threshold, severe included. */
 export function isModelDegraded(attemptsDay: number, failuresDay: number): boolean {
   const rate = providerSuccessRate(attemptsDay, failuresDay)
   return rate !== null && rate < PROVIDER_RATE_AMBER_THRESHOLD

@@ -18,9 +18,9 @@ export interface VisibilityPollerOptions {
 }
 
 export interface VisibilityPoller {
-  /** Idempotent: calling start() while already running is a no-op, mirroring the stores' own pre-existing startPolling/startAutoRefresh guards. */
+  /** Idempotent. */
   start(): void
-  /** Idempotent: safe to call whether or not start() ever ran. */
+  /** Safe to call when start() never ran. */
   stop(): void
 }
 

@@ -1,4 +1,4 @@
-/** Page ids of the redesigned shell: the single source for nav, the store and the hash's page segment. */
+/** The single source of page ids for nav, the store and the hash's page segment. */
 export const PAGE_IDS = ['overview', 'usage', 'reliability', 'users', 'models', 'routers', 'targets', 'events', 'config'] as const
 
 export type PageId = (typeof PAGE_IDS)[number]

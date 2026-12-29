@@ -7,10 +7,7 @@ const SECONDS_PER_DAY = 86400
 const MONTH_THRESHOLD_DAYS = 60
 const DAYS_PER_MONTH_APPROX = 30
 
-/**
- * 0 or undefined is "never" (also when admin.stats.lastSeen is off); a future time (clock skew) is "just
- * now".
- */
+/** 0 or undefined is "never"; a future time (clock skew) is "just now". */
 export function formatLastSeen(seconds: number | undefined, now: Date = new Date()): string {
   if (!seconds) return 'never'
   const nowSeconds = Math.floor(now.getTime() / 1000)

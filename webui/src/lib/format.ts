@@ -1,6 +1,6 @@
 import type { AdminConsumerUser, HistoryWindow, LimitSources, LimitsConfig } from '@/types/api'
 
-/** ZERO_TIME is Go's zero time.Time value in its default JSON (RFC 3339) encoding — the unset-timestamp sentinel every admin API "never happened yet" field marshals as, and every formatter/test below treats as absent. */
+/** Go's zero time.Time as JSON: the admin API's "never happened" timestamp. */
 export const ZERO_TIME = '0001-01-01T00:00:00Z'
 
 /**
@@ -14,7 +14,7 @@ export function routableModelId(providerName: string, modelId: string): string {
 /** Micro-USD per USD. Convert only through usdToMicros and microsToUsd. */
 export const MICROS_PER_USD = 1_000_000
 
-/** Rounds like metrics.go usdToMicros. */
+/** Rounds like Go usdToMicros (limits.go). */
 export function usdToMicros(usd: number): number {
   return Math.round(usd * MICROS_PER_USD)
 }
@@ -102,7 +102,7 @@ function isPowerOfTwo(n: number): boolean {
 
 /**
  * "128k" style label. A power of two uses base 1024 (262144 is "256k"); anything else uses base 1000
- * (128000 is "128k", although it divides by 1024). Below 1000 the digits are exact.
+ * (128000 is "128k", although it divides by 1024). Below 1024 the digits are exact.
  */
 export function formatContextWindow(tokens: number): string {
   if (tokens < 1024) return `${tokens}`

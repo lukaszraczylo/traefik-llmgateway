@@ -54,11 +54,10 @@ export function comparison(range: RangeKey): ComparisonResult {
   return { available: true, offset: span }
 }
 
-/** Spans from which /usage/models?detail=1 answers 400 "range too large". */
+/** Spans from which detail=1 is not requested: /usage/models can exceed its key cap there, depending on catalog size. */
 const DETAIL_REJECTED_FROM_SPAN: Partial<Record<HistoryWindow, number>> = { hour: 48, day: 30 }
 
-/** Pre-flight optimisation only (avoids a failed request); the retry-on-400 in stores/spend.ts fetchModelsRanking is the real guard for any range the backend rejects. */
-/** modelDetailSupported is false for ranges where asking for per-model detail is known to fail, so callers skip the doomed request. */
+/** Only avoids a doomed request: fetchModelsRanking (stores/spend.ts) also retries without detail on a 400. */
 export function modelDetailSupported(window: HistoryWindow, span: number): boolean {
   const limit = DETAIL_REJECTED_FROM_SPAN[window]
   return limit === undefined || span < limit
@@ -91,7 +90,7 @@ export function isCmpMode(value: string): value is CmpMode {
 }
 
 export interface SeriesUrlParams {
-  /** One or more scope ids — repeated as separate `scope` query params, matching admin.go's `scope` (1..100, repeated). */
+  /** 1 to 100 scope ids (adminSeriesMaxScopes), sent as repeated `scope` params. */
   scope: string[]
   metric: string
   window: HistoryWindow
@@ -116,7 +115,7 @@ export interface TotalsUrlParams {
   window?: HistoryWindow
   span?: number
   offset?: number
-  /** Comma-joined server-side (admin.go's `metrics` query param) — omitted entirely (server default: every metric that kind allows) when empty/absent. */
+  /** Sent comma-joined; omitted when empty, and the server then returns every metric the kind allows. */
   metrics?: string[]
   limit?: number
   /** kind 'user' only — narrows to one group's members. */

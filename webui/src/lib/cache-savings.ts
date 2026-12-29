@@ -1,11 +1,6 @@
 import type { HistoryWindow } from '@/types/api'
 
-/**
- * CacheSavingsStatus is cacheSavingsStatus's own result: whether the
- * requested bucket window can report a cache-savings figure at all, and
- * any caveat text worth showing alongside a figure that IS available but
- * incomplete.
- */
+/** Whether a window can show cache savings; `note` is the caveat or the reason. */
 export interface CacheSavingsStatus {
   available: boolean
   note: string | null

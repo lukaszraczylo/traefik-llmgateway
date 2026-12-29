@@ -22,8 +22,8 @@ export function kindLabel(kind: string): string {
 }
 
 /**
- * destructive: the request was denied. secondary: infrastructure or upstream failure. outline: unpriced
- * and unknown kinds.
+ * destructive: the request was denied. secondary: infrastructure or upstream failure. outline: every
+ * other kind.
  */
 export function eventKindVariant(kind: string): 'destructive' | 'secondary' | 'outline' {
   switch (kind) {
@@ -51,7 +51,7 @@ export interface EventFilter {
   route?: string
 }
 
-/** Filters the newest-first event list; the caller passes `filter.user` normalized. */
+/** Filters the event list and keeps its order (newest first). */
 export function filterEvents(events: AdminEventView[], filter: EventFilter): AdminEventView[] {
   const kind = filter.kind
   const user = filter.user.trim().toLowerCase()
