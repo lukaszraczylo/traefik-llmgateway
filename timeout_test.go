@@ -713,20 +713,8 @@ func TestNewGateway_TargetTimeout_ResolvedFromConfig(t *testing.T) {
 	}
 }
 
-// TestChatCompletion_Stream_StallsMidBody_RecordsProviderFailure proves
-// finding F4 (coordinator adversarial review, 2026-08-23): a mid-body
-// watchdog timeout must reach provider-health accounting through the
-// SAME attemptRecorder mechanism retryPolicy.do already uses at
-// header-arrival time. Before this fix, limiter.recordProviderAttempt was
-// only ever invoked once per request — at header time — so a provider
-// that reliably stalls mid-body looked 100% successful to any consumer
-// of those counters (the discovery breaker, cross-provider failover)
-// forever: attempts=1 failures=0, identical to a real success.
-//
-// MUTATION VERIFIED: removing the `if wb.onTimeout != nil { ... }` block
-// from watchdogBody.fire (timeout.go) made this test fail — the spy
-// recorder was invoked exactly once (the header-time success), never a
-// second time recording the failure. Reverted before committing.
+// TestChatCompletion_Stream_StallsMidBody_RecordsProviderFailure: a mid-body watchdog timeout records a
+// failure; else a stalling provider looks healthy.
 func TestChatCompletion_Stream_StallsMidBody_RecordsProviderFailure(t *testing.T) {
 	const timeout = 60 * time.Millisecond
 	srv, release := newStallingServer(func(w http.ResponseWriter) {
@@ -859,22 +847,8 @@ type eofReadCloser struct{}
 func (eofReadCloser) Read([]byte) (int, error) { return 0, io.EOF }
 func (eofReadCloser) Close() error             { return nil }
 
-// TestWatchdogBody_Read_EOF_StopsTimer_FireNeverRuns proves finding 11
-// (review-routes.md): a Read returning io.EOF must stop the watchdog
-// timer immediately, not leave it armed until the caller's eventual
-// Close. Without this, a caller that reads the upstream body to
-// completion and then spends time WRITING it out to a slow client
-// (forwardJSON copies up to 32MiB before its deferred Close runs) races
-// the still-armed timer, which can fire and record a spurious provider
-// failure for an upstream that, in fact, finished cleanly. Close is
-// deliberately NOT called until after the assertion below, mirroring
-// TestWatchdogBody_Close_StopsTimer_FireNeverRuns' own "prove it without
-// relying on Close" shape.
-//
-// MUTATION VERIFIED: removing the `if err == io.EOF { ...; wb.timer.
-// Stop() }` branch from watchdogBody.Read (timeout.go) made this test
-// fail — wb.timedOut read back as 1 after the sleep, since the un-stopped
-// timer still fired on schedule.
+// TestWatchdogBody_Read_EOF_StopsTimer_FireNeverRuns: io.EOF stops the timer, else it can fire while a
+// finished body is written to a slow client. Close is called only after the assertion.
 func TestWatchdogBody_Read_EOF_StopsTimer_FireNeverRuns(t *testing.T) {
 	const timeout = 30 * time.Millisecond
 	frc := eofReadCloser{}
@@ -896,20 +870,8 @@ func TestWatchdogBody_Read_EOF_StopsTimer_FireNeverRuns(t *testing.T) {
 	_ = wb.Close()
 }
 
-// TestWatchdogBody_TimeoutError_UsesCallerLabel_NotHardcodedProvider
-// proves finding F9 (coordinator adversarial review, 2026-08-23):
-// proxyUpstream (routes_passthrough.go) previously passed logPrefix as a
-// bare "providerName" argument that watchdogBody wrapped in a hardcoded
-// `provider %q` — producing a timeout error reading `provider
-// "mcp target (name foo)"` for an MCP/A2A target proxy request, which is
-// not a provider at all. watchdogBody now takes an already-formatted
-// label from the caller and uses it verbatim.
-//
-// MUTATION VERIFIED: changing watchdogBody.timeoutError's format string
-// back to `"%w: provider %q: no upstream progress for %s"` (timeout.go)
-// made this test fail both assertions — the caller's label no longer
-// appeared verbatim, and the hardcoded "provider \"mcp target" prefix
-// reappeared. Reverted before committing.
+// TestWatchdogBody_TimeoutError_UsesCallerLabel_NotHardcodedProvider: an MCP or A2A target is not a provider,
+// so the error uses the caller's label verbatim.
 func TestWatchdogBody_TimeoutError_UsesCallerLabel_NotHardcodedProvider(t *testing.T) {
 	const timeout = 20 * time.Millisecond
 	const label = `mcp target (name "foo")`

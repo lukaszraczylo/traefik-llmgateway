@@ -10,14 +10,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// costMicrosOnly is costMicrosKnown for a test that only needs the price
-// itself, mirroring the removed package-level costMicros helper (dead
-// code removal, review finding, 2026-09 review): costMicros had no
-// production caller left once every real caller moved to
-// costMicrosKnown/unifiedCostMicrosKnown and their own -ok-returning
-// variants, but this file's existing table tests only ever asserted on
-// the price, never on the ok bool, so they keep that exact shape here
-// instead of threading a discarded ok through every case.
+// costMicrosOnly is costMicrosKnown without the ok result, for tests that only check the price.
 func costMicrosOnly(model string, u usage, overrides map[string]*ModelPricing) int64 {
 	got, _ := costMicrosKnown(model, u, overrides)
 	return got
@@ -228,14 +221,8 @@ func TestBuiltinPricingSeedComplete(t *testing.T) {
 	}
 }
 
-// TestLookupPricing_FallsBackToGeneratedTable (finding F2, 2026-09
-// review) asserts a model present ONLY in builtinModelMetaTable — not in
-// the small curated builtinPricing list — still resolves a real price
-// through lookupPricing/costMicrosKnown, matching the price GET
-// /v1/models already advertises for the same model via resolveModelMeta.
-// Before this fix, such a model billed 0 even though the catalog called
-// it priced. "deepseek-chat" is one of 200+ such models
-// (pricing_data_gen.go).
+// TestLookupPricing_FallsBackToGeneratedTable: a model only in builtinModelMetaTable must bill the price that
+// /v1/models advertises, not 0.
 func TestLookupPricing_FallsBackToGeneratedTable(t *testing.T) {
 	if _, ok := builtinPricing["deepseek-chat"]; ok {
 		t.Fatal("test assumption broken: deepseek-chat must not be in the curated builtinPricing table")
@@ -277,20 +264,9 @@ func TestLookupPricing_OverrideWinsOverGeneratedTable(t *testing.T) {
 	}
 }
 
-// TestCostMicrosKnown_RoundsCombinedTotal (finding F9, 2026-09 review)
-// asserts the input and output totals are summed BEFORE dividing back
-// down to micro-USD, rather than each direction truncated separately: at
-// $0.02/M, 30 prompt tokens alone truncate to 0 (30*20_000/1_000_000
-// floors to 0) and so do 30 completion tokens alone, but their COMBINED
-// total (1,200,000 micro-USD-tokens) divides to a nonzero 1 micro-USD —
-// the exact "small cheap request silently bills 0" gap the finding
-// reports, which also meant account (limits.go) skipped the cost-counter
-// write entirely for that traffic.
-// TestLookupPricingSource_MatchesLookupPricing pins lookupPricing as a
-// thin wrapper around lookupPricingSource (admin dashboard redesign,
-// WP-B): for every layer (override, builtin, generated table, unknown),
-// the two must agree on price and ok, and lookupPricingSource must report
-// the correct source label for each.
+// TestCostMicrosKnown_RoundsCombinedTotal: input and output are summed before the division to micro-USD; 30 +
+// 30 tokens at $0.02/M bill 1, not 0. TestLookupPricingSource_MatchesLookupPricing pins that lookupPricing
+// and lookupPricingSource agree on price and ok for every layer, with the right source label.
 func TestLookupPricingSource_MatchesLookupPricing(t *testing.T) {
 	overrides := map[string]*ModelPricing{"custom-model": {InputPerM: 7, OutputPerM: 7}}
 	cases := []struct {
@@ -317,15 +293,9 @@ func TestLookupPricingSource_MatchesLookupPricing(t *testing.T) {
 	}
 }
 
-// TestBillingPriceSource_Table exercises every layer billingPriceSource
-// resolves through, in precedence order (DECISIONS Q3 for the ':free'
-// suffix case): modelMetaFree wins outright; then an override on the
-// canonical "provider/model" id; then an override on the bare id alone;
-// then builtinPricing; then the generated LiteLLM table; then unpriced —
-// including a ':free'-suffixed bare id that resolves to NOTHING in any
-// table, which must still report priceSourceUnpriced (billing truth is
-// unaffected by the naming convention; DisplayFree is admin_catalog.go's
-// own, separate concern).
+// TestBillingPriceSource_Table pins the precedence: modelMeta.free, override on "provider/model", override on
+// the bare id, builtinPricing, generated table, unpriced. A ':free' suffix alone does not make a model
+// priced.
 func TestBillingPriceSource_Table(t *testing.T) {
 	overrides := map[string]*ModelPricing{
 		"providerA/canonical-model": {InputPerM: 1, OutputPerM: 2},

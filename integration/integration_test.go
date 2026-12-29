@@ -48,14 +48,8 @@ const (
 	// much lower per-minute bucket so that loop's volume can never
 	// masquerade as a reload-caused failure via a budget-exhaustion 429.
 	hotReloadProbeKey = "sk-int-hotreload"
-	// daveKey belongs to the dedicated "restricted" group (models:
-	// ["gpt-mock"], passthroughPaths: ["v1/chat/completions"],
-	// dynamic.yml.tmpl) — used only by
-	// TestPassthroughModelAndPathRestriction (security review finding
-	// 2/3, round 3, 2026-08-22 report correction) to exercise the
-	// native-passthrough model-peek and path-allowlist enforcement under
-	// real Yaegi interpretation; every other group/user in this suite
-	// leaves both fields unset.
+	// daveKey is the one user of the "restricted" group (models and passthroughPaths set), used to exercise both
+	// passthrough checks under Yaegi.
 	daveKey = "sk-int-dave"
 	// erinKey belongs to "eng" like alice, but is used ONLY by
 	// TestLastSeenVisibleAcrossReplicas: last-seen writes are throttled
@@ -226,16 +220,8 @@ func waitForHealthy(t *testing.T, url, apiKey string, timeout time.Duration) {
 	t.Fatalf("%s did not become healthy within %s (last status=%d, last error=%v)", url, timeout, lastStatus, lastErr)
 }
 
-// waitForModelAlias polls GET /v1/models on baseURL with apiKey until an
-// entry with id wantID appears, or timeout elapses. Task 6 review fix: a
-// plain 200 from /v1/models (waitForHealthy's own check) only proves
-// Traefik's file provider has loaded SOME generation of dynamic.yml — not
-// necessarily the one carrying modelAliases. A request landing in that
-// narrow propagation window would see a config generation from before the
-// alias applied and get a spurious "unknown model" 404, which is exactly
-// what one cold-start run of this suite hit. Polling the actual listing
-// removes that window deterministically instead of guessing at a fixed
-// sleep.
+// waitForModelAlias polls GET /v1/models until wantID is listed. A 200 alone only proves that some generation
+// of dynamic.yml loaded, maybe one without the alias.
 func waitForModelAlias(t *testing.T, baseURL, apiKey, wantID string, timeout time.Duration) {
 	t.Helper()
 	deadline := time.Now().Add(timeout)
@@ -301,14 +287,8 @@ func TestPluginLoads(t *testing.T) {
 	}
 }
 
-// TestUnifiedChatAllProviders covers integration test 2: a unified chat
-// completion against each of the three mock upstreams under real Traefik.
-// openai's response is passed through verbatim (already OpenAI-shaped);
-// anthropic's and gemini's are translated into the same OpenAI-shaped
-// envelope, each with the client's requested provider-alias echoed back
-// in "model" — both translation paths run under real Yaegi here, not just
-// go test, which is exactly what caught Task 15's yaegi-only bugs in
-// registry.go, routes_unified.go, sse.go, and translate_gemini.go.
+// TestUnifiedChatAllProviders runs a unified chat completion against each mock upstream. The anthropic and
+// gemini translation paths run under real Yaegi here.
 func TestUnifiedChatAllProviders(t *testing.T) {
 	openaiReq := map[string]any{
 		"model":    "openai/gpt-mock",
@@ -357,18 +337,10 @@ func TestUnifiedChatAllProviders(t *testing.T) {
 	}
 }
 
-// TestModelAliases covers v0.2 integration coverage: task 6 (spec §5).
-// dynamic.yml.tmpl configures two operator-defined aliases —
-// "aliased/mock" -> "gpt-mock" (openai-type) and "aliased/claude" ->
-// "claude-mock" (anthropic-type) — proving alias resolution runs under
-// real Traefik+Yaegi, not just go test, including the documented
-// echo-behavior asymmetry between provider types (see
-// registry_test.go's Gateway-level equivalents for the same assertion
-// under go test).
+// TestModelAliases proves alias resolution under Traefik and Yaegi, including the different model echo per
+// provider type.
 func TestModelAliases(t *testing.T) {
-	// Review fix: wait for the alias to actually appear in /v1/models
-	// before asserting anything below — see waitForModelAlias's doc
-	// comment for why a plain healthy-200 is not enough on its own.
+	// A healthy 200 is not enough; see waitForModelAlias.
 	waitForModelAlias(t, traefik1URL, aliceKey, "aliased/mock", 30*time.Second)
 
 	// openai-type: the upstream response is forwarded verbatim
@@ -411,27 +383,10 @@ func TestModelAliases(t *testing.T) {
 	}
 }
 
-// TestStreamingIncrementalityProbe covers integration test 3.
-//
-// Content correctness always runs, via assertStreamingContent: a host-side
-// client reading the full SSE body is valid for CONTENT regardless of how
-// many TCP segments the response arrived as — only a TIMING claim is
-// invalidated by output buffering, whether that's the Docker Desktop host
-// port-proxy (the design spec's Appendix A spike lesson) or, as Task 15
-// discovered, Traefik/Yaegi itself. It verifies all 5 of the mock's delta
-// chunks arrive in order, followed by the terminal "[DONE]" event.
-//
-// The true incremental-delivery TIMING assertion — the raw-TCP in-network
-// probe, requiring ≥3 distinct inter-arrival gaps of 100ms or more — is
-// gated behind INTEGRATION_STREAMING=1 and skipped otherwise. It is
-// currently known to fail under real Traefik+Yaegi: a confirmed, external,
-// still-open upstream bug (traefik/traefik#10269, labeled
-// "kind/bug/confirmed" by Traefik's own maintainers; see also
-// traefik/yaegi#1600) means Yaegi cannot detect http.Flusher support on an
-// http.ResponseWriter crossing the compiled-to-interpreted boundary, so no
-// code in this plugin can force a real per-chunk flush — see sse.go's
-// newSSEWriter and task-15-report.md for the full reproduction. Set
-// INTEGRATION_STREAMING=1 to re-check once that upstream issue is fixed.
+// TestStreamingIncrementalityProbe checks streamed content always: all 5 mock chunks in order, then [DONE].
+// The timing check (at least 3 inter-chunk gaps of 100ms or more, over raw TCP) runs only with
+// INTEGRATION_STREAMING=1 and is known to fail: Yaegi cannot see http.Flusher on the compiled ResponseWriter
+// (traefik/traefik#10269, traefik/yaegi#1600), so the plugin cannot force a flush.
 func TestStreamingIncrementalityProbe(t *testing.T) {
 	assertStreamingContent(t)
 
@@ -785,23 +740,9 @@ func TestPassthroughAndMCPStream(t *testing.T) {
 	}
 }
 
-// TestPassthroughModelAndPathRestriction (security review finding 2/3,
-// round 3, 2026-08-22 — closes a report-correction gap, not a code
-// defect: the reviewer verified peekPassthroughModel/scanTopLevelModel
-// and allowsPassthroughPath directly via the repo's own Yaegi harness,
-// but every group/user this suite drove native passthrough through left
-// models/passthroughPaths unset, so hasModelRestriction() was always
-// false and this suite itself never exercised either enforcement path
-// under a real Traefik+Yaegi process) drives dave (the "restricted"
-// group: models: ["gpt-mock"], passthroughPaths: ["v1/chat/completions"])
-// through native passthrough three ways: an allowed model on the
-// allowed path (200, proxied for real), a denied model on that SAME
-// allowed path (403 — proves the model peek runs and rejects), and an
-// ALLOWED model on a path outside the allowlist (403 — proves
-// allowsPassthroughPath's non-empty-list branch runs and rejects; the
-// model on this third request is deliberately the allowed one, so a
-// pass here can only be explained by the path check, not the model
-// check, having fired).
+// TestPassthroughModelAndPathRestriction drives the "restricted" group through native passthrough under
+// Yaegi: allowed model on allowed path (200), denied model on that path (403), allowed model on a denied path
+// (403, so only the path check can explain it).
 func TestPassthroughModelAndPathRestriction(t *testing.T) {
 	allowedBody := map[string]any{
 		"model":    "gpt-mock",
@@ -831,15 +772,9 @@ func TestPassthroughModelAndPathRestriction(t *testing.T) {
 	}
 }
 
-// TestFederatedMCP covers integration test 8 (SF4, review round 2, v0.21):
-// POST /mcp aggregates both the lenient "tool" server (a bare tools/list
-// answers outright) and the strict "toolstrict" server (rejects a bare
-// call with a JSON-RPC error, only answers after the plugin's own
-// bare-first-with-fallback handshake retry — mcp_federation.go's
-// mcpBackendCall) into one federated tools/list, then routes a tools/call
-// to the correct one by its "<serverName>_" prefix — all under real
-// Traefik+Yaegi, not just go test's own mocks (closes the "only goroutine
-// in the package, zero real-interpreter coverage" review gap).
+// TestFederatedMCP: POST /mcp merges tools/list of the lenient "tool" server and the strict "toolstrict"
+// server (answers only after the handshake retry), then routes tools/call by the "<serverName>_" prefix. It
+// covers the fan-out goroutines under Yaegi.
 func TestFederatedMCP(t *testing.T) {
 	listReq := map[string]any{"jsonrpc": "2.0", "id": 1, "method": "tools/list"}
 	resp, body := doJSON(t, http.MethodPost, traefik1URL+"/mcp", aliceKey, listReq)
@@ -948,7 +883,7 @@ func TestRealUpstreamSmoke(t *testing.T) {
 	}
 }
 
-// --- v0.2: retry, cache, images/audio, admin (task 5) ---
+// --- retry, cache, images/audio, admin ---
 
 // TestRetryFlakyRecovers covers v0.2 integration coverage: the "flaky"
 // mock provider (dynamic.yml.tmpl) fails its first request with 503 and
@@ -1043,10 +978,7 @@ func adminProviderModels(t *testing.T, providers []any, name string) []string {
 	return nil
 }
 
-// adminTotalTokensPerDay sums an admin usage entry's tokensInPerDay and
-// tokensOutPerDay (v0.2 data-layer task: the JSON API split what was
-// previously a single combined tokensPerDay field into in/out — see
-// adminUsageEntryView, admin.go).
+// adminTotalTokensPerDay sums tokensInPerDay and tokensOutPerDay of an admin usage entry.
 func adminTotalTokensPerDay(entry map[string]any) float64 {
 	in, _ := entry["tokensInPerDay"].(float64)
 	out, _ := entry["tokensOutPerDay"].(float64)
@@ -1408,14 +1340,8 @@ func TestAdminDashboard(t *testing.T) {
 	}
 }
 
-// TestLastSeenVisibleAcrossReplicas covers plan section 5's own
-// "two-replica" bullet for the admin dashboard redesign (WP-G): a
-// request admitted through replica 1 writes an absolute last-seen SET
-// (checkAndCount's own admission batch, limits.go/redis_store.go, DECISIONS
-// Q6) to the shared Redis, so GET /admin/api/usage read THROUGH REPLICA 2
-// must report that same user's lastSeen as non-zero — proving the value
-// is fleet-wide via the shared Redis, not a per-process in-memory figure
-// each container would otherwise carry independently.
+// TestLastSeenVisibleAcrossReplicas: a request on replica 1 must show a non-zero lastSeen through replica 2,
+// so the value comes from the shared Redis.
 func TestLastSeenVisibleAcrossReplicas(t *testing.T) {
 	flushRedis(t)
 

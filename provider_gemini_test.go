@@ -156,13 +156,8 @@ func TestGeminiAdapter_ChatCompletion_ModelsPrefixStripped(t *testing.T) {
 	}
 }
 
-// TestGeminiAdapter_ChatCompletion_ModelEscaped proves a model id
-// containing "/" is percent-escaped into the upstream URL rather than
-// smuggling an extra path segment in unescaped — review fix (item 2). Go's
-// net/http server auto-decodes r.URL.Path, which would make an escaped and
-// an unescaped "/" indistinguishable, so this asserts on r.URL.EscapedPath()
-// (and cross-checks RequestURI), the wire form the upstream actually
-// receives.
+// TestGeminiAdapter_ChatCompletion_ModelEscaped: a "/" in a model id must not add a path segment. Assert on
+// EscapedPath, because r.URL.Path is already decoded.
 func TestGeminiAdapter_ChatCompletion_ModelEscaped(t *testing.T) {
 	var gotEscapedPath, gotRequestURI string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

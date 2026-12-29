@@ -193,17 +193,9 @@ func TestModelRegistry_FailoverCandidates_MultiGrant_CrossGrantLeakDenied(t *tes
 	}
 }
 
-// TestModelRegistry_FailoverCandidates_MultiGrant_IncludesAliasName is
-// LOW-6's regression (review round 2): resolveWithCandidates resolved
-// "aliased" (-> bare target "shared") via member group "eng"'s own
-// direct match on "shared" — but the personal grant's own reach to
-// "beta" is authorized ONLY via the alias's own name ("aliased" itself,
-// not "shared" or "beta/shared"), exactly the extra candidate id
-// resolveAgainst itself would check for an alias target
-// (resolveAliasTarget's own extraModelName). Without passing that same
-// id through to failoverCandidates, beta is wrongly excluded from the
-// candidate pool even though the principal's own personal grant
-// genuinely authorizes it via the alias.
+// TestModelRegistry_FailoverCandidates_MultiGrant_IncludesAliasName: a personal grant that reaches a provider
+// only by the alias name must keep it as a candidate, so failoverCandidates needs the alias id, as
+// resolveAgainst does.
 func TestModelRegistry_FailoverCandidates_MultiGrant_IncludesAliasName(t *testing.T) {
 	t.Parallel()
 	adapters := map[string]providerAdapter{
@@ -361,14 +353,8 @@ func TestRequestHealthTracker_FailedProbe_ReopensWithDoubledBackoff(t *testing.T
 	assert.True(t, tr.healthy("p"), "must recover once the doubled window has fully elapsed")
 }
 
-// TestRequestHealthTracker_FailureWhileOpenBeforeCooldown_IsANoOp is the
-// direct regression test for adversarial-review finding F5: a failure
-// arriving while the breaker is ALREADY open and its cooldown has not
-// yet elapsed must change nothing — not the backoff, not openUntil. An
-// earlier version fell through to the closed-state consecutiveFailures++
-// branch for this case, which reset backoff to the flat base duration
-// and slid openUntil forward on every such failure, so doubling never
-// actually happened outside the narrow post-cooldown probe path.
+// TestRequestHealthTracker_FailureWhileOpenBeforeCooldown_IsANoOp: a failure while the breaker is open and
+// cooling must not reset the backoff or move openUntil, else backoff never doubles.
 func TestRequestHealthTracker_FailureWhileOpenBeforeCooldown_IsANoOp(t *testing.T) {
 	t.Parallel()
 	tr := newRequestHealthTracker()
@@ -901,18 +887,8 @@ func TestHandleChat_Failover_FallsThroughAndServes(t *testing.T) {
 	}
 }
 
-// TestHandleChat_Failover_404LogLine_NeverRateLimited is the direct
-// regression test for adversarial-review round 2, finding 5: nothing
-// pinned the ruling that the 404 loud-log line is exempt from
-// failoverLogGate — every OTHER test only ever drives one 404 event
-// against a freshly constructed Gateway, whose gate's first call always
-// logs regardless of whether it is rate-limited, so a version that
-// wrapped the 404 line in failoverLogGate.shouldLog would still pass
-// every one of them. Three providers here all serve the SAME bare model
-// id and the first TWO both 404, so this drives two 404-failover events
-// through the SAME Gateway (and so the SAME failoverLogGate instance)
-// within milliseconds of each other — well inside the gate's own 30s
-// window — and asserts BOTH loud lines appear.
+// TestHandleChat_Failover_404LogLine_NeverRateLimited: the 404 log line is exempt from failoverLogGate. Two
+// 404s through one Gateway inside the gate's 30s window must both log; one event cannot show this.
 func TestHandleChat_Failover_404LogLine_NeverRateLimited(t *testing.T) {
 	alphaSrv := jsonServer(http.StatusNotFound, `{"error":{"message":"not found","type":"invalid_request_error"}}`)
 	defer alphaSrv.Close()
@@ -974,16 +950,9 @@ func TestHandleChat_Failover_400_DoesNotFallThrough(t *testing.T) {
 	assert.Equal(t, int64(0), atomic.LoadInt64(&betaCalls), "beta must never be called after alpha's 400")
 }
 
-// TestHandleChat_Failover_MidStream_DoesNotFailOver_NoCorruption is the
-// regression test for THE HARD CONSTRAINT: once anything has reached the
-// client, failover must never happen and the response must never be
-// corrupted with a second, conflicting HTTP envelope — beta must never
-// be called once alpha has started writing. Would FAIL if the loop
-// checked failoverEligible before sw.wroteHeader. The response body DOES
-// carry one trailing SSE error event (finding 15 fix, review-routes.md),
-// which is not a second envelope in that sense — it is the in-stream
-// terminal signal an OpenAI-compatible client expects, appended to
-// alpha's own partial output, never beta's.
+// TestHandleChat_Failover_MidStream_DoesNotFailOver_NoCorruption: once bytes reached the client there is no
+// failover (the loop checks sw.wroteHeader first). The one trailing SSE error event is the in-stream terminal
+// signal, not a second response.
 func TestHandleChat_Failover_MidStream_DoesNotFailOver_NoCorruption(t *testing.T) {
 	const firstChunk = "data: {\"id\":\"c1\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"delta\":{\"content\":\"Hi\"}}]}\n\n"
 
@@ -1059,18 +1028,8 @@ func TestHandleChat_Failover_RequestUnhealthy_SkippedWithoutBeingCalled(t *testi
 	assert.Equal(t, int64(requestBreakerFailureThreshold+1), atomic.LoadInt64(&betaCalls))
 }
 
-// TestHandleChat_Failover_DiscoveryUnhealthy_StillTried proves discovery
-// health is never a HARD SKIP: a provider whose DISCOVERY breaker is
-// open must still be attempted, and can still serve the response, when
-// beta (the only other candidate) fails. Would FAIL if discoveryHealthy
-// were used to exclude a candidate outright, but does NOT independently
-// prove ordering (deleting the deprioritization partition in
-// orderedFailoverCandidates leaves this test passing too, since beta
-// fails either way and alpha is tried regardless of position) — the
-// ordering claim itself is covered only by
-// TestOrderedFailoverCandidates_DiscoveryUnhealthy_DeprioritizedNotDropped
-// (adversarial-review correction: this comment previously overstated
-// what this test proves).
+// TestHandleChat_Failover_DiscoveryUnhealthy_StillTried: discovery health never skips a candidate. It does
+// not prove ordering; TestOrderedFailoverCandidates_DiscoveryUnhealthy_DeprioritizedNotDropped does.
 func TestHandleChat_Failover_DiscoveryUnhealthy_StillTried(t *testing.T) {
 	alphaSrv := jsonServer(http.StatusOK, successRespBody) // alpha's CHAT endpoint works fine
 	defer alphaSrv.Close()
@@ -1468,18 +1427,9 @@ func TestHandleChat_Failover_CostGuard_PerProviderPricingOverride_RealShape(t *t
 
 // --- adversarial-review regressions (F1-F4, F6, F7) ---
 
-// TestHandleChat_Failover_F1_StreamOptionsNotLeakedAcrossCandidates is the
-// direct regression test for adversarial-review finding F1: an
-// openai-type adapter mutates req in place (chatCompletion forces
-// stream_options.include_usage=true onto it BEFORE it ever calls the
-// upstream, provider_openai.go), so reusing one shared req map across
-// candidates let a later candidate read back an earlier candidate's own
-// forced injection and misreport clientAskedUsage=true to a client that
-// never asked for streamed usage — leaking the gateway's own
-// deliberately-suppressed usage-only SSE chunk. alpha fails before ever
-// reaching the network (its own mutation to its OWN req copy still
-// happens first, exactly like the real bug), beta serves a real SSE
-// stream containing a usage-only chunk the client never asked for.
+// TestHandleChat_Failover_F1_StreamOptionsNotLeakedAcrossCandidates: the openai adapter sets
+// stream_options.include_usage on req in place, so each candidate needs its own copy, else the client gets a
+// usage chunk it did not ask for.
 func TestHandleChat_Failover_F1_StreamOptionsNotLeakedAcrossCandidates(t *testing.T) {
 	const contentChunk = "data: {\"id\":\"c1\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"delta\":{\"content\":\"Hi\"}}]}\n\n"
 	const usageOnlyChunk = "data: {\"id\":\"c1\",\"object\":\"chat.completion.chunk\",\"choices\":[],\"usage\":{\"prompt_tokens\":5,\"completion_tokens\":2}}\n\n"
@@ -1516,15 +1466,8 @@ func TestHandleChat_Failover_F1_StreamOptionsNotLeakedAcrossCandidates(t *testin
 	assert.NotContains(t, rw.buf.String(), `"prompt_tokens":5`, "a client that never asked for stream usage must never receive it, even though ALPHA's own (failed, discarded) attempt forced include_usage=true on ITS OWN copy of the request")
 }
 
-// TestHandleChat_Failover_F2_StaleSSEHeadersDoNotSurviveToPlainResponse is
-// the direct regression test for adversarial-review finding F2:
-// newSSEWriter (sse.go) stages Content-Type/Cache-Control/
-// X-Accel-Buffering on sw.Header() the moment a streaming attempt starts,
-// before any byte is written. alpha enters that streaming path (a real
-// 200 + text/event-stream response) but its connection is severed before
-// any complete SSE event is dispatched — an error, satisfying THE HARD
-// CONSTRAINT (nothing was actually WRITTEN to the client) — so failover
-// proceeds to beta, which answers a plain, non-streaming JSON body.
+// TestHandleChat_Failover_F2_StaleSSEHeadersDoNotSurviveToPlainResponse: newSSEWriter stages SSE headers
+// before any byte, so they must be cleared when the next candidate answers with plain JSON.
 func TestHandleChat_Failover_F2_StaleSSEHeadersDoNotSurviveToPlainResponse(t *testing.T) {
 	alphaSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
@@ -1564,17 +1507,9 @@ func TestHandleChat_Failover_F2_StaleSSEHeadersDoNotSurviveToPlainResponse(t *te
 	assert.Empty(t, rec.Header().Get("X-Accel-Buffering"), "alpha's staged SSE header must never survive into beta's plain JSON response")
 }
 
-// TestHandleChat_Failover_DefaultPath_PreservesPreexistingResponseHeaders is
-// the direct regression test for adversarial-review round 2's MUST-FIX
-// finding: the round-1 F2 header clear ran unconditionally, including on
-// i == 0 — the ONLY iteration the default, failover-disabled path ever
-// reaches — deleting response headers a DIFFERENT, earlier Traefik
-// middleware had already staged on the shared ResponseWriter before this
-// plugin ever ran (CORS, HSTS, request-id, ...), contradicting this
-// package's own "byte-identical to a gateway built before this field
-// existed" claim. Covers both a cache miss (the real upstream call path)
-// and a cache hit (the round-1 harness found headers survived a hit but
-// were dropped on a miss on the SAME endpoint for the SAME client).
+// TestHandleChat_Failover_DefaultPath_PreservesPreexistingResponseHeaders: clearing failed-attempt headers
+// must not delete headers that an earlier Traefik middleware set (CORS, HSTS). Covers a cache miss and a
+// cache hit.
 func TestHandleChat_Failover_DefaultPath_PreservesPreexistingResponseHeaders(t *testing.T) {
 	t.Run("cache miss", func(t *testing.T) {
 		srv := jsonServer(http.StatusOK, successRespBody)
@@ -1640,13 +1575,8 @@ func TestHandleChat_Failover_DefaultPath_PreservesPreexistingResponseHeaders(t *
 	})
 }
 
-// TestHandleChat_Failover_F3_401IsAFailure_OpensRequestHealthBreaker is the
-// direct regression test for adversarial-review finding F3: a provider
-// answering 401 to every request (a dead API key — exactly the "masking
-// a broken provider key" risk this feature exists to reduce) must
-// eventually be skipped, not retried forever. Would FAIL under the
-// reverted isTransient-based classification, since isTransient returns
-// false for any non-429 4xx.
+// TestHandleChat_Failover_F3_401IsAFailure_OpensRequestHealthBreaker: a 401 (dead key) counts as a health
+// failure, although isTransient is false for it.
 func TestHandleChat_Failover_F3_401IsAFailure_OpensRequestHealthBreaker(t *testing.T) {
 	var alphaCalls, betaCalls int64
 	alphaSrv := countingServer(http.StatusUnauthorized, `{"error":{"message":"invalid api key","type":"authentication_error"}}`, &alphaCalls)
@@ -1677,13 +1607,8 @@ func TestHandleChat_Failover_F3_401IsAFailure_OpensRequestHealthBreaker(t *testi
 	assert.Equal(t, int64(requestBreakerFailureThreshold+1), atomic.LoadInt64(&betaCalls))
 }
 
-// TestHandleChat_Failover_F4_SharedDeadlineExhausted_NeverMisattributedToNextCandidate
-// is the direct regression test for adversarial-review finding F4: alpha
-// burns the ENTIRE shared request context sleeping past its deadline;
-// beta must never be dialed at all (an attempt after the deadline is
-// already spent would fail near-instantly for a reason that has nothing
-// to do with beta's own health), never be recorded as having failed, and
-// the client-facing error must name alpha, not beta.
+// TestHandleChat_Failover_F4_SharedDeadlineExhausted_NeverMisattributedToNextCandidate: when alpha uses up
+// the shared deadline, beta is not dialed or marked failed, and the error names alpha.
 func TestHandleChat_Failover_F4_SharedDeadlineExhausted_NeverMisattributedToNextCandidate(t *testing.T) {
 	alphaSrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		time.Sleep(300 * time.Millisecond) // well past the request's own 50ms deadline below
@@ -1725,13 +1650,8 @@ func TestHandleChat_Failover_F4_SharedDeadlineExhausted_NeverMisattributedToNext
 	assert.Contains(t, logOutput, "alpha", "the error must name the provider that actually failed")
 }
 
-// TestHandleChat_Failover_F6_RetryAttemptsDoNotOpenBreakerOnOneRequest is
-// the direct regression test for adversarial-review finding F6: with
-// retry.enabled and attempts:3, ONE client request against a
-// permanently-failing provider must count as ONE outcome for the
-// request-health gate, not one per raw retry attempt — otherwise a
-// single request alone could reach requestBreakerFailureThreshold (3)
-// purely from ITS OWN internal retries.
+// TestHandleChat_Failover_F6_RetryAttemptsDoNotOpenBreakerOnOneRequest: the retries of one request count as
+// one breaker outcome, else one request reaches requestBreakerFailureThreshold (3).
 func TestHandleChat_Failover_F6_RetryAttemptsDoNotOpenBreakerOnOneRequest(t *testing.T) {
 	var alphaCalls int64
 	alphaSrv := countingServer(http.StatusInternalServerError, `{"error":{"message":"down","type":"server_error"}}`, &alphaCalls)
@@ -1761,23 +1681,9 @@ func TestHandleChat_Failover_F6_RetryAttemptsDoNotOpenBreakerOnOneRequest(t *tes
 	assert.True(t, gw.failoverHealth.healthy("alpha"), "one client request's internal retries must count as one outcome for the request-health gate, not one per raw attempt")
 }
 
-// TestHandleChat_Failover_F7_CachedFailoverResponse_NeverHitsDeadPrimary is
-// the direct regression test for adversarial-review finding F7: even
-// while alpha stays permanently broken, a SECOND identical request must
-// be served from beta's cache entry WITHOUT alpha's dead backend being
-// hit again on that second request — proving cache lookups run for
-// every candidate BEFORE any of them is attempted, not interleaved with
-// each candidate's own turn.
-// TestHandleChat_Failover_F7_CachedFailoverResponse_NeverHitsDeadPrimary is
-// the regression test for the ORIGINAL F7 complaint, fixed the way the
-// coordinator ruled it must be (adversarial-review round 2): health, not
-// an all-candidates cache pre-pass, is what keeps a genuinely dead
-// primary from being hit again. alpha fails enough consecutive REAL
-// requests to trip its own request-health breaker (requestHealthTracker,
-// failover.go) — each one also falling over to beta, whose successful
-// response gets cached after the very first request — and only THEN,
-// once alpha is excluded from the candidate list entirely, does a
-// further request reach beta's cache without alpha being dialed again.
+// TestHandleChat_Failover_F7_CachedFailoverResponse_NeverHitsDeadPrimary: after alpha's request-health
+// breaker opens, requests get beta's cached response without dialing alpha. Health does this, not a cache
+// pre-pass over all candidates.
 func TestHandleChat_Failover_F7_CachedFailoverResponse_NeverHitsDeadPrimary(t *testing.T) {
 	var alphaCalls, betaCalls int64
 	alphaSrv := countingServer(http.StatusInternalServerError, `{"error":{"message":"down","type":"server_error"}}`, &alphaCalls)
@@ -1823,17 +1729,8 @@ func TestHandleChat_Failover_F7_CachedFailoverResponse_NeverHitsDeadPrimary(t *t
 	assert.Equal(t, int64(1), atomic.LoadInt64(&betaCalls))
 }
 
-// TestHandleChat_Failover_HealthyPrimaryNeverServedFromAnotherCandidatesCache
-// is the direct regression test for adversarial-review round 2, finding
-// 2: the round-1 F7 pre-pass checked every candidate's cache before
-// attempting any of them, which silently substituted a DIFFERENT
-// candidate's cached response while the actual primary was perfectly
-// healthy — proven: alpha healthy and serving a distinct body, never
-// called, the client instead got beta's stale cached body with
-// X-Llmgw-Cache: hit and no "failing over" log line at all. beta's cache
-// entry here is planted directly (simulating a real entry left over
-// from an EARLIER, unrelated failover event, now stale) while alpha has
-// never failed — a fresh request must reach alpha for real.
+// TestHandleChat_Failover_HealthyPrimaryNeverServedFromAnotherCandidatesCache: a healthy primary must be
+// called even when a later candidate has a cached response (planted here).
 func TestHandleChat_Failover_HealthyPrimaryNeverServedFromAnotherCandidatesCache(t *testing.T) {
 	const alphaRespBody = `{"id":"chatcmpl-alpha","object":"chat.completion","model":"shared","choices":[{"index":0,"message":{"role":"assistant","content":"from alpha"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1}}`
 
@@ -1944,18 +1841,9 @@ func TestHandleChat_Failover_DefaultConfig_ByteIdenticalToPreFailover(t *testing
 	assert.Equal(t, int64(0), atomic.LoadInt64(&betaCalls), "beta must never be called when failover was never opted into")
 }
 
-// TestHandleChat_Failover_DisabledPath_NeverTouchesRequestHealthTracker is
-// the direct regression test for adversarial-review round 2, finding 3:
-// on the disabled path (single candidate, the common case for most
-// deployments) g.failoverHealth.record was still called unconditionally,
-// taking requestHealthTracker's tracker-wide mutex (stateFor's t.mu) on
-// EVERY metered request even though that state is never READ on this
-// path at all (orderedFailoverCandidates' own early return never calls
-// healthy() when disabled) — dead work plus a new global contention
-// point. Proven the only way observable from outside the package: the
-// tracker's internal per-provider state must never even be CREATED for
-// a provider whose every request goes through the disabled path,
-// including one that fails.
+// TestHandleChat_Failover_DisabledPath_NeverTouchesRequestHealthTracker: with failover off nothing reads
+// health, so recording it would only add a global mutex to every request. The test checks that no tracker
+// state is created.
 func TestHandleChat_Failover_DisabledPath_NeverTouchesRequestHealthTracker(t *testing.T) {
 	srv := jsonServer(http.StatusInternalServerError, `{"error":{"message":"down","type":"server_error"}}`)
 	defer srv.Close()
@@ -2036,10 +1924,7 @@ func TestHandleChat_Failover_ContextDeadlineExceeded_RecordsRequestHealthFailure
 	}
 	cfg.Groups = map[string]*GroupConfig{"default": {}}
 	cfg.Users = &UsersConfig{Inline: []*UserConfig{{Name: "alice", Group: "default", APIKey: "sk-alice", Limits: &LimitsConfig{}}}}
-	// Explicitly opt in: request-health is only ever recorded while
-	// failover is enabled (adversarial-review round 2, finding 3 — it
-	// is never READ on the disabled path, so recording it there was
-	// dead work and a needless global-mutex hit on every request).
+	// Opt in: request health is recorded only with failover enabled.
 	yes := true
 	cfg.Failover = FailoverConfig{Enabled: &yes}
 	next := http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})

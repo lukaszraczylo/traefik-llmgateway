@@ -44,8 +44,7 @@ func (w *noFlushResponseWriter) Header() http.Header         { return w.header }
 func (w *noFlushResponseWriter) Write(b []byte) (int, error) { return w.body.Write(b) }
 func (w *noFlushResponseWriter) WriteHeader(int)             {}
 
-// recordingFlusher is a bare http.Flusher used to pin flushWriter's
-// flush-after-every-write contract independent of any io.Writer.
+// recordingFlusher counts flushes.
 type recordingFlusher struct{ flushed int }
 
 func (f *recordingFlusher) Flush() { f.flushed++ }
@@ -254,12 +253,7 @@ func TestReadSSE_StripsLeadingBOM(t *testing.T) {
 	}
 }
 
-// TestReadSSE_LoneCRLineEndings proves a stream using ONLY "\r" as its
-// line terminator (finding 3, review-routes.md) is parsed into the same
-// events a "\n"-terminated stream would produce. bufio.ScanLines, the
-// previous split function, left a lone "\r" embedded in the line's own
-// content instead of ending it, so a CR-only stream parsed as one giant
-// line instead of the two events here.
+// TestReadSSE_LoneCRLineEndings: a lone "\r" ends a line.
 func TestReadSSE_LoneCRLineEndings(t *testing.T) {
 	raw := "event: message\rdata: first\r\rdata: second\r\r"
 
@@ -342,14 +336,8 @@ func TestReadSSE_CRLFSplitAcrossReads(t *testing.T) {
 	}
 }
 
-// TestSSEWriter_WriteData_EncodesLoneCR proves a payload containing a raw
-// "\r" — including the exact upstream shape finding 3 (review-routes.md)
-// named, `{"a":1}\r\revent: evil\rdata: injected` — is re-encoded as a
-// sequence of clean "data: "-prefixed lines joined by "\n" alone, with no
-// raw "\r" reaching the wire: a spec-conforming EventSource client treats
-// a lone "\r" as its own line terminator, so any "\r" left unencoded here
-// could be reinterpreted by that client as extra, attacker-chosen
-// "event:"/"data:" lines this gateway never intended to send.
+// TestSSEWriter_WriteData_EncodesLoneCR: a raw "\r" must not reach the wire, or a client reads it as a line
+// end and takes injected "event:" or "data:" lines.
 func TestSSEWriter_WriteData_EncodesLoneCR(t *testing.T) {
 	w := newRecordingResponseWriter()
 	s := newSSEWriter(w)
@@ -385,15 +373,8 @@ func TestSSEWriter_WriteData_CRLFCollapsesToOneTerminator(t *testing.T) {
 	}
 }
 
-// TestReadSSE_WriteData_Roundtrip_NoRawCRInjectionSurvives is the
-// end-to-end regression for finding 3 (review-routes.md): the exact
-// malicious upstream shape from the review's own probe —
-// `data: {"a":1}\r\revent: evil\rdata: injected\n\n` — must neither
-// collapse into one giant misread line on the read side, nor leak a raw
-// "\r" back out on the write side, once both readSSE (scanSSELines) and
-// writeData (splitSSELines) apply their own finding-3 fixes.
-// openaiAdapter.forwardStream is exactly this readSSE-then-writeData
-// pipeline in production.
+// TestReadSSE_WriteData_Roundtrip_NoRawCRInjectionSurvives runs the readSSE-then-writeData pipeline of
+// forwardStream on an injection payload.
 func TestReadSSE_WriteData_Roundtrip_NoRawCRInjectionSurvives(t *testing.T) {
 	raw := "data: {\"a\":1}\r\revent: evil\rdata: injected\n\n"
 	w := newRecordingResponseWriter()

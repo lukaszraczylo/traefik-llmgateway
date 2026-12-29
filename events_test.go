@@ -185,15 +185,8 @@ func TestRecordUpstreamEvent_Classification(t *testing.T) {
 		Host:   "openai.invalid",
 	}).String()
 
-	// credentialAndKeyBaseURL additionally carries a "?key=" query
-	// parameter — the timeout branch's own risk (verify-dash-backend.md
-	// finding 2): before this fix only the generic (502) branch ran
-	// lastErr through sanitizeProviderErr, so a timeout error embedding
-	// this same base URL leaked BOTH the userinfo and any query-string
-	// credential riding it (net/http embeds the dialed URL verbatim in a
-	// *url.Error on a context-deadline failure). A separate provider
-	// ("openai-keyed") carries this BaseURL so the existing "openai"
-	// cases above are unaffected.
+	// This base URL also carries a "?key=" credential: a timeout error embeds the dialed URL, so both userinfo
+	// and query must be scrubbed. A separate provider keeps the "openai" cases unaffected.
 	credentialAndKeyBaseURL := (&url.URL{
 		Scheme:   "https",
 		User:     url.UserPassword("secretuser", "secretpass"),
@@ -243,13 +236,8 @@ func TestRecordUpstreamEvent_Classification(t *testing.T) {
 			wantMsgHas: "connection refused",
 		},
 		{
-			// Finding 2 fix (verify-dash-backend.md): a *url.Error
-			// wrapping context.DeadlineExceeded — net/http's own shape
-			// for a context-deadline failure mid-dial — used to skip
-			// sanitizeProviderErr entirely on the timeout branch, so
-			// BOTH the userinfo (secretuser:secretpass@) and the
-			// "?key=" query credential embedded in the dialed URL
-			// leaked verbatim into the event feed.
+			// A *url.Error around DeadlineExceeded takes the timeout branch, which must sanitize too: it embeds
+			// userinfo and the "?key=" credential.
 			name:       "timeout: *url.Error wrapping DeadlineExceeded, userinfo and ?key= scrubbed",
 			provider:   "openai-keyed",
 			err:        &url.Error{Op: "Get", URL: credentialAndKeyBaseURL + "/v1/chat/completions", Err: context.DeadlineExceeded},
@@ -757,18 +745,9 @@ func TestAdminEvents_Degraded_OnLRangeError(t *testing.T) {
 	}
 }
 
-// TestAdminEvents_Latched_SkipsLRANGE proves GET /admin/api/events answers
-// from the local ring (source "replica", Degraded true) WITHOUT ever
-// issuing LRANGE while the limiter's own store-down latch (limits.go's
-// storeLatched) is open — item 3 fix (verify-dash-backend.md's lower-
-// severity observation): before this fix, every admin poll during a
-// store outage still paid LRANGE's own respCallTimeout before falling
-// back, exactly like recordEvent already avoids paying for its own
-// Redis mirror push while latched. The fake Redis server is scripted to
-// answer LRANGE SUCCESSFULLY with a distinguishable fixture event, so a
-// wrongly-issued LRANGE call would surface as source "redis" carrying
-// that fixture — not silently indistinguishable from the correct skip,
-// which also happens to report source "replica"/Degraded true.
+// TestAdminEvents_Latched_SkipsLRANGE: while the store-down latch is open, events come from the local ring
+// without LRANGE, which would cost respCallTimeout on each poll. The fake server answers LRANGE with a marker
+// event, so a wrong call shows as source "redis".
 func TestAdminEvents_Latched_SkipsLRANGE(t *testing.T) {
 	t.Parallel()
 	fixture := gatewayEvent{

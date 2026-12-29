@@ -635,26 +635,9 @@ func TestEscapeLabelValue(t *testing.T) {
 	}
 }
 
-// TestEscapeLabelValue_InvalidUTF8_InjectiveAndValidUTF8 is the
-// mutation-proofing test for the two-round rewrite (review fixes,
-// adversarial verification 2026-08-23, round 2 correcting round 1):
-//
-//   - Round 1 fixed a rune-oriented `for _, r := range s` implementation,
-//     which decodes invalid UTF-8 to U+FFFD and is therefore NOT
-//     injective: "u\x80" and "u\x81" both render as "u�", colliding two
-//     distinct scope_id values onto one series (a duplicate series).
-//   - Round 1's own fix (copying an invalid byte through raw) achieved
-//     injectivity but broke the OTHER required property: the OUTPUT is
-//     then itself invalid UTF-8. Measured against prometheus/prometheus's
-//     real scrape parser (promparse.go) this round: that is FATAL — the
-//     scrape errors out entirely (target reported DOWN), which is worse
-//     than a duplicate series (measured non-fatal against scrape.go:
-//     dropped, target stays up). Round 1's own doc comment asserted the
-//     opposite — that a duplicate series is what takes a target down —
-//     which was the wrong premise, corrected here.
-//
-// This test pins both properties at once, since a fix for either one
-// alone (as both prior rounds separately proved) is not sufficient.
+// TestEscapeLabelValue_InvalidUTF8_InjectiveAndValidUTF8: escaping must be injective and give valid UTF-8. A
+// rune loop maps different bytes to U+FFFD (duplicate series); copying raw bytes makes Prometheus fail the
+// whole scrape.
 func TestEscapeLabelValue_InvalidUTF8_InjectiveAndValidUTF8(t *testing.T) {
 	t.Parallel()
 	a := escapeLabelValue("u\x80")
@@ -930,34 +913,9 @@ func TestMetrics_ProviderHealthy_ReflectsOpenBreaker(t *testing.T) {
 
 // --- store outage: skip, never fabricate a zero ---
 
-// TestMetrics_StoreDown_SkipsRatherThanFabricatesZero is the mutation-
-// proofing test for every `if su.storeDown { continue }` /
-// `if mc.storeDown { continue }` guard in metrics.go: deleting any of
-// them makes this test fail. Forces the SAME limiter every family in
-// this file reads from into a store outage — a real, configured store
-// (alwaysErrStore, routes_unified_test.go's own stub) that errors on
-// every call — then asserts every store-backed family emits NO samples
-// at all rather than a fabricated 0 (review fix, adversarial
-// verification 2026-08-23: without the guards, a Redis blip reads as a
-// hard 0 mid-outage, then jumps back to the real total on recovery —
-// Prometheus treats that as a counter reset followed by a spurious
-// full-total "increase").
-//
-// Deliberately does NOT touch gw.limiter.failOpen (round 2, adversarial
-// verification 2026-08-23): newConfiguredLimiter (llmgateway.go)
-// defaults it to true, and a round-1 version of this test hand-set it
-// to false, which meant the suite only ever exercised the fail-CLOSED
-// path — the one case where storeGetMulti's own ok=false already made
-// the bug impossible to miss. The actual production default (failOpen
-// true) silently read zeros from the empty in-process fallback and
-// reported ok=true, bypassing every storeDown guard in this file
-// entirely; that is the path this test now pins, matching
-// limiter.configuredStoreDown's own doc comment (limits.go).
-//
-// llmgateway_provider_healthy is deliberately excluded from the "must be
-// absent" list: it comes from the in-process discovery breaker, never
-// the counterStore, so a store outage must NOT affect it — asserted
-// present here for exactly that reason.
+// TestMetrics_StoreDown_SkipsRatherThanFabricatesZero: during a store outage store-backed families emit no
+// samples, since a zero reads as a counter reset. failOpen stays at its default (true), the path that once
+// read zeros from the memory fallback. llmgateway_provider_healthy stays present: it is in process.
 func TestMetrics_StoreDown_SkipsRatherThanFabricatesZero(t *testing.T) {
 	t.Parallel()
 	cfg := newMetricsTestConfig()
@@ -1168,22 +1126,8 @@ func TestMetrics_PruneRejectionsAfterReload_EndToEnd(t *testing.T) {
 	}
 }
 
-// TestServeHTTP_PruneRejectionsOnlyAfterRealReload is the mutation-
-// proofing counterpart to TestMetrics_PruneRejectionsAfterReload_
-// EndToEnd above: that test proves pruning DOES happen on a real
-// reload; this one proves it does NOT happen otherwise (review fix,
-// adversarial verification 2026-08-23 — replacing `if g.auth.
-// maybeReload() { g.pruneRejectionsAfterReload() }` in ServeHTTP
-// (llmgateway.go) with two unconditional statements survived the whole
-// suite until this test existed).
-//
-// newMetricsTestConfig configures no Users.File at all, so authStore.
-// maybeReload's very first check (usersFile == nil) makes it return
-// false on every one of the 200 requests below — a real reload never
-// happens. Seeds a rejection entry for "ghost", a name that is not any
-// currently active user: pruneRejectionsAfterReload would delete it
-// (it is not in authStore's own snapshot) the instant it ever ran, so
-// its survival after 200 ordinary requests is the pinned guarantee.
+// TestServeHTTP_PruneRejectionsOnlyAfterRealReload: without users.file no reload happens, so a rejection
+// entry for the unknown "ghost" must survive 200 requests.
 func TestServeHTTP_PruneRejectionsOnlyAfterRealReload(t *testing.T) {
 	t.Parallel()
 	cfg := newMetricsTestConfig()
@@ -1426,20 +1370,8 @@ func TestMetrics_LatencyHistogram_StreamingAndNonStreaming_DistinctLabelSets(t *
 	}
 }
 
-// TestMetrics_LatencyHistogram_ModelLabel_DistinctMetricName_NoDoubleCount
-// is the M4 regression test: recordLatency dual-writes one observation
-// into both the always-on (provider, streaming) key and, when
-// ModelLabel is on and model is known, the (provider, streaming, model)
-// key — the SAME underlying request. Before the fix both writes rendered
-// under the identical metric name "llmgateway_upstream_duration_seconds",
-// so summing that one family over all its label sets counted the single
-// request twice. This asserts the always-on family's own series never
-// carries a "model" label at all (so it cannot combine with the
-// model-labeled write under one name/aggregation) and that the
-// model-labeled write instead lands under the distinct
-// "llmgateway_upstream_model_duration_seconds" family, each family's own
-// _count summing to exactly 1 — the true number of requests observed —
-// rather than 2.
+// TestMetrics_LatencyHistogram_ModelLabel_DistinctMetricName_NoDoubleCount: one request is written to the
+// provider series and the model series, so the two need distinct family names, else a sum counts it twice.
 func TestMetrics_LatencyHistogram_ModelLabel_DistinctMetricName_NoDoubleCount(t *testing.T) {
 	t.Parallel()
 	cfg := newMetricsTestConfig()
@@ -1775,7 +1707,7 @@ func TestMetrics_TargetHealthy_UnaffectedByStoreOutage(t *testing.T) {
 	assertSample(t, samples, "llmgateway_target_healthy", map[string]string{"kind": "mcp", "target": "alpha"}, "1")
 }
 
-// --- admin-redesign WP-A: latencyBucketIndex ---
+// --- latencyBucketIndex ---
 
 // TestLatencyBucketIndex_BoundaryValuesAndOverflow pins latencyBucketIndex
 // (the helper accountWith's own opt-in per-bucket latency counters share

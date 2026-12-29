@@ -47,14 +47,7 @@ func TestPipelineMutates_LPUSH(t *testing.T) {
 	}
 }
 
-// encodeCommand renders args as a RESP2 command array:
-// "*N\r\n$len\r\narg\r\n..." for each arg — encodeCommands' (resp.go)
-// single-command special case. No production call site needs a
-// one-command string result on its own (every real caller batches
-// through encodeCommands), so this stays as a test-only helper
-// (admin-redesign WP-G cleanup) purely to keep TestEncodeCommand's
-// single-command wire-format pin readable without a slice-of-slice
-// literal at every call site.
+// encodeCommand is the one-command form of encodeCommands, for TestEncodeCommand.
 func encodeCommand(args []string) string {
 	return string(encodeCommands([][]string{args}))
 }
@@ -710,7 +703,7 @@ func TestRESPClient_HungServer_BoundedByCallDeadline(t *testing.T) {
 	}
 }
 
-// --- setEx / getBytes: the response cache's RESP primitives (task 2) ---
+// --- setEx and getBytes: the response cache's RESP primitives ---
 
 // TestRESPClient_SetEx_SendsSETWithEXAndWholeSeconds asserts setEx frames
 // the command as "SET key val EX seconds", rounding a sub-second ttl up to
@@ -935,9 +928,7 @@ func (c fakeConn) SetDeadline(time.Time) error {
 func (fakeConn) SetReadDeadline(time.Time) error  { return nil }
 func (fakeConn) SetWriteDeadline(time.Time) error { return nil }
 
-// closeCountingConn wraps fakeConn, incrementing *count on every Close
-// call — used to prove a method actually closed a connection, not just
-// forgot about (or merely drained a channel referencing) it.
+// closeCountingConn counts Close calls.
 type closeCountingConn struct {
 	fakeConn
 	count *int
@@ -1408,10 +1399,8 @@ func TestRESPClient_PoolServesConcurrentCallersWithoutSerializing(t *testing.T) 
 	assert.Equal(t, []string{"1", "2"}, results)
 }
 
-// TestRESPClient_Close_DrainsAndClosesIdleConnections is the review fix
-// (Should-Fix 4, 2026-08-2x): Close must actually close every idle
-// pooled connection (not merely forget about it) and leave the pool
-// empty.
+// TestRESPClient_Close_DrainsAndClosesIdleConnections: Close closes every idle connection and empties the
+// pool.
 func TestRESPClient_Close_DrainsAndClosesIdleConnections(t *testing.T) {
 	closed := 0
 	c := newRESPClientPool("127.0.0.1:0", "", 0, 3)

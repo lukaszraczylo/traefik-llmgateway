@@ -200,15 +200,9 @@ func TestRedactSecretString_Table(t *testing.T) {
 	}
 }
 
-// TestSanitizeBaseURL_ParseFailure_NeverLeaksRawValue is P5 (admin
-// dashboard redesign verify round): sanitizeBaseURL used to return raw
-// verbatim whenever url.Parse failed, on the theory that a value failing
-// to parse "names no scheme/host/userinfo net/url can identify" — true
-// for genuine garbage, but url.Parse fails on plenty of real-looking URLs
-// too. Two real vectors: a password containing an unescaped '/' (net/url
-// reads the remainder as an invalid port) and a malformed '%' escape
-// anywhere in the string. Both used to leak the embedded credential
-// verbatim; both must now return the fixed placeholder instead.
+// TestSanitizeBaseURL_ParseFailure_NeverLeaksRawValue: url.Parse fails on some real URLs (an unescaped '/' in
+// the password, a bad '%' escape), so the failure path must return the placeholder, never the raw value with
+// its credential.
 func TestSanitizeBaseURL_ParseFailure_NeverLeaksRawValue(t *testing.T) {
 	t.Parallel()
 	cases := []struct {

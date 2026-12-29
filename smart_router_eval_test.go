@@ -259,7 +259,7 @@ func TestScoreV2NeverBelowV1Fixtures(t *testing.T) {
 	}
 }
 
-// BenchmarkSmartRouterFixtures decides every fixture once per iteration; ns/op divided by the fixture count is the per-decision cost.
+// BenchmarkSmartRouterFixtures decides every fixture once per iteration; divide ns/op by the fixture count.
 func BenchmarkSmartRouterFixtures(b *testing.B) {
 	fixtures := loadRouterFixtures(b)
 	for _, classifier := range []string{smartClassifierV1, smartClassifierV2} {

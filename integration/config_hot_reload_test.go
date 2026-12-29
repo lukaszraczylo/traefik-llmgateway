@@ -111,31 +111,10 @@ func sameModelIDSet(a, b map[string]bool) bool {
 // enough evidence the config has actually stopped changing.
 const settleConsecutivePolls = 3
 
-// settleToBaseline polls GET /v1/models (roughly 1s apart) until it
-// observes baseline's exact model id set on settleConsecutivePolls
-// consecutive polls, or bound elapses without ever reaching that streak;
-// it returns whether it settled.
-//
-// TestConfigHotReload's cleanup calls this unconditionally, on both
-// outcomes of the earlier alias poll. On the fired path it is a real
-// guard: two rebuilds are known to have been triggered (the original
-// add, then this cleanup's own restore), and settling confirms both
-// landed before cleanup returns. On the skip path it is best effort
-// only — if the original add's rebuild is still pending past the 30s
-// alias-poll bound, or never fires at all, no amount of polling here can
-// prove that; it can only improve the odds that a still-in-flight
-// rebuild resolves before this test hands control back.
-//
-// Waiting here is still required on the skip path, not a no-op: an
-// earlier version of this cleanup polled only for the injected alias to
-// DISAPPEAR, which trivially and instantly "succeeded" on that path (the
-// alias was never live, so "not present" was already true on the first
-// check) — a guaranteed-zero-wait bug, found when it raced
-// TestUsersFileHotReload's own non-atomic write to users.json during
-// verification: a rebuild this test's own restore triggered landed
-// later, mid-write, read a torn file, and failed plugin construction
-// outright — a global 404 outage until an unrelated later config change
-// triggered a successful rebuild.
+// settleToBaseline polls GET /v1/models until the baseline model set shows on settleConsecutivePolls polls in
+// a row, or the bound passes. Cleanup must wait like this: waiting only for the alias to disappear succeeds
+// at once if it never appeared, and a late rebuild can then read a half-written users.json and break the
+// plugin for every route. If the first rebuild is still pending, this only lowers the risk.
 func settleToBaseline(baseURL, apiKey string, baseline map[string]bool, bound time.Duration) bool {
 	consecutive := 0
 	deadline := time.Now().Add(bound)

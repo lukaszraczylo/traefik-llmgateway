@@ -203,8 +203,7 @@ func TestBuildEntry_SingleGroupNoPersonalGrant_ReusesSharedGroupPointer(t *testi
 	}
 }
 
-// --- LOW (review round 3): personalGrantAllowsPath's own "borrow the
-// primary group's paths" rule, isolated and mutation-checked ---
+// --- personalGrantAllowsPath: borrowing the primary group's paths ---
 
 // TestGroup_PersonalGrantAllowsPath_BorrowsPrimaryGroupPaths proves the
 // personal grant's own path authorization borrows the PRIMARY member
@@ -233,8 +232,7 @@ func TestGroup_PersonalGrantAllowsPath_NoPersonalGrant_ReturnsFalse(t *testing.T
 	}
 }
 
-// --- LOW-7 (review round 2): test-gap coverage for rules the suite
-// stayed green about even after they were reverted ---
+// --- personal grant rules ---
 
 // TestUnionOrAll_AnyEmptyList_AllowsAll pins unionOrAll's own contract:
 // ONE empty list among several already means "matches anything"
@@ -353,14 +351,9 @@ func TestEffectiveGroup_AgentsUnion_BothRestricted_ConcatenatesPatterns(t *testi
 	}
 }
 
-// TestNewAuthStore_ModelsOnlyPersonalGrant_ReturnsConstructorError is
-// MEDIUM-5's regression (review round 2): a personal grant with Models
-// set but Providers left empty means "any provider" (matchesGlob's own
-// empty-means-all contract) combined with a model restriction — which
-// silently reaches EVERY configured provider, not just the ones the user's
-// group(s) already cover, and passes the passthrough provider gate for
-// any provider too. This must be rejected at construction, naming the
-// user, rather than silently granted.
+// TestNewAuthStore_ModelsOnlyPersonalGrant_ReturnsConstructorError: personal models without providers would
+// mean any provider, past what the user's groups cover, and pass the passthrough provider gate. Construction
+// must fail and name the user.
 func TestNewAuthStore_ModelsOnlyPersonalGrant_ReturnsConstructorError(t *testing.T) {
 	cfg := &Config{
 		Providers: map[string]*ProviderConfig{"openai": {Type: "openai", APIKey: "k"}},
@@ -430,10 +423,8 @@ func TestAuthStore_Snapshot_MultiGroupUser_ListsAllGroupsAndCountsEachMember(t *
 	}
 }
 
-// TestAuthStore_Snapshot_SourceInlineVsFile (admin dashboard redesign,
-// WP-B) pins userSummary.source: an inline user reports "inline", and a
-// file-sourced user — even one that overrides an inline user of the same
-// name (replaceFileUsers' own doc comment) — reports "file".
+// TestAuthStore_Snapshot_SourceInlineVsFile pins userSummary.source: a file user reports "file" even when it
+// overrides an inline user of the same name.
 func TestAuthStore_Snapshot_SourceInlineVsFile(t *testing.T) {
 	cfg := &Config{
 		Providers: map[string]*ProviderConfig{"openai": {Type: "openai", APIKey: "k"}},
@@ -467,11 +458,8 @@ func TestAuthStore_Snapshot_SourceInlineVsFile(t *testing.T) {
 	}
 }
 
-// TestAuthStore_Snapshot_AdminAndPersonalGrant (admin dashboard redesign,
-// WP-B) pins userSummary.admin and personalProviders/personalModels: a
-// user with no personal grant reports both nil; a user with one reports
-// exactly its own Providers/Models, not the member group's resolved
-// access.
+// TestAuthStore_Snapshot_AdminAndPersonalGrant pins admin and the personal providers/models: only the user's
+// own grant, never the groups' access.
 func TestAuthStore_Snapshot_AdminAndPersonalGrant(t *testing.T) {
 	cfg := &Config{
 		Providers: map[string]*ProviderConfig{"openai": {Type: "openai", APIKey: "k"}},
@@ -510,10 +498,7 @@ func TestAuthStore_Snapshot_AdminAndPersonalGrant(t *testing.T) {
 	}
 }
 
-// TestAuthStore_Snapshot_GroupPassthroughPaths (admin dashboard redesign,
-// WP-B) pins groupSummary.passthroughPaths: carried through unchanged
-// from GroupConfig.PassthroughPaths, cloned (not aliased) like the other
-// access-list fields.
+// TestAuthStore_Snapshot_GroupPassthroughPaths pins that passthroughPaths is carried through as a copy.
 func TestAuthStore_Snapshot_GroupPassthroughPaths(t *testing.T) {
 	cfg := &Config{
 		Providers: map[string]*ProviderConfig{"openai": {Type: "openai", APIKey: "k"}},
@@ -736,18 +721,9 @@ func TestGroup_AllowsPassthroughPath_Glob(t *testing.T) {
 	}
 }
 
-// TestGroup_AllowsPassthroughPath_RejectsEncodedSlashBypass is the
-// security review finding 3 regression test (round 3, 2026-08-22): a
-// glob of ["v1/*"] (one wildcard segment) must not be defeated by
-// encoding the "/" that would otherwise split the candidate into a
-// second segment. Before this fix, matchesGlob ran against the escaped
-// form directly, so path.Match("v1/*", "v1/fine_tuning%2Fjobs") reported
-// true — the escaped rest looks like exactly two segments to path.Match,
-// same as the decoded intent, but MEASURED to actually still match
-// because "%2Fjobs" contains no literal "/" for the glob to split on
-// differently — while an upstream that itself decodes %2F would read the
-// same rest as "v1/fine_tuning/jobs", a THREE-segment path "v1/*" was
-// never meant to authorize.
+// TestGroup_AllowsPassthroughPath_RejectsEncodedSlashBypass: "v1/*" must not authorize
+// "v1/fine_tuning%2Fjobs". path.Match sees no "/" in "%2F", but an upstream that decodes it serves a
+// three-segment path.
 func TestGroup_AllowsPassthroughPath_RejectsEncodedSlashBypass(t *testing.T) {
 	grp := &group{name: "eng", passthroughPaths: []string{"v1/*"}}
 	if grp.allowsPassthroughPath("v1/fine_tuning%2Fjobs") {
@@ -862,13 +838,8 @@ func TestAuthStore_ReplaceFileUsers_UnknownGroup_ReturnsError(t *testing.T) {
 	}
 }
 
-// TestAuthStore_ReplaceFileUsers_NilElement_ReturnsErrorNotPanic is the
-// regression for a nil *UserConfig slice element reaching buildEntry. This
-// path is reachable at runtime: json.Unmarshal of a `null` array element
-// into []*UserConfig yields a nil entry, and the config-reload path (Task 4)
-// that calls replaceFileUsers is NOT wrapped by recoverPanic — that guard
-// only covers ServeHTTP. An unguarded nil dereference here would take down
-// the whole process instead of failing one reload.
+// TestAuthStore_ReplaceFileUsers_NilElement_ReturnsErrorNotPanic: a JSON null user decodes to a nil entry,
+// and the reload path is outside recoverPanic, so a panic would kill the process.
 func TestAuthStore_ReplaceFileUsers_NilElement_ReturnsErrorNotPanic(t *testing.T) {
 	a, err := newAuthStore(testAuthCfg())
 	if err != nil {
@@ -954,14 +925,8 @@ func TestAuthStore_ReplaceFileUsers_ConcurrentWritersAndReaders(t *testing.T) {
 	}
 }
 
-// TestAuthStore_Identify_NotBlockedByBuildMu is the regression for the
-// Task-4 lock split: replaceFileUsers's writer-serialization lock (buildMu)
-// must be independent from the reader lock (mu) that identify uses. The
-// prior implementation held mu for the whole rebuild, which would stall
-// every identify call for as long as a reload's build phase (including
-// resolveSecret's potentially slow file-backed reads) took. Holding buildMu
-// externally here simulates "a rebuild's build phase is in progress" — a
-// correct identify must not need buildMu at all.
+// TestAuthStore_Identify_NotBlockedByBuildMu: identify must not take buildMu, else every request stalls while
+// a reload resolves secrets. The test holds buildMu to simulate a rebuild.
 func TestAuthStore_Identify_NotBlockedByBuildMu(t *testing.T) {
 	a, err := newAuthStore(testAuthCfg())
 	if err != nil {
@@ -1007,16 +972,9 @@ func TestClientIP_MalformedRemoteAddr_UsedAsIs(t *testing.T) {
 	}
 }
 
-// TestAuthStore_Identify_ValidKeyAlwaysSucceeds_EvenWhenIPThrottled is the
-// core regression for security review round 2's critical finding 1: this
-// plugin runs as a Traefik middleware behind a Kubernetes Service — with
-// externalTrafficPolicy: Cluster, r.RemoteAddr is the NODE's own SNAT
-// address, shared by every external caller reaching that node, not a
-// per-tenant one. The prior revision of identify checked the per-IP
-// throttle BEFORE verifying the key, so 20 failed requests from anywhere
-// sharing that node locked out every legitimate tenant too. After well
-// past authFailureLimit failed attempts from one source IP, a SUBSEQUENT
-// VALID key from that EXACT same IP must still succeed immediately.
+// TestAuthStore_Identify_ValidKeyAlwaysSucceeds_EvenWhenIPThrottled: behind a Kubernetes Service all callers
+// of a node can share one SNAT address, so the key is checked before the IP throttle. A valid key from a
+// throttled IP must succeed.
 func TestAuthStore_Identify_ValidKeyAlwaysSucceeds_EvenWhenIPThrottled(t *testing.T) {
 	a, err := newAuthStore(testAuthCfg()) // inline user "a" / sk-secret, group eng
 	if err != nil {
@@ -1136,11 +1094,8 @@ func TestAuthFailureTracker_WindowExpiry(t *testing.T) {
 	}
 }
 
-// TestAuthFailureTracker_BoundsMemoryViaRotation is the regression for
-// security review round 2's important finding 1: the tracker must never
-// grow past 2×authFailureMapCap total entries — filling it past
-// authFailureMapCap distinct IPs must trigger an O(1) generation
-// rotation, not unbounded growth.
+// TestAuthFailureTracker_BoundsMemoryViaRotation: the tracker holds at most 2 x authFailureMapCap entries, by
+// O(1) generation rotation.
 func TestAuthFailureTracker_BoundsMemoryViaRotation(t *testing.T) {
 	now := time.Unix(1_700_000_000, 0)
 	tr := newAuthFailureTracker(func() time.Time { return now })

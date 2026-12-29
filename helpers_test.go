@@ -5,25 +5,8 @@ import (
 	"time"
 )
 
-// This file holds test-only helpers for limits.go functions that
-// admin-redesign WP-G's deadcode cleanup removed from production: every
-// production call site was rewritten to call the more general
-// replacement directly (accountWith, countTargetRequestsBy/
-// countTargetRequestBy, admin.go's chunkedModelSpanTotals/
-// chunkedModelSpanTotalsMulti), leaving these exact shapes reachable only
-// from tests. Moving them here — same signatures, same bodies — keeps
-// `deadcode ./...` clean (they are gone from the production build graph)
-// while `deadcode -test ./...` stays clean too (tests still call them
-// directly) and every pre-existing test keeps its original coverage of
-// the behavior these names document.
-//
-// storeIncrBy/storeGet/incrCounter below are a separate, older instance
-// of the identical pattern (counterStore's own doc comment, limits.go:
-// "counterStore had single-key incrBy/get methods until the 2026-09
-// deadcode audit ... the tests that needed a single-key call now build a
-// one-entry incrMulti batch or a one-key getMulti read instead (see
-// helpers_test.go ...)"), naming this exact file as their home;
-// this pass fills that gap.
+// Test-only helpers for limiter operations that production does through more general calls. They live here so
+// that deadcode reports them in neither the production nor the test build.
 
 // enforceTTLFor returns the minimum TTL window's own counter must stay
 // alive for to enforce correctly — see clampTTL's own doc comment
@@ -72,15 +55,8 @@ func (l *limiter) countTargetRequest(kind, id string) {
 	l.countTargetRequests([]limitScope{{kind: kind, id: id}})
 }
 
-// modelSpanTotals reads span counter buckets per id, positionally
-// (result[i] is the sum for ids[i]) — a single-metric convenience over
-// the production spanTotalsMulti reader (limits.go; P12 fix, admin
-// dashboard redesign verify round: this used to be its own separate
-// unchunked implementation, exercising nothing chunkedModelSpanTotals
-// (admin.go) actually runs in production — spanTotalsMulti is now the
-// ONE production reader both call). Kept here as a test convenience
-// purely so limits_test.go's many single-metric call sites did not all
-// need rewriting to unpack spanTotalsMulti's [][]int64 by hand.
+// modelSpanTotals reads span totals for one metric, result[i] for ids[i], through the production
+// spanTotalsMulti.
 func (l *limiter) modelSpanTotals(ids []string, metric, window string, now time.Time, span int) ([]int64, bool) {
 	out, ok := l.spanTotalsMulti(kindModel, ids, []string{metric}, window, now, span, 0)
 	if !ok {
@@ -190,15 +166,7 @@ func (l *limiter) getCounter(kind, id, metric, window string, now time.Time) (in
 	return l.storeGet(key)
 }
 
-// needsExpire reports whether key does NOT currently have a CONFIRMED
-// EXPIRE recorded for it — the single-key shape needsExpireBatch
-// (redis_store.go) generalizes to a whole incrMulti/incrAndGetMulti
-// batch. Every production call site now goes through needsExpireBatch;
-// this stays as a test-only helper (admin-redesign WP-G cleanup) because
-// redis_store_test.go's own coverage of expireSeen/commitExpire/
-// forgetExpireLocked's bookkeeping asserts against it directly, one key
-// at a time, which is easier to read than threading every assertion
-// through a []counterIncr batch.
+// needsExpire reports whether key has no confirmed EXPIRE: the one-key form of needsExpireBatch.
 func (s *redisStore) needsExpire(key string) bool {
 	s.expireMu.Lock()
 	defer s.expireMu.Unlock()

@@ -605,9 +605,7 @@ func TestNewGateway_RedisConfigured_WiresRedisStoreAndFailOpen(t *testing.T) {
 	}
 }
 
-// TestGateway_Close_NoRedis_NilSafeNoOp is the review fix (Should-Fix 4,
-// 2026-08-2x): a Gateway built with no Redis configured has a nil
-// redisClient, and Close must be a nil-safe no-op, not a panic.
+// TestGateway_Close_NoRedis_NilSafeNoOp: Close without Redis must not panic.
 func TestGateway_Close_NoRedis_NilSafeNoOp(t *testing.T) {
 	cfg := CreateConfig()
 	cfg.Providers = map[string]*ProviderConfig{"openai": {Type: "openai", APIKey: "k"}}
@@ -625,13 +623,8 @@ func TestGateway_Close_NoRedis_NilSafeNoOp(t *testing.T) {
 	}
 }
 
-// TestGateway_Close_WithRedis_DrainsPooledConnections is the review fix
-// (Should-Fix 4, 2026-08-2x) end-to-end proof: a Gateway built with Redis
-// configured wires redisClient, and Close drains its connection pool
-// (every slot, dialled or not — construction never eagerly dials, so
-// this exercises Close's drain path rather than a real socket close, but
-// proves the wiring: gw.Close() actually reaches gw.redisClient.Close(),
-// not a stub that does nothing).
+// TestGateway_Close_WithRedis_DrainsPooledConnections pins that Close reaches redisClient.Close(). Nothing is
+// dialed, so only the wiring is proven.
 func TestGateway_Close_WithRedis_DrainsPooledConnections(t *testing.T) {
 	cfg := CreateConfig()
 	cfg.Providers = map[string]*ProviderConfig{"openai": {Type: "openai", APIKey: "k"}}
@@ -713,12 +706,8 @@ func TestBuildRedisClient_NegativePoolSize_ReturnsConstructorError(t *testing.T)
 	}
 }
 
-// TestBuildRedisClient_PoolSizeAboveCeiling_ReturnsConstructorError is the
-// review fix (Should-Fix 1, 2026-08-2x): PoolSize had no upper bound —
-// PoolSize: 1<<20 was accepted and eagerly allocated over a million
-// *respConn structs at construction. A value above respPoolConfigMax must
-// fail construction immediately, mirroring the negative-poolSize check
-// above.
+// TestBuildRedisClient_PoolSizeAboveCeiling_ReturnsConstructorError: the pool is allocated at construction,
+// so a size above respPoolConfigMax must fail.
 func TestBuildRedisClient_PoolSizeAboveCeiling_ReturnsConstructorError(t *testing.T) {
 	_, err := buildRedisClient(&RedisConfig{Address: "127.0.0.1:0", PoolSize: respPoolConfigMax + 1})
 	if err == nil {
@@ -827,18 +816,8 @@ func TestNewGateway_InvalidPricingOverride_ReturnsConstructorError(t *testing.T)
 	}
 }
 
-// TestNewGateway_MetricsPath_Validation is review-auth finding F9,
-// 2026-09 review, corrected by the verify-core round-4 fix: metrics.path
-// must still start with "/" (a hard construction error — a value with no
-// leading "/" can never match ServeHTTP's route comparison, silently
-// making the endpoint unreachable), but a path sitting at or under a
-// reserved route prefix (/admin, /v1, /mcp, /a2a) is no longer refused.
-// ServeHTTP matches the metrics route by exact path before it ever
-// dispatches into those namespaces, so a config like "/v1/metrics"
-// already routed correctly before finding F9's fix existed at all —
-// refusing to build the middleware for it broke a previously working
-// config on upgrade. It now only logs a WARN line naming the shadowed
-// prefix.
+// TestNewGateway_MetricsPath_Validation: metrics.path must start with "/". A path under /admin, /v1, /mcp or
+// /a2a only warns: the metrics route matches by exact path first, so it works.
 func TestNewGateway_MetricsPath_Validation(t *testing.T) {
 	cases := []struct {
 		path     string
@@ -1084,7 +1063,7 @@ func TestSendStartupTelemetry_OnceAcrossConcurrentCalls(t *testing.T) {
 	wg.Wait() // -race proves the Once is the only synchronisation needed
 }
 
-// --- admin-redesign WP-A: AdminConfig.Stats + newConfiguredLimiter wiring ---
+// --- AdminConfig.Stats and newConfiguredLimiter wiring ---
 
 // TestNewConfiguredLimiter_StatsFlags_DeriveFromAdminConfig proves
 // newConfiguredLimiter derives statsAdmin/statsUserModel/statsLatency

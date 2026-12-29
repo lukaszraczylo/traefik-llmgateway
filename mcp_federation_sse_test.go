@@ -79,15 +79,7 @@ func TestMcpAcceptsSSE(t *testing.T) {
 	}
 }
 
-// TestMcpNegotiateFormat_StarStar_YieldsJSON pins the deliberate "*/*"
-// decision at the negotiation layer (not just the lower-level parser
-// above): a caller with no specific preference gets today's default,
-// never a framing change it did not explicitly ask for.
-//
-// MUTATION VERIFIED: temporarily making mcpNegotiateFormat treat "*/*"
-// as accepting SSE (return mcpResponseSSE whenever the header is
-// non-empty) made this test fail, want mcpResponseJSON got
-// mcpResponseSSE. Reverted before committing.
+// TestMcpNegotiateFormat_StarStar_YieldsJSON: "*/*" gets JSON; a caller must ask for SSE.
 func TestMcpNegotiateFormat_StarStar_YieldsJSON(t *testing.T) {
 	req := httptest.NewRequest(http.MethodPost, federatedMCPPath, nil)
 	req.Header.Set("Accept", "*/*")
@@ -160,13 +152,7 @@ func TestHandleMCPFederated_DefaultFraming_ByteIdenticalToBaseline(t *testing.T)
 			},
 		},
 		{
-			// F2, review round 3, 2026-09: each tool now round-trips
-			// through map[string]json.RawMessage (mcpToolsListResult's
-			// own doc comment) rather than the earlier fixed-field
-			// struct, so its own keys marshal back out in SORTED order —
-			// encoding/json's own documented behavior for a map — not
-			// the struct-declared "name" then "description" order the
-			// prior baseline pinned. Cosmetic only: content is identical.
+			// Tools round-trip as map[string]json.RawMessage, so their keys marshal in sorted order.
 			name:     "tools/list two-server aggregate, Accept: application/json",
 			accept:   "application/json",
 			wantBody: `{"jsonrpc":"2.0","result":{"tools":[{"description":"alpha's tool","name":"alpha_lookup"},{"description":"beta's tool","name":"beta_search"}]},"id":42}` + "\n",

@@ -176,17 +176,8 @@ func TestProviderState_Breaker_ASuccessResetsTheFailureCounter(t *testing.T) {
 	}
 }
 
-// TestProviderState_Breaker_ErrRequestBuildFailed_CountsAsFailure is the
-// adversarial-review IMPORTANT-2 regression: an earlier version of
-// recordHealthLocked reused isTransient's RETRY-shaped classification
-// wholesale (retry.go) — which deliberately excludes errRequestBuildFailed,
-// since retrying a malformed request build within the same attempt would
-// never help. That is correct for retrying, but wrong for HEALTH: a
-// provider whose baseURL is malformed (nothing validates it at
-// construction) produces this exact error on every discovery cycle,
-// forever. The old code routed that straight to a "success" outcome,
-// resetting the breaker every time — it could never open despite
-// continuous, permanent failure. It must now count as a plain failure.
+// TestProviderState_Breaker_ErrRequestBuildFailed_CountsAsFailure: retry.go treats it as not transient, but
+// for health a malformed baseURL fails every cycle and must open the breaker.
 func TestProviderState_Breaker_ErrRequestBuildFailed_CountsAsFailure(t *testing.T) {
 	t.Parallel()
 	st := newHealthTestState(time.Hour, 3, time.Minute, 10*time.Minute)
@@ -201,14 +192,8 @@ func TestProviderState_Breaker_ErrRequestBuildFailed_CountsAsFailure(t *testing.
 	}
 }
 
-// TestProviderState_Breaker_ContextDeadlineExceeded_CountsAsFailure proves
-// context.DeadlineExceeded is a plain failure, NOT given Canceled's
-// neutral treatment — deliberate, matching recordProviderAttempt's own
-// SHOULD-1 ruling (limits.go): a deadline the GATEWAY set and the upstream
-// never answered inside is a genuine provider-health signal, unlike a
-// caller-canceled context. Three consecutive backgroundRefreshTimeout
-// (30s) overruns against a merely slow provider trip the breaker exactly
-// like three plain errors would.
+// TestProviderState_Breaker_ContextDeadlineExceeded_CountsAsFailure: the gateway's own deadline passing is a
+// provider failure, unlike a caller's cancel.
 func TestProviderState_Breaker_ContextDeadlineExceeded_CountsAsFailure(t *testing.T) {
 	t.Parallel()
 	st := newHealthTestState(time.Hour, 3, time.Minute, 10*time.Minute)
@@ -223,11 +208,7 @@ func TestProviderState_Breaker_ContextDeadlineExceeded_CountsAsFailure(t *testin
 	}
 }
 
-// --- breaker: the zero value never trips (adversarial-review finding,
-// round 2 — providerState's own doc comment claims "zero value behaves
-// exactly as before this feature existed"; without this guard that claim
-// was false: a zero-value breaker opened on the FIRST failure with a
-// ZERO backoff, after which the interval throttle was gone too) ---
+// --- breaker: the zero value never trips ---
 
 func TestProviderState_Breaker_ZeroThreshold_NeverOpens(t *testing.T) {
 	t.Parallel()
@@ -256,38 +237,12 @@ func TestProviderState_Breaker_ZeroThreshold_NeverOpens(t *testing.T) {
 	}
 }
 
-// --- breaker: discovery backoff must actually suppress re-probing under
-// DEFAULT config, strictly, not merely stay no-worse-than plain interval
-// throttling (BLOCKING adversarial-review findings, rounds 2 and 3) ---
+// --- breaker: under default config the backoff must strictly reduce probing ---
 
-// TestProviderState_Breaker_DefaultCadence_StrictlyFewerThanPreFeatureBaseline
-// simulates 24 hours of a permanently-failing provider under every DEFAULT
-// setting (the shipped configuration, the xiaomi case this feature exists
-// for) and counts actual ADMITTED refresh attempts.
-//
-// Round 2's earlier version of tryBeginRefresh let an open breaker's own
-// backoff window (openUntil) REPLACE the plain interval gate instead of
-// adding to it. Since that round's defaultBreakerMaxOpenDuration (30m) was
-// shorter than defaultDiscoveryInterval (1h), that measured 50 admitted
-// attempts here — MORE than the 24 a plain, breaker-less interval gate
-// would ever produce for the same 24h window: the exact inverse of this
-// feature's purpose. The round-2 fix (interval gate applies
-// unconditionally) closed that regression, but left the feature CADENCE-
-// NEUTRAL: with defaultBreakerMaxOpenDuration still shorter than
-// defaultDiscoveryInterval, the interval alone remained the sole binding
-// constraint and this test measured EXACTLY 24 — no worse than baseline,
-// but no better either, doing nothing a plain interval gate would not
-// already do.
-//
-// Round 3's design ruling raised defaultBreakerMaxOpenDuration to 6h
-// (longer than the 1h interval) specifically so the breaker's backoff can
-// eventually become the binding constraint instead of the interval — see
-// that constant's own doc comment for the resulting cadence (roughly 5
-// attempts a day). This test now asserts the STRONGER, actually-intended
-// property: strictly fewer admits than the pre-feature baseline. Reverting
-// EITHER the round-2 interval-gate fix OR the round-3 default bump makes
-// this fail — the first by exceeding the baseline, the second by merely
-// equaling it.
+// TestProviderState_Breaker_DefaultCadence_StrictlyFewerThanPreFeatureBaseline counts admitted refreshes of a
+// dead provider over 24h at default settings. It must be below the 24 of the plain interval gate: the
+// interval gate always applies, and defaultBreakerMaxOpenDuration (6h) exceeds the interval so the backoff
+// can bind.
 func TestProviderState_Breaker_DefaultCadence_StrictlyFewerThanPreFeatureBaseline(t *testing.T) {
 	t.Parallel()
 	st := newHealthTestState(defaultDiscoveryInterval, defaultBreakerFailureThreshold, defaultBreakerOpenDuration, defaultBreakerMaxOpenDuration)
@@ -312,8 +267,7 @@ func TestProviderState_Breaker_DefaultCadence_StrictlyFewerThanPreFeatureBaselin
 	}
 }
 
-// --- breaker: the admin-facing openUntil accounts for the interval floor
-// (MEDIUM adversarial-review finding, round 3) ---
+// --- breaker: the admin openUntil accounts for the interval floor ---
 
 // TestProviderState_Snapshot_OpenUntil_ReflectsIntervalFloor proves
 // snapshot()'s emitted openUntil is the REAL next probe time —
@@ -484,8 +438,7 @@ func TestProviderState_Breaker_BackoffCapsAtOpenMax(t *testing.T) {
 	}
 }
 
-// --- breaker: context.Canceled is NEUTRAL, neither failure nor success
-// (IMPORTANT adversarial-review finding, round 2) ---
+// --- breaker: context.Canceled is neither failure nor success ---
 
 // TestProviderState_Breaker_ContextCanceled_IsNeutral_NotSuccess replaces
 // a vacuous predecessor that only asserted discoveryHealthy()==true after
@@ -531,16 +484,8 @@ func TestProviderState_Breaker_ContextCanceled_IsNeutral_NotFailure(t *testing.T
 	}
 }
 
-// TestProviderState_Breaker_ContextCanceled_DuringHalfOpen_PreservesBackoff
-// is the sharper half of the same finding: an earlier version treated a
-// Canceled half-open probe as a SUCCESS, which CLOSED an already-open
-// breaker and wiped its backoff — reporting a still-401ing provider
-// healthy purely because a probe was interrupted at shutdown. This proves
-// two things: discoveryHealthy reports the provider unhealthy immediately
-// (round 3 finding: a canceled probe reverts to OPEN rather than being
-// left stuck at halfOpen, which would report healthy), and the backoff
-// survives — the NEXT real failure must escalate from the ORIGINAL
-// backoff, not restart fresh at the base.
+// TestProviderState_Breaker_ContextCanceled_DuringHalfOpen_PreservesBackoff: a canceled half-open probe
+// returns to open with its backoff, so the next real failure escalates from there.
 func TestProviderState_Breaker_ContextCanceled_DuringHalfOpen_PreservesBackoff(t *testing.T) {
 	t.Parallel()
 	st := newHealthTestState(time.Second, 1, time.Minute, 10*time.Minute)
@@ -609,11 +554,7 @@ func TestProviderState_Breaker_HealthyProviderNeverAffected(t *testing.T) {
 	}
 }
 
-// --- breaker: concurrent access is race-free (IMPORTANT adversarial-
-// review finding, round 2 — no prior test in this file ever exercised the
-// mutex-guarded breaker fields from more than one goroutine, so -race had
-// nothing to catch a locking bug with; the locking was correct, but
-// unproven) ---
+// --- breaker: concurrent access, for the race detector ---
 
 // TestProviderState_Breaker_ConcurrentRefreshes_RaceFree is primarily a
 // -race and panic net (round 2), but round 3 found it carried ZERO

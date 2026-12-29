@@ -126,7 +126,7 @@ func TestExtractPassthroughUsage(t *testing.T) {
 	}
 }
 
-// --- unit tests: scanTopLevelModel (review fix, 2026-08-22, round 2) ---
+// --- unit tests: scanTopLevelModel ---
 
 func TestScanTopLevelModel(t *testing.T) {
 	tests := []struct {
@@ -248,11 +248,7 @@ func TestHasTraversalSegment(t *testing.T) {
 		// a second time).
 		{"%252e%252e/x", true},
 		{"%252E%252E/x", true},
-		// A false positive, KNOWN and accepted (SHOULD-5, round 3
-		// review, corrected doc comment): "%25" is the correct, single
-		// encoding of a literal "%", indistinguishable after one decode
-		// pass from a genuine double-encoding — this rejects a
-		// completely benign request naming a literal "%" in its path.
+		// A known false positive: "%25" is a literal "%", but one decode pass cannot tell it from double encoding.
 		{"a%25b", true},
 		{"v1/100%25done", true}, // decodes once to "v1/100%done" — a real resource path, still rejected
 
@@ -565,15 +561,9 @@ func TestHandlePassthrough_HopByHopHeadersStripped(t *testing.T) {
 	}
 }
 
-// TestHandlePassthrough_DangerousResponseHeadersStripped is the security
-// review finding 5 (round 3, 2026-08-22) regression test: an upstream
-// setting Set-Cookie, Access-Control-*, Strict-Transport-Security, or
-// Content-Security-Policy on its response must never have those reach
-// the client — an upstream (or an in-cluster MCP/A2A target) must never
-// get to plant a cookie or dictate a security/CORS policy on this
-// gateway's own origin. An ordinary response header, and the two headers
-// this repo's own code actually reads off a response (Content-Type,
-// Retry-After), must still pass through unchanged.
+// TestHandlePassthrough_DangerousResponseHeadersStripped: an upstream must not set cookies or security/CORS
+// policy on the gateway's origin (Set-Cookie, Access-Control-*, HSTS, CSP). Content-Type and Retry-After
+// pass.
 func TestHandlePassthrough_DangerousResponseHeadersStripped(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Set-Cookie", "session=stolen; Path=/")
@@ -711,12 +701,7 @@ func TestHandlePassthrough_NonStreamJSON_AccountsUsage(t *testing.T) {
 	if !ok {
 		t.Fatal("handler is not *Gateway")
 	}
-	// SHOULD-5 (v0.22 review round): production spawns recordProviderAttempt's
-	// store write in its own goroutine, off this route's TTFB path — this
-	// test asserts on the resulting counter immediately after ServeHTTP
-	// returns, so it overrides spawn to run synchronously instead (the
-	// deterministic-test half of that dependency-injection field; see
-	// limiter.spawn's own doc comment, limits.go).
+	// Synchronous spawn: the counter is read right after ServeHTTP returns.
 	gw.limiter.spawn = func(f func()) { f() }
 
 	req := httptest.NewRequest(http.MethodPost, "/openai/v1/native-endpoint", strings.NewReader(`{}`))
@@ -794,8 +779,7 @@ func TestHandlePassthrough_DeadUpstream_RecordsProviderFailure(t *testing.T) {
 	if !ok {
 		t.Fatal("handler is not *Gateway")
 	}
-	// SHOULD-5 (v0.22 review round): see the identical override in
-	// TestHandlePassthrough_NonStreamJSON_AccountsUsage above.
+	// Synchronous spawn, as in TestHandlePassthrough_NonStreamJSON_AccountsUsage.
 	gw.limiter.spawn = func(f func()) { f() }
 
 	req := httptest.NewRequest(http.MethodPost, "/openai/v1/native-endpoint", strings.NewReader(`{}`))
@@ -1132,12 +1116,7 @@ func TestHandlePassthrough_OversizedJSONBody_ClientGetsFullBody_ReportedUsageBil
 	}
 }
 
-// TestCappedBodyReader is the direct unit test of cappedBodyReader
-// (finding 8 fix, review-routes.md), mirroring TestReadCapped's own
-// under/exactly-at/over-limit style (routes_media_test.go): a body
-// exactly at the limit still completes normally (the underlying
-// reader's own clean EOF ends it), and a body over the limit errors
-// instead of silently truncating.
+// TestCappedBodyReader: a body at the limit ends cleanly; over the limit it errors instead of truncating.
 func TestCappedBodyReader(t *testing.T) {
 	t.Run("under limit", func(t *testing.T) {
 		c := &cappedBodyReader{r: strings.NewReader("hello"), limit: 10}
@@ -1168,10 +1147,8 @@ func TestCappedBodyReader(t *testing.T) {
 	})
 }
 
-// TestHandlePassthrough_BodyOverLimit_KnownContentLength_Returns413 proves
-// finding 8 (review-routes.md): a request whose declared Content-Length
-// already exceeds maxPassthroughBytes is rejected up front with 413,
-// before the upstream is ever called.
+// TestHandlePassthrough_BodyOverLimit_KnownContentLength_Returns413: a declared Content-Length over
+// maxPassthroughBytes is refused before the upstream call.
 func TestHandlePassthrough_BodyOverLimit_KnownContentLength_Returns413(t *testing.T) {
 	var upstreamCalled bool
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1327,11 +1304,8 @@ func TestExtractPassthroughSSEUsage(t *testing.T) {
 	}
 }
 
-// TestHandlePassthrough_SSEStream_OpenAIUsageChunk_Accounted is the
-// end-to-end regression for finding 2 (review-routes.md): a native SSE
-// passthrough response carrying OpenAI's own final-chunk "usage" object
-// is teed, parsed, and billed with the REPORTED usage — not an estimate
-// — while the client still receives the stream byte-for-byte unchanged.
+// TestHandlePassthrough_SSEStream_OpenAIUsageChunk_Accounted: the reported usage is billed, not an estimate,
+// and the stream reaches the client unchanged.
 func TestHandlePassthrough_SSEStream_OpenAIUsageChunk_Accounted(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
@@ -1790,14 +1764,8 @@ func TestHandlePassthrough_UpstreamNonJSONError500_ZeroAccounted(t *testing.T) {
 	}
 }
 
-// TestHandlePassthrough_UnpricedModelCostBudget_Returns402 covers
-// finding 6 (review-routes.md): a passthrough request for a model with
-// no configured price is refused (402) exactly like the unified route's
-// own F-1 gate, but ONLY when (a) a cost budget actually applies to the
-// caller and (b) the model is determinable from the request body at all
-// — a binary content type (whose "model" this gateway never even tries
-// to read) is let through unpriced, since there is no basis to refuse a
-// value the gateway never had.
+// TestHandlePassthrough_UnpricedModelCostBudget_Returns402: an unpriced model is refused only when a cost
+// budget applies and the model can be read from the body; a binary content type passes.
 func TestHandlePassthrough_UnpricedModelCostBudget_Returns402(t *testing.T) {
 	tests := []struct {
 		name                        string
@@ -1983,16 +1951,8 @@ func TestHandlePassthrough_AnthropicClientAPIKeyStripped_ProviderKeyInjected(t *
 	}
 }
 
-// TestHandlePassthrough_ContextDeadlineExceeded_RecordsProviderFailure is
-// the passthrough half of the route-level regression the review's
-// blocker demanded (v0.22, round 2) — a real context deadline against a
-// real sleeping httptest upstream. Passthrough was NEVER actually broken
-// by the multi-%w bug (proxyUpstream's client.Do error reaches
-// attemptRecorderFromContext bare, never re-wrapped by upstreamBytes —
-// see recordProviderAttempt's own call site here, routes_passthrough.go),
-// but the review round proved that by observation, not a route-level
-// assertion; this pins it so a future refactor cannot silently regress
-// it the same way the unified route regressed.
+// TestHandlePassthrough_ContextDeadlineExceeded_RecordsProviderFailure: a real deadline against a sleeping
+// upstream counts as a provider failure. proxyUpstream passes the client.Do error unwrapped.
 func TestHandlePassthrough_ContextDeadlineExceeded_RecordsProviderFailure(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		time.Sleep(600 * time.Millisecond) // well past the request's own 60ms deadline below
@@ -2123,15 +2083,8 @@ func TestHandlePassthrough_ModelDenied_Returns403(t *testing.T) {
 	}
 }
 
-// TestHandlePassthrough_UnrestrictedGroup_SkipsModelPeekEntirely proves
-// ruling item 1 (review fix, 2026-08-22, round 2): a group with an EMPTY
-// Models list — the live cluster's "home" group and every group that has
-// not opted into model restriction — never even reads the request body
-// for model enforcement, regardless of Content-Type or body shape. This
-// is the correct "no inspectable model, and nothing to enforce anyway"
-// case; TestHandlePassthrough_RestrictedGroup_BinaryContentType_Returns403
-// below covers the opposite: the SAME binary body against a group that
-// DOES restrict models.
+// TestHandlePassthrough_UnrestrictedGroup_SkipsModelPeekEntirely: a group with no models list never has its
+// body read, whatever the content type.
 func TestHandlePassthrough_UnrestrictedGroup_SkipsModelPeekEntirely(t *testing.T) {
 	var upstreamCalled bool
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -2258,17 +2211,8 @@ func TestHandlePassthrough_MultiGrant_RestrictedPersonalGrantProvider_EnforcesMo
 	}
 }
 
-// TestHandlePassthrough_MultiGroup_PassthroughPathsNeverUnionAcrossProviders
-// is HIGH-1's regression (review round 2): passthroughPaths must NOT be
-// unioned across member groups the way providers/models/mcpServers/agents
-// are — group "a" {providers:[alpha]} carries no path restriction at all,
-// group "b" {providers:[beta], passthroughPaths:[v1/chat/completions]}
-// restricts beta narrowly. A user in BOTH groups must still be denied
-// "/beta/v1/files": pairing "a"'s own unrestricted paths with "b"'s own
-// provider would let joining group "a" silently strip group "b"'s own
-// path restriction, even though NEITHER group alone ever authorized that
-// combination. "/beta/v1/chat/completions" (b's own allowed path) and
-// "/alpha/v1/files" (a's own unrestricted provider) must both still work.
+// TestHandlePassthrough_MultiGroup_PassthroughPathsNeverUnionAcrossProviders: paths are not unioned across
+// groups; joining an unrestricted group "a" must not remove group "b"'s path restriction on beta.
 func TestHandlePassthrough_MultiGroup_PassthroughPathsNeverUnionAcrossProviders(t *testing.T) {
 	var lastPath string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -2319,18 +2263,8 @@ func TestHandlePassthrough_MultiGroup_PassthroughPathsNeverUnionAcrossProviders(
 	}
 }
 
-// TestHandlePassthrough_MultiGroup_ModelAndPathMustComeFromSameGrant is
-// the round-3 HIGH regression (review round 3, repro P1): group
-// a{providers:[beta], models:[m1]} restricts models but not paths;
-// group b{providers:[beta], passthroughPaths:[v1/chat/completions]}
-// restricts paths but not models. Round 2's own fix coupled provider+
-// path per grant and provider+model per grant SEPARATELY — but nothing
-// required BOTH to come from the SAME grant, so a multi-grant user could
-// satisfy the path check via b's own unrestricted-model grant and the
-// (irrelevant) model check via a's own unrestricted-path grant,
-// authorizing a combination NEITHER grant alone ever granted. Every
-// single-grant user (a-only, b-only) must still be denied on their own
-// terms too (sanity controls, unaffected by this fix).
+// TestHandlePassthrough_MultiGroup_ModelAndPathMustComeFromSameGrant: model and path must be allowed by one
+// and the same grant, else two grants combine into access that neither gives.
 func TestHandlePassthrough_MultiGroup_ModelAndPathMustComeFromSameGrant(t *testing.T) {
 	var upstreamCalled bool
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -2380,16 +2314,8 @@ func TestHandlePassthrough_MultiGroup_ModelAndPathMustComeFromSameGrant(t *testi
 	}
 }
 
-// TestHandlePassthrough_MultiGroup_PersonalGrantModelAndPathFromSameGrant
-// is the round-3 HIGH regression's personal-grant half (review round 3,
-// repro P2): primary "home"{providers:[alpha]} carries no path
-// restriction; member "friends"{providers:[beta], passthroughPaths:
-// [v1/chat/completions]} restricts beta's own paths; carol's personal
-// grant adds providers:[beta],models:[beta/m1]. Her request must be
-// checked as ONE unit — the path it borrows is home's (the primary
-// group's) own list, and the model it allows is its own — home's own
-// unrestricted paths must never combine with friends' own unrestricted
-// models to authorize a request the personal grant itself denies.
+// TestHandlePassthrough_MultiGroup_PersonalGrantModelAndPathFromSameGrant: a personal grant borrows the
+// primary group's paths and its own models, never another group's unrestricted side.
 func TestHandlePassthrough_MultiGroup_PersonalGrantModelAndPathFromSameGrant(t *testing.T) {
 	var upstreamCalled bool
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -2628,13 +2554,8 @@ func TestHandlePassthrough_ModelBodyReadFailure_Returns400(t *testing.T) {
 	}
 }
 
-// TestHandlePassthrough_BodyIntegrity_ByteIdentical_LargeBody proves
-// peekPassthroughModel's io.MultiReader restoration (review fix,
-// 2026-08-22, round 2) forwards the EXACT original body to the upstream,
-// even when the body is larger than maxModelPeekBytes (64KiB) — so the
-// remainder streams from the real, unread r.Body rather than a second
-// buffered copy. Exercises the "read exactly the cap, more remains" path
-// io.ReadFull's nil-error branch takes.
+// TestHandlePassthrough_BodyIntegrity_ByteIdentical_LargeBody: a body over maxModelPeekBytes (64KiB) reaches
+// the upstream byte for byte after the peek.
 func TestHandlePassthrough_BodyIntegrity_ByteIdentical_LargeBody(t *testing.T) {
 	padding := strings.Repeat("x", maxModelPeekBytes*2) // forces the body well past the 64KiB peek cap
 	body := `{"model":"gpt-allowed","padding":"` + padding + `"}`
@@ -2838,16 +2759,8 @@ func TestHandlePassthrough_PassthroughPaths_Restrictive(t *testing.T) {
 	}
 }
 
-// TestHandlePassthrough_PassthroughPaths_EncodedSlashBypass_Returns403 is
-// the end-to-end regression test for security review finding 3, round 3,
-// 2026-08-22: a group restricted to PassthroughPaths: ["v1/*"] must deny
-// "/openai/v1/fine_tuning%2Fjobs" (an encoded "/" hiding a second
-// segment from the escaped-form matcher) exactly as it would deny the
-// literal, decoded three-segment path. Before this fix, path.Match
-// evaluated the escaped rest directly and reported a match, letting the
-// request reach the upstream — which, if it decodes %2F itself, would
-// have read the same bytes as "v1/fine_tuning/jobs", a path this group's
-// glob was never meant to authorize.
+// TestHandlePassthrough_PassthroughPaths_EncodedSlashBypass_Returns403: with "v1/*", "v1/fine_tuning%2Fjobs"
+// must be denied, since an upstream that decodes it serves three segments.
 func TestHandlePassthrough_PassthroughPaths_EncodedSlashBypass_Returns403(t *testing.T) {
 	var upstreamCalled bool
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -3051,8 +2964,7 @@ func TestScanTopLevelModel_ClosedTracksWindowTruncation(t *testing.T) {
 	}
 }
 
-// --- security review finding 2, round 3, 2026-08-22: padded-duplicate
-// model beyond the peek window ---
+// --- padded duplicate model beyond the peek window ---
 
 // TestHandlePassthrough_PaddedDuplicateModelBeyondPeekWindow_Returns403
 // is the coordinator's own demonstrated exploit: a restricted group's
@@ -3209,9 +3121,7 @@ func TestRollingTail_BoundedAndExact(t *testing.T) {
 	}
 }
 
-// --- admin-redesign WP-A step 5: passthrough's own provider-level
-// latency threading (never a model bucket: the upstream model lives in
-// the response body, known only after the attempt already resolved) ---
+// --- passthrough latency is per provider only: the model is in the response body ---
 
 // TestHandlePassthrough_Latency_ProviderBucketWrittenWhenStatsLatencyOn
 // proves handlePassthrough's own accountWith call carries the completed

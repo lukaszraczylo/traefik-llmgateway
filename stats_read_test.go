@@ -8,17 +8,8 @@ import (
 	"testing"
 )
 
-// This file measures counterStore round trips per request — the concrete
-// evidence for admin-redesign WP-A's own hot-path promise (COMMON3.md,
-// plan §2's command table): "round trips per request unchanged (2 sync +
-// 1 async); cache hit +1 async RT; defaults (umodel/latency off) add <=3
-// INCRBY to account and <=2 SET/min to admission." Every test below drives
-// a real Gateway (New(), the same constructor production uses) through a
-// single-group chat request and counts calls to the limiter's own
-// counterStore — never entries within a call, since a redisStore call
-// pipelines its whole batch into ONE network round trip regardless of how
-// many entries it carries (counterStore's own doc comment, limits.go), so
-// counting CALLS is exactly counting round trips.
+// This file counts counterStore round trips per request. One redisStore call pipelines its whole batch, so
+// calls equal round trips.
 
 // roundTripCountingStore wraps a real counterStore (a fresh memoryStore,
 // so behavior is otherwise identical to a Redis-less deployment) and
@@ -139,26 +130,9 @@ func TestRoundTrips_SingleGroupChat_Defaults_TwoSyncOneAsync(t *testing.T) {
 	}
 }
 
-// TestRoundTrips_SingleGroupChat_AllStatsOn_NoNewSyncRoundTrips is this
-// task's own deliverable: turning EVERY new admin stat on (userModel,
-// latency; admin enabled; metrics enabled to also exercise the latency
-// recorder's metrics-side wiring) for a single-group chat request that is
-// neither a cache hit nor a failover adds ZERO new SYNCHRONOUS counterStore
-// round trips — every new counter family this task adds to the request's
-// own two synchronous calls (checkAndCount, accountWith) rides an EXISTING
-// batch (accountWith's own umodel/latency extras blocks), never a new one.
-//
-// It DOES add exactly one new ASYNCHRONOUS round trip, recordLastSeen's own
-// fire-and-forget write (P9 fix, admin dashboard redesign verify round):
-// last-seen used to ride checkAndCount's own synchronous batch
-// unconditionally, which meant a REJECTED request still moved that scope's
-// last-seen timestamp forward. It is now recorded only from the "admission
-// confirmed" branch, off the request's hot path via countAsync/l.spawn —
-// exactly like recordProviderAttempt's own pre-existing async write — so
-// this is a SEPARATE async call, not a batch this one rides. 2 sync + 2
-// async = 4 total, once per admitted request from a scope l.lastSeen.due
-// has not already throttled within lastSeenGateThrottle (60s) — a fresh
-// limiter's first request for a scope, as this test drives.
+// TestRoundTrips_SingleGroupChat_AllStatsOn_NoNewSyncRoundTrips: with every admin stat on, a plain request
+// still makes 2 synchronous calls; the new counters ride them. Async calls are 2, the second being
+// recordLastSeen, due at most once per scope per lastSeenGateThrottle.
 func TestRoundTrips_SingleGroupChat_AllStatsOn_NoNewSyncRoundTrips(t *testing.T) {
 	srv := roundTripTestUpstream(t)
 	gw, counting := buildRoundTripTestGateway(t, srv, func(cfg *Config) {
@@ -179,20 +153,8 @@ func TestRoundTrips_SingleGroupChat_AllStatsOn_NoNewSyncRoundTrips(t *testing.T)
 	}
 }
 
-// TestRoundTrips_SingleGroupChat_AdminEnabledStatsOff_FourRoundTripsWhenLastSeenDue
-// is N4 (verify-redesign-final.md): README's own round-trip table used to
-// fold "admin.enabled: false" and "admin.enabled: true with both
-// admin.stats opt-ins off" into one "Defaults" row claiming 3 round trips
-// for both. That is only true for the first: l.statsAdmin is
-// adminEnabled(cfg) alone (llmgateway.go, newConfiguredLimiter) —
-// independent of admin.stats.userModel/latency — so admin.enabled: true
-// with BOTH opt-ins off still gates every "always-on-with-admin" family
-// on, last-seen included. For a scope whose last-seen is DUE (this
-// test's case: a fresh limiter, first request for the scope), that is
-// recordLastSeen's own async write same as
-// TestRoundTrips_SingleGroupChat_AllStatsOn_NoNewSyncRoundTrips — 4 round
-// trips, not 3, even though neither opt-in stat is on and there is no
-// umodel/latency entry in any batch.
+// TestRoundTrips_SingleGroupChat_AdminEnabledStatsOff_FourRoundTripsWhenLastSeenDue: last seen depends on
+// admin.enabled alone, not on the stats opt-ins, so this is 4 round trips, not 3.
 func TestRoundTrips_SingleGroupChat_AdminEnabledStatsOff_FourRoundTripsWhenLastSeenDue(t *testing.T) {
 	srv := roundTripTestUpstream(t)
 	gw, counting := buildRoundTripTestGateway(t, srv, func(cfg *Config) {

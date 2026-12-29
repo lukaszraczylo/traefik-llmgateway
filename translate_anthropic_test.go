@@ -277,12 +277,8 @@ func TestAnthropicStreamGolden_ToolUse(t *testing.T) {
 	runStreamGolden(t, "stream_tooluse")
 }
 
-// TestAnthropicStreamGolden_TextThenTool covers a text block followed by
-// a tool_use block (Anthropic content-block index 0 then 1) and proves
-// the emitted tool_calls[0].index is the 0-based tool-call ordinal (0),
-// not the raw Anthropic content-block index (1) — review fix: OpenAI's
-// contract requires tool_calls[].index to be contiguous from 0 over the
-// tool-call array, regardless of how many non-tool_use blocks preceded it.
+// TestAnthropicStreamGolden_TextThenTool: tool_calls[].index counts tool calls from 0, not Anthropic content
+// blocks.
 func TestAnthropicStreamGolden_TextThenTool(t *testing.T) {
 	runStreamGolden(t, "stream_text_then_tool")
 }
@@ -324,13 +320,8 @@ func TestAnthropicStreamState_ErrorEvent(t *testing.T) {
 	}
 }
 
-// TestAnthropicStreamState_MalformedEventReturnsError proves a malformed
-// (invalid-JSON) data payload on each recognized event type returns an
-// error wrapping errUpstream, rather than being swallowed as (nil, nil) —
-// review fix: a dropped input_json_delta would otherwise silently corrupt
-// the client's reassembled tool-call arguments. The "error" event type
-// itself already returned an error before this fix and is covered by
-// TestAnthropicStreamState_ErrorEvent, not repeated here.
+// TestAnthropicStreamState_MalformedEventReturnsError: invalid JSON in a known event is an errUpstream error;
+// dropping it would corrupt tool arguments. TestAnthropicStreamState_ErrorEvent covers "error".
 func TestAnthropicStreamState_MalformedEventReturnsError(t *testing.T) {
 	const corrupt = `{"type":"message_start","message":{`
 
@@ -381,9 +372,8 @@ func TestAnthropicListModels_404NotSpeciallyHandled(t *testing.T) {
 	}
 }
 
-// TestAnthropicAdapter_Embeddings_NotSupported proves embeddings never
-// makes an upstream request and always returns a *translateError with
-// notSupported set — the caller (Task 12) maps that to HTTP 501.
+// TestAnthropicAdapter_Embeddings_NotSupported: no upstream call, and a notSupported *translateError (HTTP
+// 501).
 func TestAnthropicAdapter_Embeddings_NotSupported(t *testing.T) {
 	called := false
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -809,10 +799,7 @@ func TestOpenAIRequestFromAnthropic_ThinkingAbsent_NothingDropped(t *testing.T) 
 	}
 }
 
-// TestOpenAIRequestFromAnthropic_TopKReportedAsDropped is the L9
-// regression test: "top_k" has no OpenAI equivalent, and — unlike
-// "thinking", already covered above — was previously discarded with no
-// entry in the dropped-fields return at all.
+// TestOpenAIRequestFromAnthropic_TopKReportedAsDropped: "top_k" has no OpenAI field and must be reported.
 func TestOpenAIRequestFromAnthropic_TopKReportedAsDropped(t *testing.T) {
 	req := map[string]any{
 		"model":    "claude-x",
@@ -829,11 +816,8 @@ func TestOpenAIRequestFromAnthropic_TopKReportedAsDropped(t *testing.T) {
 	}
 }
 
-// TestOpenAIRequestFromAnthropic_ToolChoiceNoneReportedAsDropped is the
-// L9 regression test for tool_choice: Anthropic's tool_choice
-// {"type":"none"} has no OpenAI equivalent (openAIToolChoiceFromAnthropic
-// simply omits the field), and was previously dropped with no entry in
-// the dropped-fields return.
+// TestOpenAIRequestFromAnthropic_ToolChoiceNoneReportedAsDropped: tool_choice "none" is omitted and must be
+// reported.
 func TestOpenAIRequestFromAnthropic_ToolChoiceNoneReportedAsDropped(t *testing.T) {
 	req := map[string]any{
 		"model":       "claude-x",
@@ -853,12 +837,8 @@ func TestOpenAIRequestFromAnthropic_ToolChoiceNoneReportedAsDropped(t *testing.T
 	}
 }
 
-// TestOpenAIRequestFromAnthropic_DroppedContentBlockTypesReported is the
-// L9 regression test for the content-block half of the fix: a "thinking"
-// block and a "document" block inside message content both have no
-// OpenAI equivalent (translate_anthropic.go's openAIMessagesFromAnthropic
-// switch has no case for either) and must be named in the dropped-fields
-// return, not silently skipped the way they were before this fix.
+// TestOpenAIRequestFromAnthropic_DroppedContentBlockTypesReported: "thinking" and "document" blocks must be
+// reported.
 func TestOpenAIRequestFromAnthropic_DroppedContentBlockTypesReported(t *testing.T) {
 	req := map[string]any{
 		"model": "claude-x",
@@ -961,12 +941,8 @@ func TestAnthropicUsagePayload_TotalInputTokens_FoldsCacheCounters(t *testing.T)
 	}
 }
 
-// --- openAIToolsFromAnthropic / openAIToolChoiceFromAnthropic: the
-// Anthropic tools[]/tool_choice request translators, on the newest,
-// heaviest-traffic path (/v1/messages -> a non-anthropic provider). Claude
-// Code sends a tools[] array on nearly every call. Both functions were
-// previously ZERO-COVERED: every existing openAIRequestFromAnthropic test
-// above never set "tools" or "tool_choice" on its request map. ---
+// --- openAIToolsFromAnthropic and openAIToolChoiceFromAnthropic (/v1/messages to a non-anthropic provider)
+// ---
 
 // TestOpenAIToolsFromAnthropic_MapsFieldsAndSkipsMalformedEntries proves
 // each Anthropic tool{name, description, input_schema} maps IN ORDER to

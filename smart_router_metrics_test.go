@@ -331,8 +331,8 @@ func TestSmartRouterNewKeysDefaultLegacy(t *testing.T) {
 	assert.True(t, got.relaxMarkerFloor)
 }
 
-// TestRouterV2DefaultsUnchanged pins v2 output against a golden taken from the code before the new keys existed.
-// toolFailAnchored is on by default and changes decisions, so the golden runs with it off and the changes are listed.
+// TestRouterV2DefaultsUnchanged pins v2 output against a golden file. toolFailAnchored is on by default and
+// changes decisions, so the golden runs with it off and the changes are listed.
 func TestRouterV2DefaultsUnchanged(t *testing.T) {
 	t.Parallel()
 	raw, err := os.ReadFile("testdata/router_v2_golden.json")

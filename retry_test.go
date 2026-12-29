@@ -14,9 +14,7 @@ import (
 	"time"
 )
 
-// fakeResp builds a canned *http.Response for retryPolicy.do tests that
-// exercise the transience decision without a real network round trip.
-// body is always readable and closable, matching a real *http.Response.
+// fakeResp builds a canned response for retryPolicy.do tests.
 func fakeResp(status int, hdr http.Header) *http.Response {
 	if hdr == nil {
 		hdr = http.Header{}
@@ -359,26 +357,9 @@ func TestRetryPolicy_Do_RetriesOnTransientThenSucceeds(t *testing.T) {
 	}
 }
 
-// TestRetryPolicy_WaitBefore_RetryAfterHandling pins Retry-After
-// handling directly: a 429 whose Retry-After parses as a non-negative
-// whole-second count is HONOURED, clamped to maxRetryAfterWait when it
-// asks for longer, and reports fromRetryAfter=true. Every other shape —
-// the HTTP-date form, negative, no header at all, or present on a
-// non-429 status — falls back to exponential backoff (fromRetryAfter=
-// false), verified here against attempt=1's backoff*2^0 value.
-//
-// CONTRACT CHANGE (security audit run-1): a Retry-After above the 2s
-// per-wait cap used to be DISCARDED and replaced by that ladder, so a
-// saturated provider could not ask this gateway to pause for longer than
-// two seconds — it answered an explicit overload signal by retrying
-// sooner than asked. maxRetryWait still caps the wait the gateway
-// computes for ITSELF; maxRetryAfterWait caps only what the upstream may
-// ask for, and clamping can only ever lengthen a wait, never shorten one.
-//
-// fromRetryAfter (finding 4 fix, review-routes.md) is what do uses to
-// decide whether retryJitterFn may touch the wait at all — jittering a
-// Retry-After value could shorten it, retrying sooner than the upstream
-// asked.
+// TestRetryPolicy_WaitBefore_RetryAfterHandling: a 429 with whole, non-negative Retry-After seconds is
+// honoured, clamped to maxRetryAfterWait, and reports fromRetryAfter. Anything else uses exponential backoff.
+// maxRetryWait caps only the gateway's own wait, and clamping never shortens one.
 func TestRetryPolicy_WaitBefore_RetryAfterHandling(t *testing.T) {
 	p := &retryPolicy{backoff: 100 * time.Millisecond}
 	backoffFallback := 100 * time.Millisecond // attempt=1: backoff * 2^0
@@ -410,17 +391,8 @@ func TestRetryPolicy_WaitBefore_RetryAfterHandling(t *testing.T) {
 	}
 }
 
-// TestRetryPolicy_Do_JitterNotAppliedToRetryAfter proves finding 4
-// (review-routes.md): jitter is applied ONLY to the exponential backoff
-// ladder, never to an upstream Retry-After value. Honouring an explicit
-// overload signal and then retrying earlier than asked, via equal
-// jitter's own downward half, would contradict the whole point of
-// maxRetryAfterWait (its own doc comment: honouring Retry-After "can
-// only ever make the gateway wait LONGER, never sooner"). Run several
-// times: an un-jittered wait is deterministic, where a jittered one
-// would (eventually) vary — see
-// TestRetryPolicy_Do_JitterStaysWithinHalfToFullBackoff's own comment
-// for why that observation matters.
+// TestRetryPolicy_Do_JitterNotAppliedToRetryAfter: jitter could retry sooner than the upstream asked, so it
+// applies only to the backoff ladder.
 func TestRetryPolicy_Do_JitterNotAppliedToRetryAfter(t *testing.T) {
 	const retryAfterSeconds = "4"
 	for range 32 {
@@ -615,15 +587,8 @@ func TestRetryPolicy_Do_JitterStaysWithinHalfToFullBackoff(t *testing.T) {
 	}
 }
 
-// TestRetryPolicy_Do_CtxAlreadyCanceled_NoRetry asserts a context
-// canceled before do() even starts stops the loop after the first
-// attempt: the real (ctx-aware) defaultWaitFn resolves the already-closed
-// ctx.Done() case rather than blocking out the backoff. Finding 9 fix
-// (review-routes.md): because the wait never actually completed, do
-// returns the context's own error, not the first attempt's
-// already-drained-and-closed response — returning that response let a
-// caller's newProviderHTTPError (providers.go) read an already-closed
-// body and silently produce an error with an empty upstream body.
+// TestRetryPolicy_Do_CtxAlreadyCanceled_NoRetry: one attempt, and do returns the context error, not the
+// drained and closed response, whose body would read as empty.
 func TestRetryPolicy_Do_CtxAlreadyCanceled_NoRetry(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel() // canceled before do() ever runs
@@ -644,12 +609,8 @@ func TestRetryPolicy_Do_CtxAlreadyCanceled_NoRetry(t *testing.T) {
 	}
 }
 
-// TestRetryPolicy_Do_CtxCanceledDuringWait_ReturnsPromptly proves the
-// ctx-aware waitFn aborts an in-progress backoff wait the moment ctx
-// ends, rather than blocking out the full duration: a 2s backoff against
-// a 20ms context deadline must return in well under 2s, and (finding 9
-// fix, review-routes.md) returns the context's own error rather than the
-// first attempt's already-drained-and-closed response.
+// TestRetryPolicy_Do_CtxCanceledDuringWait_ReturnsPromptly: a 2s backoff ends with the 20ms deadline and
+// returns the context error.
 func TestRetryPolicy_Do_CtxCanceledDuringWait_ReturnsPromptly(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Millisecond)
 	defer cancel()
@@ -676,16 +637,8 @@ func TestRetryPolicy_Do_CtxCanceledDuringWait_ReturnsPromptly(t *testing.T) {
 	}
 }
 
-// TestRetryPolicy_Do_CtxCanceledDuringWait_ReturnsCtxErrNotDrainedResp
-// (finding 9, review-routes.md) directly proves the mechanism the two
-// tests above exercise end to end: when the client disconnects while
-// do() is backing off before a retry, do must return the context's own
-// error, not the previous attempt's already-drained-and-closed
-// *http.Response. Returning that response let a caller's
-// newProviderHTTPError (providers.go) read an already-closed body and
-// silently produce an error with an empty upstream body, hiding the real
-// failure (the wait was aborted, not that the upstream answered with
-// nothing).
+// TestRetryPolicy_Do_CtxCanceledDuringWait_ReturnsCtxErrNotDrainedResp: a wait that is aborted must not hand
+// back the previous closed response, which hides the real failure.
 func TestRetryPolicy_Do_CtxCanceledDuringWait_ReturnsCtxErrNotDrainedResp(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	p := &retryPolicy{enabled: true, attempts: 2, backoff: time.Millisecond, waitFn: func(waitCtx context.Context, d time.Duration) bool {

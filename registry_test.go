@@ -89,9 +89,7 @@ func (r *recordingLog) linesCopy() []string {
 	return out
 }
 
-// waitUntil polls cond every millisecond until it returns true, failing the
-// test if timeout elapses first. Used to synchronize against background
-// refresh goroutines without a fixed sleep.
+// waitUntil polls cond every millisecond and fails the test after timeout.
 func waitUntil(t *testing.T, timeout time.Duration, cond func() bool) {
 	t.Helper()
 	deadline := time.Now().Add(timeout)
@@ -327,15 +325,8 @@ func TestModelRegistry_Resolve_AllowedByBothProviderAndModel_Succeeds(t *testing
 // --- resolve: exact-glob model authorization, no spurious prefix-strip
 // (fix(registry) ruling 3) ---
 
-// TestModelRegistry_Resolve_BareIDWithSlash_ModelGlobMustNotMatchViaSpuriousStrip
-// is the regression: grp's model-glob matching (now allowsProviderModel,
-// auth.go) used to strip at any first slash, so a pattern like
-// "deepseek-*" would spuriously match a bare model id that
-// merely contains a slash — an upstream's own "uni/deepseek-v4-flash-0731"
-// naming, where "uni" is not a configured provider and there is no
-// legitimate prefix to strip at all. resolveAgainst must not invent that
-// candidate for a request that was never provider-prefixed in the first
-// place.
+// TestModelRegistry_Resolve_BareIDWithSlash_ModelGlobMustNotMatchViaSpuriousStrip: in "uni/deepseek-..." the
+// "uni" is no provider, so a "deepseek-*" glob must not match after stripping it.
 func TestModelRegistry_Resolve_BareIDWithSlash_ModelGlobMustNotMatchViaSpuriousStrip(t *testing.T) {
 	t.Parallel()
 	adapters := map[string]providerAdapter{"acme": newFakeAdapter("acme")}
@@ -546,16 +537,9 @@ func TestModelRegistry_ListFor_MultiGroup_ShowsUnionOfMemberGroupAndPersonalGran
 	}
 }
 
-// TestModelRegistry_Resolve_MultiGrant_BareWinnerPrefersGrantThatActuallyAuthorizes
-// is HIGH-2's regression (review round 2): eng{providers:[beta]} alone
-// already fully authorizes bare "llama" via beta (unrestricted models).
-// Adding a personal grant restricted to alpha/special must NEVER take
-// that away — a union-based bareWinner picks alpha first (visible via
-// the personal grant's own provider entry) and then denies it (alpha's
-// grant doesn't cover "llama"), even though beta, right behind it in
-// sorted order, is fully authorized by eng's own grant. bareWinner (and
-// listFor's identical bare-entry selection) must skip alpha and land on
-// beta instead.
+// TestModelRegistry_Resolve_MultiGrant_BareWinnerPrefersGrantThatActuallyAuthorizes: a personal grant must
+// never take away access. bareWinner and listFor skip a provider whose visible grant does not cover the
+// model.
 func TestModelRegistry_Resolve_MultiGrant_BareWinnerPrefersGrantThatActuallyAuthorizes(t *testing.T) {
 	t.Parallel()
 	adapters := map[string]providerAdapter{
@@ -652,22 +636,8 @@ func TestModelRegistry_Resolve_ProviderPrefixed_AlwaysReachesLosingProvider(t *t
 
 // --- resolve: GROUP-AWARE collision precedence (2026-08-27 fix) ---
 
-// TestModelRegistry_Resolve_BareIDCollision_GroupAwareWinner is the exact
-// production repro from the bug report: "alpha" and "zeta" both serve
-// "shared". alpha sorts first, so bareWinner used to pick it globally
-// regardless of the caller — a group authorized ONLY for zeta got
-// errModelDenied for a model it was actually entitled to use, purely
-// because alpha (a provider the group cannot even see) happened to sort
-// earlier. The fix restricts bareWinner's candidate search to providers
-// grp.allowsProvider admits, falling back to the global winner only when
-// none of them qualify.
-// Mutation that must make this test fail: revert bareWinner to its
-// pre-fix, group-blind body (`for _, name := range m.providerNames { if
-// m.states[name].hasModel(id) { return name, true } }`, ignoring grp
-// entirely) — resolve then picks "alpha", grp.allowsProvider("alpha") is
-// false, and this returns errModelDenied instead of serving zeta. Verified:
-// applying that exact revert turns this failure red (errModelDenied, want
-// nil) before restoring the fix.
+// TestModelRegistry_Resolve_BareIDCollision_GroupAwareWinner: "alpha" and "zeta" both serve "shared"; a group
+// allowed only zeta must get zeta, not a denial because alpha sorts first.
 func TestModelRegistry_Resolve_BareIDCollision_GroupAwareWinner(t *testing.T) {
 	t.Parallel()
 	adapters := map[string]providerAdapter{
@@ -699,18 +669,8 @@ func TestModelRegistry_Resolve_BareIDCollision_GroupAwareWinner(t *testing.T) {
 	}
 }
 
-// TestModelRegistry_Resolve_BareIDCollision_BothAllowed_MatchesGlobalWinner
-// is the required non-regression: a group explicitly authorized for BOTH
-// colliding providers must resolve to the exact same provider it did
-// before this fix — the sorted-first one, "alpha" — with no behavior
-// change at all for a caller who could already reach today's global
-// winner.
-// Mutation that must make this test fail: reverse bareWinner's provider
-// iteration order (`for i := len(m.providerNames) - 1; i >= 0; i--`) —
-// this group can reach both providers, so the now-sorted-last provider
-// "zeta" would win instead of "alpha". Verified: applying that reversal
-// turns this failure red (adapter = zeta, want alpha) before restoring
-// the fix.
+// TestModelRegistry_Resolve_BareIDCollision_BothAllowed_MatchesGlobalWinner: a group allowed both keeps the
+// sorted-first provider.
 func TestModelRegistry_Resolve_BareIDCollision_BothAllowed_MatchesGlobalWinner(t *testing.T) {
 	t.Parallel()
 	adapters := map[string]providerAdapter{
@@ -966,14 +926,7 @@ func TestModelRegistry_WarmFillRetry_FailedThenSuccessful_PopulatesModelsAndClos
 	}
 	infoLog := &recordingLog{}
 	reg.info = infoLog.fn
-	// Widened from an earlier 10ms (verify-retry.md item 4): the two
-	// "before the retry has had a chance to run" checks just below run
-	// synchronously, right after warmFill returns, with no synchronization
-	// of their own against the scheduled timer — a heavily loaded (e.g.
-	// -race) machine could in principle delay the test goroutine past a
-	// 10ms window and see the retry's own result instead of the pre-retry
-	// state. 200ms is generous headroom for that gap while the overall
-	// waitUntil below still bounds the test's total time.
+	// 200ms so that the pre-retry checks below run before the retry, even on a loaded -race run.
 	reg.warmFillRetryDelay = 200 * time.Millisecond
 
 	reg.warmFill(context.Background())
@@ -999,13 +952,7 @@ func TestModelRegistry_WarmFillRetry_FailedThenSuccessful_PopulatesModelsAndClos
 	if got := atomic.LoadInt32(&calls); got != 2 {
 		t.Errorf("listModels called %d times, want exactly 2 (the failed warm fill plus one retry)", got)
 	}
-	// Fix 1 (verify-retry.md): wait for the log line itself, not just the
-	// state change that precedes it — retryWarmFill's own deferred func
-	// calls finishRefresh (which flips hasModel/discoveryHealthy, above)
-	// BEFORE it calls m.infof, on the SAME goroutine but with no
-	// synchronization the test can observe from outside; a single read
-	// immediately after the waitUntil above can race that write and see
-	// no line yet.
+	// Wait for the log line: retryWarmFill logs after finishRefresh, which changes the state observed above.
 	waitUntil(t, 2*time.Second, func() bool {
 		for _, line := range infoLog.linesCopy() {
 			if strings.Contains(line, "recovered after retry") {
@@ -1060,12 +1007,7 @@ func TestModelRegistry_WarmFillRetry_RetryAlsoFails_FallsBackToExistingBreakerBe
 	if lastErr == "" {
 		t.Error("lastErr = \"\" after the retry also failed, want the retry's own error message")
 	}
-	// Fix 1 (verify-retry.md): wait for the ERROR line itself rather than
-	// reading it once right after the state-change waits above —
-	// retryWarmFill's deferred func writes the log line AFTER finishRefresh
-	// (which is what discoveryHealthy/lastErr above already observed), on
-	// the SAME goroutine but with no synchronization the test can see from
-	// outside; a single read can race that write and find nothing yet.
+	// Wait for the ERROR line, for the same reason as above.
 	waitUntil(t, 2*time.Second, func() bool {
 		for _, line := range rl.linesCopy() {
 			if strings.Contains(line, "warm-fill retry") && strings.Contains(line, "failed") {
@@ -1144,10 +1086,7 @@ func TestModelRegistry_WarmFillRetry_BoundedByOwnTimeout_NoGoroutineLeak(t *test
 	// so there is no reason to actually wait out 5s of real time here.
 	reg.warmFillTimeout = 50 * time.Millisecond
 
-	// Fix 4b (verify-retry.md): capture the goroutine count BEFORE the
-	// retry's own goroutine (time.AfterFunc, fired warmFillRetryDelay from
-	// now) exists at all, so the "back to baseline" poll below actually
-	// proves it exited rather than merely proving something else did.
+	// Count goroutines before the retry goroutine exists, so returning to the baseline proves that it exited.
 	runtime.GC()
 	before := runtime.NumGoroutine()
 
@@ -1172,18 +1111,8 @@ func TestModelRegistry_WarmFillRetry_BoundedByOwnTimeout_NoGoroutineLeak(t *test
 	})
 }
 
-// TestModelRegistry_WarmFillRetry_GuardSkipsWhenRefreshInFlightOrDone proves
-// fix 2/3 (verify-retry.md): retryWarmFill's tryBeginWarmFillRetry guard
-// makes it skip entirely — never calling listModels a second time — both
-// while a request-driven refresh (maybeRefresh/refreshProvider, via
-// tryBeginRefresh) is already in flight against the SAME provider, and
-// after one has already completed since the warm fill that scheduled this
-// retry. Exercised by calling refreshProvider/retryWarmFill directly
-// (not by racing real timers against each other), so the assertion is
-// deterministic rather than timing-dependent — this is also, structurally,
-// the "concurrent request-driven refresh + retry" scenario: both paths
-// gate on the identical st.mu-guarded inFlight field, so at most one
-// listModels call is ever in progress for this provider at a time.
+// TestModelRegistry_WarmFillRetry_GuardSkipsWhenRefreshInFlightOrDone: the retry skips when a refresh is in
+// flight or has completed since the warm fill. It calls both directly, so it does not race timers.
 func TestModelRegistry_WarmFillRetry_GuardSkipsWhenRefreshInFlightOrDone(t *testing.T) {
 	t.Parallel()
 	fa := newFakeAdapter("openai")
@@ -1250,11 +1179,8 @@ func TestModelRegistry_WarmFillRetry_GuardSkipsWhenRefreshInFlightOrDone(t *test
 	}
 }
 
-// TestModelRegistry_WarmFillRetry_NoRetry_WhenParentCtxCanceled proves fix
-// 4a (verify-retry.md): a warm fill that fails because the PARENT ctx
-// (newGateway's own construction context) was already canceled — a
-// shutdown mid-construction, not a slow or broken upstream — must not
-// schedule a retry at all.
+// TestModelRegistry_WarmFillRetry_NoRetry_WhenParentCtxCanceled: a warm fill canceled by shutdown schedules
+// no retry.
 func TestModelRegistry_WarmFillRetry_NoRetry_WhenParentCtxCanceled(t *testing.T) {
 	t.Parallel()
 	fa := newFakeAdapter("openai")
@@ -1471,16 +1397,8 @@ func TestModelRegistry_MaybeRefresh_DiscoveryError_KeepsPreviousDiscoveredSet(t 
 	}
 }
 
-// TestModelRegistry_Snapshot_ModelsStaleWhileError proves
-// modelRegistry.snapshot()'s providerSnapshot.models — the admin
-// dashboard's provider-model-accordion field (registry.go's
-// providerState.snapshot) — reflects the same stale-while-error set
-// hasModel/knownIDs already do: a refresh that fails after an earlier
-// successful one leaves the previously discovered models in the
-// snapshot, not an empty list. This is the existing semantics
-// finishRefresh's own doc comment already documents; this test applies
-// no special handling for the mid-refresh/failed case, it only asserts
-// the models field is populated from whatever snapshot() already reads.
+// TestModelRegistry_Snapshot_ModelsStaleWhileError: after a failed refresh the snapshot keeps the earlier
+// models.
 func TestModelRegistry_Snapshot_ModelsStaleWhileError(t *testing.T) {
 	t.Parallel()
 	var fail atomic.Bool
@@ -1667,17 +1585,8 @@ func TestModelRegistry_ListFor_Collision_LogsWarningOnceRegardlessOfCallCount(t 
 	}
 }
 
-// TestModelRegistry_ListFor_Collision_SingleVisibleProviderGetsBareID is
-// the group-aware listing fix (2026-08-27): "alpha" and "beta" both serve
-// "shared", but a group that may only reach "beta" sees no reason to know
-// "alpha" exists at all. Before the fix, listFor always computed the bare
-// id's owner from the GLOBAL sorted-first provider ("alpha" here) and
-// only fell back to a "provider/id"-prefixed entry for a group that could
-// not use it — so this exact group saw "beta/shared", a prefix that
-// disambiguates against a provider it can never see in the first place.
-// Mutation that must make this test fail: revert listFor's winner
-// selection to the unconditional `winner := provs[0]` global choice (this
-// commit's registry.go diff) — the entry becomes "beta/shared" again.
+// TestModelRegistry_ListFor_Collision_SingleVisibleProviderGetsBareID: a group that sees only "beta" lists
+// "shared" bare, not "beta/shared".
 func TestModelRegistry_ListFor_Collision_SingleVisibleProviderGetsBareID(t *testing.T) {
 	t.Parallel()
 	adapters := map[string]providerAdapter{
@@ -1843,16 +1752,8 @@ func TestModelRegistry_ModelsJSON_PerGroupIsolation(t *testing.T) {
 	}
 }
 
-// TestGroup_ModelsCacheKey_NoAmbiguityBetweenMemberNamesAndPersonalGrantMarkers
-// is the round-3 NIT regression: the cache key's own "p:"/"m:" markers
-// used to be bare string literals inside the joined \x00-separated
-// signature, so a member group literally NAMED "p:" or "m:" (group names
-// carry no character-set validation — effectiveGroup's own doc comment,
-// auth.go) could produce a signature IDENTICAL to an entirely different
-// (membership, personal grant) combination: members=[A,"p:","x","m:"]
-// (no personal grant) collided byte-for-byte with members=[A] plus a
-// personal grant of providers:["x"] — both joined to
-// "s:A\x00p:\x00x\x00m:". Both must now get distinct keys.
+// TestGroup_ModelsCacheKey_NoAmbiguityBetweenMemberNamesAndPersonalGrantMarkers: group names are
+// unrestricted, so groups named "p:" and "m:" must not collide with personal grant markers in the key.
 func TestGroup_ModelsCacheKey_NoAmbiguityBetweenMemberNamesAndPersonalGrantMarkers(t *testing.T) {
 	t.Parallel()
 	a := &group{name: "A"}
@@ -1916,16 +1817,8 @@ func TestGroup_ModelsCacheKey_LengthPrefixPreventsSplitPointAmbiguity(t *testing
 	}
 }
 
-// TestModelRegistry_ModelsJSON_MultiGroupReload_CacheStaysBounded is
-// MEDIUM-3's regression (review round 2): effectiveGroup (auth.go)
-// allocates a FRESH *group for every multi-group/personal-grant
-// principal, so a *group-pointer-keyed modelsCache grows without bound
-// across repeated, semantically IDENTICAL users-file reloads (each
-// reload rebuilds every user's principal from scratch, even when nothing
-// changed). Five identical reloads of the same two-member-group user
-// must leave the cache no larger than the number of DISTINCT principals
-// actually queried (here: one multi-group user + one single-group user =
-// 2 stable cache keys), not one entry per reload.
+// TestModelRegistry_ModelsJSON_MultiGroupReload_CacheStaysBounded: each reload makes new *group principals,
+// so the cache must key on content. Five equal reloads leave 2 entries.
 func TestModelRegistry_ModelsJSON_MultiGroupReload_CacheStaysBounded(t *testing.T) {
 	a, err := newAuthStore(&Config{Groups: map[string]*GroupConfig{"eng": {}, "ops": {}}})
 	if err != nil {
@@ -1960,13 +1853,8 @@ func TestModelRegistry_ModelsJSON_MultiGroupReload_CacheStaysBounded(t *testing.
 	}
 }
 
-// TestModelRegistry_ModelsJSON_MatchesUncachedListFor proves modelsJSON's
-// output is byte-identical to the OLD, pre-cache call site
-// (json.NewEncoder(w).Encode(...), routes_unified.go before perf finding
-// 3) for the same envelope over listFor's own result — the cache changes
-// WHEN the body is computed, never WHAT it computes, including
-// json.Encoder.Encode's own trailing '\n' that a bare json.Marshal does
-// not add (review fix, Should-Fix 5 — modelsJSON appends it explicitly).
+// TestModelRegistry_ModelsJSON_MatchesUncachedListFor: the cached body equals json.Encoder output of listFor,
+// trailing newline included.
 func TestModelRegistry_ModelsJSON_MatchesUncachedListFor(t *testing.T) {
 	t.Parallel()
 	adapters := map[string]providerAdapter{"openai": newFakeAdapter("openai")}
@@ -2491,24 +2379,9 @@ func TestModelRegistry_ListFor_Alias_NotAuthorized_Omitted(t *testing.T) {
 	}
 }
 
-// TestModelRegistry_ListFor_Alias_DedupedAgainstDiscoveredCollision is the
-// review fix for listFor's alias-listing loop: when a provider's
-// discovery fetch finds a model whose bare id is identical to a
-// configured alias id (impossible for an EXPLICIT model —
-// validateModelAliases already rejects that at construction, but
-// discovery is dynamic and runs after that check), the listing must show
-// exactly ONE entry for that id — not one from the real discovered model
-// and a second, duplicate one from the alias loop. resolve's own
-// precedence (registry.go's resolve doc comment) must still have the
-// alias win at request time regardless of which entry the listing shows.
-//
-// A second scenario (review fix, second pass) shares this fixture: when
-// grp cannot reach the COLLIDING provider at all (provider-denied), the
-// real model's own entry is never emitted in the first place — the
-// dedupe must key off entries actually LISTED, not the raw,
-// authorization-blind owners map, or the id would vanish from the
-// listing entirely (neither the real entry nor the alias appears) even
-// though resolve still serves it through the alias.
+// TestModelRegistry_ListFor_Alias_DedupedAgainstDiscoveredCollision: a discovered model can equal an alias id
+// (discovery runs after validation); list it once. Dedupe on listed entries only, so the alias still shows
+// when the group cannot reach the colliding provider.
 func TestModelRegistry_ListFor_Alias_DedupedAgainstDiscoveredCollision(t *testing.T) {
 	t.Parallel()
 	adapters := map[string]providerAdapter{

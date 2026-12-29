@@ -298,13 +298,8 @@ func TestAuthStore_MaybeReload_MalformedJSON_KeepsLastGoodSetAndLogsError(t *tes
 	}
 }
 
-// TestAuthStore_MaybeReload_BrokenFile_ErrorLogDedupedUntilMtimeOrTextChanges
-// is review-auth finding F11, 2026-09 audit: a users file left broken
-// must not re-log the identical failure on every reloadEvery throttle
-// window for as long as it stays broken — before this fix, lastModTime
-// was never advanced on a failed reload, so every throttle window saw
-// the mtime as still different from the last observed one and retried
-// AND re-logged, unbounded (~17k lines/day at the default 5s throttle).
+// TestAuthStore_MaybeReload_BrokenFile_ErrorLogDedupedUntilMtimeOrTextChanges: a file that stays broken must
+// not log on every reloadEvery window.
 func TestAuthStore_MaybeReload_BrokenFile_ErrorLogDedupedUntilMtimeOrTextChanges(t *testing.T) {
 	a, fp, log, clock := newReloadableAuthStore(t, nil, []*UserConfig{{Name: "f1", Group: "eng", APIKey: "sk-f1"}})
 
@@ -418,10 +413,8 @@ func TestAuthStore_MaybeReload_UserCountChange_LogsViaLogf(t *testing.T) {
 	}
 }
 
-// TestAuthStore_MaybeReload_FileUserSameNameAsInline_FileWins is the merge
-// semantic required by Task 4: a file user overrides an inline user of the
-// same name, even when their API keys differ. The inline entry's key must
-// stop working and the file entry's key must resolve to the file's data.
+// TestAuthStore_MaybeReload_FileUserSameNameAsInline_FileWins: the file user replaces the inline one, so the
+// inline key stops working.
 func TestAuthStore_MaybeReload_FileUserSameNameAsInline_FileWins(t *testing.T) {
 	inline := []*UserConfig{{Name: "alice", Group: "eng", APIKey: "sk-inline-alice"}}
 	a, fp, _, clock := newReloadableAuthStore(t, inline, nil)
@@ -440,15 +433,8 @@ func TestAuthStore_MaybeReload_FileUserSameNameAsInline_FileWins(t *testing.T) {
 	}
 }
 
-// TestAuthStore_MaybeReload_MultiGroupUser_RebuiltPrincipalStillAuthorizesCorrectly
-// is LOW-7's regression coverage (review round 2): a users-file hot
-// reload rebuilds EVERY principal from scratch (replaceFileUsers calls
-// buildEntry fresh for each user) — a multi-group user's rebuilt
-// principal must still resolve exactly the same union of member-group
-// authorization after a reload as before it. This is functional
-// correctness, distinct from MEDIUM-3's own modelsCache-growth-bound
-// test: that test proves the CACHE stays bounded across reloads; this
-// one proves the REBUILT principal itself still authorizes correctly.
+// TestAuthStore_MaybeReload_MultiGroupUser_RebuiltPrincipalStillAuthorizesCorrectly: a reload rebuilds
+// principals with the same group union.
 func TestAuthStore_MaybeReload_MultiGroupUser_RebuiltPrincipalStillAuthorizesCorrectly(t *testing.T) {
 	dir := t.TempDir()
 	fp := writeUsersFile(t, dir, "users.json", []*UserConfig{

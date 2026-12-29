@@ -10,7 +10,7 @@ import (
 	"time"
 )
 
-// --- cacheKey: stability, stripped fields, key material (task 2) ---
+// --- cacheKey: stability, stripped fields, key material ---
 
 // testCacheKey calls cacheKey with requestedModel defaulted to
 // upstreamModel and endpoint defaulted to cacheEndpointChat. The tests
@@ -151,18 +151,8 @@ func TestCacheKey_ChatVsEmbeddings_DistinctKeys(t *testing.T) {
 	}
 }
 
-// TestCacheKey_TwoOperatorAliases_SameTarget_DistinctKeys is task 6's
-// (spec §5, v0.2) dedicated cache-key regression, phrased in terms of
-// operator-defined model aliases (modelAliases) rather than
-// TestCacheKey_BareVsPrefixedAlias_DistinctKeys' bare-vs-prefixed pair
-// above. Two DIFFERENT alias ids ("aliased/coding", "aliased/fast")
-// configured to resolve to the identical provider+upstreamModel target
-// must still hash to distinct cache entries: cacheKey already hashes
-// requestedModel as real key material (this file's own doc comment,
-// TestCacheKey_BareVsPrefixedAlias_DistinctKeys), and
-// modelRegistry.resolveAliasTarget (registry.go) leaves that string
-// completely untouched regardless of which alias resolved to which
-// target — the two features compose with NO cache.go changes required.
+// TestCacheKey_TwoOperatorAliases_SameTarget_DistinctKeys: two aliases of one target must cache apart,
+// because cacheKey hashes the requested model string, which alias resolution leaves unchanged.
 func TestCacheKey_TwoOperatorAliases_SameTarget_DistinctKeys(t *testing.T) {
 	req := map[string]any{"messages": []any{"hi"}}
 
@@ -549,8 +539,7 @@ func TestResponseCache_Store_RedisDown_LoggedRateLimited(t *testing.T) {
 	}
 }
 
-// --- groupCacheEnabled ---
-// --- responseCache down-latch: outage amplification (review finding 3) ---
+// --- groupCacheEnabled and the responseCache down-latch ---
 
 // countingCacheStore is a cacheStore stub whose every call fails and is
 // counted, so a test can assert the down-latch (responseCache.latched/
@@ -821,7 +810,7 @@ func TestResponseCache_Store_EffectiveTTLDiffersPerGroup_SETCarriesGroupTTL(t *t
 	c.store("k-inherit", 200, "application/json", []byte(`{"b":2}`), effectiveTTL(c, inheritGrp))
 }
 
-// --- admin-redesign WP-A step 6: cachedUsage ---
+// --- cachedUsage ---
 
 // TestCachedUsage_ParsesOpenAIShapedUsageObject proves cachedUsage extracts
 // prompt_tokens/completion_tokens from a cached response body's top-level

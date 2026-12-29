@@ -138,11 +138,7 @@ func TestAdminPerformance_ParamValidation(t *testing.T) {
 		{"invalid series", "?kind=provider&window=day&series=2", http.StatusBadRequest},
 		{"series without exactly one id", "?kind=provider&window=day&series=1&id=alpha&id=zeta", http.StatusBadRequest},
 		{"series with zero ids", "?kind=provider&window=day&series=1", http.StatusBadRequest},
-		// P1 fix (admin dashboard redesign verify round): exactly one raw
-		// id given (satisfying the len(rawIDs)!=1 check above) that does
-		// not resolve to a real provider/model — ids ends up empty, and
-		// ids[0] used to panic (recovered as a 500 by errors.go, but still
-		// a logged panic) instead of this 400.
+		// A raw id that resolves to no provider or model leaves ids empty: answer 400, do not index ids[0].
 		{"series with unknown provider id", "?kind=provider&window=day&series=1&id=nope", http.StatusBadRequest},
 		{"series with unknown model id", "?kind=model&window=day&series=1&id=nope/x", http.StatusBadRequest},
 		{"valid provider", "?kind=provider&window=day", http.StatusOK},
@@ -364,12 +360,8 @@ func TestAdminPerformance_StoreDownIs503(t *testing.T) {
 	}
 }
 
-// TestAdminPerformance_SeriesModeLatencyOn_BatchesIntoOneRoundTrip is P6
-// (admin dashboard redesign verify round): perfSeries used to read every
-// metric via its OWN storeGetMulti round trip — a provider's series=1 with
-// latency on cost 4 core + 28 latency metrics = 32 sequential round trips.
-// They now batch into one chunked pipeline: (4+28)*48 = 1,536 keys, under
-// usageModelsChunkKeys (1,600) — exactly 1 round trip.
+// TestAdminPerformance_SeriesModeLatencyOn_BatchesIntoOneRoundTrip: (4 core + 28 latency metrics) x 48 hours
+// = 1,536 keys, under usageModelsChunkKeys (1,600), so exactly one store round trip.
 func TestAdminPerformance_SeriesModeLatencyOn_BatchesIntoOneRoundTrip(t *testing.T) {
 	t.Parallel()
 	fixedNow := time.Date(2026, 9, 23, 10, 0, 0, 0, time.UTC)
@@ -390,15 +382,8 @@ func TestAdminPerformance_SeriesModeLatencyOn_BatchesIntoOneRoundTrip(t *testing
 	}
 }
 
-// TestAdminUsageModels_DetailKeyCap_AccountsForExtraMetrics is P7 (admin
-// dashboard redesign verify round): this cap used to check len(ids)*span
-// alone, regardless of detail mode — but detail mode reads up to 7
-// metrics per id (req/tokin/tokout/cost + r402 + chit/csave when cache is
-// configured), not the 1 the plain check assumed. A catalog/span
-// combination whose SINGLE-metric size fits under adminMaxKeysPerRequest
-// but whose true 7-metric detail read does not must 400, and the
-// identical catalog/span in non-detail mode (truly 1 metric) must still
-// be allowed through.
+// TestAdminUsageModels_DetailKeyCap_AccountsForExtraMetrics: detail mode reads up to 7 metrics per id, so the
+// key cap must count them; the same catalog and span without detail stays allowed.
 func TestAdminUsageModels_DetailKeyCap_AccountsForExtraMetrics(t *testing.T) {
 	t.Parallel()
 	cfg := newAdminTestConfig()
@@ -629,14 +614,8 @@ func TestAdminUsageSeries_ProviderAndProvmodelScopes(t *testing.T) {
 	}
 }
 
-// TestAdminUsageSeries_ChunksAtUsageModelsChunkKeys is P6 (admin
-// dashboard redesign verify round): this endpoint's own storeGetMulti
-// used to build ONE unbounded pipeline for the whole request regardless
-// of how many scopes*span keys that worked out to; it is now chunked at
-// usageModelsChunkKeys keys per round trip (chunkedGetMulti, limits.go).
-// adminSeriesMaxScopes repeated "total" scopes (a scope kind with no
-// existence check, so this needs no catalog/user fixture) at the maximum
-// hour span (48) is 100*48 = 4,800 keys — 3 chunked round trips, never 1.
+// TestAdminUsageSeries_ChunksAtUsageModelsChunkKeys: 100 "total" scopes (no existence check, so no fixture) x
+// 48 hours = 4,800 keys, read in 3 chunks, never one pipeline.
 func TestAdminUsageSeries_ChunksAtUsageModelsChunkKeys(t *testing.T) {
 	t.Parallel()
 	fixedNow := time.Date(2026, 9, 23, 10, 0, 0, 0, time.UTC)
@@ -730,9 +709,8 @@ func TestAdminUsageTotals_KindMatrix(t *testing.T) {
 	}
 }
 
-// TestAdminUsageTotals_UserModelEnabled404sWhenOff pins that BOTH
-// usermodel and modeluser 404 while admin.stats.userModel is off — the
-// default (DECISIONS Q4) — and both succeed once it is on.
+// TestAdminUsageTotals_UserModelEnabled404sWhenOff pins that usermodel and modeluser answer 404 while
+// admin.stats.userModel is off (the default).
 func TestAdminUsageTotals_UserModelEnabled404sWhenOff(t *testing.T) {
 	t.Parallel()
 	cfg := newAdminTestConfig()
@@ -899,15 +877,8 @@ func TestAdminUsageTotals_TargetCallerRowID(t *testing.T) {
 	}
 }
 
-// TestReadSpanTotals_ChunksAtUsageModelsChunkKeys is P6/P12 (admin
-// dashboard redesign verify round): readSpanTotals — the reader behind
-// GET /admin/api/usage/totals' kind=user/group/usermodel/targetcaller
-// rows and GET /admin/api/performance's own aggregate (series=0) mode —
-// used to build ONE unbounded storeGetMulti pipeline covering its whole
-// ids*metrics*span key set. It now delegates to the shared, chunked
-// spanTotalsMulti reader (limits.go) that also backs admin.go's
-// chunkedModelSpanTotals/Multi (TestChunkedModelSpanTotals_
-// SplitsIntoMultipleRoundTrips, admin_test.go, pins that side).
+// TestReadSpanTotals_ChunksAtUsageModelsChunkKeys: readSpanTotals reads its ids x metrics x span keys in
+// chunks (spanTotalsMulti), never one unbounded pipeline.
 func TestReadSpanTotals_ChunksAtUsageModelsChunkKeys(t *testing.T) {
 	t.Parallel()
 	fixedNow := time.Date(2026, 9, 23, 10, 0, 0, 0, time.UTC)

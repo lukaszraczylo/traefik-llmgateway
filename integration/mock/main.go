@@ -94,20 +94,9 @@ func newServerMux(mode string) (*http.ServeMux, error) {
 		mux.HandleFunc("/v1beta/models/", handleGeminiGenerate)
 	case "tool":
 		mux.HandleFunc("/sse", handleToolSSE)
-		// "/" is this mode's own base URL (Config.MCPServers["tool"].URL,
-		// no path — an empty-path request's wire target normalizes to
-		// "/") — the LENIENT federated-/mcp JSON-RPC endpoint (SF4,
-		// review round 2, v0.21): every bare, session-less call succeeds
-		// outright, modeling the 8-of-11 majority the live production
-		// probe found (mcp_federation.go's own mcpBackendCall doc
-		// comment). "/strict" is the STRICT counterpart
-		// (Config.MCPServers["toolstrict"].URL,
-		// dynamic.yml.tmpl) — every method but "initialize" is rejected
-		// with a JSON-RPC error until a real Mcp-Session-Id header from a
-		// prior initialize accompanies it, modeling readitall/fetch's
-		// real, live-probed behavior — so the integration suite exercises
-		// BOTH the bare path and the plugin's handshake-fallback retry
-		// under real Traefik+Yaegi, not just go test's own mocks.
+		// "/" is the lenient MCP endpoint: session-less calls succeed. "/strict" rejects every method but
+		// initialize without a valid Mcp-Session-Id, so the suite covers both the bare path and the handshake
+		// retry.
 		mux.HandleFunc("/", handleToolJSONRPC)
 		mux.HandleFunc("/strict", handleToolJSONRPCStrict)
 	default:
@@ -460,7 +449,7 @@ func handleToolSSE(w http.ResponseWriter, _ *http.Request) {
 	}
 }
 
-// --- tool mode: federated /mcp JSON-RPC endpoints (SF4, review round 2, v0.21) ---
+// --- tool mode: federated /mcp JSON-RPC endpoints ---
 
 // mcpSessionHeader mirrors the plugin's own constant of the same name
 // (mcp_federation.go) — duplicated here rather than imported, since

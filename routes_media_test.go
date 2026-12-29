@@ -100,13 +100,7 @@ func newMediaTestGateway(t *testing.T, cfg *Config) *Gateway {
 	if !ok {
 		t.Fatal("handler is not *Gateway")
 	}
-	// SHOULD-5 (v0.22 review round): production spawns recordProviderAttempt's
-	// store write in its own goroutine, off a media route's TTFB path — every
-	// caller of this shared helper that asserts on a resulting provider
-	// counter needs it to have already landed, so spawn runs synchronously
-	// here rather than per-test (the deterministic-test half of that
-	// dependency-injection field; see limiter.spawn's own doc comment,
-	// limits.go).
+	// Run the provider-counter write synchronously so callers can assert on it at once.
 	gw.limiter.spawn = func(f func()) { f() }
 	return gw
 }
@@ -1250,7 +1244,7 @@ func TestHandleAudioTranscriptions_RecordsMediaModelUsage(t *testing.T) {
 	assert.Equal(t, int64(1), modelReq, "kindModel req counter")
 }
 
-// --- admin-redesign WP-A step 5: media routes' own latency threading ---
+// --- media routes' latency ---
 
 // TestHandleImagesGenerations_Latency_WrittenWhenStatsLatencyOn proves
 // recordMediaModelUsage threads the completed request's own latSample/

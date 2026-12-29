@@ -182,15 +182,8 @@ func TestTargetHealthTracker_Record_ScrubsCredentialsFromLastError(t *testing.T)
 	})
 }
 
-// TestTargetHealthTracker_Record_ScrubsBeforeTruncate proves F1: the URL
-// scrub runs against err.Error() BEFORE truncateRunes bounds it to
-// targetHealthMaxErrorRunes — even when the embedded URL straddles the
-// truncation point, no fragment of the secret survives. G2 (feat/target-
-// health review round 2): the prefix is short enough that the SECRET
-// itself — not merely the surrounding URL — straddles the 200-rune cut,
-// so this test actually distinguishes scrub-before-truncate from
-// truncate-before-scrub; a longer prefix that pushes the whole secret
-// past the cut point would pass under either ordering, proving nothing.
+// TestTargetHealthTracker_Record_ScrubsBeforeTruncate: scrub before truncating. The secret itself must
+// straddle the 200-rune cut, else the test passes in either order.
 func TestTargetHealthTracker_Record_ScrubsBeforeTruncate(t *testing.T) {
 	t.Parallel()
 	tr := newTargetHealthTracker(3)
@@ -207,19 +200,9 @@ func TestTargetHealthTracker_Record_ScrubsBeforeTruncate(t *testing.T) {
 	assert.NotContains(t, snap.lastError, "api-key=")
 }
 
-// TestTargetHealthTracker_Record_ScrubsPasswordMaskedURLForm proves G1
-// (feat/target-health review round 2): net/http's own *url.Error masks a
-// URL's password ("user:pass@" -> "user:***@", and "user:" with an empty
-// password the same way — stripPassword, net/http/client.go) BEFORE the
-// error text is ever built, whenever the dialed URL's userinfo carries a
-// password. sanitizeProviderErr (admin.go) only matches rawURL verbatim,
-// so for such a URL it finds nothing to scrub — leaking the password AND
-// any query-string credential riding the same URL (an "api-key" value).
-// record must scrub against BOTH the raw URL and net/http's own masked
-// form. Every case uses a REAL error from http.Client.Do against
-// 127.0.0.1:1 (this repo's own "reserved, never listening" convention —
-// see provider_openai_test.go), never a hand-written string: the bug is
-// about the exact shape net/http actually produces.
+// TestTargetHealthTracker_Record_ScrubsPasswordMaskedURLForm: net/http masks a URL password as "***" in
+// *url.Error, so the raw URL does not match; record scrubs both forms. Uses real Do errors against
+// 127.0.0.1:1.
 func TestTargetHealthTracker_Record_ScrubsPasswordMaskedURLForm(t *testing.T) {
 	t.Parallel()
 	// secretPart is the synthetic password these fixtures plant in a target
@@ -506,23 +489,9 @@ func TestMaybeSweepTargetHealth_ConcurrentTriggers_SingleFlight(t *testing.T) {
 	assert.Equal(t, int32(1), atomic.LoadInt32(&hits), "concurrent triggers within one interval must produce exactly one sweep")
 }
 
-// TestMaybeSweepTargetHealth_IntervalEnforcedAcrossRapidCalls proves F3:
-// the interval load (top of maybeSweepTargetHealth) and the CAS that wins
-// the single-flight flag are not atomic with each other. Without a
-// re-check under the CAS, a caller whose own interval read predates an
-// entirely separate sweep's start-and-finish could still win the CAS
-// once that sweep clears the flag, and spawn a second sweep inside the
-// same interval — worst at startup, when every caller's first read sees
-// last == 0. A fast-completing first sweep, immediately followed by a
-// burst of concurrent callers, must still yield exactly one sweep within
-// probeInterval; a call after the interval has genuinely elapsed must
-// start a second one. G5, feat/target-health review round 2: this test
-// proves single-flight ORDERING, not real elapsed time, so it must not
-// depend on wall-clock sleeps at all — probeInterval is a full hour (so
-// the burst phase's real, sub-millisecond elapsed time can never
-// accidentally read as elapsed) and the "interval has passed" half is
-// forced directly via targetHealthLastSweepUnixNano, never by sleeping
-// for probeInterval.
+// TestMaybeSweepTargetHealth_IntervalEnforcedAcrossRapidCalls: the interval is re-checked after winning the
+// CAS, else a late caller starts a second sweep. No sleeps: the interval is one hour and the elapsed case is
+// forced through targetHealthLastSweepUnixNano.
 func TestMaybeSweepTargetHealth_IntervalEnforcedAcrossRapidCalls(t *testing.T) {
 	t.Parallel()
 	var hits int32
@@ -585,14 +554,7 @@ func TestMaybeSweepTargetHealth_LegacySSE_ClosesBodyWithoutReading(t *testing.T)
 		}
 		<-release // never closes on its own; relies on the probe not reading
 	}))
-	// F6, feat/target-health review: previously relied on the PROBE'S OWN
-	// 5s context timeout (targetTimeout below) to unblock this handler,
-	// so srv.Close (deferred) silently added a real ~5s stall to every
-	// run of this test. An explicit release channel, unblocked via
-	// t.Cleanup BEFORE srv.Close (LIFO — see
-	// TestMaybeSweepTargetHealth_ConcurrentTriggers_SingleFlight's own
-	// comment for the identical ordering reasoning), makes this test
-	// fast AND immune to a failing assertion ever leaving it blocked.
+	// Registered after srv.Close so that it runs first: the handler is released before Close waits for it.
 	t.Cleanup(srv.Close)
 	t.Cleanup(func() { close(release) })
 

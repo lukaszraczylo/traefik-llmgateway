@@ -348,11 +348,8 @@ func TestOpenAIAdapter_ChatCompletion_Streaming_UsageCapturedBeforeAbruptClose(t
 	}
 }
 
-// TestOpenAIAdapter_ChatCompletion_ContextCanceledMidStream proves that
-// canceling the caller's context while a streaming response is still being
-// read surfaces as errors.Is(err, context.Canceled) at chatCompletion's
-// caller — required so Task 12 can tell a client hang-up apart from a real
-// upstream failure.
+// TestOpenAIAdapter_ChatCompletion_ContextCanceledMidStream: a canceled caller surfaces as context.Canceled,
+// so a client hang-up is told apart from an upstream failure.
 func TestOpenAIAdapter_ChatCompletion_ContextCanceledMidStream(t *testing.T) {
 	block := make(chan struct{})
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -423,17 +420,8 @@ func TestOpenAIAdapter_ChatCompletion_Streaming_UpstreamIgnoresStreamFallsBackTo
 	}
 }
 
-// TestOpenAIAdapter_ChatCompletion_Streaming_CaseInsensitiveContentType
-// proves the streaming-vs-JSON-fallback gate matches an upstream's
-// Content-Type case-insensitively — review fix: Content-Type values are
-// case-insensitive per RFC 7231, but the gate previously did a
-// case-sensitive substring match against "text/event-stream" and would
-// wrongly fall back to the JSON path for an upstream that sent, e.g.,
-// "Text/Event-Stream". Distinguishing evidence: the streaming path
-// extracts real usage from the SSE chunks and sets Content-Type to the
-// sseWriter's own lowercase "text/event-stream"; the JSON fallback path
-// would copy the upstream's mixed-case header verbatim and fail to parse
-// usage out of raw SSE text.
+// TestOpenAIAdapter_ChatCompletion_Streaming_CaseInsensitiveContentType: Content-Type is case-insensitive
+// (RFC 7231), so "Text/Event-Stream" must take the streaming path, which alone extracts usage.
 func TestOpenAIAdapter_ChatCompletion_Streaming_CaseInsensitiveContentType(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "Text/Event-Stream; charset=utf-8")
@@ -939,7 +927,7 @@ func TestValidateConfigName(t *testing.T) {
 		{"provider", "v1", true},          // reserved: unified API namespace
 		{"provider", "mcp", true},         // reserved: MCP target-proxy prefix
 		{"provider", "a2a", true},         // reserved: A2A target-proxy prefix
-		{"provider", "admin", true},       // reserved: admin dashboard's own fixed routes (review-auth.md F9)
+		{"provider", "admin", true},       // reserved: fixed admin routes
 		{"mcpServers", "v1", true},        // same reserved set applies to every kind
 		{"mcpServers", "admin", true},
 		{"agents", "a2a", true},

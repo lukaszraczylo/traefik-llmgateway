@@ -289,12 +289,8 @@ func TestModelRegistry_ResolveMetaForAliasName(t *testing.T) {
 	})
 }
 
-// TestModelRegistry_WarmFill_MetadataGetsFreshTimeoutBudget is the
-// review fix (SHOULD-4) regression: the metadata fetch must get its OWN
-// context.WithTimeout budget, computed AFTER listModels finishes — not a
-// reuse of listModels' own, already-partially-spent context. A
-// listModels call that takes real, non-trivial time must not leave the
-// metadata fetch with a shrunken remaining budget.
+// TestModelRegistry_WarmFill_MetadataGetsFreshTimeoutBudget: the metadata fetch gets its own timeout after
+// listModels, not the rest of its context.
 func TestModelRegistry_WarmFill_MetadataGetsFreshTimeoutBudget(t *testing.T) {
 	t.Parallel()
 	const simulatedListModelsDelay = 800 * time.Millisecond
@@ -337,13 +333,8 @@ func TestModelRegistry_WarmFill_MetadataGetsFreshTimeoutBudget(t *testing.T) {
 	}
 }
 
-// TestModelRegistry_RefreshProvider_MetadataPanicDoesNotFailDiscovery is
-// the review fix (SHOULD-5) regression: a panic inside fetchModelMetadata
-// must never discard a listModels call that already succeeded.
-// captureModelMetadata's own recover (registry.go) must catch it before
-// it ever reaches refreshProvider's outer recover, which would otherwise
-// overwrite the (already-nil, already-correct) err variable and cause
-// finishRefresh to treat a genuinely successful discovery as failed.
+// TestModelRegistry_RefreshProvider_MetadataPanicDoesNotFailDiscovery: captureModelMetadata recovers a panic,
+// so a successful listModels is not marked failed.
 func TestModelRegistry_RefreshProvider_MetadataPanicDoesNotFailDiscovery(t *testing.T) {
 	t.Parallel()
 	fa := newFakeMetaAdapter("lmstudio")

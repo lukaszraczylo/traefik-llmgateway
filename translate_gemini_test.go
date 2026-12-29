@@ -243,11 +243,8 @@ func TestGeminiStreamGolden_TextThenFuncall(t *testing.T) {
 	geminiRunStreamGolden(t, "stream_text_then_funcall")
 }
 
-// TestGeminiStreamGolden_PromptBlocked covers a prompt-level safety block:
-// a single chunk with no "candidates" at all, only promptFeedback.
-// blockReason set — review fix (item 3). Proves the role chunk still
-// fires, followed by a finish chunk mapped to "content_filter" rather than
-// the stream silently ending with no finish signal at all.
+// TestGeminiStreamGolden_PromptBlocked: a chunk with promptFeedback.blockReason and no candidates still gives
+// a role chunk and a "content_filter" finish.
 func TestGeminiStreamGolden_PromptBlocked(t *testing.T) {
 	geminiRunStreamGolden(t, "stream_prompt_blocked")
 }
@@ -288,11 +285,8 @@ func TestGeminiStreamState_UsageMetadataOnlyOverwritesWhenPresent(t *testing.T) 
 	}
 }
 
-// TestGeminiStreamState_IDLockedOnFirstChunk proves the id resolves once,
-// on the first translated chunk, and never changes after — review fix
-// (item 5, folded minor). The first chunk here carries no responseId, so
-// every emitted chunk (including one after a later chunk arrives with a
-// real responseId) must share the same construction-time fallback id.
+// TestGeminiStreamState_IDLockedOnFirstChunk: the id is fixed on the first chunk, even if a later chunk
+// brings a responseId.
 func TestGeminiStreamState_IDLockedOnFirstChunk(t *testing.T) {
 	const created = int64(1734000000)
 	st := newGeminiStreamState(geminiGoldenGatewayModel, created)

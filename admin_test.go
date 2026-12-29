@@ -57,13 +57,7 @@ func newAdminGatewayHandle(t *testing.T, cfg *Config) (http.Handler, *Gateway) {
 	if !ok {
 		t.Fatal("handler is not *Gateway")
 	}
-	// SHOULD-5 (v0.22 review round): production spawns recordProviderAttempt's
-	// store write in its own goroutine, off a request's TTFB path — every
-	// admin_test.go test that asserts on a resulting provider counter (GET
-	// /admin/api/overview's Attempts*/Failures* fields) needs it to have
-	// already landed, so spawn runs synchronously here rather than per-test
-	// (the deterministic-test half of that dependency-injection field; see
-	// limiter.spawn's own doc comment, limits.go).
+	// Run the provider-counter write synchronously (limiter.spawn) so tests can assert on it at once.
 	gw.limiter.spawn = func(f func()) { f() }
 	return h, gw
 }
@@ -857,18 +851,9 @@ func findUsageEntry(t *testing.T, entries []adminUsageEntryView, id string) admi
 	return adminUsageEntryView{}
 }
 
-// TestAdminUsage_LimitlessUserAndGroup_AccumulateRealTraffic is the
-// regression test for the production accounting bug (v0.21, root-caused
-// live): buildLimitScopes (routes_unified.go) used to build a counter scope
-// for a user or group ONLY when that entity had its own Limits configured,
-// so a limit-less user/group never accumulated usage at all — the
-// dashboard's total kept climbing while every such row stayed zero, until
-// an operator worked around it by adding phantom, deliberately-unreachable
-// requestsPerDay limits everywhere. "nolim" and "nolimgroup" here carry no
-// Limits whatsoever (both nil, never set), yet after one real, end-to-end
-// chat-completion request — driven through the actual unified route, not a
-// direct counter seed — their rows in GET /admin/api/usage must already
-// show real, non-zero request and token counters.
+// TestAdminUsage_LimitlessUserAndGroup_AccumulateRealTraffic: users and groups without limits must still get
+// counter scopes, or their usage rows stay zero while the total climbs. Drives the real unified route, not a
+// seeded counter.
 func TestAdminUsage_LimitlessUserAndGroup_AccumulateRealTraffic(t *testing.T) {
 	t.Parallel()
 	const respBody = `{"id":"c1","object":"chat.completion","model":"gpt-test","choices":[{"index":0,"message":{"role":"assistant","content":"hi"},"finish_reason":"stop"}],"usage":{"prompt_tokens":7,"completion_tokens":3}}`
@@ -1673,14 +1658,9 @@ func TestLimiterCurrentUsage_BatchesOneGetMultiCallForAllScopes(t *testing.T) {
 
 // --- security audit finding 4: admin usage batch chunking ---
 
-// TestChunkedCurrentUsage_SplitsIntoMultipleRoundTrips is the regression
-// for finding 4: buildAdminUsage previously handed limiter.currentUsage
-// the WHOLE scopes slice in one call, so one round trip's own pipeline
-// size (and how long it holds the shared, mutex-guarded store connection)
-// scaled with catalog size with no ceiling at all. With more scopes than
-// adminUsageChunkScopes, chunkedCurrentUsage must issue more than one
-// getMulti call — proving chunking actually happens, not merely that the
-// constant exists.
+// TestChunkedCurrentUsage_SplitsIntoMultipleRoundTrips: above adminUsageChunkScopes the usage read must split
+// into several getMulti calls, so one pipeline does not grow with the catalog while holding the shared store
+// connection.
 func TestChunkedCurrentUsage_SplitsIntoMultipleRoundTrips(t *testing.T) {
 	t.Parallel()
 	fixedNow := time.Date(2026, 8, 22, 10, 0, 0, 0, time.UTC)
@@ -2209,13 +2189,8 @@ func TestAdminTargets_AccessListsMatchEnforcement_AndCountersReflectTraffic(t *t
 	}
 }
 
-// TestAdminTargets_Access_NoGroupDistinctFromAllGroups is review-auth
-// finding F2, 2026-09 review: a target NO configured group can reach must
-// serialize as "access":[] (present, zero-length) — distinguishable from
-// "access":null, which means every group can reach it. Before this fix
-// (adminTargetView.Access's "omitempty" tag), both cases serialized
-// identically — simply absent from the JSON body — so the webui's
-// dashboard rendered an unreachable target as open to everyone.
+// TestAdminTargets_Access_NoGroupDistinctFromAllGroups: a target that no group can reach must serialize as
+// "access":[], distinct from null (every group). With omitempty an unreachable target looked open to all.
 func TestAdminTargets_Access_NoGroupDistinctFromAllGroups(t *testing.T) {
 	cfg := CreateConfig()
 	cfg.Providers = map[string]*ProviderConfig{"openai": {Type: "openai", APIKey: "k"}}
@@ -2275,30 +2250,10 @@ func TestAdminTargets_Access_NoGroupDistinctFromAllGroups(t *testing.T) {
 
 // --- default-preserving: the live cluster's real shape (security audit, 2026-08-22) ---
 
-// TestDefaultPreserving_LiveClusterShape_LoadsAndServesIdentically models
-// the live production shape this round's fixes must not break (project
-// brief): 5 "friend" users plus 4 "home" users (steve-cw and kevinsandom
-// are named live users; the rest are representative — real names this
-// test has no visibility into, which is exactly why finding 5's fix stops
-// short of restricting the name charset, see buildEntry's own doc
-// comment, auth.go) and 11 MCP servers. A2A agents are out of scope here:
-// none of this round's fixes touch mcp_a2a.go or any A2A-specific code
-// path, so there is no mechanism by which they could regress agent
-// handling.
-//
-// It proves construction succeeds unchanged (finding 5's new empty/
-// duplicate-name checks accept every one of these real names), a
-// friends-group user's configured requests-per-minute budget still buys
-// EXACTLY that many tools/list calls against all 11 servers — not
-// budget/11 — regressing security review round 2's critical finding 3
-// (weighting tools/list by backend count was reverted specifically
-// because it was not default-preserving at this exact shape: both live
-// groups have an empty MCP allow-list, i.e. all 11 servers, so a naive
-// per-backend weight would have silently cut every configured
-// requests-per-minute budget by ~11x here), and the admin dashboard's
-// usage poll still returns exactly one row per user and per group in a
-// single store round trip (finding 4's chunking is a no-op at 10 users,
-// well under adminUsageChunkScopes).
+// TestDefaultPreserving_LiveClusterShape_LoadsAndServesIdentically models a live shape: 9 users, two groups
+// with an empty MCP allow-list (all servers) and 11 MCP servers. It pins that construction succeeds, that a
+// friends requests-per-minute budget buys exactly that many tools/list calls (no weighting by backend count),
+// and that the usage poll returns one row per user and group in one round trip. A2A agents are not covered.
 func TestDefaultPreserving_LiveClusterShape_LoadsAndServesIdentically(t *testing.T) {
 	friendNames := []string{"steve-cw", "kevinsandom", "friend3", "friend4", "friend5"}
 	homeNames := []string{"home1", "home2", "home3", "home4"}
@@ -2332,10 +2287,7 @@ func TestDefaultPreserving_LiveClusterShape_LoadsAndServesIdentically(t *testing
 		t.Fatalf("New: want the realistic live-cluster config to load unchanged, got error: %v", err)
 	}
 
-	// Drives friendsRPM calls, not just one (security review round 2:
-	// a single-call assertion cannot distinguish "budget buys N calls"
-	// from "budget buys N/11 calls" — exactly the blind spot that let the
-	// weighted-charge regression ship undetected).
+	// Make friendsRPM calls: one call cannot tell a budget of N calls from N/11.
 	for i := 1; i <= friendsRPM; i++ {
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, newFederatedRequest(t, "sk-steve-cw", jsonrpcRequest{JSONRPC: jsonrpcVersion, Method: "tools/list", ID: json.RawMessage(fmt.Sprintf("%d", i))}))
@@ -2712,9 +2664,7 @@ func TestAdminUsageModels_SpanBounds(t *testing.T) {
 	}
 }
 
-// TestAdminUsageModels_Offset pins GET /admin/api/usage/models' offset
-// parameter (admin dashboard redesign, WP-B): with offset=1, the ranking
-// reads the PREVIOUS day's bucket, not today's, and echoes Offset back.
+// TestAdminUsageModels_Offset pins that offset=1 ranks the previous day's bucket and echoes the offset.
 func TestAdminUsageModels_Offset(t *testing.T) {
 	t.Parallel()
 	cfg := newAdminTestConfig()
@@ -2772,10 +2722,8 @@ func TestAdminUsageModels_OffsetOutOfRangeIs400(t *testing.T) {
 	}
 }
 
-// TestAdminUsageModels_Detail_OffsetAndCacheExtras pins detail=1's new
-// cacheHits/cacheSavedMicroUsd/r402/priceSource fields (admin dashboard
-// redesign, WP-B): present only when features.cacheStats (the response
-// cache is configured).
+// TestAdminUsageModels_Detail_OffsetAndCacheExtras pins the detail=1 fields; the cache fields appear only
+// when the response cache is configured.
 func TestAdminUsageModels_Detail_OffsetAndCacheExtras(t *testing.T) {
 	t.Parallel()
 	cfg := newAdminTestConfig()
@@ -2806,11 +2754,8 @@ func TestAdminUsageModels_Detail_OffsetAndCacheExtras(t *testing.T) {
 	if row.PriceSource == "" {
 		t.Error("PriceSource = \"\", want populated in detail mode")
 	}
-	// No cache configured in newAdminTestConfig: chit/csave extras must
-	// stay nil. R402 is unrelated to cache configuration (P2 fix, admin
-	// dashboard redesign verify round: it used to be folded into the same
-	// cache-gated read as chit/csave, so it wrongly went nil too whenever
-	// cache was unconfigured) and must always be present in detail mode.
+	// Without a cache chit/csave stay nil, but r402 does not depend on the cache and must always be present in
+	// detail mode.
 	if row.CacheHits != nil || row.CacheSavedMicroUSD != nil {
 		t.Errorf("cache extras = (%v, %v), want both nil (cache not configured)", row.CacheHits, row.CacheSavedMicroUSD)
 	}
@@ -3239,11 +3184,8 @@ func TestAdminUsage_RejectionsPerDayField(t *testing.T) {
 	}
 }
 
-// TestAdminUsage_LastSeen pins GET /admin/api/usage's LastSeen field (Q6,
-// DECISIONS): a scope with a seeded lastSeenKey (limits.go, WP-A)
-// reports it back verbatim, unix seconds; a scope with none reports 0,
-// which its own omitempty tag drops from the JSON entirely ("lastSeen 0
-// means never/unknown").
+// TestAdminUsage_LastSeen pins that lastSeen is the stored unix seconds, and that 0 (never) is omitted from
+// the JSON.
 func TestAdminUsage_LastSeen(t *testing.T) {
 	t.Parallel()
 	fixedNow := time.Date(2026, 9, 23, 9, 0, 0, 0, time.UTC)
@@ -3590,15 +3532,9 @@ func TestAdminTargets_Health_LastError_ScrubsTargetCredentials(t *testing.T) {
 	}
 }
 
-// TestAdminTargets_Health_LastError_ScrubsPasswordMaskedURL proves G1
-// (feat/target-health review round 2) end to end: a target URL whose
-// userinfo carries a password is masked by net/http's own stripPassword
-// ("user:pass@" -> "user:***@") BEFORE the real *url.Error text is ever
-// built, so the raw, unmasked URL never appears verbatim in it — GET
-// /admin/api/targets must still come back scrubbed of the password AND
-// the api-key query value riding the same URL. Uses a REAL error from
-// http.Client.Do against 127.0.0.1:1 (this repo's own "reserved, never
-// listening" convention), not a hand-written string.
+// TestAdminTargets_Health_LastError_ScrubsPasswordMaskedURL: net/http masks a URL password as "***" in its
+// error, so the raw URL never matches verbatim, yet the password and the api-key query value must still be
+// scrubbed. Uses a real Do error against 127.0.0.1:1, which nothing listens on.
 func TestAdminTargets_Health_LastError_ScrubsPasswordMaskedURL(t *testing.T) {
 	t.Parallel()
 	// The parts stay separate in the source deliberately: a whole URL literal

@@ -98,13 +98,8 @@ func TestRedisStore_IncrMulti_PipelinesAllPairsInOneCall(t *testing.T) {
 	}
 }
 
-// TestRedisStore_IncrAndGetMulti_PipelinesEverythingInOneCall is the
-// perf-review round-3 (2026-08-22) case: incrAndGetMulti sends every
-// entry's INCRBY+EXPIRE pair AND every read key's GET as ONE pipeline —
-// no SELECT (or any other command) interleaved, which would only happen
-// if it dialled a fresh connection or split the call into more than one
-// round trip — and returns entries' INCRBY replies and reads' GET replies
-// each in their own given order, not the reply stream's flat position.
+// TestRedisStore_IncrAndGetMulti_PipelinesEverythingInOneCall: all INCRBY+EXPIRE pairs and GETs go in one
+// pipeline with no SELECT between, and each result set keeps its own order.
 func TestRedisStore_IncrAndGetMulti_PipelinesEverythingInOneCall(t *testing.T) {
 	ln := newFakeListener(t)
 	runFakeRESPServer(t, ln, []respStep{
@@ -161,11 +156,7 @@ func TestRedisStore_IncrAndGetMulti_EmptyReads(t *testing.T) {
 	}
 }
 
-// TestRedisStore_IncrAndGetMulti_NoEntriesOrReads_SkipsThePipelineCall
-// asserts the empty-input guard (review fix, 2026-08-22, round 2 —
-// symmetry with incrMulti's own len(entries)==0 guard): no commands are
-// sent, and the call returns cleanly, when both entries and reads are
-// empty.
+// TestRedisStore_IncrAndGetMulti_NoEntriesOrReads_SkipsThePipelineCall: empty input sends nothing.
 func TestRedisStore_IncrAndGetMulti_NoEntriesOrReads_SkipsThePipelineCall(t *testing.T) {
 	ln := newFakeListener(t)
 	// No respStep script at all: any command reaching the fake server
@@ -181,13 +172,8 @@ func TestRedisStore_IncrAndGetMulti_NoEntriesOrReads_SkipsThePipelineCall(t *tes
 	}
 }
 
-// TestRedisStore_IncrAndGetMulti_GetReplyErrors is the GET-reply-error
-// half of the perf-review round-3 pipelining test (review fix, 2026-08-22,
-// round 2 — parity with respClient.getBatch's own equivalent table,
-// TestRESPClient_GetBatch, resp_test.go): a RESP error reply or a
-// non-integer value on any read key fails the WHOLE call, matching
-// getBatch's own all-or-nothing contract, since incrAndGetMulti decodes
-// GET replies itself rather than delegating to getBatch.
+// TestRedisStore_IncrAndGetMulti_GetReplyErrors: a RESP error or non-integer on any read fails the whole
+// call, like getBatch.
 func TestRedisStore_IncrAndGetMulti_GetReplyErrors(t *testing.T) {
 	cases := []struct {
 		name          string
@@ -466,17 +452,8 @@ func TestRedisStore_ExpireOnce_BoundedEviction(t *testing.T) {
 	}
 }
 
-// --- CRITICAL review fix (2026-08-2x): the old expireOnce marked a key
-// "seen" at CHECK time, before its EXPIRE was ever confirmed sent —
-// leaving a permanently TTL-less, immortal key on either of two paths:
-// (1) the pipeline carrying that EXPIRE fails outright (Redis briefly
-// unreachable — routine during a rollout); (2) Redis independently loses
-// an already-confirmed key (restart, maxmemory eviction, FLUSHDB,
-// failover to a replica missing it) and a later INCRBY recreates it with
-// no TTL, since this process's stale cache skips sending EXPIRE. Both are
-// pinned directly below, over the real wire (fakeRESPServer scripts that
-// fail the test outright if an expected EXPIRE is missing, or an
-// unexpected one is sent).
+// --- a key is "seen" only once its EXPIRE is confirmed: else a failed pipeline, or Redis losing the key,
+// leaves it without a TTL for ever ---
 
 // TestRedisStore_IncrBy_FailedPipeline_DoesNotConsumeExpireCredit is path
 // 1: a pipeline that fails outright (dead address — Redis unreachable)
@@ -598,28 +575,10 @@ func TestRedisStore_IncrMulti_KeyRecreatedAfterLoss_ForgetsAndResendsExpireNextC
 	}
 }
 
-// --- CRITICAL review fix: a pipeline that fails PARTWAY through its own
-// reply loop (not the whole client.pipeline call — that case already
-// settles nothing, correctly, since nothing is known to have landed) must
-// still settle every entry it actually got to examine before the failing
-// one. incrMulti/incrAndGetMulti used to accumulate commit/forget
-// decisions and apply them only after the whole reply loop finished, so an
-// early return on an error reply or unexpected reply type skipped settle
-// entirely — losing the already-decided bookkeeping for every entry ahead
-// of the failure. The lost FORGET is the dangerous half: a key stays
-// seen=true with no confirmed EXPIRE on Redis, never resends one, and
-// v == e.delta can never true again for it — permanently TTL-less until
-// FIFO eviction, exactly the failure mode needsExpire's own doc comment
-// records as a prior CRITICAL finding. Both tests below reproduce the
-// reviewer's exact repro shape: kA/kB already confirmed EXPIRE (primed via
-// commitExpire before the call) so this batch's INCRBY for them carries no
-// EXPIRE, and both replies equal their own delta — the Redis-lost-the-key
-// recreate signal, which must forget them — while kC, later in the same
-// batch, replies with a READONLY error (a Dragonfly failover mid-batch),
-// failing the whole call.
+// --- a pipeline that fails partway still settles the entries it examined: a lost "forget" leaves a recreated
+// key without a TTL. kA and kB reply their own delta (recreated) without EXPIRE, then kC replies READONLY ---
 
-// TestRedisStore_IncrMulti_PartialFailureStillSettlesProcessedPrefix is
-// incrMulti's half of the CRITICAL review fix above.
+// TestRedisStore_IncrMulti_PartialFailureStillSettlesProcessedPrefix covers incrMulti.
 func TestRedisStore_IncrMulti_PartialFailureStillSettlesProcessedPrefix(t *testing.T) {
 	ln := newFakeListener(t)
 	runFakeRESPServer(t, ln, []respStep{
@@ -655,8 +614,7 @@ func TestRedisStore_IncrMulti_PartialFailureStillSettlesProcessedPrefix(t *testi
 	assert.True(t, store.needsExpire("kC"), "kC was never reached far enough to commit or forget; must stay in its original unseen state")
 }
 
-// TestRedisStore_IncrAndGetMulti_PartialFailureStillSettlesProcessedPrefix
-// is incrAndGetMulti's half of the CRITICAL review fix above.
+// TestRedisStore_IncrAndGetMulti_PartialFailureStillSettlesProcessedPrefix covers incrAndGetMulti.
 func TestRedisStore_IncrAndGetMulti_PartialFailureStillSettlesProcessedPrefix(t *testing.T) {
 	ln := newFakeListener(t)
 	runFakeRESPServer(t, ln, []respStep{
@@ -692,16 +650,8 @@ func TestRedisStore_IncrAndGetMulti_PartialFailureStillSettlesProcessedPrefix(t 
 	assert.True(t, store.needsExpire("kC"), "kC was never reached far enough to commit or forget; must stay in its original unseen state")
 }
 
-// TestRedisStore_IncrBy_ExpireErrorReply_NotConfirmed_ResendsNextCall is
-// finding F6, 2026-09 review: an EXPIRE reply that is a RESP error (an
-// ACL denying EXPIRE while allowing INCRBY is the real-world trigger)
-// must NOT be recorded as a confirmed TTL — before this fix, reaching
-// commitExpire's call site at all (any reply, checked or not) recorded
-// the key as confirmed, permanently starving it of a real retry and
-// leaving it immortal in Redis. The INCRBY itself still succeeds (its
-// own reply is unaffected by EXPIRE's outcome), and the key's very next
-// call must resend EXPIRE — pinned by the fake server's exact script,
-// which fails the test if that resend is missing.
+// TestRedisStore_IncrBy_ExpireErrorReply_NotConfirmed_ResendsNextCall: an EXPIRE answered with an error (an
+// ACL can allow INCRBY and deny EXPIRE) does not confirm the TTL, so the next call resends it.
 func TestRedisStore_IncrBy_ExpireErrorReply_NotConfirmed_ResendsNextCall(t *testing.T) {
 	ln := newFakeListener(t)
 	runFakeRESPServer(t, ln, []respStep{
@@ -983,7 +933,7 @@ func TestRedisStore_Get_DownServer_ReturnsError(t *testing.T) {
 	assert.Contains(t, err.Error(), "redisStore: getMulti")
 }
 
-// --- admin-redesign WP-A step 1: absolute (last-seen SET) entries ---
+// --- absolute (last-seen SET) entries ---
 
 // TestRedisStore_IncrMulti_AbsoluteEntry_SendsSetNotIncrby is Q6's own
 // wire-shape contract: an absolute counterIncr sends ONE "SET key v EX

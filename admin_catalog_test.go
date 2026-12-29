@@ -37,16 +37,9 @@ func TestAdminCatalog_GateMatrix(t *testing.T) {
 	}
 }
 
-// TestAdminCatalog_PriceSourceAndDisplayFree exercises the five billing
-// price sources plus the ':free'-suffix display-only case (DECISIONS Q3)
-// end to end through GET /admin/api/catalog — including N1's own
-// regression (verify-redesign-final.md): "alpha/a-model-1" carries a
-// `pricing:` override and NO modelMeta/discovery entry at all, so an
-// earlier version (InputPerMTokUSD/OutputPerMTokUSD filled from
-// buildAdminModelMetaView's own display-layer resolution instead of
-// billingPriceSource's) reported PriceSource: "override" alongside nil
-// prices — this table now pins both price fields to the ACTUAL billed
-// rate for every priced source, and nil for free/unpriced.
+// TestAdminCatalog_PriceSourceAndDisplayFree pins the billing price sources and the ':free' display-only
+// case. Price fields must be the billed rate of PriceSource, not the display metadata: a `pricing:` override
+// without modelMeta must still report prices. free and unpriced report nil.
 func TestAdminCatalog_PriceSourceAndDisplayFree(t *testing.T) {
 	t.Parallel()
 	cfg := newAdminTestConfig()

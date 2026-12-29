@@ -545,7 +545,7 @@ func TestHandleTargetProxy_EmptyRest_ProxiesToRoot(t *testing.T) {
 	}
 }
 
-// --- F7 (review round 3, 2026-09): URL joining, not string concatenation ---
+// --- URL joining, not string concatenation ---
 
 // TestBuildUpstreamTargetURL covers buildUpstreamTargetURL directly:
 // good (ordinary join), bad (a target whose own path already ends in
@@ -923,11 +923,8 @@ func TestNewGateway_TargetURLValidation(t *testing.T) {
 			wantErr:    true,
 		},
 		{
-			// F8, review round 3, 2026-09: handleAgents builds the card
-			// URL as "/a2a/" + name + cardPath with no separator of its
-			// own — a Card that does not start with "/" concatenates
-			// straight onto the agent name instead of starting a new
-			// path segment.
+			// handleAgents appends the card path to "/a2a/"+name with no separator, so a card without a leading "/"
+			// must be rejected.
 			name:    "agent card not starting with / is a constructor error",
 			agents:  map[string]*AgentConfig{"agent1": {URL: "https://agent1.internal", Card: "agent.json"}},
 			wantErr: true,
@@ -1307,7 +1304,7 @@ func TestHandleTargetProxy_TargetHealth_A2A_UsesAgentKind(t *testing.T) {
 	}
 }
 
-// --- admin-redesign WP-A step 8: target x caller ---
+// --- target x caller ---
 
 // TestHandleTargetProxy_CountsTargetCaller_OnlyWithAdminStats proves
 // handleTargetProxy threads the authenticated caller's own name

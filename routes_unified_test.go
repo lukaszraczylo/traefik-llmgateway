@@ -1102,17 +1102,8 @@ func TestHandleChat_UpstreamNon2xx_WrapsProviderErrorEnvelope(t *testing.T) {
 	}
 }
 
-// TestHandleChat_MidStreamUpstreamDrop_EmitsErrorEventNoDone proves an
-// adapter error arriving after an SSE response has already started
-// streaming is logged AND turned into exactly one trailing OpenAI-style
-// `data: {"error":{...}}` event (finding 15 fix, review-routes.md —
-// supersedes this test's own former "no trailing envelope" ruling c: a
-// client stream that just ends, with no terminal signal at all, is
-// indistinguishable from a silently truncated success to any SDK that
-// does not strictly require "data: [DONE]"). It is never a second,
-// conflicting HTTP status/envelope — no second WriteHeader is possible
-// once headers are already committed — and it is never followed by
-// "data: [DONE]\n\n", since this is not a clean completion.
+// TestHandleChat_MidStreamUpstreamDrop_EmitsErrorEventNoDone: a failure after the stream started gives one
+// trailing `data: {"error":...}` event and no [DONE], else a truncated answer looks like success.
 func TestHandleChat_MidStreamUpstreamDrop_EmitsErrorEventNoDone(t *testing.T) {
 	const firstChunk = "data: {\"id\":\"c1\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"delta\":{\"content\":\"Hi\"}}]}\n\n"
 
@@ -1181,12 +1172,8 @@ func TestHandleChat_MidStreamUpstreamDrop_EmitsErrorEventNoDone(t *testing.T) {
 	}
 }
 
-// TestMidStreamErrorMessage covers every branch of midStreamErrorMessage
-// (finding 15 fix, review-routes.md): the message/type pair handed to a
-// mid-stream SSE error event mirrors exactly what the equivalent
-// non-streamed envelope(...) call would have shown for the same error
-// type, and a context.Canceled produces ok=false — nothing to write to a
-// client that is already gone.
+// TestMidStreamErrorMessage: message and type match the non-streamed envelope; context.Canceled gives
+// ok=false because the client is gone.
 func TestMidStreamErrorMessage(t *testing.T) {
 	tests := []struct {
 		err         error
@@ -1341,7 +1328,7 @@ func TestHandleChat_MidStreamDropAfterUsageChunk_AccountsPartialUsage(t *testing
 	}
 }
 
-// --- response cache: end-to-end through Gateway.ServeHTTP (task 2) ---
+// --- response cache, end to end ---
 
 // behavioralRedisServer is a minimal in-memory RESP2 server implementing
 // just enough of the protocol (SELECT/AUTH, GET, SET ... EX, INCRBY,
@@ -1586,14 +1573,8 @@ func newCacheTestGateway(t *testing.T, srv *httptest.Server, groupCache *bool, m
 	return gw
 }
 
-// TestHandleChat_CacheHitMiss_EndToEnd_CountersAndHeaders drives two
-// identical chat-completion requests through a real Gateway with caching
-// enabled: the first is a miss (upstream called, response stored,
-// X-Llmgw-Cache: miss), the second is a hit served straight from the
-// cache (upstream NOT called again, X-Llmgw-Cache: hit) with the exact
-// same body. Counters prove the operator's "count requests, free tokens"
-// decision (spec §2): both requests increment req:day by 1, but only the
-// first (the real upstream call) moves tok:day — the hit adds zero.
+// TestHandleChat_CacheHitMiss_EndToEnd_CountersAndHeaders: a miss calls the upstream, a hit does not and
+// returns the same body. Both count a request; only the miss counts tokens.
 func TestHandleChat_CacheHitMiss_EndToEnd_CountersAndHeaders(t *testing.T) {
 	const respBody = `{"id":"chatcmpl-1","object":"chat.completion","model":"gpt-test","choices":[{"index":0,"message":{"role":"assistant","content":"hi"},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":5}}`
 	var upstreamCalls int
@@ -2211,7 +2192,7 @@ func TestHandleChat_CachePerGroupTTL_EndToEnd_DifferentEXPerGroup(t *testing.T) 
 	}
 }
 
-// --- cacheCaptureWriter: bounded capture (review finding 2) ---
+// --- cacheCaptureWriter: bounded capture ---
 
 // TestCacheCaptureWriter_BoundsBufferAtMaxBodyBytes_StillWritesFullBodyThrough
 // is the review-fix (finding 2, Important) regression: a single Write of
@@ -2469,10 +2450,7 @@ func TestHandleChat_ContextDeadlineExceeded_RecordsProviderFailure(t *testing.T)
 	if !ok {
 		t.Fatal("handler is not *Gateway")
 	}
-	// SHOULD-5: run recordProviderAttempt's store write synchronously so
-	// the counter read below is deterministic (see limiter.spawn's own
-	// doc comment, limits.go). FOLDED-2's own test (limits_test.go)
-	// covers the production async default separately.
+	// Synchronous spawn, so the counter read below is deterministic.
 	gw.limiter.spawn = func(f func()) { f() }
 
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Millisecond)
@@ -2563,13 +2541,9 @@ func TestHandleChat_UnpricedModelCostBudget_Returns402AndRecordsEvent(t *testing
 	}
 }
 
-// --- security review finding 1, 2026-08-22: admission before decode,
-// body-admission semaphore, narrower unified body cap ---
+// --- admission before decode, body-admission semaphore, unified body cap ---
 
-// readTrackingBody is an io.ReadCloser that records whether Read was ever
-// invoked, wrapping a real reader so a request that DOES get read still
-// decodes normally. Used to prove a request rejected before the body is
-// read (finding 1a) never actually touches it.
+// readTrackingBody records whether Read was called.
 type readTrackingBody struct {
 	r      io.Reader
 	called bool
@@ -2751,46 +2725,13 @@ func TestDefaultBodyAdmissionCap_ClampedToBounds(t *testing.T) {
 	}
 }
 
-// TestHandleChat_ZeroConfig_ConcurrentAboveDefaultCap_NoThrottling_SlotsReleasedBeforeUpstream
-// is the DEFAULT-PRESERVING gate's own explicit requirement, replacing a
-// SEQUENTIAL version that could not actually exercise it (MUST-2, round
-// 3, 2026-08-22 review: the reviewer re-ran the sequential test's exact
-// shape with MaxInFlightBodyRequests=1 and it still passed — a
-// capacity-one semaphore is never contended by requests that arrive one
-// at a time, so it was not evidence the semaphore leaves ordinary
-// traffic unthrottled).
-//
-// This drives n = defaultBodyAdmissionCap()+20 requests genuinely
-// CONCURRENTLY (real goroutines, real network round trips to an
-// httptest.Server upstream — n is deliberately larger than the
-// self-tuned default cap) against an upstream gated to block until every
-// one of them has arrived, and asserts two things:
-//
-//  1. While all n requests are parked waiting on the gated upstream —
-//     more in-flight requests than admission slots exist — the
-//     semaphore (gw.bodyAdmission) holds ZERO slots. This is the
-//     regression's own regression test (MUST-1, round 3): before that
-//     fix, a slot was held for the WHOLE handler including this exact
-//     upstream wait, so n > cap concurrent parked requests would have
-//     left the semaphore fully occupied (and, with a large enough n
-//     relative to cap, some later arrivals would have found it
-//     exhausted). With the fix, a slot is released the instant
-//     read+decode finishes, strictly before the upstream call ever
-//     starts — by the time a request reaches the gated upstream, it is
-//     provably holding no slot at all.
-//  2. Once every parked request completes, all n get 200 — none was
-//     ever refused with 503 merely because n other requests happened to
-//     be concurrently in flight, which is exactly what "zero-config
-//     ordinary traffic is not throttled" has to mean on an I/O-bound
-//     gateway where many requests are routinely in flight for seconds
-//     at a time.
+// TestHandleChat_ZeroConfig_ConcurrentAboveDefaultCap_NoThrottling_SlotsReleasedBeforeUpstream runs
+// defaultBodyAdmissionCap()+20 concurrent requests against a gated upstream: no admission slot is held while
+// waiting for it, and all answer 200. Sequential requests cannot show this.
 func TestHandleChat_ZeroConfig_ConcurrentAboveDefaultCap_NoThrottling_SlotsReleasedBeforeUpstream(t *testing.T) {
 	const respBody = `{"id":"c1","choices":[{"message":{"role":"assistant","content":"hi"}}],"usage":{"prompt_tokens":1,"completion_tokens":1}}`
 
-	// gate blocks every upstream response until the test explicitly
-	// closes it — simulating an LLM completion parked on a slow
-	// upstream for a while, the exact scenario the MUST-1 regression
-	// measured (a real completion is I/O-bound for seconds to minutes).
+	// gate holds every upstream response until the test closes it.
 	gate := make(chan struct{})
 	var arrived sync.WaitGroup
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -2878,15 +2819,8 @@ func TestHandleChat_ZeroConfig_ConcurrentAboveDefaultCap_NoThrottling_SlotsRelea
 	}
 }
 
-// TestHandleChat_OversizedBody_TruncatedByNarrowerUnifiedCap proves the
-// unified routes now enforce maxUnifiedRequestBytes (4MiB), narrower than
-// the general maxRequestBytes (10MiB) media/MCP-federation routes still
-// use (finding 1c): a body whose valid JSON only closes past 4MiB is
-// caught by readCapped and reported as 413, not the misleading "invalid
-// JSON body" 400 an oversized body used to get (finding 14 fix, review-
-// routes.md — see readAndDecodeUnifiedBody's own doc comment): a caller
-// whose body is genuinely too large has no way to tell that apart from a
-// genuinely malformed one under the old status code.
+// TestHandleChat_OversizedBody_TruncatedByNarrowerUnifiedCap: unified routes cap at maxUnifiedRequestBytes
+// (4MiB, below maxRequestBytes) and answer 413, not "invalid JSON body".
 func TestHandleChat_OversizedBody_TruncatedByNarrowerUnifiedCap(t *testing.T) {
 	cfg := CreateConfig()
 	cfg.Providers = map[string]*ProviderConfig{"openai": {Type: "openai", APIKey: "k", Models: []string{"gpt-test"}}}
@@ -2972,17 +2906,10 @@ func TestHandleChat_UnderNewUnifiedCap_InlineBase64Image_StillWorks(t *testing.T
 	}
 }
 
-// --- admin-redesign WP-A step 7: kindModel req must not count a failed
-// failover candidate (Q1, DECISIONS; pre-existing defect fixed here) ---
+// --- model request counter skips failed failover candidates ---
 
-// TestHandleChat_Failover_ModelReqCounter_NotChargedToFailedCandidate is
-// the regression test for the pre-existing defect DECISIONS Q1 fixes:
-// before this fix, account() ran once per candidate — including a
-// candidate that failed before writing anything — and kindModel's own req
-// counter was written UNCONDITIONALLY for every one of them. alpha fails
-// with a pre-send 500 (zero usage, callErr != nil): its own "alpha/shared"
-// model-scope req counter must stay at 0. beta succeeds: its own
-// "beta/shared" counter must read exactly 1.
+// TestHandleChat_Failover_ModelReqCounter_NotChargedToFailedCandidate: a candidate that fails before writing
+// does not count a request for its model.
 func TestHandleChat_Failover_ModelReqCounter_NotChargedToFailedCandidate(t *testing.T) {
 	alphaSrv := jsonServer(http.StatusInternalServerError, `{"error":{"message":"down","type":"server_error"}}`)
 	defer alphaSrv.Close()
@@ -3069,7 +2996,7 @@ func TestHandleChat_ZeroUsageStreamingSuccess_StillCountsModelReq(t *testing.T) 
 	}
 }
 
-// --- admin-redesign WP-A step 6: cache-hit/miss counters end to end ---
+// --- cache hit and miss counters ---
 
 // TestHandleChat_CacheHitMiss_RecordsCmissOnMissAndChitCsaveOnHit drives
 // two identical chat-completion requests through a real Gateway with
@@ -3158,16 +3085,8 @@ func TestHandleChat_CacheHitMiss_RecordsCmissOnMissAndChitCsaveOnHit(t *testing.
 	}
 }
 
-// TestHandleChat_CacheMissFailover_CountsExactlyOneCmiss is P3 (admin
-// dashboard redesign verify round): cacheMiss extras used to be set from
-// `cacheable` alone — true for EVERY candidate that attempted its own
-// cache lookup and missed, including one that went on to fail over. A
-// 2-candidate failover chain where alpha misses its own cache lookup and
-// then fails, and beta then serves, used to count 1 end-user request as 2
-// total/day cmiss increments. Gated on the SAME "served or reported
-// usage" condition as the pre-existing Q1 model-scope fix (routes_
-// unified.go), only the candidate whose result actually gets served/
-// billed reports a miss now.
+// TestHandleChat_CacheMissFailover_CountsExactlyOneCmiss: only the candidate that is served or reports usage
+// counts the miss.
 func TestHandleChat_CacheMissFailover_CountsExactlyOneCmiss(t *testing.T) {
 	alphaSrv := jsonServer(http.StatusInternalServerError, `{"error":{"message":"down","type":"server_error"}}`)
 	defer alphaSrv.Close()

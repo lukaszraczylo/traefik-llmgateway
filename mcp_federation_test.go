@@ -114,14 +114,8 @@ func TestParseBackendJSONRPC(t *testing.T) {
 			wantResult:  `{"stage":2}`,
 		},
 		{
-			// F6, review round 3, 2026-09: a single event's own "data:"
-			// field can legitimately span several physical lines (this
-			// gateway's own sseWriter.writeData emits exactly this shape
-			// for a multi-line payload) — the SSE wire format joins them
-			// with "\n" into one logical payload, not two separate
-			// events. Split right after the "result" key's colon, where
-			// JSON permits whitespace (including a newline) before the
-			// value.
+			// One SSE event can split its data over several "data:" lines, joined with "\n". The split sits where JSON
+			// allows whitespace.
 			name:        "SSE event with one data field split across two data: lines, joined with newline",
 			contentType: "text/event-stream",
 			body:        "data: {\"jsonrpc\":\"2.0\",\"id\":\"federated\",\"result\":\ndata: {\"ok\":true}}\n\n",
@@ -161,13 +155,7 @@ func TestParseBackendJSONRPC(t *testing.T) {
 
 // --- end-to-end: POST /mcp ---
 
-// mcpToolsToRaw converts the test-fixture []mcpTool shape into the
-// []map[string]json.RawMessage wire shape mcpToolsListResult.Tools
-// actually decodes/encodes as (F2, review round 3, 2026-09) — every mock
-// server in this file builds its own canned tools/list response through
-// this, so a test still writes the compact mcpTool{Name: ...} literal
-// while the bytes on the wire (and so what mcpFederatedToolsList's own
-// F2 field-passthrough sees) match a real backend's shape.
+// mcpToolsToRaw converts fixtures to the raw wire shape of mcpToolsListResult.Tools.
 func mcpToolsToRaw(t *testing.T, tools []mcpTool) []map[string]json.RawMessage {
 	t.Helper()
 	if tools == nil {
@@ -678,11 +666,8 @@ func TestHandleMCPFederated_ToolsList_UnreachableServerDegradesNotFails(t *testi
 	}
 }
 
-// TestHandleMCPFederated_ToolsList_FollowsNextCursor is the F3 regression
-// test (review round 3, 2026-09): a paginated backend's tools all arrive
-// in the federated aggregate, not just the first page, and the cursor
-// each successive request carries is exactly the previous page's own
-// nextCursor.
+// TestHandleMCPFederated_ToolsList_FollowsNextCursor: all pages reach the merged list, each request carrying
+// the previous nextCursor.
 func TestHandleMCPFederated_ToolsList_FollowsNextCursor(t *testing.T) {
 	var calls []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -742,13 +727,8 @@ func TestHandleMCPFederated_ToolsList_FollowsNextCursor(t *testing.T) {
 	}
 }
 
-// TestHandleMCPFederated_ToolsList_LaterPageFailure_KeepsEarlierPages is
-// the F3 partial-keep regression test (review round 4): page 1 succeeds
-// and sets a NextCursor, page 2 fails with a JSON-RPC error. Before this
-// fix, ANY page failure discarded the whole server's contribution,
-// including the tools from pages already fetched successfully; now only
-// page 0 (the very first page) failing does that — a later page failing
-// keeps what came before and logs a warning naming what was lost.
+// TestHandleMCPFederated_ToolsList_LaterPageFailure_KeepsEarlierPages: a failed later page keeps the earlier
+// tools and warns; only a failed first page drops the server.
 func TestHandleMCPFederated_ToolsList_LaterPageFailure_KeepsEarlierPages(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		var req jsonrpcRequest
@@ -801,14 +781,8 @@ func TestHandleMCPFederated_ToolsList_LaterPageFailure_KeepsEarlierPages(t *test
 	}
 }
 
-// TestHandleMCPFederated_ToolsList_NextCursorLoop_BoundedByPageCap proves
-// a backend that ALWAYS sets nextCursor (an unbounded pagination loop, by
-// bug or by design) cannot hold the fan-out hostage forever — F3's own
-// mcpToolsListMaxPagesPerServer cap stops it, degrading to a partial tool
-// list rather than exhausting the fan-out's shared timeout budget one
-// page at a time. Also covers F3's page-cap warning (review round 4): a
-// truncation this silent otherwise gives an operator no signal a
-// legitimately larger catalog got cut off.
+// TestHandleMCPFederated_ToolsList_NextCursorLoop_BoundedByPageCap: an endless nextCursor stops at
+// mcpToolsListMaxPagesPerServer, with a warning.
 func TestHandleMCPFederated_ToolsList_NextCursorLoop_BoundedByPageCap(t *testing.T) {
 	var pageCount atomic.Int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -848,20 +822,9 @@ func TestHandleMCPFederated_ToolsList_NextCursorLoop_BoundedByPageCap(t *testing
 	}
 }
 
-// TestHandleMCPFederated_ToolsList_CollisionDropsLaterDeterministically is
-// the F4 regression test (review round 3, 2026-09), extended for P2
-// (review round 4): two configured, allowed servers whose names collide
-// under the "<server>_<tool>" prefix convention (server "a" has tool
-// "b_c"; server "a_b" has tool "c"; both mint "a_b_c") must not both
-// appear in the merged list — one wins, deterministically, and the drop
-// is logged. The survivor must be server "a_b", not "a": resolveFederatedTool
-// resolves "a_b_c" against allowed names ["a","a_b"] by LONGEST matching
-// prefix, which is "a_b" — the OLD alphabetical tiebreak instead kept "a"
-// (it sorts first), which would advertise a tool description tools/call
-// could never actually reach, since every call for "a_b_c" is routed to
-// "a_b" regardless of which one tools/list lists. Each server's tool
-// carries its own description so the assertion below proves the LISTED
-// description is the ROUTED server's own, not just that a name survived.
+// TestHandleMCPFederated_ToolsList_CollisionDropsLaterDeterministically: server "a" tool "b_c" and server
+// "a_b" tool "c" both give "a_b_c". "a_b" must win, because tools/call routes by the longest server prefix;
+// the listed description must be the routed server's.
 func TestHandleMCPFederated_ToolsList_CollisionDropsLaterDeterministically(t *testing.T) {
 	a := newMockJSONRPCServer(t, []mcpTool{{Name: "b_c", Description: "FROM_A"}})
 	ab := newMockJSONRPCServer(t, []mcpTool{{Name: "c", Description: "FROM_A_B"}})
@@ -985,10 +948,8 @@ func TestHandleMCPFederated_ToolsCall_RoutesToCorrectServer_StripsPrefix(t *test
 	}
 }
 
-// TestHandleMCPFederated_ToolsCall_ForwardsMeta is the F11 regression test
-// (review round 3, 2026-09): a client's own "_meta" object on tools/call —
-// progressToken included — reaches the resolved backend verbatim,
-// alongside the usual prefix-stripped name and forwarded arguments.
+// TestHandleMCPFederated_ToolsCall_ForwardsMeta: the client's _meta (with progressToken) reaches the backend
+// verbatim.
 func TestHandleMCPFederated_ToolsCall_ForwardsMeta(t *testing.T) {
 	var gotMeta json.RawMessage
 	alpha := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1256,9 +1217,7 @@ func TestHandleMCPFederated_ToolsCall_SlowBackend_BoundedByRequestContext(t *tes
 	if got.Error == nil || got.Error.Code != jsonrpcInternalError {
 		t.Errorf("error = %+v, want internal error (the resolved server timed out)", got.Error)
 	}
-	// G4, feat/target-health review round 2: tools/call always actually
-	// dials its one resolved server (no semaphore to wait behind), so
-	// this shared-budget expiry must record a failure, not nothing.
+	// tools/call dials its one server without waiting on a semaphore, so a budget expiry records a failure.
 	if state := gw.targetHealth.stateOf(targetKindMCP, "alpha"); state != targetHealthUnhealthy {
 		t.Errorf("alpha state = %q, want unhealthy (dialed and never answered within the request's own budget)", state)
 	}
@@ -1342,22 +1301,9 @@ func TestHandleMCPFederated_ToolsCall_BackendEmptyEnvelope_ConvertsToInternalErr
 
 // --- MF3: bare-first-with-fallback handshake retry ---
 
-// TestMcpBackendCall_HandshakeFallbackTrigger proves the fallback fires
-// ONLY on a JSON-RPC-level error or an HTTP 4xx status from the bare
-// attempt — never on a 5xx — table-driven over exactly the two trigger
-// shapes and the one non-trigger shape (a network failure is covered
-// separately below, since it needs a different mock shape entirely: no
-// server to answer at all).
-// TestMcpBackendCall_HandshakeFallbackTrigger covers mcpSessionRequiredSignal's
-// narrowed rule (F1, review round 3, 2026-09) end to end through
-// mcpBackendCall: only a narrow session-missing signal may trigger the
-// handshake retry, never an arbitrary tools/call error and never a 429 —
-// the exact over-eager-retry bug F1 fixes, where a non-idempotent
-// tools/call could be silently double-executed. method defaults to
-// "tools/list" when empty, matching the broader "any JSON-RPC error is a
-// session signal" rule that method gets (mcpSessionRequiredSignal's own
-// doc comment); the "tool called once" cases below explicitly exercise
-// "tools/call" to prove the narrower rule that method gets instead.
+// TestMcpBackendCall_HandshakeFallbackTrigger: the handshake retry runs only on a session-missing signal,
+// never on a 429 or a tool error, which would execute a non-idempotent tools/call twice. tools/list (the
+// default method) treats any JSON-RPC error as that signal.
 func TestMcpBackendCall_HandshakeFallbackTrigger(t *testing.T) {
 	cases := []struct {
 		bareHandler   http.HandlerFunc
@@ -1504,7 +1450,7 @@ func TestMcpBackendCall_NetworkFailure_NeverAttemptsHandshake(t *testing.T) {
 	}
 }
 
-// --- security review round 2, important finding 4: dual response caps ---
+// --- dual response caps ---
 
 // TestMcpBackendCall_ResponseExceedsCap_ReturnsDistinctTooLargeError is a
 // fast, small-scale unit test of doBackendJSONRPC's own maxBytes
@@ -1661,8 +1607,7 @@ func TestHandleMCPFederated_ToolsList_HandshakeFallback_SucceedsAfterSessionRetr
 	}
 
 	seq := strict.callSequence()
-	// F5, review round 3, 2026-09: notifications/initialized is now sent
-	// between the handshake and the retry, one more call than before.
+	// notifications/initialized is one more call between handshake and retry.
 	if len(seq) != 5 {
 		t.Fatalf("call sequence = %v, want exactly 5 calls (bare attempt, initialize, notifications/initialized, retried real call, best-effort close — the DELETE runs synchronously inside mcpBackendCall's own defer, before it returns)", seq)
 	}
@@ -1683,15 +1628,8 @@ func TestHandleMCPFederated_ToolsList_HandshakeFallback_SucceedsAfterSessionRetr
 	}
 }
 
-// TestMcpBackendCall_SendsNotificationsInitialized_AfterHandshake is the
-// F5 regression test (review round 3, 2026-09), pinning the notification's
-// own exact wire shape directly: no "id" field at all (it is a JSON-RPC
-// notification, not a request awaiting a reply), method
-// "notifications/initialized", and the session header carrying the
-// handshake's own Mcp-Session-Id. A backend that answers it with an
-// error (as this one deliberately does, mirroring a real server that
-// does not implement this endpoint) must never surface as a failure of
-// the call this handshake serves — fire-and-forget, as documented.
+// TestMcpBackendCall_SendsNotificationsInitialized_AfterHandshake pins the wire shape: no "id", that method,
+// and the session header. An error reply to it must not fail the call.
 func TestMcpBackendCall_SendsNotificationsInitialized_AfterHandshake(t *testing.T) {
 	var (
 		mu                 sync.Mutex
@@ -2040,23 +1978,10 @@ func betaHost(rawURL string) (string, error) {
 	return strings.TrimPrefix(rawURL, prefix), nil
 }
 
-// --- security review round 2, critical finding 3: tools/list is NOT weighted ---
+// --- tools/list is not weighted by backend count ---
 
-// TestHandleMCPFederated_ToolsList_NotWeightedByBackendCount_BudgetBuysNCalls
-// is the regression for security review round 2's critical finding 3:
-// weighting checkAndCount by the number of allowed MCP servers (security
-// audit finding 1b's original fix) was not default-preserving — on a
-// config where the MCP allow-list is unrestricted (every group on the
-// live fleet), it silently turned a configured requests-per-minute budget
-// into budget/serverCount successful tools/list calls, with NO config
-// change on the operator's part (11 servers, requests-per-minute: 60 ->
-// only 5 calls/minute actually succeeded; examples/kubernetes.yaml's
-// shipped requests-per-minute: 10 would 429 the very FIRST call ever
-// made). With numServers (11, matching the live fleet) configured and a
-// requests-per-minute budget of exactly rpmBudget, all rpmBudget calls
-// must succeed and the next one must be rejected — proving the charge is
-// exactly 1 per call, regardless of how many backends that call fans out
-// to.
+// TestHandleMCPFederated_ToolsList_NotWeightedByBackendCount_BudgetBuysNCalls: one tools/list costs one
+// request whatever the server count; weighting cut a budget of N to N/servers without a config change.
 func TestHandleMCPFederated_ToolsList_NotWeightedByBackendCount_BudgetBuysNCalls(t *testing.T) {
 	const numServers = 11 // matches the live fleet's own MCP server count
 	const rpmBudget = 5
@@ -2091,14 +2016,8 @@ func TestHandleMCPFederated_ToolsList_NotWeightedByBackendCount_BudgetBuysNCalls
 	}
 }
 
-// TestHandleMCPFederated_ToolsList_AmplificationVisibleAtTargetScopeOnly
-// proves the fan-out's real per-server cost is still fully visible to an
-// operator without silently consuming tenant quota (security review round
-// 2, 2026-08-22, critical finding 3's own ruling): after ONE tools/list
-// call against 2 servers, the user's own requests-per-minute counter
-// reads exactly 1 (never weighted), while EACH server's own "mcp"
-// target-scope counter (countTargetRequests, limits.go) reads exactly 1
-// — the real amplification, attributed where an operator can see it.
+// TestHandleMCPFederated_ToolsList_AmplificationVisibleAtTargetScopeOnly: the user counts 1 per call, each
+// dialed server's "mcp" target counter counts 1.
 func TestHandleMCPFederated_ToolsList_AmplificationVisibleAtTargetScopeOnly(t *testing.T) {
 	alpha := newMockJSONRPCServer(t, []mcpTool{{Name: "lookup"}})
 	beta := newMockJSONRPCServer(t, []mcpTool{{Name: "search"}})
@@ -2142,8 +2061,7 @@ func TestIsLegacySSETransportURL(t *testing.T) {
 	}{
 		{"http://playwright.internal:8080/sse", true},
 		{"http://playwright.internal:8080/sse?foo=bar", true},
-		// F9, review round 3, 2026-09: a trailing slash is the identical
-		// legacy-SSE endpoint, not a different path shape.
+		// A trailing slash is the same legacy SSE endpoint.
 		{"http://playwright.internal:8080/sse/", true},
 		{"http://playwright.internal:8080/sse/?foo=bar", true},
 		{"http://mcp.internal:8080", false},
@@ -2405,14 +2323,8 @@ func TestMcpBackendCall_SessionCloseFailure_NeverSurfacedToCaller(t *testing.T) 
 	}
 }
 
-// TestMcpBackendCloseSession_LogScrubsCredentialFromTargetURL is the P4
-// regression test (review round 4): a configured target URL's query
-// string is this gateway's own credential channel for an MCP target
-// (buildUpstreamTargetURL's doc comment, mcp_a2a.go), and a failed Do()
-// against it commonly returns a *url.Error wrapping that URL verbatim.
-// Before this fix, mcpBackendCloseSession's best-effort failure log
-// printed both the raw targetURL and the raw err, leaking the credential
-// straight to stderr; both must now come out scrubbed.
+// TestMcpBackendCloseSession_LogScrubsCredentialFromTargetURL: the target query string holds a credential and
+// *url.Error embeds the URL, so both URL and error are scrubbed.
 func TestMcpBackendCloseSession_LogScrubsCredentialFromTargetURL(t *testing.T) {
 	gw := newTestGatewayForLogger(t)
 	// 127.0.0.1:1 is a reserved, always-refused port — Do() fails fast
@@ -2616,18 +2528,9 @@ func TestHandleMCPFederated_ToolsList_ClientCanceled_RecordsNothing(t *testing.T
 	}
 }
 
-// TestHandleMCPFederated_ToolsList_HungDialedServer_RecordsFailure proves
-// G4 (feat/target-health review round 2): a server that WAS actually
-// dialed and never answers before the fan-out's own shared budget
-// expires (toolsListBackendTimeout, or here the incoming request's own
-// shorter deadline — see
-// TestHandleMCPFederated_ToolsList_SlowBackend_BoundedByRequestContext's
-// own doc comment for why that stands in for the real 20s budget) must
-// still record a failure, not nothing. F2's original guard
-// blanket-suppressed context.DeadlineExceeded too, which meant a
-// genuinely hung server read "unknown" forever under federation-only
-// traffic whenever targetHealth.enabled defaults false — the
-// over-suppression this fix removes.
+// TestHandleMCPFederated_ToolsList_HungDialedServer_RecordsFailure: a dialed server that never answers within
+// the shared budget records a failure, else it reads "unknown" forever. The request deadline stands in for
+// toolsListBackendTimeout.
 func TestHandleMCPFederated_ToolsList_HungDialedServer_RecordsFailure(t *testing.T) {
 	release := make(chan struct{})
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -2739,18 +2642,8 @@ func TestHandleMCPFederated_ToolsList_NeverDialedSemaphoreStarved_RecordsNothing
 		t.Errorf("neverDialed = %d, want exactly 1", neverDialed)
 	}
 
-	// F10, review round 3, 2026-09: countTargetRequests must attribute a
-	// request to every DIALED server only — the one server target_health
-	// above confirms was never dialed (snap.observed == false) must show
-	// ZERO on its per-target request counter, even though it was one of
-	// the "allowed" servers this call named. Before the fix, EVERY name
-	// in the allowed set moved this counter regardless of whether a
-	// goroutine ever won the semaphore for it. getCounter's own "ok"
-	// return is not useful here — the in-process fallback store this test
-	// runs against (no Redis configured) reports ok=true unconditionally,
-	// even for a key that was never incremented (limiter.storeGet's own
-	// doc, limits.go) — so the count itself is the only signal that
-	// matters.
+	// Only dialed servers count a request; the undialed one must read 0. Check the count: the memory store
+	// reports ok=true for a missing key.
 	now := time.Now()
 	for _, name := range names {
 		snap := gw.targetHealth.snapshot(targetKindMCP, name)
@@ -2808,7 +2701,7 @@ func TestHandleMCPFederated_ToolsCall_ClientCanceled_RecordsNothing(t *testing.T
 	}
 }
 
-// --- admin-redesign WP-A step 8: target x caller (federated routes) ---
+// --- target x caller (federated routes) ---
 
 // TestHandleMCPFederated_ToolsCall_CountsTargetCaller proves
 // mcpFederatedToolsCall threads handleMCPFederated's own u.name into

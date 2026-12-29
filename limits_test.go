@@ -874,14 +874,8 @@ func (s *succeedIncrFailGetStore) incrAndGetMulti([]counterIncr, []string) ([]in
 	return nil, nil, s.getErr
 }
 
-// TestLimiter_FailClosed_BudgetReadReturnsStoreDownViolation covers the
-// budget-read fail-closed path: a store that cannot be trusted to serve a
-// token/cost budget read refuses the request when failOpen is false, via
-// checkAndCount's own storeDownViolation short-circuit (limits.go) — the
-// same contract the pre-fusion budgetViolation helper enforced before
-// checkAndCount's admission round trip was fused (perf review round 3,
-// 2026-08-22). A TokensPerDay limit is what makes checkAndCount build a
-// budget probe/read for this scope at all.
+// TestLimiter_FailClosed_BudgetReadReturnsStoreDownViolation: with failOpen false, an unreadable budget
+// refuses the request. The TokensPerDay limit is what makes checkAndCount read a budget for the scope.
 func TestLimiter_FailClosed_BudgetReadReturnsStoreDownViolation(t *testing.T) {
 	store := &succeedIncrFailGetStore{getErr: errors.New("boom")}
 	l := newLimiter(store, false)
@@ -1400,26 +1394,9 @@ func (s *countingIncrStore) incrAndGetMulti(entries []counterIncr, reads []strin
 	return incrVals, readVals, nil
 }
 
-// TestCheckAndCount_OneIncrAndGetMultiCallRegardlessOfScopeCount is the
-// perf-review round-3 (2026-08-22) case for checkAndCount: a 3-scope
-// request (user, group, total — 9 req counters, min/day/hour x 3 scopes)
-// must cost exactly ONE incrAndGetMulti round trip, not one per counter
-// and not a separate round trip for token/cost budget reads, and the
-// batched reply must still drive correct evaluation — a real
-// requestsPerMinute violation on the 3rd call, with the exact right
-// counter value. Supersedes the pre-fusion incrMulti-only version of this
-// test (perf review, 2026-08-21): checkAndCount's own ADMISSION path no
-// longer calls incrMulti at all, only incrAndGetMulti (account still
-// does, covered separately below by
-// TestAccount_OneIncrMultiCallRegardlessOfScopeOrMetricCount).
-//
-// Updated (finding F1, 2026-09 review): a REJECTION now costs one further
-// incrMulti call — rollbackOtherScopeCounts' own compensating batch,
-// undoing the increments the fused round trip above already made for
-// every scope OTHER than the one that actually violated. See
-// TestCheckAndCount_RejectionRollsBackOtherScopes_MemoryFallback for the
-// dedicated group-lockout regression this fixes; this test's own
-// assertions below were updated to match the corrected counter values.
+// TestCheckAndCount_OneIncrAndGetMultiCallRegardlessOfScopeCount: admission of 3 scopes costs one
+// incrAndGetMulti round trip, budgets included. A rejection costs one more incrMulti, which rolls back the
+// counts of the scopes that did not violate.
 func TestCheckAndCount_OneIncrAndGetMultiCallRegardlessOfScopeCount(t *testing.T) {
 	store := &countingIncrStore{}
 	l := newLimiter(store, true)
@@ -1560,27 +1537,12 @@ func TestTokenBudget_ExactBoundaryViolates(t *testing.T) {
 	}
 }
 
-// --- perf review round 3, 2026-08-22: fused admission round trip ---
+// --- fused admission round trip ---
 
-// TestCheckAndCount_FusedViolationPrecedence is the fusion-equivalence
-// case: checkAndCount's admission round trip now fuses the request-counter
-// increments with every scope's token/cost budget reads into ONE store
-// call (buildBudgetProbes, incrAndGetMulti), replacing the pre-fusion
-// evaluateScope/budgetViolation/tokenBudgetViolation helpers that made
-// those reads as separate, serial round trips. This table pins that the
-// VIOLATION PRECEDENCE those helpers enforced is byte-for-byte unchanged:
-// within one scope, requests-per-minute, then requests-per-day, then
-// tokens-per-day, then tokens-per-month, then cost-per-day, then
-// cost-per-month; across scopes, the scope earlier in the given slice
-// (buildLimitScopes puts a user before their group) wins. The first six
-// subtests each engineer TWO simultaneously-true violation conditions
-// (one per limit type in a precedence pair) and assert only the
-// higher-precedence one is ever reported; the seventh engineers only ONE
-// condition (the group violates, the user carries no limits at all) to
-// pin the separate claim that a later scope still gets evaluated at all
-// when an earlier one has nothing to check (review fix, 2026-08-22, round
-// 2: this doc comment previously claimed all seven subtests engineered
-// two conditions, which was not true of the seventh).
+// TestCheckAndCount_FusedViolationPrecedence pins which violation is reported: within a scope
+// requests/minute, requests/day, tokens/day, tokens/month, cost/day, cost/month; across scopes the earlier
+// one (user before group). The first six cases hold two violations at once; the seventh shows a later scope
+// is still checked when the earlier has no limits.
 func TestCheckAndCount_FusedViolationPrecedence(t *testing.T) {
 	t.Run("requests-per-minute beats requests-per-day in the same scope", func(t *testing.T) {
 		l := newLimiter(nil, true)
@@ -1728,14 +1690,8 @@ func TestCheckAndCount_FusedRoundTrip_MemoryFallback(t *testing.T) {
 	assert.Contains(t, v.message, "tokens-per-day")
 }
 
-// TestCheckAndCount_RejectionRollsBackOtherScopes_MemoryFallback is
-// finding F1, 2026-09 review, the group-lockout bug: a user hammering
-// past THEIR OWN requests-per-minute limit must not also drive up their
-// group's identical counter on every rejected attempt — before this fix,
-// checkAndCount's unconditional per-scope counting had no rollback, so
-// enough rejected user-scope requests could push the group's own limit
-// past its threshold too, locking out every OTHER member of the group
-// from traffic that was never actually admitted.
+// TestCheckAndCount_RejectionRollsBackOtherScopes_MemoryFallback: rejected requests of one user must not
+// raise the group counter, else one user locks out the whole group.
 func TestCheckAndCount_RejectionRollsBackOtherScopes_MemoryFallback(t *testing.T) {
 	l := newLimiter(nil, true) // nil store -> every operation uses the in-process fallback
 	now := time.Date(2026, 9, 1, 12, 0, 0, 0, time.UTC)
@@ -1786,7 +1742,7 @@ func TestCheckAndCount_RejectionRollsBackOtherScopes_MemoryFallback(t *testing.T
 	}
 }
 
-// --- review round 2, 2026-08-21: enforcement-aware fallback TTL clamp ---
+// --- enforcement-aware fallback TTL clamp ---
 
 // TestClampTTL_ExactMathTable pins clampTTL's ceiling-vs-floor precedence
 // for every window's real (ttl, enforceTTL) pair. Round 1's clamp applied
@@ -1906,33 +1862,17 @@ func TestMemoryStore_IncrMulti_DayCounterStillClampsAt48h(t *testing.T) {
 
 // --- Feature A (v0.22): per-provider/per-(provider,model) success-rate accounting ---
 
-// newSyncLimiter builds a limiter exactly like newLimiter, but with spawn
-// overridden to run synchronously instead of in its own goroutine — every
-// recordProviderAttempt test in this file needs its store write to have
-// already landed by the time it reads the counter back. Production
-// spawns a real goroutine there (SHOULD-5 ruling, v0.22 review round: off
-// a streaming response's TTFB path); this is the deterministic-test half
-// of that same dependency-injection field, matching nowFn/waitFn's
-// existing pattern elsewhere in this package.
+// newSyncLimiter is newLimiter with a synchronous spawn, so counter writes have landed when a test reads
+// them.
 func newSyncLimiter(store counterStore, failOpen bool) *limiter {
 	l := newLimiter(store, failOpen)
 	l.spawn = func(f func()) { f() }
 	return l
 }
 
-// TestRecordProviderAttempt_ClassifiesUsingIsTransient proves
-// recordProviderAttempt's failure classification is exactly isTransient's
-// own — reused, not forked (spec ruling) — across the full outcome table:
-// success, a non-429 4xx (still a "success" for provider-health purposes:
-// the provider answered correctly to a request it did not like), 429, a
-// 5xx, a plain network error, and a context-canceled error (not a
-// provider fault, per isTransient's own carve-out) — PLUS the SHOULD-1
-// addition (v0.22 review round): a context.DeadlineExceeded error (a
-// hung upstream the gateway's own deadline finally cut off) counts as a
-// failure even though isTransient itself excludes it, both bare and
-// wrapped (proving isDeadlineExceeded's manual Unwrap walk actually
-// walks) — while context.Canceled, wrapped the identical way, still does
-// not.
+// TestRecordProviderAttempt_ClassifiesUsingIsTransient: a failure is what isTransient says (429, 5xx,
+// network; a non-429 4xx is healthy), plus DeadlineExceeded (a hung upstream), bare or wrapped. Canceled is
+// not a failure.
 func TestRecordProviderAttempt_ClassifiesUsingIsTransient(t *testing.T) {
 	tests := []struct {
 		err      error
@@ -1988,11 +1928,7 @@ func TestRecordProviderAttempt_ClassifiesUsingIsTransient(t *testing.T) {
 				t.Errorf("model fails/day = %d, want %d", modelFails, wantFails)
 			}
 
-			// Dead-code sweep, 2026-09 review: recordProviderAttempt no
-			// longer writes a (provider, model) scope's MINUTE-window
-			// counters — providerCounterKeys has never read one
-			// (SHOULD-2, v0.22 review round), so those writes were pure
-			// cost with no reader anywhere in this codebase.
+			// recordProviderAttempt writes no minute counters for a (provider, model) scope: nothing reads them.
 			modelAttemptsMin, _ := l.getCounter(kindProviderModel, "openai/gpt-4o", metricProvAttempt, windowMin, now)
 			if modelAttemptsMin != 0 {
 				t.Errorf("model attempts/min = %d, want 0 (no longer written)", modelAttemptsMin)
@@ -2035,18 +1971,8 @@ func TestRecordProviderAttempt_EmptyProvider_NoOp(t *testing.T) {
 	l.recordProviderAttempt("", "some-model", &http.Response{StatusCode: http.StatusOK}, nil) // must not panic
 }
 
-// TestRecordProviderAttempt_ProductionSpawn_WriteEventuallyLandsAsync
-// leaves limiter.spawn at its real production default (newLimiter's own
-// bounded, goroutine-spawning closure) instead of overriding it to run
-// synchronously like every other recordProviderAttempt test in this file
-// — FOLDED-2 (v0.22 review round, round 2): every other test here proves
-// the WRITE is correct, but only by bypassing the actual async code path
-// (limiter.spawn's own doc comment) entirely; this is the one test that
-// exercises it for real, closing a real -race async-path gap. Polls
-// (waitUntil, registry_test.go) rather than sleeping a fixed duration —
-// a fixed sleep is either flaky (too short, especially under `-race`,
-// which distorts goroutine scheduling) or wastefully slow (too long); a
-// deadline-bounded poll is neither.
+// TestRecordProviderAttempt_ProductionSpawn_WriteEventuallyLandsAsync is the one test with the real async
+// spawn, for the race detector. It polls with a deadline instead of sleeping.
 func TestRecordProviderAttempt_ProductionSpawn_WriteEventuallyLandsAsync(t *testing.T) {
 	l := newLimiter(nil, true) // production default spawn — deliberately NOT newSyncLimiter
 	now := time.Date(2026, 8, 21, 12, 0, 0, 0, time.UTC)
@@ -2064,33 +1990,9 @@ func TestRecordProviderAttempt_ProductionSpawn_WriteEventuallyLandsAsync(t *test
 	}
 }
 
-// TestIsDeadlineExceeded_Classification exercises isDeadlineExceeded's
-// observable classification across every wrap shape that matters: bare,
-// wrapped once, wrapped twice, an unrelated sentinel (context.Canceled,
-// which must never match), an unrelated wrapped error, a plain error
-// with no Unwrap method — PLUS the prod-shape double-%w/triple-%w rows a
-// review round-2 blocker demanded, byte-for-byte the exact format
-// strings providers.go's three upstreamJSON/upstreamBytes call sites use.
-//
-// A load-bearing caveat this test's own name used to hide (it was
-// TestIsDeadlineExceeded_YaegiSafeUnwrap): every case here runs COMPILED,
-// under `go test`, and compiled-Go correctness is not the same claim as
-// Yaegi-interpreted correctness. Round 2's original fix — a hand-rolled
-// Unwrap walk against two locally declared interfaces, matched with bare
-// comma-ok type assertions — passed every one of these exact rows
-// (including the double-/triple-%w ones) under `go test`, while
-// SHOULD-A's yaegi-check harness (tools/yaegi-check/main.go's
-// exerciseAttemptAccounting) proved it silently returned false for the
-// double-%w case under the REAL interpreter: an interpreted interface
-// type does not correctly match a compiled concrete value's method set
-// in Yaegi, the reverse direction of the already-documented errors.As-
-// on-interpreted-types trap. matchesSentinel now calls real errors.Is
-// instead (limits.go's own doc comment there has the full account of why
-// that is safe here specifically, unlike errors.As on an interpreted
-// type) — this table still pins the OBSERVABLE behavior, but
-// tools/yaegi-check is what actually proves it under the interpreter;
-// this table alone would not have caught the round-2 regression, and a
-// future change here must keep running yaegi-check, not just `go test`.
+// TestIsDeadlineExceeded_Classification covers every wrap shape, including the multi-%w formats of
+// providers.go. It runs compiled, so it does not prove the Yaegi behaviour: a hand-rolled Unwrap walk passed
+// here and failed under Yaegi. Run tools/yaegi-check after a change to matchesSentinel.
 func TestIsDeadlineExceeded_Classification(t *testing.T) {
 	tests := []struct {
 		err  error
@@ -2148,16 +2050,8 @@ func TestProviderModelScopeID(t *testing.T) {
 	}
 }
 
-// TestProviderUsage_BatchedSingleRoundTrip drives limiter.providerUsage
-// against a counting stub store (historyCountingStore, shared with
-// TestLimiterHistory_OneBatchCallOldestFirst above): it must issue
-// exactly ONE getMulti call for both a provider-level and a
-// (provider, model) scope together, and slice the flat result back to the
-// right scope in order — including SHOULD-2's variable stride (v0.22
-// review round): the provider scope reads its minute window too, the
-// model scope does not, so a stray seeded minute-window key under the
-// model scope's own id must never leak into its result — providerUsage
-// never even asks the store for it.
+// TestProviderUsage_BatchedSingleRoundTrip: one getMulti for a provider and a (provider, model) scope. Only
+// the provider scope reads a minute window.
 func TestProviderUsage_BatchedSingleRoundTrip(t *testing.T) {
 	now := time.Date(2026, 8, 21, 12, 0, 0, 0, time.UTC)
 	countStore := &historyCountingStore{values: map[string]int64{
@@ -2166,12 +2060,7 @@ func TestProviderUsage_BatchedSingleRoundTrip(t *testing.T) {
 		windowKey(kindProvider, "openai", metricProvAttempt, windowDay, now):             30,
 		windowKey(kindProvider, "openai", metricProvFail, windowDay, now):                2,
 		windowKey(kindProviderModel, "openai/gpt-4o", metricProvAttempt, windowDay, now): 10,
-		// Seeded but must never be read: providerCounterKeys omits a
-		// kindProviderModel scope's minute-window keys entirely (SHOULD-2).
-		// A bug that started reading them again would make this key's
-		// value leak into got[1].attemptsMinute below, catching the
-		// regression even though allKeys's own length is never asserted
-		// directly.
+		// Must never be read: a (provider, model) scope has no minute keys.
 		windowKey(kindProviderModel, "openai/gpt-4o", metricProvAttempt, windowMin, now): 999,
 	}}
 	l := newLimiter(countStore, true)
@@ -2200,13 +2089,8 @@ func TestProviderUsage_BatchedSingleRoundTrip(t *testing.T) {
 	}
 }
 
-// TestProviderUsage_OffsetSlicing_ScopeOrderIndependent proves the
-// running-offset slicing SHOULD-2 introduced (providerUsage no longer
-// assumes a single fixed stride) is correct regardless of scope order —
-// a model scope (2 keys) followed by TWO provider scopes (4 keys each)
-// followed by another model scope, deliberately not the "providers then
-// models" order buildAdminOverview itself always builds, to prove the
-// slicing logic itself does not silently depend on that convention.
+// TestProviderUsage_OffsetSlicing_ScopeOrderIndependent: scopes have different key counts, so the running
+// offset must be right in any order.
 func TestProviderUsage_OffsetSlicing_ScopeOrderIndependent(t *testing.T) {
 	now := time.Date(2026, 8, 21, 12, 0, 0, 0, time.UTC)
 	countStore := &historyCountingStore{values: map[string]int64{
@@ -2266,12 +2150,8 @@ func TestProviderUsage_EmptyScopes_ReturnsEmptyWithoutTouchingStore(t *testing.T
 	}
 }
 
-// TestProviderUsage_StoreDown_ReturnsZeroCounters mirrors targetUsage's
-// own fail-closed contract: a store error with failOpen=false must report
-// every scope's counters as zero, not partial or stale values, AND must
-// set storeDown (review fix, adversarial verification 2026-08-23): a
-// caller that cannot tell a real zero from a failed read would otherwise
-// fabricate a counter-reset spike in metrics.go's rendering.
+// TestProviderUsage_StoreDown_ReturnsZeroCounters: a store error with failOpen false reports zero and sets
+// storeDown, else metrics fabricate a counter reset.
 func TestProviderUsage_StoreDown_ReturnsZeroCounters(t *testing.T) {
 	l := newLimiter(alwaysErrStore{}, false)
 	got := l.providerUsage([]limitScope{{kind: kindProvider, id: "openai"}})
@@ -2286,7 +2166,7 @@ func TestProviderUsage_StoreDown_ReturnsZeroCounters(t *testing.T) {
 	}
 }
 
-// --- rejectionCounter: bounding, rotation, pruning (review fixes, adversarial verification 2026-08-23) ---
+// --- rejectionCounter: bounding, rotation, pruning ---
 
 // TestRejectionCounter_BoundsMemoryViaRotation mirrors
 // TestAuthFailureTracker_BoundsMemoryViaRotation (auth_test.go) exactly:
@@ -2524,13 +2404,7 @@ func TestWindowKeyForBucket_MatchesWindowKey(t *testing.T) {
 	}
 }
 
-// --- the window/bucket/TTL/enforceTTL pairing invariant the 27 inline
-// counterIncr{...} literals (checkAndCount/account/countTargetRequests/
-// recordProviderAttempt) removed structural protection for. newCounterIncr
-// used to derive enforceTTL from window itself, so a mismatch between the
-// two was impossible by construction; the inline literals pair window,
-// bucket, ttl, and enforceTTL by hand at each of the 27 call sites, and
-// nothing in the Go type system keeps them correctly paired any more. ---
+// --- window, bucket, TTL and enforceTTL must match: every counterIncr literal pairs them by hand ---
 
 // recordingStore is a counterStore that records every counterIncr entry
 // passed to incrMulti/incrAndGetMulti and otherwise behaves like a
@@ -2628,18 +2502,8 @@ func TestModelTotals_ConfiguredStoreDown_FailOpen_ReturnsNotOK(t *testing.T) {
 func TestModelSpanTotalsSumsBuckets(t *testing.T) {
 	l := newLimiter(nil, true)
 	now := time.Date(2026, 9, 23, 10, 0, 0, 0, time.UTC)
-	// Fix (verify-retry.md item 5): pin the limiter's own clock to the
-	// fixed now above — the same convention every other test in this file
-	// that touches l.now() already follows (TestLimiterRequestWindow and
-	// dozens more, each setting l.nowFn right after newLimiter). Without
-	// this, modelTotals below reads l.now() (real time.Now(), limits.go's
-	// newLimiter default) instead of this test's fixed now: the buckets
-	// were written against 2026-09-23, so the span=1 assertion only
-	// happened to pass on the calendar day this test was first written,
-	// and fails deterministically on every later day — not a race, and
-	// not flaky under -race specifically; a plain date mismatch that
-	// -race's slower execution does not change the odds of, just the day
-	// this was first noticed on.
+	// Pin the limiter clock: modelTotals would otherwise read the real date and miss the buckets written for
+	// `now`.
 	l.nowFn = func() time.Time { return now }
 	id := "openai/gpt-4o"
 
@@ -2797,12 +2661,10 @@ func TestTargetUsage_ConfiguredStoreDown_FailOpen_ReturnsZeroCounters(t *testing
 	}
 }
 
-// --- admin-redesign WP-A (steps 1-8) ---
+// --- admin counters: set, last seen, stats ---
 
-// TestMemoryStore_ApplySet_OverwritesRatherThanAdds proves memoryStore's
-// absolute-entry path (last-seen SET, Q6 DECISIONS) always REPLACES a
-// key's value, never adds to it — the SET-vs-INCRBY distinction
-// counterIncr.absolute exists to carry.
+// TestMemoryStore_ApplySet_OverwritesRatherThanAdds: an absolute entry (last-seen SET) replaces the value, it
+// does not add.
 func TestMemoryStore_ApplySet_OverwritesRatherThanAdds(t *testing.T) {
 	m := newMemoryStore()
 	m.nowFn = func() time.Time { return time.Unix(1000, 0) }
@@ -2909,19 +2771,9 @@ func TestLastSeenGate_ThrottlesPastMapCap(t *testing.T) {
 	}
 }
 
-// TestLastSeenGate_AdaptiveCapacityHoldsPastEightThousandScopes is N5
-// (verify-redesign-final.md): a fixed 4,096-entry cap only throttled
-// correctly up to ~2x itself (current+previous both full, ~8,192 live
-// scopes) — beyond that, current rotated out before lastSeenGateThrottle
-// could elapse for most of what it held, discarding still-fresh writes
-// on every rotation, which degraded round 2 of a repeat to one write per
-// admission instead of zero. 20,000 distinct scopes (well past the old
-// ~8,192 ceiling), each looked up twice within the same second, must
-// still produce close to 20,000 due()=true calls total (round 1 only;
-// round 2 must be (almost) fully throttled) — proving due()'s adaptive
-// capacity (grows on a same-window second rotation, capped at
-// lastSeenGateMapCapMax) keeps the whole live population inside
-// current+previous instead of thrashing it.
+// TestLastSeenGate_AdaptiveCapacityHoldsPastEightThousandScopes: with a fixed 4,096 cap the gate rotated
+// entries out before lastSeenGateThrottle above about 8,192 live scopes. 20,000 scopes looked up twice must
+// be due about once each.
 func TestLastSeenGate_AdaptiveCapacityHoldsPastEightThousandScopes(t *testing.T) {
 	g := &lastSeenGate{}
 	now := time.Unix(1_800_000_000, 0)
@@ -2957,19 +2809,8 @@ func TestLastSeenGate_AdaptiveCapacityHoldsPastEightThousandScopes(t *testing.T)
 	}
 }
 
-// TestCheckAndCount_NeverWritesLastSeen is the P9-fix replacement for this
-// test's own pre-fix name (AppendedAfterScopeStride): last-seen no longer
-// rides checkAndCount's batch AT ALL (admin dashboard redesign verify
-// round) — it used to be appended after every scope's own three stride
-// entries unconditionally, which meant a REJECTED request still moved a
-// scope's last-seen timestamp forward, since checkAndCount's whole batch,
-// last-seen tail included, was already sent to the store before the
-// violation check even ran. checkAndCount's own entry count is now
-// EXACTLY 3*checkAndCountKeysPerScope regardless of l.statsAdmin — see
-// TestRecordLastSeen_WritesTailEntriesForUserAndGroupScopesOnly, below,
-// for the tail-entry coverage this test used to carry, now exercised
-// against recordLastSeen directly (the function real admission call sites
-// invoke instead, only once admission is confirmed).
+// TestCheckAndCount_NeverWritesLastSeen: last seen is written only after admission, by recordLastSeen.
+// checkAndCount's batch holds exactly 3*checkAndCountKeysPerScope entries, whatever statsAdmin is.
 func TestCheckAndCount_NeverWritesLastSeen(t *testing.T) {
 	store := &recordingStore{}
 	l := newLimiter(store, true)
@@ -2996,11 +2837,8 @@ func TestCheckAndCount_NeverWritesLastSeen(t *testing.T) {
 	}
 }
 
-// TestRecordLastSeen_WritesTailEntriesForUserAndGroupScopesOnly proves
-// recordLastSeen (limits.go; called by every admission call site's own
-// "violation == nil" branch, P9 fix) writes exactly one absolute SET per
-// "user"/"group" scope, keyed by lastSeenKey, and never one for the
-// synthetic total scope.
+// TestRecordLastSeen_WritesTailEntriesForUserAndGroupScopesOnly pins one absolute SET per user and group
+// scope, none for the total scope.
 func TestRecordLastSeen_WritesTailEntriesForUserAndGroupScopesOnly(t *testing.T) {
 	store := &recordingStore{}
 	l := newLimiter(store, true)
@@ -3034,17 +2872,8 @@ func TestRecordLastSeen_WritesTailEntriesForUserAndGroupScopesOnly(t *testing.T)
 	}
 }
 
-// TestRecordLastSeen_OffWithoutStatsAdmin proves recordLastSeen (P9 fix's
-// own call site, invoked separately from checkAndCount now) builds zero
-// entries and spawns nothing when statsAdmin is false (the default for
-// every limiter built directly via newLimiter, unless a test opts in) —
-// the same "additive and default-preserving" guarantee every other family
-// in this task carries. spawn is deliberately left at its real (async,
-// goroutine-based) default: if this ever regressed to spawning an empty
-// batch, len(store.entries) staying 0 synchronously would not catch it,
-// so failing to compile a nil/empty entries slice at all (countAsync's own
-// "nil/empty entries slice spawns nothing" contract, limits.go) is what
-// this test actually pins.
+// TestRecordLastSeen_OffWithoutStatsAdmin pins that with statsAdmin off (the default) no entries are built
+// and nothing is spawned.
 func TestRecordLastSeen_OffWithoutStatsAdmin(t *testing.T) {
 	store := &recordingStore{}
 	l := newLimiter(store, true)
@@ -3352,9 +3181,8 @@ func TestAccountWith_CacheMiss_TotalHourDayAndModelDayOnly(t *testing.T) {
 	}
 }
 
-// TestRecordCacheHit_ChitAlwaysCsaveSkippedWhenZero is recordCacheHit's
-// own contract (Q7, DECISIONS): total chit hour+day always, csave
-// hour+day only when savedMicros != 0, model chit/csave at day only.
+// TestRecordCacheHit_ChitAlwaysCsaveSkippedWhenZero: total chit per hour and day; csave only when savedMicros
+// != 0; model counters per day only.
 func TestRecordCacheHit_ChitAlwaysCsaveSkippedWhenZero(t *testing.T) {
 	store := &recordingStore{}
 	l := newLimiter(store, true)
@@ -3566,12 +3394,8 @@ func TestHistoryBucketKeysAt_Offset_ShiftsWholeSpanBack(t *testing.T) {
 	}
 }
 
-// TestSpanTotalsMulti_Offset_ReadsAnEarlierSpan proves spanTotalsMulti's
-// offset argument reads a DIFFERENT (earlier) set of buckets than
-// offset=0 (plan §1.3(iii)) — exercised directly against the PRODUCTION
-// reader (limits.go), the same one admin.go's chunkedModelSpanTotals/
-// chunkedModelSpanTotalsMulti and stats_read.go's readSpanTotals now all
-// share (P12 fix, admin dashboard redesign verify round).
+// TestSpanTotalsMulti_Offset_ReadsAnEarlierSpan pins that offset reads earlier buckets, on the one production
+// span reader.
 func TestSpanTotalsMulti_Offset_ReadsAnEarlierSpan(t *testing.T) {
 	l := newLimiter(nil, true)
 	now := time.Date(2026, 9, 23, 10, 0, 0, 0, time.UTC)

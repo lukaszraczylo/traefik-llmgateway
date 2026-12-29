@@ -318,14 +318,8 @@ func TestAnthropicAdapter_ChatCompletion_Streaming_NoIncludeUsage_NoFinalUsageCh
 	}
 }
 
-// TestAnthropicAdapter_ChatCompletion_Streaming_CaseInsensitiveContentType
-// proves the streaming-vs-JSON-fallback gate matches an upstream's
-// Content-Type case-insensitively — review fix, mirroring the same fix
-// in the openai-type adapter. Distinguishing evidence: the streaming path
-// extracts real usage from the SSE events and sets Content-Type to the
-// sseWriter's own lowercase "text/event-stream"; the JSON fallback path
-// would copy the upstream's mixed-case header verbatim and fail to
-// decode a body of raw SSE text as a single Anthropic response.
+// TestAnthropicAdapter_ChatCompletion_Streaming_CaseInsensitiveContentType: the SSE gate ignores Content-Type
+// case. Only the streaming path extracts usage and writes a lowercase "text/event-stream".
 func TestAnthropicAdapter_ChatCompletion_Streaming_CaseInsensitiveContentType(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "Text/Event-Stream; charset=utf-8")

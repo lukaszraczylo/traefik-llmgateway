@@ -124,11 +124,8 @@ func TestLogAuthEvent_Success_NeverRateLimited(t *testing.T) {
 	}
 }
 
-// TestLogAuthEvent_ThrottleEngaged_DistinctLine proves logAuthEvent emits
-// a distinct "auth throttle:" line, not the routine "auth failed:" one,
-// once a source IP has crossed authFailureLimit (security review round
-// 2, 2026-08-22, important finding 5) — an operator seeing this line
-// knows a SOURCE, not just one request, needs attention.
+// TestLogAuthEvent_ThrottleEngaged_DistinctLine: past authFailureLimit the log line is "auth throttle:",
+// which names a source rather than one request.
 func TestLogAuthEvent_ThrottleEngaged_DistinctLine(t *testing.T) {
 	gw := newTestGatewayForLogger(t)
 	clock := &fakeClock{now: time.Unix(1_700_000_000, 0)}
@@ -152,12 +149,8 @@ func TestLogAuthEvent_ThrottleEngaged_DistinctLine(t *testing.T) {
 	}
 }
 
-// TestLogAuthEvent_Failure_SuppressedCountReported proves the routine
-// failure line's rate-limit gate reports how many events it suppressed
-// (security review round 2, 2026-08-22, important finding 6): a single
-// global gate would otherwise make several rapid failures within one
-// window indistinguishable from a single one — the next line actually
-// written must name how many were collapsed into it.
+// TestLogAuthEvent_Failure_SuppressedCountReported: the rate-limited failure line reports how many events it
+// suppressed.
 func TestLogAuthEvent_Failure_SuppressedCountReported(t *testing.T) {
 	gw := newTestGatewayForLogger(t)
 	clock := &fakeClock{now: time.Unix(1_700_000_000, 0)}
