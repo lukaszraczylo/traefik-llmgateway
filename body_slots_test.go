@@ -172,7 +172,7 @@ func TestMaxBodySlotsPerUser_Default(t *testing.T) {
 	}
 }
 
-// Three global slots are below the share rule: one user can use all of them, as before.
+// Three global slots are below the share rule, so one user can use all of them.
 func TestMaxBodySlotsPerUser_SmallPoolHasNoShare(t *testing.T) {
 	gw, _ := newLogGateway(t, nil, func(c *Config) { c.MaxInFlightBodyRequests = 3 })
 	srv := httptest.NewServer(gw)

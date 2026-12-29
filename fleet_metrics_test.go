@@ -401,9 +401,8 @@ func noStoreGoldenScrape(t *testing.T) string {
 	return string(gw.renderMetrics())
 }
 
-// TestFleetMetricsNoStoreGolden pins the full no-store /metrics body. The
-// golden was captured at the commit before the fleet-metrics change
-// (UPDATE_GOLDEN=1 there), so a diff means the no-store output changed.
+// TestFleetMetricsNoStoreGolden pins the whole /metrics body without a store. UPDATE_GOLDEN=1 rewrites
+// the golden file.
 func TestFleetMetricsNoStoreGolden(t *testing.T) {
 	got := noStoreGoldenScrape(t)
 	if os.Getenv("UPDATE_GOLDEN") == "1" {

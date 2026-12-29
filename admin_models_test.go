@@ -11,10 +11,7 @@ import (
 	"time"
 )
 
-// TestAdminOverview_ModelMeta_KnownAndUnknownFields proves GET
-// /admin/api/overview's per-provider ModelMeta map (feature v0.23)
-// carries a resolved entry for every known model, with unknown fields
-// omitted (nil pointers) rather than zeroed.
+// Unknown metadata fields are omitted (nil), not zeroed.
 func TestAdminOverview_ModelMeta_KnownAndUnknownFields(t *testing.T) {
 	t.Parallel()
 	cfg := newAdminTestConfig()
@@ -67,9 +64,7 @@ func TestAdminOverview_ModelMeta_KnownAndUnknownFields(t *testing.T) {
 	}
 }
 
-// TestAdminOverview_AliasModelMeta_Inherited proves GET
-// /admin/api/overview's alias rows carry the alias's INHERITED metadata
-// from its target (feature v0.23, hover-detail refinement).
+// Alias rows carry the metadata inherited from the target.
 func TestAdminOverview_AliasModelMeta_Inherited(t *testing.T) {
 	t.Parallel()
 	cfg := newAdminTestConfig()
@@ -127,10 +122,8 @@ const (
 	prefilterActiveCount = 30
 )
 
-// prefilterGateway builds a gateway with a 333-model catalog and writes the
-// same traffic through the real accounting path. withStore picks a
-// non-nil store (prefilter active) or the nil-store fallback (today's
-// unfiltered path), so the two answers can be compared byte for byte.
+// prefilterGateway has a 333-model catalog with traffic written by the real accounting path. withStore
+// true turns the prefilter on, false gives the unfiltered answer to compare against.
 func prefilterGateway(t *testing.T, withStore bool, now time.Time) (http.Handler, *Gateway, *prefilterCountingStore) {
 	t.Helper()
 	cfg := newAdminTestConfig()
@@ -198,8 +191,7 @@ func prefilterGet(t *testing.T, h http.Handler, query string) string {
 	return rec.Body.String()
 }
 
-// TestAdminUsageModels_MonthPrefilter_IdenticalAndFewerKeys pins that the
-// month prefilter changes no byte of the response and cuts the key reads.
+// The month prefilter changes no byte of the response and reads fewer keys.
 func TestAdminUsageModels_MonthPrefilter_IdenticalAndFewerKeys(t *testing.T) {
 	t.Parallel()
 	now := time.Date(2026, 9, 2, 12, 0, 0, 0, time.UTC)
@@ -317,9 +309,6 @@ func TestMonthsTouched(t *testing.T) {
 	}
 }
 
-// findAdminProvider returns the entry named name from got.Providers, or
-// fails the test — every admin_models_test.go case looks up exactly one
-// provider by name out of newAdminTestConfig's fixed "zeta"/"alpha" pair.
 func findAdminProvider(t *testing.T, got adminOverviewResponse, name string) *adminProviderView {
 	t.Helper()
 	for i := range got.Providers {
@@ -331,11 +320,6 @@ func findAdminProvider(t *testing.T, got adminOverviewResponse, name string) *ad
 	return nil
 }
 
-// TestAdminOverview_HealthState_DefaultClosed proves GET
-// /admin/api/overview reports "closed" for every provider in a freshly
-// constructed, never-failing Gateway (feat/provider-health) — the
-// dashboard's default view for a healthy deployment is unaffected by this
-// feature existing.
 func TestAdminOverview_HealthState_DefaultClosed(t *testing.T) {
 	t.Parallel()
 	cfg := newAdminTestConfig()
@@ -363,10 +347,7 @@ func TestAdminOverview_HealthState_DefaultClosed(t *testing.T) {
 	}
 }
 
-// TestAdminOverview_HealthState_ReflectsOpenBreaker proves GET
-// /admin/api/overview surfaces a tripped breaker (feat/provider-health) —
-// the dashboard's whole reason for carrying these two fields — without
-// affecting a healthy sibling provider's own view.
+// A tripped breaker shows for its provider only.
 func TestAdminOverview_HealthState_ReflectsOpenBreaker(t *testing.T) {
 	t.Parallel()
 	cfg := newAdminTestConfig()
