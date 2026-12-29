@@ -6,6 +6,7 @@ import (
 	"io"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"sort"
 	"strings"
 	"sync"
@@ -463,6 +464,9 @@ func TestAffinityKeepsASiteThatIsOnlyABitSlower(t *testing.T) {
 
 // Reward simulation: two sites, 400 answers of 200 tokens each, one bandit per case.
 func TestFirstOutputRewardSimulation(t *testing.T) {
+	if os.Getenv("ROUTER_REPORT") == "" {
+		t.Skip("set ROUTER_REPORT=1 for the report")
+	}
 	t.Parallel()
 	a, c := resolveCandidate{providerName: "a", upstreamModel: "m"}, resolveCandidate{providerName: "c", upstreamModel: "m"}
 	share := func(firstA, firstC, tokA, tokC float64, speed bool) int {

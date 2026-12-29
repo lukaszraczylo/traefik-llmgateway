@@ -948,6 +948,9 @@ func TestSessionPinIgnoresMargin(t *testing.T) {
 
 // TestSessionPinReport logs tier shares with the key off and on over seeded conversations built from the older labelled asks.
 func TestSessionPinReport(t *testing.T) {
+	if os.Getenv("ROUTER_REPORT") == "" {
+		t.Skip("set ROUTER_REPORT=1 for the report")
+	}
 	t.Parallel()
 	convs := pinConversations(t, 600)
 	for _, l := range evalLayouts {

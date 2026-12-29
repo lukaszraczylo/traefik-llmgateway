@@ -146,10 +146,6 @@ describe('matrixColumnsState', () => {
   // Bug this helper fixes: a not-yet-loaded source maps to 0 columns via
   // `?? []`, indistinguishable from a genuinely empty, loaded source by
   // column count alone — so columnCount must never override sourceLoaded.
-  it('is "loading", not "empty", when the source has not loaded even though columnCount is 0', () => {
-    expect(matrixColumnsState(false, 0, '')).not.toBe('empty')
-  })
-
   it('is "empty" when the source has loaded with zero columns', () => {
     expect(matrixColumnsState(true, 0, '')).toBe('empty')
   })

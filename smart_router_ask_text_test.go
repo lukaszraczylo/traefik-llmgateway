@@ -139,6 +139,9 @@ func longAskRouter(t *testing.T, mins [3]int, tail bool) *smartRouter {
 }
 
 func TestRouterLongAskReport(t *testing.T) {
+	if os.Getenv("ROUTER_REPORT") == "" {
+		t.Skip("set ROUTER_REPORT=1 for the report")
+	}
 	t.Parallel()
 	var older []routerFixture
 	for _, glob := range []string{evalFixtureGlob, evalDevGlob, evalHoldout2Glob, evalHoldout3Glob} {

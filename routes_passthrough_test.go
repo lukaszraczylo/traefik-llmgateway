@@ -2046,38 +2046,45 @@ type errReadCloser struct{ err error }
 func (e errReadCloser) Read([]byte) (int, error) { return 0, e.err }
 func (e errReadCloser) Close() error             { return nil }
 
-// TestHandlePassthrough_ModelAllowed_Proxied proves a passthrough JSON
-// body whose "model" field matches the group's model glob is proxied
-// normally.
+// The passthrough model check must match a group glob and a body model in
+// either the bare or the "provider/model" form, and never double the prefix.
 func TestHandlePassthrough_ModelAllowed_Proxied(t *testing.T) {
-	var upstreamCalled bool
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		upstreamCalled = true
-		w.WriteHeader(http.StatusOK)
-	}))
-	defer srv.Close()
+	for _, tc := range []struct{ name, glob, model string }{
+		{"bare glob, bare model", "gpt-allowed", "gpt-allowed"},
+		{"provider-prefixed glob, bare model", "openai/gpt-x", "gpt-x"},
+		{"bare glob, already-prefixed model", "x", "openai/x"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var upstreamCalled bool
+			srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				upstreamCalled = true
+				w.WriteHeader(http.StatusOK)
+			}))
+			defer srv.Close()
 
-	cfg := CreateConfig()
-	cfg.Providers = map[string]*ProviderConfig{"openai": {Type: "openai", BaseURL: srv.URL, APIKey: "sk-up"}}
-	cfg.Groups = map[string]*GroupConfig{"default": {Models: []string{"gpt-allowed"}}}
-	cfg.Users = &UsersConfig{Inline: []*UserConfig{{Name: "alice", Group: "default", APIKey: "sk-alice"}}}
-	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {})
-	h, err := New(context.Background(), next, cfg, "llmgw")
-	if err != nil {
-		t.Fatalf("New: %v", err)
-	}
+			cfg := CreateConfig()
+			cfg.Providers = map[string]*ProviderConfig{"openai": {Type: "openai", BaseURL: srv.URL, APIKey: "sk-up"}}
+			cfg.Groups = map[string]*GroupConfig{"default": {Models: []string{tc.glob}}}
+			cfg.Users = &UsersConfig{Inline: []*UserConfig{{Name: "alice", Group: "default", APIKey: "sk-alice"}}}
+			next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {})
+			h, err := New(context.Background(), next, cfg, "llmgw")
+			if err != nil {
+				t.Fatalf("New: %v", err)
+			}
 
-	req := httptest.NewRequest(http.MethodPost, "/openai/v1/native-endpoint", strings.NewReader(`{"model":"gpt-allowed"}`))
-	req.Header.Set("Authorization", "Bearer sk-alice")
-	req.Header.Set("Content-Type", "application/json")
-	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, req)
+			req := httptest.NewRequest(http.MethodPost, "/openai/v1/native-endpoint", strings.NewReader(`{"model":"`+tc.model+`"}`))
+			req.Header.Set("Authorization", "Bearer sk-alice")
+			req.Header.Set("Content-Type", "application/json")
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, req)
 
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d, want 200, body=%s", rec.Code, rec.Body.String())
-	}
-	if !upstreamCalled {
-		t.Error("upstream must be called for an allowed model")
+			if rec.Code != http.StatusOK {
+				t.Fatalf("status = %d, want 200, body=%s", rec.Code, rec.Body.String())
+			}
+			if !upstreamCalled {
+				t.Error("upstream must be called")
+			}
+		})
 	}
 }
 
@@ -2113,44 +2120,6 @@ func TestHandlePassthrough_ModelDenied_Returns403(t *testing.T) {
 	}
 	if upstreamCalled {
 		t.Error("upstream must never be called for a denied model")
-	}
-}
-
-// TestHandlePassthrough_ModelAllowed_ProviderPrefixedForm proves model
-// enforcement checks both the bare model id and the "provider/model" form
-// — the identical dual-candidate matcher the unified route's own
-// resolveAgainst applies (registry.go) — so a group glob written against
-// the prefixed form still authorizes a native passthrough request naming
-// the bare upstream id.
-func TestHandlePassthrough_ModelAllowed_ProviderPrefixedForm(t *testing.T) {
-	var upstreamCalled bool
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		upstreamCalled = true
-		w.WriteHeader(http.StatusOK)
-	}))
-	defer srv.Close()
-
-	cfg := CreateConfig()
-	cfg.Providers = map[string]*ProviderConfig{"openai": {Type: "openai", BaseURL: srv.URL, APIKey: "sk-up"}}
-	cfg.Groups = map[string]*GroupConfig{"default": {Models: []string{"openai/gpt-x"}}}
-	cfg.Users = &UsersConfig{Inline: []*UserConfig{{Name: "alice", Group: "default", APIKey: "sk-alice"}}}
-	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {})
-	h, err := New(context.Background(), next, cfg, "llmgw")
-	if err != nil {
-		t.Fatalf("New: %v", err)
-	}
-
-	req := httptest.NewRequest(http.MethodPost, "/openai/v1/native-endpoint", strings.NewReader(`{"model":"gpt-x"}`))
-	req.Header.Set("Authorization", "Bearer sk-alice")
-	req.Header.Set("Content-Type", "application/json")
-	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, req)
-
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d, want 200, body=%s", rec.Code, rec.Body.String())
-	}
-	if !upstreamCalled {
-		t.Error("upstream must be called: the group's provider-prefixed glob authorizes the bare upstream id")
 	}
 }
 
@@ -2618,44 +2587,6 @@ func TestHandlePassthrough_ContentTypeBypass_Returns403(t *testing.T) {
 				t.Error("upstream must never be called: EXPENSIVE is not in the group's Models glob")
 			}
 		})
-	}
-}
-
-// TestHandlePassthrough_MatcherParity_AlreadyPrefixedBody_Allowed is the
-// matcher-parity regression test (review fix, 2026-08-22, round 2): a
-// body whose "model" field already carries the "provider/model" form
-// (some client tooling always sends canonical ids) must be authorized
-// against a BARE group glob, not false-403'd by a naive
-// providerName+"/"+model concatenation producing "openai/openai/x".
-func TestHandlePassthrough_MatcherParity_AlreadyPrefixedBody_Allowed(t *testing.T) {
-	var upstreamCalled bool
-	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		upstreamCalled = true
-		w.WriteHeader(http.StatusOK)
-	}))
-	defer srv.Close()
-
-	cfg := CreateConfig()
-	cfg.Providers = map[string]*ProviderConfig{"openai": {Type: "openai", BaseURL: srv.URL, APIKey: "sk-up"}}
-	cfg.Groups = map[string]*GroupConfig{"default": {Models: []string{"x"}}} // bare glob
-	cfg.Users = &UsersConfig{Inline: []*UserConfig{{Name: "alice", Group: "default", APIKey: "sk-alice"}}}
-	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {})
-	h, err := New(context.Background(), next, cfg, "llmgw")
-	if err != nil {
-		t.Fatalf("New: %v", err)
-	}
-
-	req := httptest.NewRequest(http.MethodPost, "/openai/v1/native-endpoint", strings.NewReader(`{"model":"openai/x"}`))
-	req.Header.Set("Authorization", "Bearer sk-alice")
-	req.Header.Set("Content-Type", "application/json")
-	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, req)
-
-	if rec.Code != http.StatusOK {
-		t.Fatalf("status = %d, want 200 — the already-prefixed body must resolve against the bare glob, body=%s", rec.Code, rec.Body.String())
-	}
-	if !upstreamCalled {
-		t.Error("upstream must be called: splitConfiguredProvider must strip the client's own \"openai/\" prefix before matching, not double it")
 	}
 }
 

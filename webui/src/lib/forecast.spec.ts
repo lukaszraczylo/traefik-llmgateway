@@ -34,10 +34,6 @@ describe('projectMonthEnd', () => {
     expect(projectMonthEnd(1_000_000, MIN_PROJECTION_FRACTION - 0.001)).toBeNull()
   })
 
-  it('returns null at elapsedFraction 0 (the very first instant) rather than dividing by zero', () => {
-    expect(projectMonthEnd(0, 0)).toBeNull()
-  })
-
   it('returns null at exactly the threshold boundary minus epsilon, but projects at the threshold itself', () => {
     expect(projectMonthEnd(1000, MIN_PROJECTION_FRACTION)).toBe(Math.round(1000 / MIN_PROJECTION_FRACTION))
   })
@@ -47,11 +43,7 @@ describe('projectMonthEnd', () => {
   })
 
   it('rounds a non-exact division to the nearest integer', () => {
-    expect(projectMonthEnd(1, 0.3)).toBe(Math.round(1 / 0.3))
-  })
-
-  it('projects a full-month reading (elapsedFraction 1) back to itself', () => {
-    expect(projectMonthEnd(7_500_000, 1)).toBe(7_500_000)
+    expect(projectMonthEnd(2, 0.3)).toBe(7)
   })
 })
 

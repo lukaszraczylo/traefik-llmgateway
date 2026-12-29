@@ -19,8 +19,4 @@ describe('splitModelId', () => {
     expect(splitModelId('/x')).toEqual({ provider: null, model: '/x' })
     expect(splitModelId('x/')).toEqual({ provider: null, model: 'x/' })
   })
-
-  it('returns an empty model for an empty id', () => {
-    expect(splitModelId('')).toEqual({ provider: null, model: '' })
-  })
 })

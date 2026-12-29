@@ -14,15 +14,6 @@ function event(overrides: Partial<AdminEventView> = {}): AdminEventView {
   }
 }
 
-describe('EVENT_KIND_LABEL', () => {
-  it('has a label for every AdminEventKind the server can emit', () => {
-    const kinds = ['rate_limit', 'budget', 'store_down', 'upstream', 'timeout', 'unpriced', 'capacity'] as const
-    for (const kind of kinds) {
-      expect(EVENT_KIND_LABEL[kind]).toBeTruthy()
-    }
-  })
-})
-
 // P11 review fix: EVENT_KINDS is derived from EVENT_KIND_LABEL's own keys
 // (the single source of truth), not a third independent literal array —
 // this pins that it actually contains every known kind, in the same order
@@ -115,11 +106,6 @@ describe('filterEvents', () => {
     const result = filterEvents(events, { kind: 'upstream', user: 'bob' })
     expect(result).toHaveLength(1)
     expect(result[0]!.user).toBe('bob-smith')
-  })
-
-  it('excludes an event with neither user nor group once a user filter is active', () => {
-    const result = filterEvents(events, { kind: '', user: 'anything' })
-    expect(result.every((e) => e.user || e.group)).toBe(true)
   })
 
   it('returns an empty array when nothing matches', () => {

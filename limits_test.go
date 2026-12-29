@@ -39,18 +39,7 @@ func TestLimiterRequestWindow(t *testing.T) {
 	}
 }
 
-// TestLimiterTokenBudget is the brief's Step-1 case: accounting tokens
-// past a day budget makes the next check refuse.
-func TestLimiterTokenBudget(t *testing.T) {
-	l := newLimiter(nil, true)
-	scopes := []limitScope{{kind: "group", id: "g", limits: &LimitsConfig{TokensPerDay: 100}}}
-	l.account(scopes, usage{prompt: 60, completion: 50}, 0) // 110 > 100
-	if v := l.checkAndCount(scopes); v == nil {
-		t.Fatal("over token budget must refuse")
-	}
-}
-
-// TestLimiterCostBudget mirrors TestLimiterTokenBudget for a cost budget:
+// TestLimiterCostBudget is the cost-budget case:
 // accounting micro-USD cost past a day budget makes the next check refuse,
 // and the violation carries the day window's Retry-After.
 func TestLimiterCostBudget(t *testing.T) {
@@ -767,7 +756,7 @@ func TestLimiterRequestPerDayLimit(t *testing.T) {
 	}
 }
 
-// TestLimiterTokensPerMonthBudget mirrors TestLimiterTokenBudget for the
+// TestLimiterTokensPerMonthBudget covers the
 // month window: accounting tokens past a month budget makes the next
 // check refuse.
 func TestLimiterTokensPerMonthBudget(t *testing.T) {
@@ -1551,7 +1540,7 @@ func TestAccount_OneIncrMultiCallRegardlessOfScopeOrMetricCount(t *testing.T) {
 // merely over it) must still violate. budgetViolation's own "used <
 // limit passes" check makes "used == limit" the smallest value that
 // violates; this pins that boundary directly rather than only exercising
-// values already over it (TestLimiterTokenBudget, TestTokenBudgetSumsInAndOut).
+// values already over it (TestTokenBudgetSumsInAndOut).
 func TestTokenBudget_ExactBoundaryViolates(t *testing.T) {
 	l := newLimiter(nil, true)
 	scopes := []limitScope{{kind: "group", id: "g", limits: &LimitsConfig{TokensPerDay: 100}}}

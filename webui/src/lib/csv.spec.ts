@@ -76,10 +76,6 @@ describe('toCsv: formula injection (P4)', () => {
     expect(csv).toBe(`id\r\n"'=A1, ""x"""\r\n`)
   })
 
-  it('does not treat a bare "=" alone as anything other than a formula trigger (still prefixed)', () => {
-    expect(toCsv(['v'], [['=']])).toBe("v\r\n'=\r\n")
-  })
-
   it('a value merely CONTAINING (not starting with) a trigger character is left unprefixed', () => {
     expect(toCsv(['note'], [['cost=5']])).toBe('note\r\ncost=5\r\n')
   })

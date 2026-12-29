@@ -17,7 +17,7 @@ describe('formatEventTime', () => {
     expect(formatEventTime(local(2026, 11, 24, 23, 59), now)).toBe('Nov 24 23:59')
   })
   it('adds the date across a year boundary', () => {
-    expect(formatEventTime(local(2025, 12, 31, 8, 0), now)).toBe('Dec 31 08:00')
+    expect(formatEventTime(local(2025, 11, 25, 8, 0), now)).toBe('Nov 25 08:00')
   })
   it('is empty for an unparseable time', () => {
     expect(formatEventTime('garbage', now)).toBe('')

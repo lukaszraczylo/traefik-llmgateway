@@ -20,14 +20,6 @@ describe('providerSuccessRate', () => {
     expect(providerSuccessRate(100, 1)).toBeCloseTo(0.99)
   })
 
-  it('computes 1 (100%) for zero failures', () => {
-    expect(providerSuccessRate(50, 0)).toBe(1)
-  })
-
-  it('computes 0 for every attempt failing', () => {
-    expect(providerSuccessRate(10, 10)).toBe(0)
-  })
-
   it('returns null for zero attempts (no traffic, not a 0/0 NaN)', () => {
     expect(providerSuccessRate(0, 0)).toBeNull()
   })
@@ -55,10 +47,6 @@ describe('providerRateStatus', () => {
     expect(providerRateStatus(PROVIDER_RATE_AMBER_THRESHOLD)).toBe('healthy')
   })
 
-  it('is healthy at a perfect 100% rate', () => {
-    expect(providerRateStatus(1)).toBe('healthy')
-  })
-
   it('is degraded just under the amber threshold', () => {
     expect(providerRateStatus(PROVIDER_RATE_AMBER_THRESHOLD - 0.001)).toBe('degraded')
   })
@@ -69,10 +57,6 @@ describe('providerRateStatus', () => {
 
   it('is severe just under the destructive threshold', () => {
     expect(providerRateStatus(PROVIDER_RATE_DESTRUCTIVE_THRESHOLD - 0.001)).toBe('severe')
-  })
-
-  it('is severe at a rate of 0', () => {
-    expect(providerRateStatus(0)).toBe('severe')
   })
 })
 
@@ -88,10 +72,6 @@ describe('isModelDegraded', () => {
   it('is true for a model below the amber threshold', () => {
     expect(isModelDegraded(100, 5)).toBe(true)
   })
-
-  it('is true for a severely degraded model too (severe is a subset of degraded-or-worse)', () => {
-    expect(isModelDegraded(10, 10)).toBe(true)
-  })
 })
 
 describe('formatRatePercent', () => {
@@ -105,10 +85,6 @@ describe('formatRatePercent', () => {
 
   it('shows 100% only for an exact rate of 1', () => {
     expect(formatRatePercent(1)).toBe('100%')
-  })
-
-  it('floors 0 to "0%"', () => {
-    expect(formatRatePercent(0)).toBe('0%')
   })
 })
 

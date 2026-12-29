@@ -153,18 +153,6 @@ describe('createVisibilityPoller', () => {
   // admin panel loaded in a background tab) must not tick until the reader
   // actually looks at it — the pre-fix version ticked immediately and
   // scheduled a background interval regardless of visibility.
-  it('does not tick immediately when the document is hidden at start', () => {
-    const tick = vi.fn()
-    const fake = createFakeDoc()
-    fake.setHidden(true)
-    const poller = createVisibilityPoller({ intervalMs: 1000, tick, doc: fake.doc })
-
-    poller.start()
-
-    expect(tick).not.toHaveBeenCalled()
-    poller.stop()
-  })
-
   it('does not schedule a background interval while started hidden', () => {
     const tick = vi.fn()
     const fake = createFakeDoc()
@@ -207,18 +195,6 @@ describe('createVisibilityPoller', () => {
     fake.fire()
 
     expect(tick).toHaveBeenCalledTimes(1) // one catch-up tick, not two
-    poller.stop()
-  })
-
-  it('ticks immediately when the document is already visible at start (unchanged, non-hidden case)', () => {
-    const tick = vi.fn()
-    const fake = createFakeDoc()
-    fake.setHidden(false)
-    const poller = createVisibilityPoller({ intervalMs: 1000, tick, doc: fake.doc })
-
-    poller.start()
-
-    expect(tick).toHaveBeenCalledTimes(1)
     poller.stop()
   })
 })

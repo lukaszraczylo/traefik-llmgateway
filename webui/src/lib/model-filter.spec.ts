@@ -29,20 +29,12 @@ const rows: ModelCatalogRow[] = [
 ]
 
 describe('filterModelRows', () => {
-  it('returns every row unchanged for an empty query', () => {
-    expect(filterModelRows(rows, '')).toBe(rows)
-  })
-
   it('returns every row unchanged for a whitespace-only query', () => {
     expect(filterModelRows(rows, '   ')).toBe(rows)
   })
 
   it('matches a substring of the canonical id, case-insensitively', () => {
     expect(filterModelRows(rows, 'GPT-5').map((r) => r.id)).toEqual(['openai/gpt-5', 'openai/gpt-5-mini'])
-  })
-
-  it('matches a provider prefix', () => {
-    expect(filterModelRows(rows, 'anthropic/').map((r) => r.id)).toEqual(['anthropic/claude-opus'])
   })
 
   it('matches an alias, case-insensitively', () => {

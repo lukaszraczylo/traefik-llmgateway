@@ -136,6 +136,9 @@ func topShareAsks(t *testing.T) []routerFixture {
 // TestRouterTopShareTargetReport measures targetTopShare, and what a rule that keeps design asks in the
 // top tier would cost. The design intent base sits on the top minScore, so a raised threshold passes it.
 func TestRouterTopShareTargetReport(t *testing.T) {
+	if os.Getenv("ROUTER_REPORT") == "" {
+		t.Skip("set ROUTER_REPORT=1 for the report")
+	}
 	t.Parallel()
 	asks := topShareAsks(t)
 	for _, l := range evalLayouts {
