@@ -1,32 +1,11 @@
-// Command yaegi-check replicates the Traefik Plugin Catalog analyzer
-// (piceus)'s yaegiMiddlewareCheck for this plugin. It loads the plugin
-// package under Yaegi exactly as the catalog and Traefik's own plugin
-// loader do: interpret the source tree, evaluate CreateConfig(), decode
-// the plugin's real .traefik.yml testData into the resulting Config
-// value, then call the plugin's New constructor by reflection from
-// outside the interpreter. It then exercises the returned handler with
-// two real HTTP requests, proving ServeHTTP, auth, the model registry,
-// statusTrackingWriter, and the gateway's logger all run under Yaegi —
-// not merely that the package's imports resolve.
+// Command yaegi-check mirrors the Plugin Catalog analyzer (piceus): it
+// interprets the plugin under Yaegi, decodes .traefik.yml testData, calls
+// CreateConfig and New, and sends real requests through the handler. Any
+// failure exits non-zero.
 //
-// Any failure — a Yaegi-incompatible construct in the plugin's stdlib
-// usage, a constructor error, a nil handler, or a wrong response from the
-// live handler — exits non-zero: this is the gate the plugin must pass
-// before it can list in the Traefik Plugin Catalog.
-//
-// This module is intentionally separate from the plugin module
-// (llmgw-yaegi-check, not github.com/lukaszraczylo/traefik-llmgateway):
-// this harness's own dependencies (yaegi itself) must never become the
-// plugin's, and nothing here may be reachable from interpreted code.
-//
-// The plugin module carries exactly ONE non-stdlib runtime dependency,
-// github.com/lukaszraczylo/oss-telemetry, which is vendored and therefore
-// interpretable — Yaegi resolves it out of vendor/ in the GOPATH copy,
-// the same way Traefik resolves it from the cloned plugin tree. That is
-// why vendor/ is no longer excluded below. Every OTHER runtime import
-// must stay stdlib-only: an unvendored third-party import breaks under
-// interpretation even though `go build` never notices, and this harness
-// is what catches it.
+// It is a separate module so that yaegi never becomes a plugin dependency. The
+// only non-stdlib runtime dependency of the plugin is oss-telemetry, vendored
+// so Yaegi can resolve it.
 package main
 
 import (
@@ -57,44 +36,13 @@ import (
 	"github.com/traefik/yaegi/stdlib"
 )
 
-// testDataUserAPIKey and testDataWantModel are drawn directly from the
-// plugin's own .traefik.yml testData block (users.inline[0].apiKey and
-// providers.openai.models[0]) — see exerciseHandler.
+// testDataUserAPIKey and testDataWantModel come from .traefik.yml testData.
+// attemptAccountingAdminAPIKey is an extra admin user added by run().
 //
-// attemptAccountingAdminAPIKey names the second, admin-flagged user run()
-// layers on top of testData (see its own override comment) — SHOULD-4
-// (v0.22 review round): this harness proves recordProviderAttempt's
-// SHOULD-1 deadline/cancel classification (limits.go's matchesSentinel/
-// isDeadlineExceeded) actually runs correctly INTERPRETED, not merely
-// compiled: a bug there would not show up under `go test`, only here —
-// which is exactly what happened in round 2 (see slowProviderName's own
-// doc comment immediately below, and matchesSentinel's in limits.go, for
-// the full account of the interpreter-only bug this harness caught).
-//
-// slowProviderName/slowProviderModel/slowUpstreamSleep/
-// slowRequestDeadline back exerciseAttemptAccounting's SECOND request
-// (SHOULD-A, v0.22 review round, round 2): the FIRST version of this
-// harness only ever drove an upstream that answers instantly, so
-// isDeadlineExceeded never actually saw a non-nil error, interpreted or
-// otherwise — a comment claiming to prove the interpreted deadline path
-// while never exercising it. Once fixed to actually drive a timeout, it
-// caught a real bug: round 2's original matchesSentinel (a hand-rolled
-// Unwrap walk against two locally declared interfaces, comma-ok matched)
-// passed every compiled `go test` row for a double-%w error shape but
-// silently misclassified it under the real interpreter — an interpreted
-// interface type failing to match a compiled concrete value's method
-// set. matchesSentinel now calls real errors.Is instead (limits.go's own
-// doc comment has the full account of why that is safe here
-// specifically). The second request below: a second, DELIBERATELY slow
-// provider, addressed by its own provider-prefixed model id
-// (`slowProviderName+"/"+slowProviderModel`, routableModelId's own
-// "provider/model" convention) so it can never collide with
-// testDataWantModel's bare "gpt-test" on the "openai" provider, driven
-// with a request context deadline shorter than the upstream's own
-// sleep — the exact shape the route-level Go test regression (routes_
-// unified_test.go's TestHandleChat_ContextDeadlineExceeded_
-// RecordsProviderFailure) already proves compiled; this proves it
-// interpreted.
+// The slow provider and short request deadline prove that recordProviderAttempt
+// classifies a deadline as a failure when interpreted: an interpreted interface
+// can fail to match a compiled value's methods, which go test does not show
+// (matchesSentinel, limits.go).
 const (
 	testDataUserAPIKey           = "test-user-key"
 	testDataWantModel            = "gpt-test"
@@ -103,112 +51,48 @@ const (
 	slowProviderModel            = "gpt-test"
 	slowUpstreamSleep            = 600 * time.Millisecond
 	slowRequestDeadline          = 60 * time.Millisecond
-	// yaegiMetaContextTokens is the modelMeta config-override
-	// contextTokens value the attempt-accounting harness sets for
-	// testDataWantModel (feature v0.23) — a string, not an int, since it
-	// is spliced directly into attemptAccountingOverride's hand-built
-	// JSON text below.
+	// yaegiMetaContextTokens is a string because it is spliced into
+	// attemptAccountingOverride's JSON text.
 	yaegiMetaContextTokens = "128000"
 )
 
-// timeoutProviderName/timeoutProviderModel/timeoutProviderRequestTimeout/
-// timeoutUpstreamSleep/timeoutProbeMaxWait back exerciseRequestTimeout
-// (feature: request timeout): a provider whose own ProviderConfig.
-// RequestTimeout ("80ms") is far shorter than timeoutUpstream's
-// deliberate 600ms silence before it ever writes a byte. Distinct from
-// slowProviderName/slowRequestDeadline above (SHOULD-A): that probe
-// proves a CLIENT-set context deadline is classified correctly;
-// timeoutProviderName proves the GATEWAY'S OWN adapter-level timeout
-// (newAdapterHTTPClient's Transport.ResponseHeaderTimeout, providers.go;
-// watchdogBody, timeout.go) aborts a hang under a request that sets NO
-// deadline of its own — the shape of a real, unbounded production
-// client — interpreted, not merely compiled.
+// The timeout provider has requestTimeout "80ms" against 600ms of upstream
+// silence. It proves the gateway's own adapter timeout interpreted, with no
+// client deadline.
 const (
 	timeoutProviderName = "hungtimeout"
-	// timeoutProviderModel is deliberately NOT "gpt-test"
-	// (testDataWantModel): a bare model id shared across providers
-	// resolves to exactly one winner (modelRegistry's own bare-id rule),
-	// and reusing testDataWantModel here made "hungtimeout" win it
-	// instead of "openai" — silently hijacking exerciseAttemptAccounting's
-	// own bare-"gpt-test" request onto this hung provider and failing
-	// that unrelated probe. A unique id keeps this provider's own model
-	// space from ever colliding with another probe's.
+	// A unique model id: with "gpt-test" this hung provider could win the bare
+	// id and break other probes.
 	timeoutProviderModel          = "gpt-timeout-test"
 	timeoutProviderRequestTimeout = "80ms"
 	timeoutUpstreamSleep          = 600 * time.Millisecond
-	// timeoutProbeMaxWait bounds exerciseRequestTimeout's own assertion:
-	// generous relative to timeoutProviderRequestTimeout (80ms), but far
-	// under timeoutUpstreamSleep (600ms) — a pass proves the request was
-	// aborted BY the timeout feature, not by timeoutUpstream eventually
-	// answering on its own.
+	// timeoutProbeMaxWait is far below the upstream's sleep, so a pass means
+	// the timeout aborted the request.
 	timeoutProbeMaxWait = 3 * time.Second
 )
 
-// hungBodyProviderName/hungBodyProviderModel/hungBodyProviderRequestTimeout/
-// hungBodyUpstreamSleep back exerciseRequestTimeoutMidBodyStall (finding
-// F7, coordinator adversarial review, 2026-08-23): timeoutProviderName
-// above never sends headers at all, so it only exercises Transport.
-// ResponseHeaderTimeout — watchdogBody.fire (timeout.go) — the
-// interpreted method value handed to time.AfterFunc, plus sync/atomic's
-// function API and a context.CancelFunc — never runs under that probe.
-// hungBodyUpstream sends headers immediately, then goes silent, so the
-// body-read path (upstreamBytes' watchdogBody wrap, providers.go) is
-// what has to abort it, proving the OTHER half of this feature
-// interpreted.
+// The hung-body provider sends headers and then stalls, so only the body
+// watchdog (watchdogBody, timeout.go) can abort it.
 const (
 	hungBodyProviderName = "hungbody"
-	// hungBodyProviderModel: same reasoning as timeoutProviderModel's own
-	// doc comment above — must not collide with testDataWantModel or any
-	// other probe's model id.
+	// hungBodyProviderModel is unique, as timeoutProviderModel is.
 	hungBodyProviderModel          = "gpt-bodystall-test"
 	hungBodyProviderRequestTimeout = "80ms"
 	hungBodyUpstreamSleep          = 600 * time.Millisecond
 )
 
-// provenanceEstProviderName/provenanceEstProviderModel back
-// exerciseUsageProvenance (feat: expose token-accounting provenance): a
-// provider whose upstream answers 200 with NO "usage" field at all —
-// decodes to chatUsagePayload's zero value (provider_openai.go's
-// forwardJSON), the exact shape runUnified's own estimation fallback
-// (routes_unified.go) classifies as "estimated" — proving the
-// substitution math (ceil(len(body)/4)) and the new
-// llmgateway_usage_provenance_requests_total/-_tokens_total families
-// (metrics.go) all run correctly under the REAL interpreter, not merely
-// compiled. "reported" is already exercised, under the interpreter, by
-// exerciseAttemptAccounting's own real, usage-bearing "openai" traffic
-// above — no separate fixture needed for that provenance here.
+// provenanceEst*: an upstream that answers 200 with no "usage", so accounting
+// estimates it. This proves the estimate and the provenance metrics
+// interpreted.
 const (
 	provenanceEstProviderName = "provenance-est"
-	// provenanceEstProviderModel: same reasoning as timeoutProviderModel's
-	// own doc comment above — must not collide with testDataWantModel or
-	// any other probe's model id.
+	// provenanceEstProviderModel is unique, as timeoutProviderModel is.
 	provenanceEstProviderModel = "gpt-provenance-est-test"
 )
 
-// excludedTopLevelDirs lists repo-root directories the GOPATH copy must
-// never include: build tooling, integration fixtures, planning docs and
-// VCS metadata have nothing to do with the plugin package Yaegi imports.
-//
-// vendor/ USED TO be excluded here, on the reasoning that it held only
-// the test-only testify dependency and _test.go files are never
-// interpreted. That stopped being true when the plugin took on
-// oss-telemetry as a runtime dependency: leaving vendor/ out would make
-// the interpreted copy unable to resolve an import the real plugin tree
-// resolves fine, so this harness would fail on code that works in
-// production — or, worse, quietly stop representing it. Copying the whole
-// vendor tree, nested "go.yaml.in"-style module dirs included, resolves
-// correctly under yaegi v0.16.1 (verified: the gate passes with the
-// telemetry import live and reached).
-//
-// webui/ (Vue admin-panel task) is still excluded: its own go.mod already
-// walls it off from the repo root's `go build`/`vet`/`test ./...`, and
-// its node_modules tree — hundreds of MB,
-// including a stray bundled .go file
-// (node_modules/flatted/golang/pkg/flatted.go) — would otherwise both
-// balloon copyRepoSource's wall time and risk Yaegi tripping over code
-// this repo neither wrote nor can build. The plugin only ever imports the
-// generated admin_assets_gen.go at the repo root, never anything under
-// webui/ itself.
+// excludedTopLevelDirs are left out of the GOPATH copy. vendor/ is copied
+// because Yaegi resolves oss-telemetry from it. webui/ is excluded: its
+// node_modules is huge and holds a stray .go file.
 var excludedTopLevelDirs = map[string]bool{
 	"tools":        true,
 	"integration":  true,
@@ -226,11 +110,8 @@ func main() {
 	fmt.Println("yaegi-check: OK")
 }
 
-// run resolves the plugin's repo root (os.Args[1], defaulting to the
-// current directory), builds a temporary GOPATH containing a copy of its
-// source, interprets the plugin package under Yaegi, and exercises the
-// constructed handler. It returns the first error encountered, wrapped
-// with enough context to diagnose which stage failed.
+// run copies the plugin into a temporary GOPATH, interprets it and exercises
+// the handler. args: repo root, default ".".
 func run() error {
 	repoRoot := "."
 	if len(os.Args) > 1 {
@@ -257,14 +138,9 @@ func run() error {
 		return fmt.Errorf("copy repo source into GOPATH: %w", err)
 	}
 
-	// Suppress telemetry BEFORE anything is interpreted, and keep it
-	// suppressed for the whole run. stampReleaseVersion below makes the
-	// interpreted copy look like a stamped release build so that New's
-	// telemetry call is actually REACHED under Yaegi; without these env
-	// vars that would fire a real ping at the public ingest endpoint from
-	// every CI run and every developer's `make yaegi-check`. Both names
-	// are set because either one alone suppresses, so a rename upstream
-	// cannot silently re-enable it.
+	// Disable telemetry before interpreting: stampReleaseVersion makes New
+	// reach the telemetry call, which would ping the public endpoint. Set both
+	// variables so a rename upstream cannot re-enable it.
 	if err = os.Setenv("DO_NOT_TRACK", "1"); err != nil {
 		return fmt.Errorf("set DO_NOT_TRACK: %w", err)
 	}
@@ -308,20 +184,9 @@ func run() error {
 		return fmt.Errorf("decode .traefik.yml testData into the interpreted Config: %w", err)
 	}
 
-	// Feature A (v0.22) attempt-accounting harness (SHOULD-4, review
-	// round): a second json.Unmarshal into the same cfgVal layers this
-	// override on top of testData's own decode, rather than replacing it
-	// outright — encoding/json's own map/struct-merge semantics keep
-	// every testData field this override does not mention (Groups.default
-	// in particular, which .traefik.yml's own testData.groups block
-	// already provides and this override never touches). It replaces
-	// providers.openai wholesale (a real map key, not merged field-by-
-	// field) with one pointed at a local httptest upstream so the harness
-	// can drive a real chat completion without a live provider, and adds
-	// a second, admin-flagged user (Users.Inline is a slice — fully
-	// replaced, not merged, which is why the "tester" user from testData
-	// is respecified here too, identical apiKey/group, rather than
-	// silently dropped).
+	// A second Unmarshal layers this override on testData: unmentioned fields
+	// survive and maps merge by key, but providers.openai and the users.inline
+	// slice are replaced, so "tester" is repeated.
 	upstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		reqBody, _ := io.ReadAll(r.Body)
 		if bytes.Contains(reqBody, []byte(`"stream":true`)) {
@@ -334,9 +199,7 @@ func run() error {
 	}))
 	defer upstream.Close()
 
-	// slowUpstream never answers within slowRequestDeadline — see
-	// slowProviderName's own doc comment above (SHOULD-A) for why this
-	// second provider exists at all.
+	// slowUpstream never answers within slowRequestDeadline.
 	slowUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		time.Sleep(slowUpstreamSleep)
 		w.Header().Set("Content-Type", "application/json")
@@ -344,11 +207,8 @@ func run() error {
 	}))
 	defer slowUpstream.Close()
 
-	// timeoutUpstream writes nothing at all for timeoutUpstreamSleep,
-	// well past timeoutProviderName's own 80ms ProviderConfig.
-	// RequestTimeout (attemptAccountingOverride below) — see the
-	// timeoutProviderName const block's own doc comment for why this
-	// probe exists alongside slowUpstream.
+	// timeoutUpstream writes nothing for longer than the provider's
+	// requestTimeout.
 	timeoutUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		time.Sleep(timeoutUpstreamSleep)
 		w.Header().Set("Content-Type", "application/json")
@@ -356,13 +216,7 @@ func run() error {
 	}))
 	defer timeoutUpstream.Close()
 
-	// hungBodyUpstream sends headers immediately (so ResponseHeaderTimeout
-	// is satisfied and never fires), then goes silent for
-	// hungBodyUpstreamSleep before ever writing a body byte — well past
-	// hungBodyProviderName's own 80ms ProviderConfig.RequestTimeout. See
-	// the hungBodyProviderName const block's own doc comment (finding F7)
-	// for why this probe exists alongside timeoutUpstream, not instead of
-	// it.
+	// hungBodyUpstream sends headers, then nothing, past the requestTimeout.
 	hungBodyUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
@@ -374,11 +228,7 @@ func run() error {
 	}))
 	defer hungBodyUpstream.Close()
 
-	// provenanceEstUpstream backs exerciseUsageProvenance (feat: expose
-	// token-accounting provenance): answers 200 with NO "usage" field at
-	// all — see provenanceEstProviderName's own const block doc comment
-	// for why this is the exact shape runUnified's estimation fallback
-	// classifies as "estimated".
+	// provenanceEstUpstream answers 200 with no "usage".
 	provenanceEstUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
@@ -386,12 +236,8 @@ func run() error {
 	}))
 	defer provenanceEstUpstream.Close()
 
-	// eventsUpstreamErrorUpstream always 500s — see
-	// eventsUpstreamErrorProviderName's own doc comment for why this
-	// dedicated, single-candidate provider exists rather than reusing
-	// failoverAUpstream (which a correctly working failover loop never
-	// surfaces to the client, so its own 500 never reaches
-	// handleAdapterErrorEnvelope's client-facing write).
+	// eventsUpstreamErrorUpstream always 500s with no failover candidate, so
+	// the 500 reaches the client.
 	eventsUpstreamErrorUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusInternalServerError)
@@ -399,17 +245,9 @@ func run() error {
 	}))
 	defer eventsUpstreamErrorUpstream.Close()
 
-	// mcpProbeUpstream answers federation's outbound tools/call with a
-	// body deliberately larger than mcpBackendCallResponseMaxBytes, so
-	// exerciseHandler's POST /mcp probe below drives doBackendJSONRPC's
-	// oversize branch — and therefore its errors.Is(err,
-	// errMCPResponseTooLarge) match — under the REAL interpreter.
-	//
-	// This exists because a security review round objected that no gate
-	// exercised federation's tools/call path interpreted, which left
-	// errors.Is there justified by reasoning rather than by evidence.
-	// Reasoning is exactly what the Yaegi traps in this codebase have
-	// repeatedly defeated, so the path is now covered instead of argued.
+	// mcpProbeUpstream answers tools/call with a body over
+	// mcpBackendCallResponseMaxBytes, so errors.Is(err, errMCPResponseTooLarge)
+	// runs interpreted.
 	mcpProbeUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":1,"result":{"content":[{"type":"text","text":"`))
@@ -422,38 +260,21 @@ func run() error {
 		_, _ = w.Write([]byte(`"}]}}`))
 	}))
 	defer mcpProbeUpstream.Close()
-	// targetHealthDownUpstream is opened only to capture a real, unique
-	// "http://127.0.0.1:PORT" URL, then immediately closed — feat/
-	// target-health's own exerciseTargetHealth (below) drives real 502s
-	// through this dead target's per-server proxy path
-	// (/mcp/target-health-down/...) to prove the interpreted tracker
-	// flips it to "unhealthy" after targetHealthFailureThreshold
-	// consecutive failures, without disturbing mcpProbeUpstream's own
-	// (successful, federation-routed) traffic above.
+	// targetHealthDownUpstream is closed at once: only its unused URL is
+	// needed, to drive the target unhealthy.
 	targetHealthDownUpstream := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
 	targetHealthDownURL := targetHealthDownUpstream.URL
 	targetHealthDownUpstream.Close()
-	// targetHealthProbeOnlyUpstream answers any JSON-RPC call — in
-	// practice only ever "initialize", from the active probe sweep
-	// (target_health.go's probeMCPTarget) — with a small, valid result
-	// well under mcpBackendResponseMaxBytes (4MiB), so the probe's
-	// handshake genuinely SUCCEEDS. targetHealthProbeOnlyServerName's own
-	// doc comment explains why this server backs a dedicated,
-	// never-proxied target rather than reusing mcpProbeUpstream (whose
-	// 11MiB body exceeds every response-size cap this plugin enforces,
-	// probe included, so it can only ever record a failure).
+	// targetHealthProbeOnlyUpstream answers "initialize" with a small result,
+	// so the active probe succeeds. mcpProbeUpstream's body exceeds every cap,
+	// so it can only fail.
 	targetHealthProbeOnlyUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		_, _ = w.Write([]byte(`{"jsonrpc":"2.0","id":"federated","result":{"protocolVersion":"2025-11-25","capabilities":{}}}`))
 	}))
 	defer targetHealthProbeOnlyUpstream.Close()
-	// anthropicProbeUpstream answers an Anthropic Messages API call with a
-	// real Anthropic-shaped body, so the /v1/messages passthrough branch
-	// (callAnthropicMessagesPassthrough) runs interpreted. A body
-	// containing "make-it-fail" gets a 429, driving
-	// handleAdapterErrorEnvelope's *providerHTTPError branch interpreted
-	// too — the exact construct class that has broken under Yaegi before
-	// (see handleAdapterError's own doc comment, routes_unified.go).
+	// anthropicProbeUpstream drives the /v1/messages passthrough interpreted. A
+	// body with "make-it-fail" gets a 429 for the *providerHTTPError branch.
 	anthropicProbeUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		raw, _ := io.ReadAll(r.Body)
 		if bytes.Contains(raw, []byte("make-it-fail")) {
@@ -473,23 +294,15 @@ func run() error {
 	}))
 	defer anthropicProbeUpstream.Close()
 
-	// builtinLookupContextTokens (review fix, SHOULD-6): read directly
-	// out of the generated pricing_data_gen.go rather than hardcoding a
-	// number, so this assertion self-updates across a `make
-	// pricing-sync` regeneration instead of pinning a value that could
-	// legitimately drift when LiteLLM's own upstream data changes.
+	// Read the value from pricing_data_gen.go so the assertion survives `make
+	// pricing-sync`.
 	builtinLookupContextTokens, err := readBuiltinContextTokens(repoRoot, builtinLookupModelID)
 	if err != nil {
 		return fmt.Errorf("read builtin context tokens for %q from pricing_data_gen.go: %w", builtinLookupModelID, err)
 	}
 
-	// --- breaker probe (feat/provider-health): a provider whose
-	// /v1/models 401s, exactly the xiaomi production case, driven under
-	// the REAL interpreter. brkHealthy flips the upstream from always-401
-	// to serving real data once the probe wants to observe recovery;
-	// brkModelsHits counts every /v1/models hit so exerciseBreaker can
-	// prove the open window actually suppresses discovery traffic (a
-	// count staying flat), not merely that healthState reads "open".
+	// Breaker probe: /v1/models 401s until brkHealthy flips. brkModelsHits
+	// proves that the open window stops discovery traffic.
 	brkModelsHits := new(int64)
 	brkHealthy := new(int64)
 	brkUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -510,13 +323,8 @@ func run() error {
 	}))
 	defer brkUpstream.Close()
 
-	// warmRetryUpstream backs exerciseWarmFillRetry (production incident
-	// fix, registry.go's warmFillRetryDelay): 401s on the FIRST /v1/models
-	// hit only — the synchronous warmFill call inside New() itself — then
-	// serves real data on every hit after, so the scheduled background
-	// retry (and ONLY the retry) succeeds. Failing fast rather than
-	// sleeping past warmFillTimeout keeps this probe's cost down to
-	// roughly warmFillRetryDelay, not warmFillTimeout+warmFillRetryDelay.
+	// warmRetryUpstream 401s only the first /v1/models hit (New's warmFill), so
+	// only the scheduled retry can succeed.
 	warmRetryHits := new(int64)
 	warmRetryUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if strings.HasSuffix(r.URL.Path, "/v1/models") {
@@ -535,16 +343,8 @@ func run() error {
 	}))
 	defer warmRetryUpstream.Close()
 
-	// failoverAUpstream/failoverBUpstream back exerciseFailover (feat/
-	// failover, below): two providers configured with the IDENTICAL bare
-	// model id (failoverModelID) — the exact shape registry.go's bareWinner
-	// collision handles, and the shape production logs show for whisper-1/
-	// tts-1/tts-1-hd/the embeddings models across openai/openai-audio/
-	// copilot. A always answers 500; B always answers 200. This proves the
-	// failover candidate loop (runMeteredCall, routes_unified.go) falls
-	// through and serves correctly under the REAL interpreter, not merely
-	// compiled — this package's own doc comment is exactly why that
-	// distinction matters on this codebase.
+	// Failover: two providers share one bare model id; A always 500s, B
+	// answers.
 	failoverAUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusInternalServerError)
@@ -560,17 +360,8 @@ func run() error {
 	}))
 	defer failoverBUpstream.Close()
 
-	// bareWinnerAUpstream/bareWinnerBUpstream back exerciseBareWinnerGroupAware
-	// (fix/group-aware-bare-winner, 2026-08-27): two providers configured
-	// with the IDENTICAL bare model id (bareWinnerModelID) — the same
-	// collision shape failoverAUpstream/failoverBUpstream above drive, but
-	// exercising the bareWinner AUTHORIZATION fix, not failover. A must
-	// NEVER be hit: bareWinnerGroupName can only use "bare-winner-b", so a
-	// correct group-aware bareWinner never even considers "bare-winner-a"
-	// as a candidate for this group's request, unlike a failover fall-
-	// through (which WOULD hit A first). bareWinnerAHits catches a
-	// regression back to the pre-fix, group-blind selection, which would
-	// route here and get an error response instead of the expected 200.
+	// Group-aware bare winner: the group may use only bare-winner-b, so A must
+	// never be hit.
 	bareWinnerAHits := new(int64)
 	bareWinnerAUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		atomic.AddInt64(bareWinnerAHits, 1)
@@ -586,22 +377,9 @@ func run() error {
 	}))
 	defer bareWinnerBUpstream.Close()
 
-	// multiGroupBUpstream backs exerciseMultiGroupPersonalGrant (multi-
-	// group/personal-grant feature, UserConfig.Groups/Providers/Models,
-	// llmgateway.go): the ONLY grant that reaches "multi-group-b" at all
-	// is the harness user's own PERSONAL grant (run()'s "users"
-	// override), restricted to multiGroupAllowedModelID alone — neither
-	// of the user's two member groups (multiGroupEngGroupName/
-	// multiGroupOpsGroupName) names "multi-group-b" in their own
-	// providers list. A CORRECT per-grant check must still deny
-	// multiGroupDeniedModelID here; a naive "any grant allows the
-	// provider (union) AND any grant allows the model (union)" check
-	// would instead WRONGLY ALLOW it — neither member group restricts its
-	// own models at all, so the models-side union collapses to "allow
-	// anything," and pairing that with the personal grant's own
-	// providers-side reach to "multi-group-b" authorizes a combination
-	// neither grant alone ever granted — see this const block's own doc
-	// comments below for the full shape.
+	// multiGroupB is reachable only through the user's personal grant, limited
+	// to one model. A per-grant check must deny the other model; unioning
+	// providers and models across grants would wrongly allow it.
 	multiGroupBHits := new(int64)
 	multiGroupBUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		atomic.AddInt64(multiGroupBHits, 1)
@@ -611,35 +389,10 @@ func run() error {
 	}))
 	defer multiGroupBUpstream.Close()
 
-	// multiGroupCUpstream/multiGroupSharedXUpstream back
-	// exerciseMultiGroupBareWinnerFailoverAndPassthroughPaths (LOW-8,
-	// review round 2 — extends the multi-group/personal-grant probe
-	// above to also cover HIGH-1's provider-coupled passthroughPaths fix
-	// and HIGH-2's per-grant bareWinner/failover fix under the REAL
-	// interpreter). Both serve multiGroupSharedModelID as a BARE id
-	// alongside "multi-group-b" (all three configured below), the exact
-	// three-owner collision shape HIGH-2's own compiled regression test
-	// (TestModelRegistry_Resolve_MultiGrant_BareWinnerPrefersGrantThatActuallyAuthorizes)
-	// drives, here reachable only through the harness user's THREE
-	// distinct grants (multiGroupEngGroupName, multiGroupOpsGroupName,
-	// and the personal grant) — sorted provider-name order is
-	// "multi-group-b" < "multi-group-c" < "multi-group-shared-x", and
-	// only the personal grant (restricted to multiGroupAllowedModelID
-	// alone) reaches "multi-group-b", the sorted-first owner, so a
-	// pre-fix bareWinner picks it and wrongly denies the whole request
-	// even though multiGroupOpsGroupName's own unrestricted grant on
-	// "multi-group-c" would happily serve it.
-	//
-	// multiGroupCUpstream also DOUBLES as the primary-failure trigger for
-	// the failover half of that same assertion: it always 500s a chat-
-	// completions call (path-detected below) specifically so
-	// runMeteredCall's own failover loop falls through past the correctly
-	// -chosen primary ("multi-group-c") to the next candidate
-	// ("multi-group-shared-x", reachable via multiGroupEngGroupName's own
-	// unrestricted grant) — while any OTHER path it receives (a native
-	// passthrough request) succeeds normally, backing the HIGH-1
-	// passthroughPaths assertion multiGroupOpsGroupName's own
-	// "passthroughPaths" override (below) restricts.
+	// multiGroupC and multiGroupSharedX share a bare model id with multiGroupB,
+	// which sorts first but is granted only for another model; bareWinner must
+	// skip it. multiGroupC also 500s chat completions to drive failover to
+	// SharedX, and serves other paths for the passthroughPaths check.
 	multiGroupCChatHits := new(int64)
 	multiGroupCPassthroughHits := new(int64)
 	multiGroupCUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -667,13 +420,7 @@ func run() error {
 	}))
 	defer multiGroupSharedXUpstream.Close()
 
-	// round3SharedUpstream backs exerciseRound3ModelAndPathFromSameGrant
-	// (HIGH fix, review round 3): a native passthrough request never
-	// carries a translated "/v1/chat/completions" path the way the
-	// chat-completions route does (handlePassthrough forwards rest
-	// verbatim), so this upstream only ever needs to record that it was
-	// reached at all — both P1 and P2 (this probe's own doc comment) must
-	// deny before ever calling it.
+	// round3SharedUpstream must never be reached: both round3 cases deny first.
 	round3PassthroughHits := new(int64)
 	round3PassthroughUpstream := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		atomic.AddInt64(round3PassthroughHits, 1)
@@ -681,22 +428,10 @@ func run() error {
 	}))
 	defer round3PassthroughUpstream.Close()
 
-	// failover.enabled must be set explicitly here: FailoverConfig.Enabled
-	// defaults to false (coordinator ruling — a version upgrade with no
-	// config change must preserve prior behavior), so without this the
-	// exerciseFailover probe below would find failover-a's 500 returned
-	// to the client unchanged, never reaching failover-b at all.
+	// failover.enabled defaults to false, so set it.
 
-	// metricsProbeTrickyUserNameJSON: a user name containing a double
-	// quote, a backslash, and a newline — auth.go's buildEntry validates
-	// a name as non-empty only, never restricted to a URL-path-segment
-	// character set (see its own doc comment), so this is a real,
-	// legal config, not a contrived one. json.Marshal, not hand-built
-	// string concatenation, produces the correctly JSON-escaped literal
-	// to splice into attemptAccountingOverride below — this is JSON
-	// escaping for the CONFIG document, a separate concern from the
-	// Prometheus label escaping exerciseMetricsRoute actually verifies
-	// in the RENDERED /metrics body.
+	// A user name with a quote, a backslash and a newline is legal config;
+	// json.Marshal escapes it for the config document.
 	trickyNameJSON, err := json.Marshal(metricsProbeTrickyUserName)
 	if err != nil {
 		return fmt.Errorf("marshal metrics escaping probe user name: %w", err)
@@ -705,85 +440,39 @@ func run() error {
 	attemptAccountingOverride := `{"rateLimitHeaders":true,"limitExemptKinds":["embedding","reranking"],"maxConcurrency":4,"concurrencyAutodetect":true,"failover":{"enabled":true},"breaker":{"failureThreshold":2,"openDuration":"3s","maxOpenDuration":"6s"},` +
 		`"providers":{"openai":{"type":"openai","baseUrl":"` + upstream.URL + `","apiKey":"sk-up","models":["` + testDataWantModel + `","` + builtinLookupModelID + `"]},` +
 		`"brk":{"type":"openai","baseUrl":"` + brkUpstream.URL + `","apiKey":"sk-up","discovery":true,"discoveryInterval":"1ms"},` +
-		// "warmretry" backs exerciseWarmFillRetry (production incident fix,
-		// registry.go's warmFillRetryDelay) — deliberately NO
-		// discoveryInterval override: the default (1h) keeps maybeRefresh's
-		// own request-driven interval gate from ever firing again during
-		// this probe, once warmFill's failed synchronous attempt (or the
-		// retry that follows it) has set lastRefresh, so the retry is the
-		// ONLY thing that can produce warmRetryUpstream's second hit.
+		// No discoveryInterval override: the 1h default keeps request-driven
+		// refresh from adding a hit, so only the warm-fill retry can.
 		`"warmretry":{"type":"openai","baseUrl":"` + warmRetryUpstream.URL + `","apiKey":"sk-up","discovery":true},"` +
 		slowProviderName + `":{"type":"openai","baseUrl":"` + slowUpstream.URL + `","apiKey":"sk-up","models":["` + slowProviderModel + `"]},` +
-		// timeoutProviderName (feature: request timeout) — see its own
-		// const block doc comment above for why this provider exists
-		// alongside slowProviderName.
+		// The requestTimeout probe provider.
 		`"` + timeoutProviderName + `":{"type":"openai","baseUrl":"` + timeoutUpstream.URL + `","apiKey":"sk-up","requestTimeout":"` + timeoutProviderRequestTimeout + `","models":["` + timeoutProviderModel + `"]},` +
-		// hungBodyProviderName (finding F7) — see its own const block doc
-		// comment above for why this provider exists alongside
-		// timeoutProviderName.
+		// The stalled-body probe provider.
 		`"` + hungBodyProviderName + `":{"type":"openai","baseUrl":"` + hungBodyUpstream.URL + `","apiKey":"sk-up","requestTimeout":"` + hungBodyProviderRequestTimeout + `","models":["` + hungBodyProviderModel + `"]},` +
-		// provenanceEstProviderName (feat: expose token-accounting
-		// provenance) — see its own const block doc comment above.
+		// The estimated-usage probe provider.
 		`"` + provenanceEstProviderName + `":{"type":"openai","baseUrl":"` + provenanceEstUpstream.URL + `","apiKey":"sk-up","models":["` + provenanceEstProviderModel + `"]},` +
-		// eventsUpstreamErrorProviderName (F3 hook 2, coordinator request)
-		// — see its own const block doc comment above for why this
-		// provider carries no failover candidate.
+		// No failover candidate, so the upstream 500 reaches the client.
 		`"` + eventsUpstreamErrorProviderName + `":{"type":"openai","baseUrl":"` + eventsUpstreamErrorUpstream.URL + `","apiKey":"sk-up","models":["` + eventsUpstreamErrorProviderModel + `"]},` +
-		// routerProbeBadProvider/routerProbeOKProvider back exerciseSmartRouter:
-		// they reuse the always-500 and always-200 upstreams above.
+		// routerProbeBadProvider and routerProbeOKProvider reuse the 500 and
+		// 200 upstreams.
 		`"` + routerProbeBadProvider + `":{"type":"openai","baseUrl":"` + eventsUpstreamErrorUpstream.URL + `","apiKey":"sk-up","models":["rp-bad"]},` +
 		`"` + routerProbeOKProvider + `":{"type":"openai","baseUrl":"` + upstream.URL + `","apiKey":"sk-up","models":["rp-ok-a","rp-ok-b"]},` +
-		// "anthropic" backs the /v1/messages passthrough probes
-		// (exerciseMessagesRoute, below): a real anthropic-type provider,
-		// interpreted end to end through
-		// callAnthropicMessagesPassthrough.
+		// A real anthropic-type provider for the /v1/messages probes.
 		`"anthropic":{"type":"anthropic","baseUrl":"` + anthropicProbeUpstream.URL + `","apiKey":"sk-anth","models":["claude-test"]},` + // #nosec G101 -- test fixture literal, not a real credential
 		`"failover-a":{"type":"openai","baseUrl":"` + failoverAUpstream.URL + `","apiKey":"sk-up","models":["` + failoverModelID + `"]},` +
 		`"failover-b":{"type":"openai","baseUrl":"` + failoverBUpstream.URL + `","apiKey":"sk-up","models":["` + failoverModelID + `"]},` +
-		// bareWinnerModelID's own const doc comment (above) has the full
-		// account of why "bare-winner-a"/"bare-winner-b" exist alongside
-		// failover-a/failover-b: same collision shape, different fix under
-		// test.
+		// Same id collision as failover-a/b, for the authorization check.
 		`"bare-winner-a":{"type":"openai","baseUrl":"` + bareWinnerAUpstream.URL + `","apiKey":"sk-up","models":["` + bareWinnerModelID + `"]},` +
 		`"bare-winner-b":{"type":"openai","baseUrl":"` + bareWinnerBUpstream.URL + `","apiKey":"sk-up","models":["` + bareWinnerModelID + `"]},` +
-		// "multi-group-b" backs exerciseMultiGroupPersonalGrant — see
-		// multiGroupBUpstream's own doc comment above. Its models list
-		// ALSO includes multiGroupSharedModelID (LOW-8 extension) so it
-		// participates as the (wrongly-preferred, pre-fix) sorted-first
-		// owner in the bareWinner/failover collision
-		// exerciseMultiGroupBareWinnerFailoverAndPassthroughPaths drives
-		// — see multiGroupCUpstream's own doc comment above for the full
-		// three-provider shape.
+		// multi-group-b also lists the shared model id, so it is the
+		// sorted-first bare-id owner.
 		`"multi-group-b":{"type":"openai","baseUrl":"` + multiGroupBUpstream.URL + `","apiKey":"sk-up","models":["only","other","` + multiGroupSharedModelID + `"]},` +
 		`"multi-group-c":{"type":"openai","baseUrl":"` + multiGroupCUpstream.URL + `","apiKey":"sk-up","models":["` + multiGroupSharedModelID + `"]},` +
 		`"multi-group-shared-x":{"type":"openai","baseUrl":"` + multiGroupSharedXUpstream.URL + `","apiKey":"sk-up","models":["` + multiGroupSharedModelID + `"]},` +
-		// "round3-shared" backs exerciseRound3ModelAndPathFromSameGrant
-		// (HIGH fix, review round 3) — a single real provider both P1's
-		// and P2's own groups reach, native passthrough only (no Models
-		// list needed: passthrough authorization is purely group-driven,
-		// never consults a provider's own configured Models).
+		// No models list: passthrough authorization comes from groups alone.
 		`"round3-shared":{"type":"openai","baseUrl":"` + round3PassthroughUpstream.URL + `","apiKey":"sk-up"}},` +
-		// groups: ADDS bareWinnerGroupName and the two exerciseMultiGroupPersonalGrant
-		// member groups to the map Unmarshal already populated from
-		// .traefik.yml's own testData.groups.default — map keys merge
-		// (run()'s own doc comment, above, on why "brk" and the other new
-		// provider keys above are additive rather than replacing), so
-		// "default" (providers: [], allow-all) is untouched. Neither
-		// multiGroupEngGroupName nor multiGroupOpsGroupName names
-		// "multi-group-b" — only the harness user's own PERSONAL grant
-		// (below) does — so a correct implementation reaches "multi-group-b"
-		// through that personal grant alone, not through either group.
-		// multiGroupOpsGroupName's own "passthroughPaths" restricts ITS
-		// OWN provider ("multi-group-c") to multiGroupAllowedPathID alone
-		// (LOW-8/HIGH-1 extension) — multiGroupEngGroupName carries no
-		// such restriction on its own provider ("multi-group-shared-x"),
-		// and the fix under test (auth.go's
-		// allowsPassthroughPathForProvider) must keep the two from
-		// leaking into each other.
-		// round3P1AGroupName/round3P1BGroupName (P1) and
-		// round3P2HomeGroupName/round3P2FriendsGroupName (P2) — see
-		// exerciseRound3ModelAndPathFromSameGrant's own doc comment for the
-		// full shape each pair reproduces.
+		// Map keys merge with testData's groups. Only the user's personal grant
+		// names multi-group-b. multiGroupOps's passthroughPaths apply to its
+		// own provider only and must not leak to multiGroupEng's.
 		`"groups":{"` + bareWinnerGroupName + `":{"providers":["bare-winner-b"]},` +
 		`"` + multiGroupEngGroupName + `":{"providers":["multi-group-shared-x"]},` +
 		`"` + multiGroupOpsGroupName + `":{"providers":["multi-group-c"],"passthroughPaths":["` + multiGroupAllowedPathID + `"]},` +
@@ -793,94 +482,29 @@ func run() error {
 		`"` + round3P2FriendsGroupName + `":{"providers":["round3-shared"],"passthroughPaths":["v1/chat/completions"]},` +
 		`"` + memberLimitsGroupName + `":{"memberLimits":{"requestsPerMinute":2,"pacing":{"startPct":50,"maxDelay":"20ms"}}},` +
 		`"` + routerProbeDenyGroup + `":{"models":["` + routerProbeEscalating + `"]}},` +
-		// smartRouters: routerProbeEscalating escalates a failing tier-0 to
-		// tier-1; routerProbeHashed exercises hash selection (hash/fnv).
+		// One router escalates a failing tier 0; one uses hash selection.
 		`"smartRouters":{"` + routerProbeEscalating + `":{"tiers":[{"name":"` + routerProbeTier0 + `","minScore":0,"models":["` + routerProbeBadProvider + `/rp-bad"]},{"name":"` + routerProbeTier1 + `","minScore":300,"models":["` + routerProbeOKProvider + `/rp-ok-a"]}]},` +
 		`"` + routerProbeHashed + `":{"selection":"hash","tiers":[{"name":"rp-h0","minScore":0,"models":["` + routerProbeOKProvider + `/rp-ok-a","` + routerProbeOKProvider + `/rp-ok-b"]}]},` +
 		`"` + routerProbeBalanced + `":{"selection":"balanced","tiers":[{"name":"rp-b0","minScore":0,"models":["` + routerProbeOKProvider + `/rp-ok-a","` + routerProbeOKProvider + `/rp-ok-b"]}]},` +
 		`"` + routerProbePool + `":{"models":["` + routerProbeOKProvider + `/rp-ok-a","` + routerProbeOKProvider + `/rp-ok-b"]},` +
 		`"` + routerProbeSession + `":{"classifier":"v2","session":{"enabled":true},"tiers":[{"name":"` + routerProbeTier0 + `","minScore":0,"models":["` + routerProbeBadProvider + `/rp-bad"]},{"name":"` + routerProbeTier1 + `","minScore":300,"models":["` + routerProbeOKProvider + `/rp-ok-b"]}]}},` +
-		// modelMeta (feature v0.23): a config-override entry for
-		// testDataWantModel, so exerciseHandler's GET /v1/models
-		// assertion below proves resolveModelMeta's config-override
-		// layer, modelObject's context_window/pricing extension fields,
-		// and the whole registry.go/modelmeta.go resolution path all
-		// run correctly INTERPRETED, not merely compiled — cheap to add
-		// to this existing harness request, per this feature's own gate
-		// requirement. builtinLookupModelID carries NO config override
-		// at all (SHOULD-6, review round) — its context_window can only
-		// come from an interpreted LOOKUP into the real, 200+-entry
-		// builtinModelMetaTable map literal, proving that specific path
-		// runs correctly under Yaegi too, not just the config-override
-		// one testDataWantModel already exercises.
-		// provenanceEstProviderModel additionally carries a modelMeta
-		// free:true override (free-models feature) — it has no
-		// configured price at all (unifiedCostMicros already bills it 0
-		// via the "unknown price, warn" path, exerciseUsageProvenance's
-		// own assertions above never check its cost value, so this adds
-		// no regression there), so free:true here is the ONLY reason
-		// adminUsageModelFree (admin.go) marks it free: exactly the
-		// modelMeta path exerciseFreeModelUsageDetail (below) exists to
-		// exercise interpreted, as opposed to the OTHER free path (a
-		// KNOWN price of exactly 0), which carries no fixture of its own
-		// here — both are already covered compiled (admin_test.go).
+		// modelMeta: an override for testDataWantModel; builtinLookupModelID
+		// has none, so its context_window comes from builtinModelMetaTable;
+		// free:true makes provenanceEstProviderModel free.
 		`"modelMeta":{"` + testDataWantModel + `":{"contextTokens":` + yaegiMetaContextTokens + `,"inputCostPerMTokMicroUsd":1250000,"outputCostPerMTokMicroUsd":10000000},"` + provenanceEstProviderModel + `":{"free":true}},` +
 		`"mcpServers":{"` + mcpProbeServerName + `":{"url":"` + mcpProbeUpstream.URL + `"},"` + targetHealthDownServerName + `":{"url":"` + targetHealthDownURL + `"},"` + targetHealthProbeOnlyServerName + `":{"url":"` + targetHealthProbeOnlyUpstream.URL + `"}},` +
-		// targetHealth (feat/target-health): enabled. probeInterval is
-		// deliberately well ABOVE the floor (10s): exerciseTargetHealthProbeWarmup
-		// (below) spends this gateway's ONE sweep for the whole
-		// probeInterval window right after construction, before any other
-		// exercise runs, specifically so no LATER exercise's own GET
-		// /admin/api/targets, /metrics, /v1/mcp/servers, or /v1/agents
-		// call can trigger a second sweep mid-run and race a passive-
-		// traffic assertion (F5, feat/target-health review — see
-		// exerciseTargetHealth's own doc comment for the exact race this
-		// avoids). "60s" comfortably outlasts this whole harness's
-		// real-world runtime.
+		// targetHealth: probeInterval "60s" outlasts the run, so the warm-up
+		// owns the only probe sweep and no later admin, metrics or listing call
+		// can race a passive assertion.
 		`"targetHealth":{"enabled":true,"probeInterval":"60s"},` +
-		// metrics (Prometheus text-exposition endpoint): enabled with
-		// modelLabel on, so exerciseMetricsRoute below exercises the
-		// opt-in per-(provider,model) breakdown under the interpreter
-		// too, not just the always-on families. allowedCIDRs names the
-		// exact block httptest.NewRequest's own default RemoteAddr
-		// (192.0.2.1:1234, verified empirically) falls inside, so the
-		// CIDR-bypass path is reachable with a plain httptest.NewRequest
-		// carrying no explicit RemoteAddr override.
+		// metrics with modelLabel on. allowedCIDRs holds httptest.NewRequest's
+		// default RemoteAddr (192.0.2.1), so the bypass is reachable.
 		`"metrics":{"enabled":true,"allowedCIDRs":["` + metricsProbeAllowedCIDR + `"],"modelLabel":true},` +
-		// The third inline user (metricsProbeTrickyUserName) exists
-		// purely so exerciseMetricsRoute can prove the escaping path
-		// under the interpreter — it makes no requests of its own, but
-		// still renders a real (zero-traffic) llmgateway_requests_total
-		// series, since writeUsageMetrics (metrics.go) lists every
-		// active user regardless of traffic.
-		//
-		// The fourth inline user (bareWinnerFriendAPIKey) is
-		// exerciseBareWinnerGroupAware's own — group bareWinnerGroupName,
-		// authorized for "bare-winner-b" only (the "groups" override
-		// above).
-		//
-		// The fifth inline user (multiGroupUserAPIKey) is
-		// exerciseMultiGroupPersonalGrant's own — member of BOTH
-		// multiGroupEngGroupName and multiGroupOpsGroupName (group +
-		// groups, multi-group support), plus a personal grant
-		// (providers/models) restricting "multi-group-b" to
-		// multiGroupAllowedModelID alone.
-		//
-		// The sixth inline user (round3P1UserAPIKey) is
-		// exerciseRound3ModelAndPathFromSameGrant's own P1 principal —
-		// member of BOTH round3P1AGroupName (models-restricted) and
-		// round3P1BGroupName (paths-restricted), no personal grant.
-		//
-		// The seventh inline user (round3P2UserAPIKey) is that same
-		// probe's own P2 principal — member of round3P2HomeGroupName
-		// (primary, unrestricted) and round3P2FriendsGroupName
-		// (paths-restricted), plus a personal grant restricting
-		// "round3-shared" to round3PersonalModelID alone.
+		// Extra users: a tricky name for label escaping, one per grant or
+		// bare-winner probe.
 		`"admin":{"enabled":true},"users":{"inline":[{"name":"tester","group":"default","apiKey":"` + testDataUserAPIKey + `"},{"name":"admin1","group":"default","apiKey":"` + attemptAccountingAdminAPIKey + `","admin":true},{"name":` + string(trickyNameJSON) + `,"group":"default","apiKey":"sk-tricky"},{"name":"bare-winner-friend","group":"` + bareWinnerGroupName + `","apiKey":"` + bareWinnerFriendAPIKey + `"},{"name":"multi-group-user","group":"` + multiGroupEngGroupName + `","groups":["` + multiGroupOpsGroupName + `"],"apiKey":"` + multiGroupUserAPIKey + `","providers":["multi-group-b"],"models":["` + multiGroupAllowedModelID + `"]},{"name":"round3-p1-user","group":"` + round3P1AGroupName + `","groups":["` + round3P1BGroupName + `"],"apiKey":"` + round3P1UserAPIKey + `"},{"name":"round3-p2-user","group":"` + round3P2HomeGroupName + `","groups":["` + round3P2FriendsGroupName + `"],"apiKey":"` + round3P2UserAPIKey + `","providers":["round3-shared"],"models":["` + round3PersonalModelID + `"]},` +
-		// The eighth inline user (eventsProbeUserAPIKey) is
-		// exerciseRateLimitEventAndRejections' own — group "default"
-		// (allow-all), but with its own requestsPerMinute:1 limit so a
-		// second call under this key alone 429s deterministically.
+		// The events probe user has requestsPerMinute:1, so its second call
+		// gets a 429.
 		`{"name":"events-probe","group":"default","apiKey":"` + eventsProbeUserAPIKey + `","limits":{"requestsPerMinute":1}},` +
 		`{"name":"exempt-probe","group":"default","apiKey":"` + limitExemptProbeAPIKey + `","limits":{"requestsPerMinute":1,"tokensPerMinute":50}},` +
 		`{"name":"member-a","group":"` + memberLimitsGroupName + `","apiKey":"` + memberLimitsUserAAPIKey + `"},` +
@@ -920,11 +544,8 @@ func run() error {
 		return fmt.Errorf("%s.New's returned value does not implement http.Handler", pkgName)
 	}
 
-	// exerciseTargetHealthProbeWarmup (feat/target-health, F5 review) runs
-	// FIRST, before exerciseHandler and everything after it: its own doc
-	// comment explains why this ordering is what makes every later
-	// target-health assertion in this harness deterministic rather than
-	// racing the active probe sweep under Yaegi's interpreter overhead.
+	// Runs first: it spends the only active probe sweep of the probeInterval
+	// window, so no later call races it.
 	if err := exerciseTargetHealthProbeWarmup(handler); err != nil {
 		return err
 	}
@@ -932,126 +553,63 @@ func run() error {
 	if err := exerciseHandler(handler, builtinLookupContextTokens, failoverBHits); err != nil {
 		return err
 	}
-	// exerciseTargetHealth (feat/target-health) runs right after
-	// exerciseHandler: its own part (a) reads the passive-recording
-	// side effect of exerciseFederatedTooLarge's federated tools/call,
-	// already driven above as one of exerciseHandler's own sub-probes,
-	// so it must not run before that attempt has happened. Its part (b)
-	// drives its own, independent target (targetHealthDownServerName),
-	// so it cannot perturb any later probe's own counters or /metrics
-	// assertions.
+	// Runs after exerciseHandler: it reads the passive health record of the
+	// federated tools/call there.
 	if err := exerciseTargetHealth(handler); err != nil {
 		return err
 	}
-	// exerciseBareWinnerGroupAware (fix/group-aware-bare-winner,
-	// 2026-08-27) runs right after exerciseHandler and before
-	// exerciseBreaker: it drives its own, freshly named providers and
-	// model id (bareWinnerModelID's own doc comment above), so it cannot
-	// perturb exerciseBreaker's "brk"-specific hit counting or any later
-	// probe's /metrics assertions, which are all keyed to OTHER provider/
-	// model names.
+	// Uses its own providers and model id, so it cannot disturb later counters.
 	if err := exerciseBareWinnerGroupAware(handler, bareWinnerAHits); err != nil {
 		return err
 	}
-	// exerciseMultiGroupPersonalGrant (multi-group/personal-grant feature)
-	// runs right after exerciseBareWinnerGroupAware, for the identical
-	// reason: it drives its own, freshly named provider/groups/user, so it
-	// cannot perturb exerciseBreaker's "brk"-specific hit counting or any
-	// later probe's /metrics assertions, which are all keyed to OTHER
-	// provider/model names.
+	// Own provider, groups and user.
 	if err := exerciseMultiGroupPersonalGrant(handler, multiGroupBHits); err != nil {
 		return err
 	}
-	// exerciseMultiGroupBareWinnerFailoverAndPassthroughPaths (LOW-8,
-	// review round 2) runs right after exerciseMultiGroupPersonalGrant,
-	// against the SAME multi-group-user principal but its own, freshly
-	// named providers/models/paths, so it cannot perturb any earlier or
-	// later probe's own hit counters or /metrics assertions.
+	// Same user as above, own providers and paths.
 	if err := exerciseMultiGroupBareWinnerFailoverAndPassthroughPaths(handler, multiGroupBHits, multiGroupCChatHits, multiGroupCPassthroughHits, multiGroupSharedXHits); err != nil {
 		return err
 	}
-	// exerciseRound3ModelAndPathFromSameGrant (HIGH fix, review round 3)
-	// runs right after, against its own, freshly named P1/P2 providers/
-	// groups/users, so it cannot perturb any earlier or later probe's own
-	// hit counters or /metrics assertions.
+	// Own providers, groups and users.
 	if err := exerciseRound3ModelAndPathFromSameGrant(handler, round3PassthroughHits); err != nil {
 		return err
 	}
-	// exerciseBreaker (feat/provider-health, adversarial-review round 2):
-	// runs after exerciseHandler, against the SAME interpreted handler —
-	// proves the discovery circuit breaker's open/half-open/closed state
-	// machine, its new interpreted breakerState (a named int32 with a
-	// String() method), and recordHealthLocked's classification call all
-	// run correctly under Yaegi, not merely compiled. limits.go's own
-	// matchesSentinel doc comment (Trap-4/reverse-direction history) is
-	// exactly why this class of divergence needs its own interpreted
-	// probe: a compiled `go test` pass here would prove nothing about the
-	// interpreter.
+	// Breaker state machine, its named int32 breakerState with String(), and
+	// the failure classification, all interpreted.
 	if err := exerciseBreaker(handler, brkModelsHits, brkHealthy); err != nil {
 		return err
 	}
-	// exerciseWarmFillRetry (production incident fix, registry.go's
-	// warmFillRetryDelay) runs right after exerciseBreaker: it drives its
-	// own, dedicated "warmretry" provider/upstream, so it cannot perturb
-	// exerciseBreaker's own "brk"-specific hit counting, and nothing below
-	// depends on "warmretry"'s own hit count either.
+	// Own provider, so it does not disturb the breaker hit counts.
 	if err := exerciseWarmFillRetry(handler, warmRetryHits); err != nil {
 		return err
 	}
-	// exerciseMetricsRoute runs after exerciseBreaker has already settled:
-	// GET /metrics runs registry.maybeRefresh like every other route
-	// (ServeHTTP's own unconditional call at entry), and exerciseBreaker's
-	// own hit-counting is timing-sensitive against the "brk" provider
-	// specifically — probing metrics first could perturb the very
-	// discovery-attempt counts that test samples. Ordering the metrics
-	// probe after avoids any such interaction.
+	// After the breaker: GET /metrics runs maybeRefresh, which would disturb
+	// its discovery hit counts.
 	if err := exerciseMetricsRoute(handler); err != nil {
 		return err
 	}
-	// exerciseLatencyMetrics (feat: instrument upstream latency) runs
-	// after exerciseMetricsRoute, for the same reason exerciseMetricsRoute
-	// itself used to be last: it reads the exact same /metrics endpoint
-	// and must not race or perturb anything exerciseBreaker/
-	// exerciseMetricsRoute still care about. It relies on exerciseHandler's
-	// own exerciseAttemptAccounting sub-probe (already run, above) having
-	// driven a real, non-streaming POST /v1/chat/completions against the
-	// "openai" provider — see its own doc comment.
+	// After the metrics probe; needs the chat completion from exerciseHandler.
 	if err := exerciseLatencyMetrics(handler); err != nil {
 		return err
 	}
-	// exerciseUsageProvenance (feat: expose token-accounting provenance)
-	// runs LAST, for the identical reason: it reads /metrics and GET
-	// /admin/api/overview one more time and must not perturb any counter
-	// an earlier probe already asserted on.
+	// Reads metrics and overview again, so it runs after the earlier
+	// assertions.
 	if err := exerciseUsageProvenance(handler); err != nil {
 		return err
 	}
-	// exerciseModelUsageRanking (feat: per-model usage statistics) runs
-	// after everything above: it only READS admin endpoints plus one more
-	// chat completion of its own, and asserts on a kindModel counter no
-	// earlier probe touches, so it can neither perturb nor be perturbed by
-	// the provider-level counters they assert on.
+	// Reads admin endpoints and sends one chat completion.
 	if err := exerciseModelUsageRanking(handler); err != nil {
 		return err
 	}
-	// exerciseFreeModelUsageDetail/exerciseMediaModelUsage (free-models
-	// feature) run right after: the first only READS admin endpoints
-	// (detail=1), the second sends one real POST /v1/images/generations
-	// that adds exactly 1 to modelUsageCanonicalID's own req counter — a
-	// perturbation exerciseModelUsageRanking's own assertions (above,
-	// already run) never re-check, and nothing below depends on that
-	// counter's exact value either (exerciseUsageModelsSpan only checks
-	// the echoed span; exerciseRateLimitEventAndRejections uses its own
-	// dedicated principal).
+	// Free-model detail only reads; the media probe adds one request that
+	// nothing later checks.
 	if err := exerciseFreeModelUsageDetail(handler); err != nil {
 		return err
 	}
 	if err := exerciseMediaModelUsage(handler); err != nil {
 		return err
 	}
-	// exerciseAdminOverviewReplicaAndWarnings/exerciseUsageModelsSpan (F4/
-	// F9/F10/F2, v0.3 dashboard task) run next: both only READ admin
-	// endpoints, so neither perturbs nor is perturbed by anything above.
+	// Both only read admin endpoints.
 	if err := exerciseAdminOverviewReplicaAndWarnings(handler); err != nil {
 		return err
 	}
@@ -1061,10 +619,7 @@ func run() error {
 	if err := exerciseSmartRouter(handler); err != nil {
 		return err
 	}
-	// exerciseRateLimitEventAndRejections (F3/F4, v0.3 dashboard task)
-	// runs next, against its own dedicated requestsPerMinute:1 user
-	// (eventsProbeUserAPIKey), so its two calls cannot perturb any earlier
-	// probe's own per-user counters.
+	// Uses its own limited user.
 	if err := exerciseRateLimitEventAndRejections(handler); err != nil {
 		return err
 	}
@@ -1077,19 +632,11 @@ func run() error {
 	if err := exerciseLimitExempt(handler); err != nil {
 		return err
 	}
-	// exerciseUpstreamAndTimeoutEvents (F3 hook 2, coordinator request
-	// 2026-09-23) runs LAST: each of its two assertions reads GET
-	// /admin/api/events?limit=1 for the single newest entry right after
-	// producing it, so nothing after it depends on event ordering staying
-	// undisturbed.
+	// Runs last: it reads the single newest event after producing it.
 	if err := exerciseUpstreamAndTimeoutEvents(handler); err != nil {
 		return err
 	}
-	// exerciseAdminRedesignStats (admin_redesign.go, admin dashboard
-	// redesign WP-G) runs LAST of all, against its own dedicated Gateway
-	// instance (own config, own fake Redis, own upstream) rather than the
-	// shared `handler` above — see that function's own doc comment for
-	// why.
+	// Own Gateway, fake Redis and upstream.
 	if err := exerciseTranslate(i, pkgName); err != nil {
 		return err
 	}
@@ -1114,14 +661,11 @@ func run() error {
 	if err := exerciseWorkersAIRerank(i, pkgName); err != nil {
 		return err
 	}
-	// exerciseMessagesCacheUnrewritten runs after every shared-handler
-	// probe: it builds its own Gateway (own upstream, own fake Redis,
-	// cache enabled) and shares no counter or endpoint with any earlier
-	// probe, so it neither perturbs nor is perturbed by them.
+	// Own Gateway with the cache on.
 	if err := exerciseMessagesCacheUnrewritten(i, pkgName); err != nil {
 		return err
 	}
-	// exerciseOIDC builds its own Gateway with its own fake IdP and upstream.
+	// Own Gateway with a fake IdP.
 	if err := exerciseOIDC(i, pkgName); err != nil {
 		return err
 	}
@@ -1152,117 +696,53 @@ func run() error {
 	return exerciseAdminRedesignStats(i, pkgName)
 }
 
-// builtinLookupModelID is a real, stable entry in the generated
-// builtinModelMetaTable (pricing_data_gen.go) — review fix, SHOULD-6 —
-// added to the harness's openai provider with NO modelMeta config
-// override of its own, so its GET /v1/models context_window can only
-// ever come from an interpreted lookup into the real map literal, not
-// the config-override path testDataWantModel already exercises.
+// builtinLookupModelID is a real entry of builtinModelMetaTable with no
+// modelMeta override, so its context_window comes from the table lookup.
 const builtinLookupModelID = "gpt-4o"
 
-// failoverModelID is the bare model id both "failover-a" and "failover-b"
-// (run(), above) are configured with — the run()-owned upstream servers
-// exerciseFailover (below) drives.
+// The model id shared by failover-a and failover-b.
 const failoverModelID = "failover-shared"
 
-// bareWinnerModelID is the bare model id both "bare-winner-a" and
-// "bare-winner-b" (run(), above) are configured with — deliberately the
-// identical collision SHAPE as failoverModelID above, but exercising
-// registry.go's bareWinner AUTHORIZATION fix (2026-08-27) rather than
-// failover: bareWinnerGroupName (below) is authorized for "bare-winner-b"
-// only, yet "bare-winner-a" sorts first alphabetically. Before the fix,
-// bareWinner always returned the GLOBAL sorted-first owner regardless of
-// the caller, so this exact group got errModelDenied for a model it was
-// actually entitled to use — the production repro this whole fix exists
-// for (uni/macstudio serving text-embedding-multilingual-e5-base, the
-// "friends" group entitled to uni but denied because macstudio sorts
-// first). exerciseBareWinnerGroupAware (below) proves the fix resolves
-// and serves under the REAL interpreter, not merely compiled.
+// Shared by bare-winner-a and bare-winner-b; the group may use only b, while a
+// sorts first. bareWinner must pick by the caller's grants.
 const bareWinnerModelID = "bare-winner-shared"
 
-// bareWinnerGroupName is the group exerciseBareWinnerGroupAware
-// authenticates as: authorized for "bare-winner-b" only (run()'s "groups"
-// override), never "bare-winner-a" — see bareWinnerModelID's own doc
-// comment for why that specific asymmetry is the point.
+// May use bare-winner-b only.
 const bareWinnerGroupName = "bare-winner-friends"
 
-// bareWinnerFriendAPIKey authenticates bareWinnerGroupName's one inline
-// user (run()'s "users" override).
+// bareWinnerFriendAPIKey is that group's user.
 const bareWinnerFriendAPIKey = "sk-bare-winner-friend" // #nosec G101 -- test fixture literal, not a real credential
 
-// multiGroupEngGroupName/multiGroupOpsGroupName are the two member groups
-// exerciseMultiGroupPersonalGrant's own inline user belongs to
-// (UserConfig.Group/Groups, llmgateway.go, run()'s "users" override) —
-// neither names "multi-group-b" in its own "groups" override providers
-// list, so the only grant reaching it at all is the user's own personal
-// one (multiGroupUserAPIKey's own doc comment, below).
+// The two member groups of the multi-group user; neither names multi-group-b.
 const (
 	multiGroupEngGroupName = "multi-group-eng"
 	multiGroupOpsGroupName = "multi-group-ops"
 )
 
-// multiGroupUserAPIKey authenticates exerciseMultiGroupPersonalGrant's
-// own inline user: member of BOTH multiGroupEngGroupName and
-// multiGroupOpsGroupName (run()'s "users" override), plus a personal
-// grant (Providers/Models) restricting "multi-group-b" to
-// multiGroupAllowedModelID alone.
+// Member of both groups, plus a personal grant of multi-group-b limited to
+// multiGroupAllowedModelID.
 const multiGroupUserAPIKey = "sk-multi-group-user" // #nosec G101 -- test fixture literal, not a real credential
 
-// multiGroupAllowedModelID/multiGroupDeniedModelID are two ids served by
-// the SAME real provider ("multi-group-b", run()'s "providers" override):
-// the personal grant's own Models list (run()'s "users" override) names
-// only the "only" form, so the "other" form must resolve as
-// errModelDenied — proving the multi-group/personal-grant feature's
-// per-grant (not per-union) model check runs correctly under Yaegi, not
-// merely compiled (registry_test.go's own
-// TestModelRegistry_Resolve_MultiGroup_CrossGrantLeakDenied covers the
-// identical rule compiled).
+// Both are served by multi-group-b; the personal grant allows only the first,
+// so the other must be denied.
 const (
 	multiGroupAllowedModelID = "multi-group-b/only"
 	multiGroupDeniedModelID  = "multi-group-b/other"
 )
 
-// multiGroupSharedModelID is the BARE id (no provider prefix) all three
-// of "multi-group-b", "multi-group-c", and "multi-group-shared-x" serve
-// (run()'s "providers" override) — LOW-8's extension of this probe
-// (review round 2), exercising HIGH-2's bareWinner/listFor/failover fix
-// under the REAL interpreter: sorted provider-name order is
-// "multi-group-b" < "multi-group-c" < "multi-group-shared-x", and only
-// the harness user's PERSONAL grant reaches "multi-group-b" — restricted
-// to multiGroupAllowedModelID alone, which does NOT cover this bare id —
-// so a pre-fix, union-based bareWinner picks "multi-group-b" first and
-// wrongly denies the whole request, even though multiGroupOpsGroupName's
-// own unrestricted grant on "multi-group-c" (sorted next) would happily
-// serve it. multiGroupCUpstream's own doc comment (above) has the full
-// three-provider shape, including how it doubles as the failover
-// trigger.
+// Bare id served by all three multi-group providers; see the upstream comment
+// in run.
 const multiGroupSharedModelID = "multi-group-shared"
 
-// multiGroupAllowedPathID is the one native-passthrough REST path
-// multiGroupOpsGroupName's own "passthroughPaths" override (run()'s
-// "groups" override) allows on ITS OWN provider ("multi-group-c") —
-// LOW-8's HIGH-1 extension (review round 2): multiGroupEngGroupName
-// carries no such restriction on its own, DIFFERENT provider
-// ("multi-group-shared-x"), and
-// exerciseMultiGroupBareWinnerFailoverAndPassthroughPaths (below) proves
-// the two never leak into each other under the REAL interpreter — the
-// identical rule routes_passthrough_test.go's own
-// TestHandlePassthrough_MultiGroup_PassthroughPathsNeverUnionAcrossProviders
-// covers compiled.
+// The one passthrough path multiGroupOps allows on multi-group-c;
+// multiGroupEng's provider has no path limit.
 const multiGroupAllowedPathID = "v1/allowed-path"
 
-// multiGroupDeniedPathID is any path NOT in multiGroupOpsGroupName's own
-// "passthroughPaths" list — must be denied on "multi-group-c" regardless
-// of multiGroupEngGroupName's own unrestricted paths on its DIFFERENT
-// provider.
+// A path outside that list, denied on multi-group-c.
 const multiGroupDeniedPathID = "v1/other-path"
 
-// round3P1AGroupName/round3P1BGroupName back
-// exerciseRound3ModelAndPathFromSameGrant's own P1 reproduction (HIGH
-// fix, review round 3): group A restricts models (round3ModelID) but not
-// paths; group B restricts paths ("v1/chat/completions") but not models
-// — both cover the SAME provider ("round3-shared"). round3P1UserAPIKey's
-// own principal belongs to BOTH, no personal grant.
+// round3 case 1: group A limits models, group B limits paths, on the same
+// provider.
 const (
 	round3P1AGroupName = "round3-p1-a"
 	round3P1BGroupName = "round3-p1-b"
@@ -1270,13 +750,8 @@ const (
 	round3ModelID      = "round3-m1"
 )
 
-// round3P2HomeGroupName/round3P2FriendsGroupName back
-// exerciseRound3ModelAndPathFromSameGrant's own P2 reproduction: "home"
-// is the PRIMARY group (no path restriction of its own); "friends"
-// restricts paths on "round3-shared" but not models.
-// round3P2UserAPIKey's own principal belongs to both, PLUS a personal
-// grant restricting "round3-shared" to round3PersonalModelID alone —
-// borrowing home's own unrestricted paths.
+// round3 case 2: "home" (primary) has no limits, "friends" limits paths, and a
+// personal grant limits the model.
 const (
 	round3P2HomeGroupName    = "round3-p2-home"
 	round3P2FriendsGroupName = "round3-p2-friends"
@@ -1284,19 +759,15 @@ const (
 	round3PersonalModelID    = "round3-shared/m1"
 )
 
-// memberLimitsGroupName is a group whose memberLimits (requestsPerMinute:2)
-// give each of its two users, memberLimitsUserAAPIKey/UserBAPIKey, an own
-// counter; no other probe may reuse these keys.
+// memberLimits (requestsPerMinute:2) give each of the two users an own counter.
 const (
 	memberLimitsGroupName   = "member-limits-group"
 	memberLimitsUserAAPIKey = "sk-member-limits-a" // #nosec G101 -- test fixture literal, not a real credential
 	memberLimitsUserBAPIKey = "sk-member-limits-b" // #nosec G101 -- test fixture literal, not a real credential
 )
 
-// exerciseMemberLimits proves group memberLimits (auth.go's buildEntry,
-// member_limits.go's effectiveUserLimits) under the real interpreter: user A
-// is refused on the third request while user B, in the same group, still
-// has their own counter.
+// exerciseMemberLimits: user A is refused on the third request while user B
+// still has quota.
 func exerciseMemberLimits(handler http.Handler) error {
 	body := `{"model":"` + testDataWantModel + `","messages":[{"role":"user","content":"hi"}]}`
 	post := func(key string) *httptest.ResponseRecorder {
@@ -1333,14 +804,11 @@ func exerciseMemberLimits(handler http.Handler) error {
 	return nil
 }
 
-// limitExemptProbeAPIKey authenticates exerciseLimitExempt's own inline user,
-// limited to requestsPerMinute:1; no other probe may reuse it.
+// limitExemptProbeAPIKey's user has requestsPerMinute:1.
 const limitExemptProbeAPIKey = "sk-limit-exempt-probe" // #nosec G101 -- test fixture literal, not a real credential
 
-// exerciseLimitExempt proves limitExemptKinds under the real interpreter:
-// embedding (the /v1/embeddings route) and reranking (a native passthrough
-// /rerank path) requests are never refused or given rate-limit headers,
-// while the same user's chat request is refused.
+// exerciseLimitExempt: embedding and native rerank requests are never refused
+// or given rate-limit headers; chat is refused.
 func exerciseLimitExempt(handler http.Handler) error {
 	post := func(path, body string) *httptest.ResponseRecorder {
 		req := httptest.NewRequest(http.MethodPost, path, strings.NewReader(body))
@@ -1380,119 +848,55 @@ func exerciseLimitExempt(handler http.Handler) error {
 	return nil
 }
 
-// eventsProbeUserAPIKey authenticates exerciseRateLimitEventAndRejections'
-// own inline user (run()'s "users" override): group "default" (allow-all,
-// like every other probe user), but with its own requestsPerMinute:1
-// limit, so a SECOND call under this key alone 429s regardless of what
-// every other probe already did to testDataUserAPIKey's own counters —
-// no other probe may reuse this key.
+// eventsProbeUserAPIKey's user: allow-all with requestsPerMinute:1.
 const eventsProbeUserAPIKey = "sk-events-probe" // #nosec G101 -- test fixture literal, not a real credential
 
-// eventsUpstreamErrorProviderName/-Model (F3 hook 2, coordinator request
-// 2026-09-23) back exerciseUpstreamAndTimeoutEvents: a SINGLE provider —
-// deliberately no failover candidate configured for this model id — whose
-// upstream always 500s, so the client-facing response IS the classified
-// *providerHTTPError handleAdapterErrorEnvelope hands to writeUpstream,
-// and recordUpstreamEvent's default branch runs on every call, not just
-// the first of a failover attempt sequence.
+// One provider that always 500s, no failover, so each call records an upstream
+// event.
 const (
 	eventsUpstreamErrorProviderName  = "eventsprobe-upstream"
 	eventsUpstreamErrorProviderModel = "gpt-eventsprobe-upstream-test"
 )
 
-// mcpProbeServerName is the federated MCP server run() configures against
-// mcpProbeUpstream, and mcpProbeToolName is a tool id carrying its
-// "<server>_" prefix so resolveFederatedTool routes POST /mcp's
-// tools/call there. The tool needs no tools/list entry — resolution is
-// pure prefix matching on the configured, group-allowed server names.
+// The tool name carries the "<server>_" prefix, which alone routes tools/call.
 const (
 	mcpProbeServerName = "probe"
 	mcpProbeToolName   = mcpProbeServerName + "_big"
 )
 
-// targetHealthDownServerName is the second MCP server run() configures,
-// against targetHealthDownUpstream — a URL nothing listens on, opened
-// then immediately closed (feat/target-health, exerciseTargetHealth,
-// below). targetHealthFailureThreshold mirrors the plugin's own
-// defaultTargetHealthFailureThreshold (target_health.go): this harness
-// module cannot import that unexported constant across the Yaegi
-// reflection boundary, so it is copied here, the same independent-
-// literal approach every other harness constant mirroring plugin
-// internals already takes in this file (e.g. testDataWantModel).
+// Nothing listens on targetHealthDownServerName's URL.
+// targetHealthFailureThreshold copies the plugin's unexported default.
 const (
 	targetHealthDownServerName   = "target-health-down"
 	targetHealthFailureThreshold = 3
 )
 
-// targetHealthProbeOnlyServerName is a THIRD MCP server run() configures,
-// against targetHealthProbeOnlyUpstream — a real, always-answering
-// upstream this harness never proxies traffic through (no per-server
-// proxy call, no federated tools/list or tools/call ever names it): its
-// health entry can only ever be written by the ACTIVE PROBE sweep
-// (target_health.go's probeMCPTarget), never by passive traffic. F5,
-// feat/target-health review: exerciseTargetHealthProbeWarmup (below)
-// uses this determinism to assert source == "probe" without racing
-// anything, and to prove the interpreted initialize/close handshake path
-// itself, not just "some sweep ran".
+// Never proxied, so only the active probe can write its health entry, which
+// makes source == "probe" deterministic.
 const targetHealthProbeOnlyServerName = "target-health-probe-only"
 
-// metricsProbeAllowedCIDR is the CIDR block attemptAccountingOverride's
-// own metrics.allowedCIDRs names — see that literal's own comment for why
-// this must contain httptest.NewRequest's default RemoteAddr.
+// Must contain httptest.NewRequest's default RemoteAddr.
 const metricsProbeAllowedCIDR = "192.0.2.0/24"
 
-// metricsProbeOutsideAddr is a source address deliberately OUTSIDE
-// metricsProbeAllowedCIDR (TEST-NET-3, RFC 5737) — exerciseMetricsRoute's
-// own proof that the allowlist is not simply matching everything.
+// An address outside the allowlist (TEST-NET-3).
 const metricsProbeOutsideAddr = "203.0.113.9:5555"
 
-// metricsProbeTrickyUserName is a configured user name containing a
-// double quote, a backslash, and a newline — the exact character set
-// escapeLabelValue (metrics.go) exists to handle, driven under the REAL
-// interpreter (review fix, adversarial verification 2026-08-23): the
-// compiled test suite already proves escaping correct
-// (TestMetrics_LabelValuesWithSpecialChars_Escaped,
-// TestEscapeLabelValue_InvalidUTF8_Injective), but this codebase's own
-// history is that a compiled pass has repeatedly said nothing about the
-// interpreted shape.
+// A name that needs label escaping.
 const metricsProbeTrickyUserName = "weird\"user\\name\nwith-newline"
 
-// mcpProbeOversizeBytes is how much filler mcpProbeUpstream writes: over
-// mcpBackendCallResponseMaxBytes (maxRequestBytes, 10MiB) so the response
-// trips doBackendJSONRPC's cap. Kept as its own named value rather than
-// importing the plugin's const, because this harness deliberately builds
-// nothing from the plugin package at compile time — everything it asserts
-// about the plugin must come from the interpreter.
+// Over mcpBackendCallResponseMaxBytes. A literal, because this harness compiles
+// against nothing from the plugin.
 const mcpProbeOversizeBytes = 11 << 20
 
-// mcpTooLargeWantMessage is the exact JSON-RPC error message
-// mcpFederatedToolsCall writes when errors.Is matches
-// errMCPResponseTooLarge. "upstream error" here instead means errors.Is
-// returned false under the interpreter for a chain that is true when
-// compiled — which is precisely the class of Yaegi divergence this
-// harness exists to catch, and which no compiled test can see.
+// "upstream error" here means errors.Is returned false under Yaegi.
 const mcpTooLargeWantMessage = "response too large"
 
-// stampedCheckVersion is the fake release version stampReleaseVersion
-// writes into the interpreted copy. It only has to differ from
-// devPluginVersion; nothing asserts its value.
+// Any value other than devPluginVersion.
 const stampedCheckVersion = "9.9.9-yaegicheck"
 
-// stampReleaseVersion rewrites pluginVersion in the GOPATH COPY of
-// version.go (never the repo's own file) so the copy no longer carries
-// the dev sentinel.
-//
-// Without this, New's telemetry gate returns before ever calling into the
-// vendored oss-telemetry package, and this harness would report OK while
-// leaving the plugin's only non-stdlib runtime import unexercised under
-// the interpreter — precisely the blind spot yaegi-check exists to close.
-// Import resolution alone is not enough: a cross-package call into
-// interpreted third-party code is its own risk under Yaegi.
-//
-// Telemetry stays suppressed by the DO_NOT_TRACK/OSS_TELEMETRY_DISABLED
-// env vars the caller sets first, so Send is entered and returns without
-// touching the network. The HTTP path beyond that env check is plain
-// net/http, already exercised elsewhere in this harness.
+// stampReleaseVersion rewrites pluginVersion in the GOPATH copy, so New reaches
+// the telemetry call and the vendored package runs interpreted. Telemetry
+// itself stays disabled by env.
 func stampReleaseVersion(pkgDir string) error {
 	path := filepath.Join(pkgDir, "version.go")
 	data, err := os.ReadFile(path) //nolint:gosec // a temp dir this harness just created
@@ -1512,12 +916,8 @@ func stampReleaseVersion(pkgDir string) error {
 	return nil
 }
 
-// readBuiltinContextTokens reads repoRoot/pricing_data_gen.go and
-// extracts modelID's own ContextTokens value directly out of the
-// generated source (review fix, SHOULD-6) — rather than hardcoding a
-// number in this harness, which would need hand-updating (and could
-// silently drift out of sync) every time `make pricing-sync`
-// regenerates the table against updated upstream data.
+// readBuiltinContextTokens reads modelID's ContextTokens from
+// pricing_data_gen.go.
 func readBuiltinContextTokens(repoRoot, modelID string) (int, error) {
 	data, err := os.ReadFile(filepath.Join(repoRoot, "pricing_data_gen.go")) //nolint:gosec // G703: repoRoot is the dev operator's own argv, joined with a fixed file name
 	if err != nil {
@@ -1538,9 +938,7 @@ func readBuiltinContextTokens(repoRoot, modelID string) (int, error) {
 	return n, nil
 }
 
-// readHealth returns provider name's healthState string from the admin
-// overview, decoded generically like readProviderAttemptCounters does
-// (feat/provider-health).
+// readHealth returns a provider's healthState from the admin overview.
 func readHealth(handler http.Handler, name string) (string, error) {
 	req := httptest.NewRequest(http.MethodGet, "/admin/api/overview", nil)
 	req.Header.Set("Authorization", "Bearer "+attemptAccountingAdminAPIKey)
@@ -1567,10 +965,7 @@ func readHealth(handler http.Handler, name string) (string, error) {
 	return "", fmt.Errorf("provider %q not in overview: %s", name, rec.Body.String())
 }
 
-// readProviderModels returns provider name's known model id set from the
-// admin overview (registry.go's providerSnapshot.models,
-// provider-model-accordion task) — decoded generically like readHealth
-// above, for exerciseWarmFillRetry's own poll loop below.
+// readProviderModels returns a provider's model ids from the admin overview.
 func readProviderModels(handler http.Handler, name string) ([]string, error) {
 	req := httptest.NewRequest(http.MethodGet, "/admin/api/overview", nil)
 	req.Header.Set("Authorization", "Bearer "+attemptAccountingAdminAPIKey)
@@ -1604,10 +999,8 @@ func readProviderModels(handler http.Handler, name string) ([]string, error) {
 	return nil, fmt.Errorf("provider %q not in overview: %s", name, rec.Body.String())
 }
 
-// drive fires n authenticated GET /v1/models requests, each of which runs
-// maybeRefresh at ServeHTTP entry, with a small gap so the 1ms discovery
-// interval always permits a fresh attempt when the breaker is closed
-// (feat/provider-health).
+// drive sends n GET /v1/models, each running maybeRefresh, spaced so the 1ms
+// discovery interval allows a new fetch.
 func drive(handler http.Handler, n int) {
 	for i := 0; i < n; i++ {
 		req := httptest.NewRequest(http.MethodGet, "/v1/models", nil)
@@ -1617,16 +1010,7 @@ func drive(handler http.Handler, n int) {
 	}
 }
 
-// exerciseBreaker drives the "brk" provider (attemptAccountingOverride,
-// run()) through the discovery circuit breaker's full state cycle —
-// closed -> open -> half-open -> closed again — against the REAL
-// interpreter, proving under Yaegi what registry_health_test.go already
-// proves compiled: tryBeginRefresh/finishRefresh/recordHealthLocked, the
-// interpreted breakerState named-int32 type and its String() method, and
-// the classification call recordHealthLocked makes all behave correctly
-// interpreted, not merely compiled (feat/provider-health, adversarial-
-// review round 2 — limits.go's matchesSentinel doc comment is exactly why
-// this class of divergence needs its own interpreted probe).
+// exerciseBreaker takes "brk" through closed, open, half-open and closed again.
 func exerciseBreaker(handler http.Handler, hits, healthy *int64) error {
 	// Phase 1: hammer with the upstream 401ing. The breaker must open.
 	deadline := time.Now().Add(10 * time.Second)
@@ -1648,8 +1032,8 @@ func exerciseBreaker(handler http.Handler, hits, healthy *int64) error {
 	openedAtHits := atomic.LoadInt64(hits)
 	fmt.Printf("yaegi-check: breaker opened after %d upstream /v1/models hits\n", openedAtHits)
 
-	// Phase 2: while open, further traffic must NOT reach the upstream.
-	// Bounded by time, not request count: slow interpreted requests would outlast the 3s openDuration.
+	// While open, nothing may reach the upstream. Bounded by time: slow
+	// interpreted requests would outlast openDuration.
 	for start := time.Now(); time.Since(start) < time.Second; {
 		drive(handler, 1)
 	}
@@ -1682,32 +1066,11 @@ func exerciseBreaker(handler http.Handler, hits, healthy *int64) error {
 	return nil
 }
 
-// exerciseWarmFillRetry proves registry.go's warm-fill retry (production
-// incident fix: a provider whose SYNCHRONOUS initial discovery fetch
-// fails, at pod start, is left with zero discovered models until a
-// scheduled background retry recovers it) actually schedules and runs
-// under the REAL interpreter — time.AfterFunc, the retry's own
-// context.WithTimeout budget, and the finishRefresh bookkeeping it shares
-// with warmFill/refreshProvider all proven interpreted, not merely
-// compiled, per this harness's own stated purpose.
-//
-// "warmretry" (attemptAccountingOverride, run()) 401s on its very first
-// /v1/models hit — warmFill's own synchronous call, spent inside New()
-// itself, well before this probe (or any other) runs — then serves real
-// data on every hit after. Only the scheduled retry, firing after
-// registry.go's warmFillRetryDelay (10s, not overridable from outside
-// the package), can ever produce a second hit and populate
-// "warmretry-model"; this probe does not assume anything about how much
-// wall-clock time the OTHER probes ahead of it in run()'s orchestration
-// already burned relative to that 10s window — by the time this runs the
-// retry may already have completed, or may still be pending — it only
-// polls until the recovered state is reached (or times out) and then
-// checks hits landed on exactly 2, not more.
+// exerciseWarmFillRetry: New's warm fill gets a 401, and only the retry after
+// warmFillRetryDelay (10s) can succeed. The retry may already have run, so poll
+// until the model appears, then require exactly 2 hits.
 func exerciseWarmFillRetry(handler http.Handler, hits *int64) error {
-	// warmFillRetryDelay (10s) + warmFillTimeout (5s) + slack: the same
-	// budget shape exerciseBreaker's own phase-3 recovery wait above
-	// uses, just against this feature's fixed, non-configurable delay
-	// instead of a config-driven breaker backoff.
+	// warmFillRetryDelay (10s) plus warmFillTimeout (5s) plus slack.
 	var models []string
 	var err error
 	recovered := false
@@ -1733,31 +1096,10 @@ func exerciseWarmFillRetry(handler http.Handler, hits *int64) error {
 	return nil
 }
 
-// exerciseMetricsRoute drives GET /metrics against the interpreted
-// handler and proves both its auth gate and its rendering run correctly
-// under Yaegi — the metrics feature's own gate requirement: compiled
-// tests have repeatedly passed on this codebase while the interpreted
-// shape failed (matchesSentinel's own doc comment, limits.go, is the
-// canonical example), so a metrics-specific probe is not optional here.
-//
-// Four requests, mirroring TestMetrics_GateMatrix (metrics_test.go)
-// exactly so this harness and the compiled test suite assert the
-// identical contract from two different angles:
-//  1. unauthenticated, from an address outside metrics.allowedCIDRs -> 401
-//  2. authenticated as "tester" (not admin) -> 403
-//  3. authenticated as the admin user -> 200, body inspected
-//  4. unauthenticated, from an address INSIDE metrics.allowedCIDRs -> 200
-//
-// Request 3's body is inspected for real, live-data content — not just a
-// 200 status — because a Yaegi-specific bug in this codebase's history
-// (matchesSentinel, limits.go) was a case where the interpreted code ran
-// without panicking yet produced a WRONG answer; a bare status-code check
-// would not have caught that class of failure here either. Specifically:
-// the "openai" provider's name, and — since attemptAccountingOverride
-// enables metrics.modelLabel — testDataWantModel's own id inside the
-// opt-in provider-model breakdown, both of which can only appear via a
-// live registry.snapshot() walk and a live providerModelScopeID join
-// under the real interpreter, not a static string in this harness.
+// exerciseMetricsRoute checks the /metrics gate (401 outside the allowlist, 403
+// non-admin, 200 admin, 200 inside the allowlist) and the live body content:
+// interpreted code can run without panic yet answer wrongly. It mirrors
+// TestMetrics_GateMatrix.
 func exerciseMetricsRoute(handler http.Handler) error {
 	unauthReq := httptest.NewRequest(http.MethodGet, "/metrics", nil)
 	unauthReq.RemoteAddr = metricsProbeOutsideAddr
@@ -1788,14 +1130,8 @@ func exerciseMetricsRoute(handler http.Handler) error {
 		return fmt.Errorf("GET /metrics (admin key): Content-Type = %q, want a text/plain prefix", ct)
 	}
 	body := rec.Body.String()
-	// metricsProbeEscapedTrickyName is escapeLabelValue's OWN expected
-	// output for metricsProbeTrickyUserName — a raw Go string literal
-	// (backticks: every backslash below is a literal backslash
-	// character, not a Go escape), computed by hand from the format
-	// rule (\\ -> \\\\, " -> \\", newline -> \\n) rather than by calling
-	// the function itself, so this assertion cannot pass merely because
-	// the interpreted and this harness's own understanding of the rule
-	// happen to agree by construction.
+	// The expected escaped form, written by hand so the check does not depend
+	// on escapeLabelValue.
 	const metricsProbeEscapedTrickyName = `weird\"user\\name\nwith-newline`
 	for _, want := range []string{
 		"# TYPE llmgateway_requests_total counter",
@@ -1824,32 +1160,9 @@ func exerciseMetricsRoute(handler http.Handler) error {
 	return nil
 }
 
-// exerciseLatencyMetrics proves the upstream-latency histograms (feat:
-// instrument upstream latency, task brief) render correctly under the
-// REAL interpreter — not merely that a compiled `go test` accepts the
-// same bytes. This package's own doc comment explains why that
-// distinction matters here specifically: compiled tests have repeatedly
-// passed on this codebase while the interpreted shape failed.
-//
-// No new traffic is driven here: exerciseHandler's own
-// exerciseAttemptAccounting sub-probe (already run, above, as part of
-// the exerciseHandler call in run()) already drove a real, non-streaming
-// POST /v1/chat/completions against the "openai" provider, so
-// llmgateway_upstream_duration_seconds{provider="openai",stream="false"}
-// already carries at least one real, interpreted observation by the
-// time this runs.
-//
-// Unlike exerciseMetricsRoute's own strings.Contains checks, this parses
-// the rendered body with prometheus/common/expfmt's REAL TextParser —
-// the same library a real Prometheus server's scrape loop is built on —
-// instead of this project's own hand-rolled parser (parsePrometheusText,
-// metrics_test.go, used by the compiled suite). A malformed histogram
-// (wrong cumulative order, a missing +Inf bucket, a mismatched
-// sample_count) does not merely fail one assertion below, it fails to
-// PARSE at all — exactly the failure mode that takes a real scrape
-// target DOWN rather than dropping one metric (metricWriter.histogram's
-// own doc comment, metrics.go, has the full account of why that
-// distinction matters).
+// exerciseLatencyMetrics parses /metrics with Prometheus's own expfmt parser: a
+// malformed histogram fails the whole scrape. It relies on the chat completion
+// that exerciseHandler already sent.
 func exerciseLatencyMetrics(handler http.Handler) error {
 	req := httptest.NewRequest(http.MethodGet, "/metrics", nil)
 	req.RemoteAddr = metricsProbeOutsideAddr
@@ -1894,11 +1207,8 @@ func exerciseLatencyMetrics(handler http.Handler) error {
 		return fmt.Errorf("GET /metrics: no llmgateway_upstream_duration_seconds{provider=\"openai\",stream=\"false\"} series found (body=%s)", rec.Body.String())
 	}
 
-	// Real-parser structural checks, matching the compiled suite's own
-	// TestMetrics_LatencyHistogram_BucketsCumulativeOrdered_
-	// PlusInfPresent_SumCountConsistent (metrics_test.go) — but here,
-	// against dto.Bucket values the REAL parser produced, not this
-	// project's own hand-rolled promSample.
+	// The structural checks of the compiled histogram test, on the real
+	// parser's buckets.
 	buckets := openaiHist.GetBucket()
 	if len(buckets) == 0 {
 		return fmt.Errorf("llmgateway_upstream_duration_seconds{provider=\"openai\",stream=\"false\"}: no buckets parsed")
@@ -1937,23 +1247,8 @@ func exerciseLatencyMetrics(handler http.Handler) error {
 	return nil
 }
 
-// exerciseUsageProvenance proves the usage-provenance metric surface
-// (feat: expose token-accounting provenance, metrics.go's
-// provenanceStore/writeProvenanceMetrics, admin.go's
-// buildAdminProvenanceViews) renders correctly under the REAL
-// interpreter — not merely that a compiled `go test` accepts the same
-// bytes, this package's own doc comment's exact concern.
-//
-// Drives one real, non-streaming POST /v1/chat/completions against
-// provenanceEstProviderName, whose upstream (provenanceEstUpstream, run())
-// answers 200 with no "usage" field at all — the exact shape
-// runUnified's estimation fallback (routes_unified.go) classifies as
-// "estimated". "reported" is not driven fresh here: exerciseHandler's own
-// exerciseAttemptAccounting sub-probe (already run, above) already drove
-// a real, usage-bearing POST /v1/chat/completions against "openai",
-// which is reported provenance by construction — reusing that traffic
-// instead of a third fixture, mirroring exerciseLatencyMetrics' own
-// "no new traffic" reasoning for its own duration-histogram assertion.
+// exerciseUsageProvenance sends one chat to the provider without "usage" and
+// checks the "estimated" metric series; "reported" comes from earlier traffic.
 func exerciseUsageProvenance(handler http.Handler) error {
 	chatReq := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(
 		`{"model":"`+provenanceEstProviderName+`/`+provenanceEstProviderModel+`","messages":[{"role":"user","content":"hi"}]}`,
@@ -2037,12 +1332,7 @@ func exerciseUsageProvenance(handler http.Handler) error {
 		return fmt.Errorf(`llmgateway_usage_provenance_requests_total{provider="openai",provenance="reported"} = %v, want >= 1`, reportedReq.GetCounter().GetValue())
 	}
 
-	// GET /admin/api/overview: proves admin.go's buildAdminProvenanceViews
-	// wiring also runs correctly interpreted, decoded generically (this
-	// harness module is compiled, not interpreted; adminOverviewResponse/
-	// adminProviderView are unexported — see readProviderAttemptCounters'
-	// own doc comment for why a generic decode is simpler here than
-	// exporting test-only types across that boundary).
+	// Overview must also carry the provenance view.
 	adminReq := httptest.NewRequest(http.MethodGet, "/admin/api/overview", nil)
 	adminReq.Header.Set("Authorization", "Bearer "+attemptAccountingAdminAPIKey)
 	adminRec := httptest.NewRecorder()
@@ -2085,16 +1375,9 @@ func exerciseUsageProvenance(handler http.Handler) error {
 	return nil
 }
 
-// exerciseHandler runs two real requests against the interpreted
-// handler, drawn from the plugin's own .traefik.yml testData: an
-// authenticated GET /v1/models, which must return the configured
-// testDataWantModel; and the same route without credentials, which must
-// be refused with 401 — proving ServeHTTP, auth.identify, the model
-// registry, statusTrackingWriter, and the gateway's logger all execute
-// for real under Yaegi, not merely that the package's imports resolve.
-// builtinContextTokens is builtinLookupModelID's own real, extracted
-// builtinModelMetaTable value (SHOULD-6) — see that constant's own doc
-// comment. failoverBHits backs exerciseFailover's own call, below.
+// exerciseHandler checks GET /v1/models with and without credentials (401) plus
+// the sub-probes. builtinContextTokens is the value read from the generated
+// table.
 func exerciseHandler(handler http.Handler, builtinContextTokens int, failoverBHits *int64) error {
 	authedReq := httptest.NewRequest(http.MethodGet, "/v1/models", nil)
 	authedReq.Header.Set("Authorization", "Bearer "+testDataUserAPIKey)
@@ -2106,8 +1389,8 @@ func exerciseHandler(handler http.Handler, builtinContextTokens int, failoverBHi
 	if !strings.Contains(authedRec.Body.String(), testDataWantModel) {
 		return fmt.Errorf("GET /v1/models body does not contain %q: %s", testDataWantModel, authedRec.Body.String())
 	}
-	// maxConcurrency=4 must surface as the IETF concurrent-requests policy
-	// under the interpreter, and the retired X-Concurrency-Limit must be absent.
+	// The RateLimit-Policy header must carry the concurrency policy, and
+	// X-Concurrency-Limit must be absent.
 	const wantRateLimitPolicy = `"concurrency";q=4;qu="concurrent-requests"`
 	if got := authedRec.Header().Get("RateLimit-Policy"); got != wantRateLimitPolicy {
 		return fmt.Errorf("GET /v1/models RateLimit-Policy = %q, want %q", got, wantRateLimitPolicy)
@@ -2116,12 +1399,8 @@ func exerciseHandler(handler http.Handler, builtinContextTokens int, failoverBHi
 		return fmt.Errorf("GET /v1/models sent retired X-Concurrency-Limit = %q", got)
 	}
 
-	// modelMeta (feature v0.23), interpreted, decoded structurally (not
-	// a raw substring match — SHOULD-6, review round: a bare Contains
-	// check cannot tell WHICH model entry a given context_window value
-	// belongs to, which matters once two entries can legitimately share
-	// the same number) so each assertion below is pinned to its own
-	// named model id.
+	// Decode structurally: a substring match cannot tell which model holds a
+	// context_window value.
 	var modelsBody struct {
 		Data []map[string]any `json:"data"`
 	}
@@ -2135,12 +1414,7 @@ func exerciseHandler(handler http.Handler, builtinContextTokens int, failoverBHi
 		}
 	}
 
-	// run() layers a modelMeta config override for testDataWantModel
-	// onto cfgVal before New() is ever called (attemptAccountingOverride
-	// above) — proving resolveModelMeta's config-override layer and
-	// modelObject's context_window/pricing extension fields both run
-	// correctly, interpreted, through registry.go's listFor/
-	// resolveMetaFor.
+	// The config override must reach context_window and pricing.
 	overridden, ok := byID[testDataWantModel]
 	if !ok {
 		return fmt.Errorf("GET /v1/models body has no entry for %q: %s", testDataWantModel, authedRec.Body.String())
@@ -2153,12 +1427,7 @@ func exerciseHandler(handler http.Handler, builtinContextTokens int, failoverBHi
 		return fmt.Errorf("GET /v1/models %q pricing = %v, want {input_per_mtok_usd:1.25 output_per_mtok_usd:10} (feature v0.23 config-override metadata harness): %s", testDataWantModel, overridden["pricing"], authedRec.Body.String())
 	}
 
-	// builtinLookupModelID (SHOULD-6, review round) carries NO modelMeta
-	// config override — its context_window can only come from an
-	// interpreted LOOKUP into the real, 200+-entry builtinModelMetaTable
-	// map literal (modelmeta.go's resolveModelMeta, builtin branch),
-	// proving that specific path — not just the config-override one
-	// above — runs correctly under Yaegi.
+	// No override here: the value can only come from builtinModelMetaTable.
 	builtinLookedUp, ok := byID[builtinLookupModelID]
 	if !ok {
 		return fmt.Errorf("GET /v1/models body has no entry for %q: %s", builtinLookupModelID, authedRec.Body.String())
@@ -2202,9 +1471,8 @@ func exerciseHandler(handler http.Handler, builtinContextTokens int, failoverBHi
 	return exerciseAnonymousAccess(handler)
 }
 
-// exerciseAnonymousAccess drives testData's users.anonymousGroup ("public",
-// models [gpt-test]) under Yaegi: a keyless request is served with only that
-// group's models, and a bad or malformed credential is still rejected.
+// A keyless request is served with the anonymous group's models only; a bad or
+// malformed credential is still refused.
 func exerciseAnonymousAccess(handler http.Handler) error {
 	rec := httptest.NewRecorder()
 	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/v1/models", nil))
@@ -2227,46 +1495,14 @@ func exerciseAnonymousAccess(handler http.Handler) error {
 	return nil
 }
 
-// exerciseAttemptAccounting drives two real requests through handler —
-// Feature A's (v0.22) per-provider success-rate accounting, exercised
-// end to end under Yaegi: runUnified's attemptRecorder (routes_unified.
-// go) -> retryPolicy.do's context lookup (retry.go) ->
-// limiter.recordProviderAttempt's isTransient/isDeadlineExceeded
-// classification (limits.go, including matchesSentinel's errors.Is call
-// through providers.go's own multi-%w wrapping) -> its fire-and-forget
-// spawn (SHOULD-5) -> buildAdminOverview's own batched providerUsage read
-// (admin.go). Any interpreter-only failure in that chain — a construct
-// `go build`/`go test` cannot catch, exactly the class of bug this
-// harness exists for (SHOULD-4, v0.22 review round) — surfaces here as a
-// non-1/non-0 count or an outright panic under Yaegi.
+// exerciseAttemptAccounting sends one request that succeeds and one that misses
+// its deadline against the slow provider, then expects the second to count as a
+// failure. This runs the errors.Is chain (matchesSentinel) and the spawned
+// counter write interpreted.
 //
-// The first request (against "openai", instant upstream) proves the
-// success path: one attempt, zero failures. The second (against
-// slowProviderName, an upstream that never answers within
-// slowRequestDeadline — SHOULD-A, round 2) proves the FAILURE path:
-// exactly what round 1 of this harness claimed to prove but never
-// actually drove — the interpreted plugin never saw a non-nil error at
-// all, so isDeadlineExceeded was never exercised under this harness even
-// while it ran (and passed) under `go test`. THIS is what SHOULD-A was
-// for: the first version of this second request, run against round 2's
-// hand-rolled comma-ok Unwrap-walk fix (limits.go's matchesSentinel,
-// since replaced), FAILED right here — under the interpreter only,
-// despite passing every compiled `go test` row for the identical error
-// shape — because an interpreted interface type does not correctly match
-// a compiled concrete value's method set in Yaegi. matchesSentinel now
-// uses real errors.Is instead (its own doc comment in limits.go has the
-// full account); this harness is what caught the difference.
-// exerciseStampedVersion asserts the interpreted plugin reports
-// stampedCheckVersion in GET /admin/api/overview.
-//
-// This is the proof that stampReleaseVersion actually landed, and so the
-// proof that New's telemetry gate was PASSED rather than short-circuited:
-// the gate compares this same pluginVersion constant against
-// devPluginVersion, so a version of stampedCheckVersion here means the
-// interpreted code went on to call into the vendored oss-telemetry
-// package. Without this assertion a silently failed stamp would leave the
-// dev sentinel in place and the harness would still print OK, claiming
-// coverage it does not have.
+// exerciseStampedVersion then requires overview to report stampedCheckVersion:
+// that proves the stamp landed, so New reached the telemetry call into the
+// vendored package.
 func exerciseStampedVersion(handler http.Handler) error {
 	req := httptest.NewRequest(http.MethodGet, "/admin/api/overview", nil)
 	req.Header.Set("Authorization", "Bearer "+attemptAccountingAdminAPIKey)
@@ -2298,20 +1534,11 @@ func postMessages(handler http.Handler, hdrName, hdrValue, body string) *httptes
 	return rec
 }
 
-// exerciseMessagesRoute drives the inbound Anthropic Messages API route
-// under the REAL interpreter: both auth header forms, the streaming
-// rejection, a bad key's error envelope, an unknown model's error
-// envelope, the openai-type TRANSLATED path (openAIRequestFromAnthropic
-// -> chatCompletion -> anthropicResponseFromOpenAI), the anthropic-type
-// PASSTHROUGH path including its own upstream-error branch, and a
-// tool_use round trip through the translated path. This exists because
-// go test never runs under Yaegi — a construct that compiles and passes
-// `go test` can still panic or silently misbehave interpreted (this
-// package's own doc comment has the general case; handleAdapterError's
-// doc comment, routes_unified.go, has this route's own specific history
-// with plain type assertions over errors.As).
+// exerciseMessagesRoute drives /v1/messages interpreted: both auth headers,
+// streaming, both error envelopes, the translated path, the Anthropic
+// passthrough with its upstream error, and a tool_use round trip.
 func exerciseMessagesRoute(handler http.Handler) error {
-	// 1. x-api-key auth + translated path (openai-type provider).
+	// 1. x-api-key, translated path.
 	rec := postMessages(handler, "x-api-key", testDataUserAPIKey,
 		`{"model":"`+testDataWantModel+`","max_tokens":64,"system":"be terse","messages":[{"role":"user","content":[{"type":"text","text":"ping"}]}]}`)
 	if rec.Code != http.StatusOK {
@@ -2343,14 +1570,14 @@ func exerciseMessagesRoute(handler http.Handler) error {
 		return fmt.Errorf("POST /v1/messages translated: usage = %v, want input=1 output=1: %s", msg["usage"], rec.Body.String())
 	}
 
-	// 2. Authorization: Bearer must authenticate the same route.
+	// 2. Bearer auth.
 	bearerRec := postMessages(handler, "Authorization", "Bearer "+testDataUserAPIKey,
 		`{"model":"`+testDataWantModel+`","max_tokens":64,"messages":[{"role":"user","content":"ping"}]}`)
 	if bearerRec.Code != http.StatusOK {
 		return fmt.Errorf("POST /v1/messages (Authorization: Bearer): status = %d, want 200, body=%s", bearerRec.Code, bearerRec.Body.String())
 	}
 
-	// 3. A bad key gets a 401 in the ANTHROPIC error shape.
+	// 3. A bad key gets a 401 in Anthropic shape.
 	badRec := postMessages(handler, "x-api-key", "not-a-real-key",
 		`{"model":"`+testDataWantModel+`","max_tokens":64,"messages":[{"role":"user","content":"ping"}]}`)
 	if badRec.Code != http.StatusUnauthorized {
@@ -2360,14 +1587,14 @@ func exerciseMessagesRoute(handler http.Handler) error {
 		return err
 	}
 
-	// 4. "stream": true streams the translated Anthropic event sequence.
+	// 4. Streaming.
 	streamRec := postMessages(handler, "x-api-key", testDataUserAPIKey,
 		`{"model":"`+testDataWantModel+`","max_tokens":64,"stream":true,"messages":[{"role":"user","content":"ping"}]}`)
 	if err := assertAnthropicStream(streamRec); err != nil {
 		return err
 	}
 
-	// 5. An unknown model's 404 must also be Anthropic-shaped.
+	// 5. An unknown model is a 404 in Anthropic shape.
 	unknownRec := postMessages(handler, "x-api-key", testDataUserAPIKey,
 		`{"model":"no-such-model-anywhere","max_tokens":64,"messages":[{"role":"user","content":"ping"}]}`)
 	if unknownRec.Code != http.StatusNotFound {
@@ -2377,10 +1604,8 @@ func exerciseMessagesRoute(handler http.Handler) error {
 		return err
 	}
 
-	// 6. The anthropic-type PASSTHROUGH branch, interpreted: every field
-	// survives except "model", rewritten to the client's own requested
-	// alias (item 4 fix) — a routing rewrite, not message-body
-	// translation.
+	// 6. Anthropic passthrough: only "model" is rewritten, to the client's
+	// alias.
 	passRec := postMessages(handler, "x-api-key", testDataUserAPIKey,
 		`{"model":"claude-test","max_tokens":64,"system":"be terse","messages":[{"role":"user","content":"ping"}]}`)
 	if passRec.Code != http.StatusOK {
@@ -2397,9 +1622,7 @@ func exerciseMessagesRoute(handler http.Handler) error {
 		return fmt.Errorf("POST /v1/messages passthrough: model = %v, want \"claude-test\" (the client's requested alias echoed back, item 4 fix — not anthropicProbeUpstream's own \"claude-upstream-real\"): %s", pass["model"], passRec.Body.String())
 	}
 
-	// 6b. handleAdapterErrorEnvelope's *providerHTTPError type assertion,
-	// interpreted — the exact construct class that has broken under Yaegi
-	// before (see handleAdapterError's own doc comment, routes_unified.go).
+	// 6b. The *providerHTTPError type assertion.
 	upErrRec := postMessages(handler, "x-api-key", testDataUserAPIKey,
 		`{"model":"claude-test","max_tokens":64,"messages":[{"role":"user","content":"make-it-fail"}]}`)
 	if upErrRec.Code != http.StatusTooManyRequests {
@@ -2408,21 +1631,10 @@ func exerciseMessagesRoute(handler http.Handler) error {
 	if err := assertAnthropicErrorShape("upstream 429", upErrRec.Body.Bytes()); err != nil {
 		return err
 	}
-	// A stale X-Llmgw-Cache header on an error response was deliberately
-	// NOT asserted here (F6 fix, 2026-08-23 review): this harness's own
-	// fixture configures no cache/Redis, so g.cache is nil and the
-	// header is never set on any response regardless of what this route
-	// does — the assertion could not fail no matter what code ran,
-	// confirmed by a mutation pass that deleted the header-clear line it
-	// was meant to guard (handleAdapterErrorEnvelope, routes_unified.go)
-	// with make yaegi-check still reporting OK. That behavior is already
-	// covered where it can actually fail — a real cache fixture, go
-	// test: TestHandleChat_CacheableRequest_UpstreamDown_502HasNoCacheHeader
-	// (routes_unified_test.go).
+	// No X-Llmgw-Cache assertion: no cache is configured here, so it could not
+	// fail; go test covers it.
 
-	// 7. A tool_use round trip through the TRANSLATED path, to drive
-	// openAIToolCallFromAnthropic/openAIToolMessageFromAnthropic and
-	// anthropicToolInputFromOpenAI interpreted.
+	// 7. A tool_use round trip on the translated path.
 	toolRec := postMessages(handler, "x-api-key", testDataUserAPIKey,
 		`{"model":"`+testDataWantModel+`","max_tokens":64,`+
 			`"tools":[{"name":"get_weather","description":"w","input_schema":{"type":"object","properties":{"city":{"type":"string"}}}}],`+
@@ -2459,28 +1671,8 @@ func assertAnthropicErrorShape(label string, b []byte) error {
 	return nil
 }
 
-// exerciseFederatedTooLarge drives POST /mcp (federation's tools/call
-// path) against mcpProbeUpstream, whose response deliberately exceeds
-// mcpBackendCallResponseMaxBytes, and asserts the interpreted plugin
-// answers with mcpTooLargeWantMessage rather than the generic "upstream
-// error".
-//
-// What this actually pins is errors.Is under the interpreter. A security
-// review round replaced that errors.Is with a strings.Contains marker on
-// the grounds that no gate exercised this path interpreted — true at the
-// time, and the honest objection. The reasoning for errors.Is is sound
-// (errors.New and fmt.Errorf both return COMPILED values, so declaring
-// the sentinel variable in interpreted code leaves the whole chain
-// errors.Is walks compiled, which is why retry.go's isTransient has
-// worked in production since v0.2.0), and a standalone yaegi v0.16.1
-// harness confirmed it. But this codebase's own history — matchesSentinel
-// (limits.go) — is a case where sound reasoning about the reflect
-// boundary was wrong and only an interpreted probe caught it. So the
-// path is covered here rather than argued in a comment.
-//
-// A failure surfaces as "upstream error": errors.Is returning false
-// interpreted for a chain that is true compiled. No `go test` row can
-// see that difference.
+// exerciseFederatedTooLarge checks that an oversized federated reply yields
+// mcpTooLargeWantMessage, which pins errors.Is under Yaegi.
 func exerciseFederatedTooLarge(handler http.Handler) error {
 	body := `{"jsonrpc":"2.0","id":7,"method":"tools/call","params":{"name":"` + mcpProbeToolName + `","arguments":{}}}`
 	req := httptest.NewRequest(http.MethodPost, "/mcp", strings.NewReader(body))
@@ -2509,27 +1701,15 @@ func exerciseFederatedTooLarge(handler http.Handler) error {
 	return nil
 }
 
-// targetHealthProbeView is a shape-tolerant decode of one adminTargetView
-// entry's own "health" object (admin.go's adminTargetHealthView) —
-// this harness module cannot import the plugin's unexported type across
-// the Yaegi reflection boundary (New is resolved and called by
-// reflection, not a normal Go import — this whole file's own doc
-// comment explains why), so it decodes the JSON shape independently, the
-// same approach readHealth/readProviderAttemptCounters already take for
-// other admin responses.
+// targetHealthProbeView decodes an admin target's "health" object; the plugin
+// type is unexported.
 type targetHealthProbeView struct {
 	State  string `json:"state"`
 	Source string `json:"source"`
 }
 
-// pollTargetHealth drives GET /admin/api/targets against handler
-// repeatedly until name's health satisfies want, or a 5s budget elapses,
-// then returns its final reading either way — mirrors
-// pollProviderAttemptCounters's identical poll-with-deadline shape
-// (below), applied here to feat/target-health's own async sweep
-// (maybeSweepTargetHealth spawns the actual probing goroutine and
-// returns immediately, target_health.go's own doc comment) instead of
-// limiter.spawn's async counter write.
+// pollTargetHealth polls /admin/api/targets until want holds or 5s pass: the
+// sweep runs on its own goroutine.
 func pollTargetHealth(handler http.Handler, name string, want func(targetHealthProbeView) bool) (targetHealthProbeView, error) {
 	deadline := time.Now().Add(5 * time.Second)
 	for {
@@ -2582,56 +1762,11 @@ func readTargetHealth(handler http.Handler, name string) (targetHealthProbeView,
 	return targetHealthProbeView{}, fmt.Errorf("target %q not in GET /admin/api/targets: %s", name, rec.Body.String())
 }
 
-// exerciseTargetHealthProbeWarmup proves feat/target-health's ACTIVE
-// PROBE sweep end to end under the REAL interpreter, and — just as
-// important — makes every LATER target-health assertion in this harness
-// deterministic. Called from run() BEFORE exerciseHandler, i.e. before
-// any other route this harness hits: GET /admin/api/targets is the
-// first-ever sweep-capable route (maybeSweepTargetHealth's own doc
-// comment, target_health.go, lists the four: serveMetrics,
-// serveAdminTargets, handleMCPServers, handleAgents) this handler sees,
-// so it deterministically owns the ONE sweep this gateway's
-// probeInterval (configured to "60s", well above this harness's
-// real-world runtime) allows for the rest of the run.
-//
-// This matters because targetHealthProbeOnlyServerName's own record() is
-// not the only one a sweep touches — EVERY configured MCP server and
-// agent gets probed in the same sweep (sweepTargetHealth's own doc
-// comment), mcpProbeServerName included. Spending that one sweep here,
-// before exerciseFederatedTooLarge ever drives mcpProbeServerName's real
-// traffic observation, guarantees the traffic observation is the LAST
-// write to that entry for the remainder of the run — no later
-// admin/metrics/listing route can trigger a second sweep to race it
-// (F5, feat/target-health review: this is what closes the race that
-// used to make TARGETHEALTH-2, below, racy under Yaegi's interpreter
-// overhead).
-//
-// G5, feat/target-health review round 2: that guarantee only holds once
-// EVERY configured MCP server's own probe observation has actually
-// landed, not merely targetHealthProbeOnlyServerName's. sweepTargetHealth
-// probes every configured server CONCURRENTLY, on its own goroutines —
-// waiting for one target's record() to land says nothing about whether
-// mcpProbeServerName's own probe goroutine has finished yet. A version of
-// this function that returned as soon as targetHealthProbeOnlyServerName
-// alone changed could return while mcpProbeServerName's probe write was
-// still in flight; that write could then land AFTER
-// exerciseFederatedTooLarge's later traffic write, silently reverting
-// mcpProbeServerName's source back to "probe" and corrupting
-// exerciseTargetHealth's own TARGETHEALTH-2 assertion (source ==
-// "traffic"). Polling every configured MCP server for its own source ==
-// "probe" closes that gap: this function cannot return until the whole
-// sweep — not just the one target it happens to check last — has
-// finished writing.
-//
-// targetHealthProbeOnlyServerName is additionally asserted to the FULL
-// "healthy" state, not just source == "probe": it is NEVER proxied or
-// federated through by any other exercise in this harness, so its health
-// entry can only ever be written by the probe — recover's own swallow
-// (sweepTargetHealth's defer, target_health.go) means an interpreted
-// panic mid-probe would otherwise degrade to a silently-stuck "unknown"
-// rather than a loud failure, and asserting the full success shape here
-// is what makes a Yaegi incompatibility in the initialize/close handshake
-// path visible instead of passing silently.
+// exerciseTargetHealthProbeWarmup runs first and owns the only probe sweep of
+// the probeInterval window, so no later route can overwrite a passive
+// observation. It waits for every MCP server's probe write, because the probes
+// run concurrently. The probe-only target must read "healthy": a panic in an
+// interpreted probe is recovered and would leave "unknown".
 func exerciseTargetHealthProbeWarmup(handler http.Handler) error {
 	warmupServerNames := []string{mcpProbeServerName, targetHealthDownServerName, targetHealthProbeOnlyServerName}
 	var probeOnlyHealth targetHealthProbeView
@@ -2657,32 +1792,10 @@ func exerciseTargetHealthProbeWarmup(handler http.Handler) error {
 	return nil
 }
 
-// exerciseTargetHealth proves feat/target-health's PASSIVE recording end
-// to end under the REAL interpreter, now that
-// exerciseTargetHealthProbeWarmup (run() calls it first, above) has
-// already spent this gateway's one probeInterval-bounded sweep — no
-// further sweep can fire during this function, so neither part below
-// races the active probe path.
-//
-// Part (a): mcpProbeServerName receives one real federated tools/call
-// attempt via exerciseFederatedTooLarge (exerciseHandler, called before
-// this function) — its oversized response trips errMCPResponseTooLarge,
-// a transport-level failure from doBackendJSONRPC's own perspective
-// (mcp_federation.go), which mcpFederatedToolsCall records as a
-// target-health failure. This is the ONLY observation this target ever
-// receives (the warmup above never touches it — see
-// exerciseTargetHealthProbeWarmup's own doc comment for why spending the
-// sweep before this call matters), so it has never once succeeded:
-// F4 (feat/target-health review) reads that as "unknown", not "healthy"
-// — the failure-threshold gate still protects against this single
-// transient-looking failure, so it does not read "unhealthy" either.
-//
-// Part (b): drives targetHealthFailureThreshold consecutive failures
-// through the direct per-server proxy path (/mcp/{name}/...,
-// handleTargetProxy) against targetHealthDownServerName's dead upstream,
-// then asserts the SAME tracker flips that target to "unhealthy" on
-// both GET /admin/api/targets and llmgateway_target_healthy on
-// /metrics.
+// exerciseTargetHealth: (a) one failed federated call leaves mcpProbeServerName
+// "unknown", because it never succeeded and is under the threshold. (b)
+// Threshold failures through the dead target's proxy path make it "unhealthy"
+// in admin and in llmgateway_target_healthy.
 func exerciseTargetHealth(handler http.Handler) error {
 	probeHealth, err := readTargetHealth(handler, mcpProbeServerName)
 	if err != nil {
@@ -2729,30 +1842,9 @@ func exerciseTargetHealth(handler http.Handler) error {
 	return nil
 }
 
-// exerciseFederatedSSENegotiation drives two real POST /mcp "ping" calls
-// against the interpreted handler — one carrying no Accept header
-// (today's plain JSON framing) and one carrying the reported client's
-// exact "Accept: application/json, text/event-stream" header — proving
-// content negotiation (mcpNegotiateFormat, mcpAcceptsSSE) and the SSE
-// branch's reuse of sse.go's newSSEWriter/writeData both run correctly
-// under the REAL interpreter. mcp_federation_sse_test.go already covers
-// this compiled; this harness exists because a compiled pass on this
-// codebase has repeatedly said nothing about the interpreted shape.
-//
-// "ping" is deliberately chosen over tools/list or tools/call: it is
-// answered entirely locally (handleMCPFederated's own doc comment), so
-// this probe needs no additional upstream server and cannot be confused
-// with mcpProbeUpstream's own, deliberately oversized, tools/call-only
-// response above.
-//
-// This is also the first time under this harness that sse.go's
-// newSSEWriter/writeData actually executes interpreted at all. The
-// streaming (chat completions) path is documented as losing its
-// incremental Flush under Yaegi (newSSEWriter's own doc comment,
-// confirmed by Task 15's integration suite) — harmless here, since this
-// is a single-shot envelope that writes once and returns rather than a
-// response that depends on Flush for time-to-first-byte, but it means no
-// existing gate has ever run this writer interpreted before now.
+// exerciseFederatedSSENegotiation checks POST /mcp "ping" with and without the
+// SSE Accept header, so that sse.go's writer runs interpreted. ping needs no
+// upstream.
 func exerciseFederatedSSENegotiation(handler http.Handler) error {
 	pingBody := `{"jsonrpc":"2.0","id":1,"method":"ping"}`
 
@@ -2805,16 +1897,8 @@ func exerciseFederatedSSENegotiation(handler http.Handler) error {
 	return nil
 }
 
-// exerciseFailover drives one real POST /v1/chat/completions against the
-// interpreted handler for failoverModelID — a bare model id both
-// "failover-a" (always 500s) and "failover-b" (always 200s) are
-// configured with — proving the failover candidate loop (runMeteredCall,
-// routes_unified.go/failover.go) falls through a genuine provider
-// failure and serves the second provider's response under the REAL
-// interpreter. Compiled tests already prove this (failover_test.go); this
-// harness exists because compiled tests have repeatedly passed on this
-// codebase while the interpreted shape failed (this package's own doc
-// comment).
+// exerciseFailover: the 500 from failover-a must be followed by failover-b's
+// answer.
 func exerciseFailover(handler http.Handler, bHits *int64) error {
 	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(
 		`{"model":"`+failoverModelID+`","messages":[{"role":"user","content":"hi"}]}`,
@@ -2837,32 +1921,9 @@ func exerciseFailover(handler http.Handler, bHits *int64) error {
 	return nil
 }
 
-// exerciseBareWinnerGroupAware proves registry.go's group-aware bareWinner
-// fix (2026-08-27) under the REAL interpreter: "bare-winner-a" and
-// "bare-winner-b" both serve bareWinnerModelID; bareWinnerGroupName may
-// use "bare-winner-b" only, yet "bare-winner-a" sorts first
-// alphabetically. Before the fix, resolve's bareWinner call always
-// returned the GLOBAL sorted-first owner regardless of the caller's
-// group, so this exact request got errModelDenied for a model the group
-// was actually entitled to use — this is the production repro the fix
-// exists for (bug report: "friends" group entitled to "uni", denied a
-// bare id because "macstudio" sorts first and also serves it).
-//
-// Unlike exerciseFailover (immediately above, same colliding-bare-id
-// shape): a correct group-aware bareWinner never even CONSIDERS
-// "bare-winner-a" as a candidate for this group's request — it is not a
-// failover fall-through after a failed attempt. aHits staying at 0 proves
-// that: a pre-fix, group-blind bareWinner would route here first, and
-// "bare-winner-a"'s upstream (run(), above) answers 500 with a body
-// naming the exact wrong outcome, so a regression is unambiguous either
-// way (aHits != 0, or a non-200 status, or the wrong response body).
-//
-// MUTATION VERIFIED: temporarily reverting bareWinner (registry.go) to
-// its pre-fix, group-blind body (ignore grp entirely, always return the
-// first provider in m.providerNames whose known model set contains id)
-// made this fail with "status = 403" (errModelDenied) — bareWinnerGroupName
-// cannot use "bare-winner-a", the pre-fix global winner. Reverted before
-// committing.
+// exerciseBareWinnerGroupAware: a group entitled only to bare-winner-b must get
+// the bare id there, although bare-winner-a sorts first. aHits must stay 0,
+// unlike a failover.
 func exerciseBareWinnerGroupAware(handler http.Handler, aHits *int64) error {
 	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(
 		`{"model":"`+bareWinnerModelID+`","messages":[{"role":"user","content":"hi"}]}`,
@@ -2882,10 +1943,8 @@ func exerciseBareWinnerGroupAware(handler http.Handler, aHits *int64) error {
 		return fmt.Errorf("fix/group-aware-bare-winner harness: bare-winner-a upstream hit count = %d, want exactly 0 (%s can never reach bare-winner-a)", got, bareWinnerGroupName)
 	}
 
-	// GET /v1/models, same group: listFor's own half of the fix
-	// (registry.go) — the bare id must be attributed to "bare-winner-b"
-	// (the group's own visible winner), and "bare-winner-a" must never
-	// appear anywhere in this group's catalog, bare or prefixed.
+	// The catalog must attribute the bare id to bare-winner-b and never show
+	// bare-winner-a.
 	listReq := httptest.NewRequest(http.MethodGet, "/v1/models", nil)
 	listReq.Header.Set("Authorization", "Bearer "+bareWinnerFriendAPIKey)
 	listRec := httptest.NewRecorder()
@@ -2920,17 +1979,9 @@ func exerciseBareWinnerGroupAware(handler http.Handler, aHits *int64) error {
 	return nil
 }
 
-// exerciseMultiGroupPersonalGrant proves the multi-group/personal-grant
-// feature (UserConfig.Groups/Providers/Models, llmgateway.go) resolves
-// correctly under the REAL interpreter: multiGroupUserAPIKey's own
-// principal belongs to TWO groups (multiGroupEngGroupName,
-// multiGroupOpsGroupName — neither reaching "multi-group-b" at all)
-// plus a personal grant restricting "multi-group-b" to
-// multiGroupAllowedModelID alone. A request for the personal grant's own
-// allowed model must succeed; a request for a DIFFERENT model on the
-// SAME provider must be denied — the no-cross-grant-leak rule
-// (group.allowsProviderModel, auth.go) a naive union-based check would
-// get wrong.
+// exerciseMultiGroupPersonalGrant: the personal grant's model must work, and
+// another model of the same provider must be denied. Provider and model must
+// come from one grant.
 func exerciseMultiGroupPersonalGrant(handler http.Handler, bHits *int64) error {
 	allowedBody := `{"model":"` + multiGroupAllowedModelID + `","messages":[{"role":"user","content":"hi"}]}`
 	allowedReq := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(allowedBody))
@@ -2965,35 +2016,10 @@ func exerciseMultiGroupPersonalGrant(handler http.Handler, bHits *int64) error {
 	return nil
 }
 
-// exerciseMultiGroupBareWinnerFailoverAndPassthroughPaths extends the
-// multi-group/personal-grant probe above (LOW-8, review round 2) to
-// additionally assert, under the REAL interpreter:
-//
-//   - HIGH-2: bareWinner/listFor prefer a grant that actually authorizes
-//     a bare-id collision, not merely the sorted-first PROVIDER-visible
-//     owner — resolving multiGroupSharedModelID (a bare, three-provider
-//     collision: "multi-group-b" < "multi-group-c" <
-//     "multi-group-shared-x") must land on "multi-group-c"
-//     (multiGroupOpsGroupName's own unrestricted grant), never get
-//     denied via "multi-group-b" (the personal grant's own, narrower
-//     one, which sorts first but does not cover this id).
-//   - The SAME multi-grant principal's failover pool correctly includes
-//     "multi-group-shared-x" (multiGroupEngGroupName's own grant) and
-//     correctly excludes "multi-group-b" — multiGroupCUpstream always
-//     500s its chat-completions call, forcing the fall-through past the
-//     correctly-chosen primary.
-//   - GET /v1/models shows exactly the union this principal is entitled
-//     to for multiGroupSharedModelID: the bare id (owned by
-//     "multi-group-c"), "multi-group-c/"+id, and
-//     "multi-group-shared-x/"+id — never "multi-group-b/"+id.
-//   - HIGH-1: a native passthrough request to "multi-group-c" is denied
-//     on multiGroupDeniedPathID and allowed on multiGroupAllowedPathID
-//     (multiGroupOpsGroupName's own "passthroughPaths"), while
-//     "multi-group-shared-x" (multiGroupEngGroupName's own, unrestricted
-//     provider) stays reachable on an arbitrary path either way —
-//     proving passthroughPaths stays coupled to the SAME grant that
-//     authorizes the provider, never unioned across this principal's
-//     member groups.
+// exerciseMultiGroupBareWinnerFailoverAndPassthroughPaths: the bare id must
+// resolve to multi-group-c, not the sorted-first multi-group-b; failover
+// reaches shared-x and not multi-group-b; /v1/models lists only the entitled
+// owners; passthroughPaths stay with their own provider.
 func exerciseMultiGroupBareWinnerFailoverAndPassthroughPaths(handler http.Handler, bHits, cChatHits, cPassthroughHits, sharedXHits *int64) error {
 	bHitsBefore := atomic.LoadInt64(bHits) // exerciseMultiGroupPersonalGrant already drove one hit
 
@@ -3093,27 +2119,9 @@ func exerciseMultiGroupBareWinnerFailoverAndPassthroughPaths(handler http.Handle
 	return nil
 }
 
-// exerciseRound3ModelAndPathFromSameGrant proves the HIGH fix (review
-// round 3) under the REAL interpreter: model and path authorization for
-// native passthrough must come from ONE grant, never two different ones.
-//
-//   - P1: round3P1AGroupName restricts models (round3ModelID) but not
-//     paths; round3P1BGroupName restricts paths ("v1/chat/completions")
-//     but not models — both cover "round3-shared". round3-p1-user
-//     (member of both, no personal grant) POSTs a model
-//     round3P1AGroupName denies, on a path only round3P1BGroupName would
-//     allow: round3P1AGroupName's own unrestricted path must never
-//     combine with round3P1BGroupName's own unrestricted model to
-//     authorize it.
-//   - P2: round3P2HomeGroupName (primary) carries no path restriction;
-//     round3P2FriendsGroupName restricts paths on "round3-shared" but not
-//     models; round3-p2-user's own personal grant restricts
-//     "round3-shared" to round3PersonalModelID alone. The personal grant
-//     borrows home's own unrestricted paths, but its OWN model
-//     restriction must still apply — friends' own unrestricted models
-//     must never leak into it via a shared provider.
-//
-// Both must deny (403) and never reach round3PassthroughUpstream.
+// exerciseRound3ModelAndPathFromSameGrant: model and path authorization of a
+// native passthrough must come from one grant. Both cases must get 403 without
+// reaching the upstream.
 func exerciseRound3ModelAndPathFromSameGrant(handler http.Handler, hits *int64) error {
 	hitsBefore := atomic.LoadInt64(hits)
 
@@ -3141,15 +2149,8 @@ func exerciseRound3ModelAndPathFromSameGrant(handler http.Handler, hits *int64) 
 		return fmt.Errorf("round-3 model+path-from-same-grant harness: round3-shared upstream hit count delta = %d, want exactly 0 (neither P1's nor P2's denied request may ever reach the upstream)", got)
 	}
 
-	// P2+ (positive control, review round 4): the personal grant's own
-	// ALLOWED model (round3PersonalModelID), on a path the PRIMARY group
-	// (round3P2HomeGroupName) allows — home carries no path restriction
-	// at all, so ANY path is allowed via the "personal grant borrows the
-	// primary group's own paths" rule (auth.go's personalGrantAllowsPath).
-	// Proves the round-3 coupling fix denies the WRONG combination (P2
-	// above, a different model on the same provider+path) without also
-	// wrongly denying the RIGHT one — the body IS peeked (the personal
-	// grant restricts models) and the model IS matched.
+	// Positive control: the personal grant's allowed model on a path of the
+	// primary group, whose paths a personal grant borrows.
 	p2PositiveBody := `{"model":"` + round3PersonalModelID + `"}`
 	p2PositiveReq := httptest.NewRequest(http.MethodPost, "/round3-shared/v1/files", strings.NewReader(p2PositiveBody))
 	p2PositiveReq.Header.Set("Authorization", "Bearer "+round3P2UserAPIKey)
@@ -3167,31 +2168,9 @@ func exerciseRound3ModelAndPathFromSameGrant(handler http.Handler, hits *int64) 
 	return nil
 }
 
-// exerciseRequestTimeout proves the request-timeout feature aborts a
-// hung provider under the REAL interpreter, not merely in compiled
-// tests: timeoutProviderName's own ProviderConfig.RequestTimeout ("80ms")
-// is far shorter than timeoutUpstream's deliberate 600ms silence, and the
-// request below carries NO client-side deadline of its own — unlike
-// exerciseAttemptAccounting's slowProviderName probe (SHOULD-A), which
-// proves a CLIENT-set context deadline classifies correctly, this proves
-// the GATEWAY'S OWN adapter-level timeout aborts a hang no caller ever
-// bounded, exactly the shape of a real, unbounded production client.
-// A pass here means newAdapterHTTPClient's Transport.
-// ResponseHeaderTimeout (providers.go) and watchdogBody's construction
-// (timeout.go — context.WithCancel, time.AfterFunc, sync/atomic's
-// function API) all compile and run correctly interpreted; a failure
-// (a status other than 502, or an elapsed time anywhere near
-// timeoutUpstreamSleep) would mean this feature works compiled but not
-// under Yaegi, the exact class of divergence this harness exists to
-// catch.
-//
-// MUTATION VERIFIED: temporarily removing
-// `tr.ResponseHeaderTimeout = timeout` from newAdapterHTTPClient
-// (providers.go) made `make yaegi-check` fail here with "status = 200,
-// want 502" — timeoutUpstream's 600ms sleep let the request succeed
-// instead of aborting at timeoutProviderRequestTimeout (80ms), proving
-// this probe genuinely exercises the interpreted mechanism rather than
-// passing regardless. Reverted before committing.
+// exerciseRequestTimeout: with no client deadline, the provider's 80ms
+// requestTimeout must abort a silent upstream, which proves the gateway's own
+// header timeout interpreted.
 func exerciseRequestTimeout(handler http.Handler) error {
 	body := `{"model":"` + timeoutProviderName + `/` + timeoutProviderModel + `","messages":[{"role":"user","content":"hi"}]}`
 	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(body))
@@ -3212,28 +2191,10 @@ func exerciseRequestTimeout(handler http.Handler) error {
 	return nil
 }
 
-// exerciseRequestTimeoutMidBodyStall proves the OTHER half of the
-// request-timeout feature aborts under the REAL interpreter (finding F7,
-// coordinator adversarial review, 2026-08-23): exerciseRequestTimeout
-// above drives timeoutProviderName, whose upstream never sends headers
-// at all, so it only exercises Transport.ResponseHeaderTimeout —
-// watchdogBody.fire (timeout.go) never runs under that probe, since the
-// request never gets far enough to construct a watchdogBody in the first
-// place. hungBodyProviderName's upstream sends headers immediately, then
-// stalls, so this drives the idle-progress body watchdog itself:
-// time.AfterFunc handed the interpreted method value wb.fire,
-// context.WithCancel/CancelFunc, and sync/atomic's function API
-// (atomic.StoreInt32/LoadInt32) all have to work correctly interpreted
-// for this to abort rather than hang.
-//
-// MUTATION VERIFIED: temporarily removing the `resp.Body =
-// newWatchdogBody(...)` line from upstreamBytes (providers.go) made
-// exerciseRequestTimeout (the header-timeout probe) still PASS
-// unchanged, while this probe failed with "status = 200, want 502" —
-// hungBodyUpstream's 600ms sleep let the request succeed once nothing
-// guarded the body read. This confirms the two probes exercise genuinely
-// different code paths, and that this one specifically needs
-// watchdogBody to pass. Reverted before committing.
+// exerciseRequestTimeoutMidBodyStall covers what the header-timeout probe
+// cannot: the upstream sends headers and then stalls, so only the body watchdog
+// (watchdogBody, timeout.go) can abort. It hands a method value to
+// time.AfterFunc and uses sync/atomic functions under Yaegi.
 func exerciseRequestTimeoutMidBodyStall(handler http.Handler) error {
 	body := `{"model":"` + hungBodyProviderName + `/` + hungBodyProviderModel + `","messages":[{"role":"user","content":"hi"}]}`
 	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(body))
@@ -3277,9 +2238,8 @@ func exerciseAttemptAccounting(handler http.Handler) error {
 		return fmt.Errorf(`admin overview provider "openai" failuresDay = %v, want 0`, failuresDay)
 	}
 
-	// SHOULD-A: a real, interpreted context-deadline timeout against a
-	// deliberately slow upstream must record a FAILURE — the whole
-	// reason this harness exists after round 2's blocker.
+	// A real deadline against a slow upstream must count as a failure when
+	// interpreted.
 	slowCtx, cancel := context.WithTimeout(context.Background(), slowRequestDeadline)
 	defer cancel()
 	slowReq := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(
@@ -3289,10 +2249,7 @@ func exerciseAttemptAccounting(handler http.Handler) error {
 	slowReq.Header.Set("Content-Type", "application/json")
 	slowRec := httptest.NewRecorder()
 	handler.ServeHTTP(slowRec, slowReq)
-	// No status assertion here on purpose: the point of interest is the
-	// PROVIDER-HEALTH counter a timed-out upstream attempt leaves behind,
-	// not what status code a canceled/timed-out client request itself
-	// gets back (which the existing route-level Go tests already pin).
+	// No status assertion: the point is the provider-health counter.
 
 	slowAttemptsDay, slowFailuresDay, err := pollProviderAttemptCounters(handler, slowProviderName)
 	if err != nil {
@@ -3307,16 +2264,8 @@ func exerciseAttemptAccounting(handler http.Handler) error {
 	return nil
 }
 
-// pollProviderAttemptCounters drives GET /admin/api/overview against
-// handler repeatedly until providerName's attemptsDay is non-zero or a 2s
-// budget elapses, then returns its final reading either way — SHOULD-5
-// (v0.22 review round): recordProviderAttempt's store write runs on its
-// own goroutine (limiter.spawn), off the request that triggered it, so a
-// single immediate read right after that request returns could race
-// ahead of the write landing. A real goroutine still schedules promptly
-// under Yaegi (only the INTERPRETED code driving it runs slower, not the
-// underlying Go runtime's scheduler), so this is a short poll, not a
-// long one.
+// pollProviderAttemptCounters polls overview until attemptsDay is nonzero or 2s
+// pass: recordProviderAttempt writes on its own goroutine (limiter.spawn).
 func pollProviderAttemptCounters(handler http.Handler, providerName string) (attemptsDay, failuresDay float64, err error) {
 	deadline := time.Now().Add(2 * time.Second)
 	for {
@@ -3331,17 +2280,8 @@ func pollProviderAttemptCounters(handler http.Handler, providerName string) (att
 	}
 }
 
-// readProviderAttemptCounters reads GET /admin/api/overview, finds the
-// entry named providerName, and returns its attemptsDay/failuresDay
-// fields via a generic map[string]any decode — this harness module is
-// compiled, not interpreted, so it could import the plugin's own admin.go
-// types directly, but they are unexported (adminOverviewResponse,
-// adminProviderView); decoding generically here is simpler than exporting
-// test-only types across that boundary just for this one harness. Looked
-// up by name, not index 0 (round 1 of this harness only ever had one
-// configured provider): buildAdminOverview sorts providers by name
-// (registry.go), so adding slowProviderName ("slow") after "openai"
-// changed which index held which provider.
+// readProviderAttemptCounters returns providerName's attemptsDay and
+// failuresDay from overview, by name because providers are sorted.
 func readProviderAttemptCounters(handler http.Handler, providerName string) (attemptsDay, failuresDay float64, err error) {
 	req := httptest.NewRequest(http.MethodGet, "/admin/api/overview", nil)
 	req.Header.Set("Authorization", "Bearer "+attemptAccountingAdminAPIKey)
@@ -3438,11 +2378,8 @@ func scanPackageDecl(path string) (string, error) {
 	return "", scanner.Err()
 }
 
-// copyRepoSource copies repoRoot into destDir, skipping every directory
-// named in excludedTopLevelDirs. destDir plays the role of
-// GOPATH/src/{modulePath} for the interpreter: Yaegi's source loader
-// resolves the plugin's own import path by walking GOPATH exactly as the
-// standard toolchain would for a pre-modules GOPATH-mode build.
+// copyRepoSource copies repoRoot into destDir (GOPATH/src/{modulePath}, where
+// Yaegi resolves imports), minus excludedTopLevelDirs.
 func copyRepoSource(repoRoot, destDir string) error {
 	entries, err := os.ReadDir(repoRoot)
 	if err != nil {
@@ -3517,14 +2454,9 @@ type yamlLine struct {
 	indent int
 }
 
-// extractTraefikYAMLTestData reads path (the plugin's .traefik.yml) and
-// decodes its top-level "testData:" block into a generic
-// map[string]any/[]any/scalar tree, using a small hand-rolled,
-// indentation-based YAML subset parser: just enough for this one file's
-// shape (nested maps, lists of scalars, lists of flat maps, "{}"/"[]"
-// empty collections), not a general YAML implementation. It exists only
-// in this harness module — the plugin module never parses YAML itself,
-// Traefik does that before handing the plugin its already-decoded Config.
+// extractTraefikYAMLTestData reads .traefik.yml's testData with a small
+// indentation parser that covers only that file's shape. Traefik parses YAML
+// itself, so the plugin never does.
 func extractTraefikYAMLTestData(path string) (map[string]any, error) {
 	raw, err := os.ReadFile(path) //nolint:gosec // G703: dev tool copying under paths from its own command line and temp dirs
 	if err != nil {
@@ -3611,10 +2543,8 @@ func parseMap(lines []yamlLine, pos *int, indent int) map[string]any {
 	return m
 }
 
-// parseList consumes every consecutive "- ..." line at indent. A "-"
-// item containing a colon starts a flat map (its own "key: value" plus
-// every following line indented at least indent+2, until a line back at
-// indent or shallower); any other item is a bare scalar.
+// parseList reads the "- ..." lines at indent. An item with a colon starts a
+// flat map; any other item is a scalar.
 func parseList(lines []yamlLine, pos *int, indent int) []any {
 	var out []any
 	for *pos < len(lines) && lines[*pos].indent == indent && strings.HasPrefix(lines[*pos].text, "-") {
@@ -3645,11 +2575,8 @@ func parseList(lines []yamlLine, pos *int, indent int) []any {
 	return out
 }
 
-// collectionOrScalar maps a "key: value" line's already-trimmed val to
-// an empty map/slice for "{}"/"[]", a one-line "[a, b]" list of scalars,
-// or parseScalar(val) otherwise. It does not recurse into a further nested block — no key in this file's
-// testData needs a map/list value inside a list item's own fields, and
-// this harness parses only what .traefik.yml actually contains.
+// collectionOrScalar maps "{}", "[]" and "[a, b]" to collections and anything
+// else to a scalar. It does not recurse.
 func collectionOrScalar(val string) any {
 	switch val {
 	case "{}":
@@ -3691,25 +2618,14 @@ func parseScalar(s string) any {
 	return s
 }
 
-// modelUsageCanonicalID is the kindModel scope id exerciseModelUsageRanking
-// expects its own chat completion to be attributed to: the canonical
-// "provider/model" of the bare testDataWantModel's winning provider
-// ("openai" — the same attribution exerciseAttemptAccounting already
-// relies on).
+// modelUsageCanonicalID is the "provider/model" scope id that the chat probe is
+// attributed to.
 const modelUsageCanonicalID = "openai/" + testDataWantModel
 
-// exerciseModelUsageRanking drives the per-model usage feature end to end
-// under the INTERPRETER (feat: per-model usage statistics): one real chat
-// completion, then GET /admin/api/usage/models for the ranking and GET
-// /admin/api/usage/history for that same model's own series.
-//
-// Why this needs an interpreted probe at all, when compiled tests already
-// cover the same code: the feature adds a scope kind resolved POST-response
-// (limits.go's withModelScope/kindModel), reached through a sort.Slice
-// closure and a generic JSON encode of a newly declared struct type. Every
-// one of those is a construct this repo has previously seen diverge under
-// Yaegi — a compiled pass proves nothing about the interpreter, which is
-// the whole premise of this harness.
+// exerciseModelUsageRanking runs one chat completion, then reads the model
+// ranking and the model's history. The path uses a post-response scope
+// (withModelScope), sort.Slice and a JSON encode of a new type, which can all
+// differ under Yaegi.
 func exerciseModelUsageRanking(handler http.Handler) error {
 	chatReq := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(
 		`{"model":"`+testDataWantModel+`","messages":[{"role":"user","content":"hi"}]}`,
@@ -3727,10 +2643,8 @@ func exerciseModelUsageRanking(handler http.Handler) error {
 		return err
 	}
 
-	// The ranking must contain the model that just served, and EVERY entry
-	// must be non-zero — the operator requirement the server-side filter
-	// exists for. A zero here would mean the filter did not run under the
-	// interpreter even though it does when compiled.
+	// Every ranked entry must be nonzero, or the server-side filter did not
+	// run.
 	var found bool
 	for _, raw := range models {
 		entry, ok := raw.(map[string]any)
@@ -3750,9 +2664,7 @@ func exerciseModelUsageRanking(handler http.Handler) error {
 		return fmt.Errorf("GET /admin/api/usage/models did not list %q after a served request: %v", modelUsageCanonicalID, models)
 	}
 
-	// The same model must also be reachable as an ordinary history scope —
-	// the point of keying model usage as a scope kind rather than a
-	// bespoke counter.
+	// Model usage is a scope kind, so it must also answer as a history scope.
 	histReq := httptest.NewRequest(http.MethodGet,
 		"/admin/api/usage/history?scope=model:"+url.QueryEscape(modelUsageCanonicalID)+"&metric=req&window=day&span=1", nil)
 	histReq.Header.Set("Authorization", "Bearer "+attemptAccountingAdminAPIKey)
@@ -3778,9 +2690,7 @@ func exerciseModelUsageRanking(handler http.Handler) error {
 		return fmt.Errorf("model history value = %v, want at least 1 request attributed to %q", point["value"], modelUsageCanonicalID)
 	}
 
-	// An id outside the catalog must 404 rather than answer an empty
-	// series — the guard that keeps a mistyped or retired model from
-	// looking like a model with no traffic.
+	// An unknown id must 404, not return an empty series.
 	unknownReq := httptest.NewRequest(http.MethodGet,
 		"/admin/api/usage/history?scope=model:openai/no-such-model&metric=req&window=day&span=1", nil)
 	unknownReq.Header.Set("Authorization", "Bearer "+attemptAccountingAdminAPIKey)
@@ -3795,11 +2705,8 @@ func exerciseModelUsageRanking(handler http.Handler) error {
 	return nil
 }
 
-// pollModelRanking reads GET /admin/api/usage/models until it reports at
-// least one model or a 2s budget elapses. The poll mirrors
-// pollProviderAttemptCounters' own rationale: interpreted code driving the
-// request runs slower than compiled code, so a single immediate read can
-// outrun the accounting write the preceding request triggered.
+// pollModelRanking polls until a model is ranked or 2s pass: the accounting
+// write can lag under Yaegi.
 func pollModelRanking(handler http.Handler) ([]any, error) {
 	deadline := time.Now().Add(2 * time.Second)
 	for {
@@ -3825,20 +2732,11 @@ func pollModelRanking(handler http.Handler) ([]any, error) {
 	}
 }
 
-// freeModelDetailCanonicalID is the kindModel scope id
-// exerciseFreeModelUsageDetail expects to find, with Free=true, in GET
-// /admin/api/usage/models' detail=1 response: provenanceEstProviderModel
-// already carries one real request (exerciseUsageProvenance's own chat
-// completion, above) but no configured price at all — see its own
-// modelMeta:{"free":true} override's doc comment (attemptAccountingOverride)
-// for why free:true there is the ONLY reason this shows up free here.
+// freeModelDetailCanonicalID is free only because attemptAccountingOverride
+// sets modelMeta free:true; it has no price.
 const freeModelDetailCanonicalID = provenanceEstProviderName + "/" + provenanceEstProviderModel
 
-// pollUsageModelsDetail is pollModelRanking's own detail=1 counterpart
-// (free-models feature): GET /admin/api/usage/models?metric=cost&window=day&detail=1,
-// polled the identical way — a single immediate read can outrun the
-// accounting write an immediately preceding request triggered, under the
-// slower interpreted path.
+// pollUsageModelsDetail is pollModelRanking for detail=1.
 func pollUsageModelsDetail(handler http.Handler) ([]any, error) {
 	deadline := time.Now().Add(2 * time.Second)
 	for {
@@ -3864,16 +2762,8 @@ func pollUsageModelsDetail(handler http.Handler) ([]any, error) {
 	}
 }
 
-// exerciseFreeModelUsageDetail drives GET /admin/api/usage/models'
-// detail=1 mode (free-models feature) under the INTERPRETER: a
-// modelMeta-declared free model with real request traffic but a
-// genuinely unpriced (hence zero-cost) model must still appear in a
-// metric=cost ranking once detail=1 is set — the non-detail path drops
-// any zero-value entry entirely, which is exactly the gap this feature
-// closes. Reached through serveAdminUsageModelsDetail's own sort.Slice
-// closure, its pointer-typed struct fields, and adminUsageModelFree's
-// two-source free() check — none of which any earlier probe in this
-// harness exercises.
+// exerciseFreeModelUsageDetail checks that a zero-cost free model still ranks
+// by cost with detail=1; without detail, zero entries are dropped.
 func exerciseFreeModelUsageDetail(handler http.Handler) error {
 	models, err := pollUsageModelsDetail(handler)
 	if err != nil {
@@ -3905,16 +2795,8 @@ func exerciseFreeModelUsageDetail(handler http.Handler) error {
 	return fmt.Errorf("GET /admin/api/usage/models?detail=1 did not list %q: %v", freeModelDetailCanonicalID, models)
 }
 
-// modelUsageDetailRequests reads GET /admin/api/usage/models' detail=1
-// "requests" count for id right now. No poll: account()'s own store
-// write (limits.go) is synchronous — unlike recordProviderAttempt, it
-// never goes through limiter.spawn — so by the time ServeHTTP returns
-// for the request that triggered it, the counter this reads is already
-// current; pollUsageModelsDetail's own poll loop exists for a DIFFERENT
-// reason (an empty response, not a stale one) and still applies here
-// unchanged. An id with no traffic at all yet is legitimately absent
-// from the response (only a nonzero metric total is listed even under
-// detail=1), so a miss reports 0, not an error.
+// modelUsageDetailRequests reads id's request count. No poll: account() writes
+// synchronously. A missing id is 0.
 func modelUsageDetailRequests(handler http.Handler, id string) (int64, error) {
 	models, err := pollUsageModelsDetail(handler)
 	if err != nil {
@@ -3934,16 +2816,8 @@ func modelUsageDetailRequests(handler http.Handler, id string) (int64, error) {
 	return 0, nil
 }
 
-// exerciseMediaModelUsage drives POST /v1/images/generations (free-
-// models feature: media-route model request counters) under the
-// INTERPRETER, reusing the existing "openai"/testDataWantModel provider/
-// model pair — upstream answers 200 for any request path (its own doc
-// comment, above), so no new fixture provider is needed here. It reads
-// modelUsageCanonicalID's own kindModel req counter (via GET
-// /admin/api/usage/models detail=1) before and after the request:
-// recordMediaModelUsage (routes_media.go) must have added exactly 1,
-// reached through withModelScope called with an empty scope list — a
-// construct no earlier media-route probe in this harness exercises.
+// exerciseMediaModelUsage checks that POST /v1/images/generations adds exactly
+// one request to the model's counter (withModelScope with an empty scope list).
 func exerciseMediaModelUsage(handler http.Handler) error {
 	before, err := modelUsageDetailRequests(handler, modelUsageCanonicalID)
 	if err != nil {
@@ -3973,18 +2847,9 @@ func exerciseMediaModelUsage(handler http.Handler) error {
 	return nil
 }
 
-// exerciseAdminOverviewReplicaAndWarnings proves GET /admin/api/overview's
-// two new fields (F4/F9 replica id, F10 config-warnings collection, v0.3
-// dashboard task) are populated correctly under the REAL interpreter:
-// replica must be non-empty (g.replica: os.Hostname() -> $HOSTNAME ->
-// "unknown", llmgateway.go) and warnings must decode as a genuine JSON
-// array, never null (configWarningsSnapshot's own "never nil" contract,
-// logger.go) — a null here would mean noteConfigWarning's slice append
-// under the interpreter produced a nil rather than an empty slice, a
-// construct class this codebase has seen diverge before. Content is
-// fixture-dependent (this harness's own config may or may not trip a
-// warnf during construction), so only presence/type is asserted, not any
-// particular message.
+// exerciseAdminOverviewReplicaAndWarnings checks that overview reports a
+// replica id and a warnings array that is never null (a nil slice under Yaegi
+// would encode as null). Only presence and type are asserted.
 func exerciseAdminOverviewReplicaAndWarnings(handler http.Handler) error {
 	req := httptest.NewRequest(http.MethodGet, "/admin/api/overview", nil)
 	req.Header.Set("Authorization", "Bearer "+attemptAccountingAdminAPIKey)
@@ -4008,13 +2873,8 @@ func exerciseAdminOverviewReplicaAndWarnings(handler http.Handler) error {
 	return nil
 }
 
-// exerciseUsageModelsSpan proves GET /admin/api/usage/models' optional
-// ?span= parameter (F2, v0.3 dashboard task) is parsed, validated, and
-// echoed back correctly under the REAL interpreter: modelSpanTotals'
-// per-id historyBucketKeys loop and chunkedModelSpanTotals' chunking
-// arithmetic (admin.go/limits.go) are both new, interpreter-untested
-// code this harness's own compiled test suite cannot vouch for. window
-// "hour" caps span at 48 (historyMaxSpan), so 24 is comfortably valid.
+// exerciseUsageModelsSpan checks ?span= on /admin/api/usage/models; 24 is
+// within the hour window's cap.
 func exerciseUsageModelsSpan(handler http.Handler) error {
 	req := httptest.NewRequest(http.MethodGet, "/admin/api/usage/models?metric=req&window=hour&span=24", nil)
 	req.Header.Set("Authorization", "Bearer "+attemptAccountingAdminAPIKey)
@@ -4034,17 +2894,9 @@ func exerciseUsageModelsSpan(handler http.Handler) error {
 	return nil
 }
 
-// exerciseRateLimitEventAndRejections proves a real checkAndCount
-// rejection is BOTH recorded to GET /admin/api/events as a rate_limit
-// event (F3 hook 1) AND folded into GET /admin/api/usage's fleet-wide
-// total.rejectionsPerDay counter (F4, Q6: "attribute rejections to
-// total/all too") under the REAL interpreter — settleRejection's own
-// single storeIncrMulti round trip (limits.go) and recordLimitEvent's
-// event-ring append (events.go) are both new code no compiled test here
-// can vouch for. eventsProbeUserAPIKey's own dedicated
-// requestsPerMinute:1 limit (run()'s "users" override) makes the second
-// call 429 deterministically, regardless of what every other probe
-// already did to testDataUserAPIKey's own counters.
+// exerciseRateLimitEventAndRejections checks that a rejection reaches the event
+// ring and total.rejectionsPerDay. The events probe user has
+// requestsPerMinute:1, so the second call gets a 429.
 func exerciseRateLimitEventAndRejections(handler http.Handler) error {
 	body := `{"model":"` + testDataWantModel + `","messages":[{"role":"user","content":"hi"}]}`
 
@@ -4115,26 +2967,11 @@ func exerciseRateLimitEventAndRejections(handler http.Handler) error {
 	return nil
 }
 
-// exerciseUpstreamAndTimeoutEvents proves recordUpstreamEvent's own
-// classification (events.go, F3 hook 2) runs correctly under the REAL
-// interpreter. Added per a backend verifier's finding (coordinator
-// request, 2026-09-23): Yaegi v0.16.1 was found to leave kind/status
-// empty for a multi-value assignment whose right-hand side contains a
-// method call — exactly recordUpstreamEvent's own
-// `kind, status, message = eventKindTimeout, http.StatusGatewayTimeout,
-// err.Error()` shape — a construct class this codebase has repeatedly
-// seen diverge under the interpreter (this package's own doc comment).
-//
-// eventsUpstreamErrorProviderName is a single, no-failover-candidate
-// provider that always 500s, so the client-facing response IS the
-// classified *providerHTTPError and the newest event must be kind
-// "upstream" with that same 500 status. timeoutProviderName
-// (exerciseRequestTimeout's own fixture, reused here rather than adding
-// a third upstream — cheap) then makes the newest event a "timeout" one:
-// its client-facing response is 502 (exerciseRequestTimeout's own
-// assertion), but the EVENT's own Status field is independently set to
-// http.StatusGatewayTimeout (504) by recordUpstreamEvent — the two are
-// deliberately different fields of different origin, both asserted here.
+// exerciseUpstreamAndTimeoutEvents checks recordUpstreamEvent's classification:
+// Yaegi v0.16.1 can leave kind and status empty after a multi-value assignment
+// with a method call. A single 500 provider gives kind "upstream". The hung
+// provider gives a client 502 but an event status 504; the two differ on
+// purpose.
 func exerciseUpstreamAndTimeoutEvents(handler http.Handler) error {
 	upstreamReq := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(
 		`{"model":"`+eventsUpstreamErrorProviderModel+`","messages":[{"role":"user","content":"hi"}]}`,
@@ -4310,11 +3147,7 @@ func exerciseRouterSession(handler http.Handler) error {
 	return nil
 }
 
-// latestEventKindAndStatus reads GET /admin/api/events?limit=1 as admin
-// and returns the single newest event's kind/status — the shared read
-// exerciseUpstreamAndTimeoutEvents' two assertions both drive, limit=1
-// so each call cares only about the entry its own immediately preceding
-// request produced, never an earlier probe's.
+// latestEventKindAndStatus returns the newest event's kind and status.
 func latestEventKindAndStatus(handler http.Handler) (kind string, status int, err error) {
 	req := httptest.NewRequest(http.MethodGet, "/admin/api/events?limit=1", nil)
 	req.Header.Set("Authorization", "Bearer "+attemptAccountingAdminAPIKey)
