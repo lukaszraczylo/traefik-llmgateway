@@ -11,7 +11,7 @@ import (
 	"time"
 )
 
-// --- unit tests: targetRoute ---
+// --- targetRoute ---
 
 func TestTargetRoute(t *testing.T) {
 	tests := []struct {
@@ -43,7 +43,7 @@ func TestTargetRoute(t *testing.T) {
 	}
 }
 
-// --- registry filtering: GET /v1/mcp/servers, GET /v1/agents ---
+// --- registry listing: GET /v1/mcp/servers, GET /v1/agents ---
 
 func TestHandleMCPServers_GroupFiltered_SortedByName(t *testing.T) {
 	cfg := CreateConfig()
@@ -205,15 +205,8 @@ func TestHandleTargetProxy_StripsGatewayAuth_NoUpstreamInjection(t *testing.T) {
 	}
 }
 
-// TestHandleTargetProxy_ClientAPIKeyHeaderStripped_NoUpstreamInjection
-// proves the client's gateway credential, presented via x-api-key rather
-// than Authorization, never reaches an MCP target. handleTargetProxy
-// injects no credential at all (unlike a provider adapter's injectAuth),
-// so if gatewayCredentialHeaders' X-Api-Key entry were ever dropped from
-// the strip set, the client's own key would pass straight through
-// copyHeadersExcept to the upstream target (I1: the sibling test above
-// authenticates via Authorization and never sends x-api-key at all, so it
-// never exercised this strip entry).
+// TestHandleTargetProxy_ClientAPIKeyHeaderStripped_NoUpstreamInjection: the proxy injects no credential, so a
+// gateway key sent as x-api-key must be stripped by gatewayCredentialHeaders.
 func TestHandleTargetProxy_ClientAPIKeyHeaderStripped_NoUpstreamInjection(t *testing.T) {
 	var gotAPIKeyHeader string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -235,8 +228,6 @@ func TestHandleTargetProxy_ClientAPIKeyHeaderStripped_NoUpstreamInjection(t *tes
 	}
 
 	req := httptest.NewRequest(http.MethodGet, "/mcp/alpha/tools/list", nil)
-	// Gateway auth presented via x-api-key only (no Authorization header) —
-	// presentedKey falls back to x-api-key when Authorization is absent.
 	req.Header.Set("x-api-key", "gateway-key-must-not-leak")
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
@@ -252,12 +243,8 @@ func TestHandleTargetProxy_ClientAPIKeyHeaderStripped_NoUpstreamInjection(t *tes
 	}
 }
 
-// TestHandleTargetProxy_DangerousHeadersStripped is the MCP/A2A-target
-// half of the security+performance audit's (2026-08-22) additive header
-// strip — proxyUpstream applies dangerousClientHeaders/
-// dangerousClientHeaderPrefixes on BOTH proxy paths, so an MCP target
-// must never see a client-spoofed identity/forwarding header, exactly
-// like a native passthrough provider.
+// TestHandleTargetProxy_DangerousHeadersStripped: client-spoofed identity and forwarding headers never reach a
+// target (dangerousClientHeaders).
 func TestHandleTargetProxy_DangerousHeadersStripped(t *testing.T) {
 	var got http.Header
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -302,7 +289,7 @@ func TestHandleTargetProxy_DangerousHeadersStripped(t *testing.T) {
 	}
 }
 
-// --- SSE-safe streaming through the target proxy ---
+// --- SSE streaming through the target proxy ---
 
 func TestHandleTargetProxy_SSE_FlushesIncrementally(t *testing.T) {
 	continueCh := make(chan struct{})
@@ -376,7 +363,7 @@ func TestHandleTargetProxy_SSE_FlushesIncrementally(t *testing.T) {
 	}
 }
 
-// --- authz and validation checks ---
+// --- authz and validation ---
 
 func TestHandleTargetProxy_UnknownName_Returns404(t *testing.T) {
 	cfg := CreateConfig()
@@ -414,8 +401,7 @@ func TestHandleTargetProxy_Unauthenticated_Returns401(t *testing.T) {
 		t.Fatalf("New: %v", err)
 	}
 
-	// Even a name that does not exist must be rejected as 401 before 404 —
-	// auth runs before the unknown-target check.
+	// Auth runs before the unknown-target check, so this is 401, not 404.
 	req := httptest.NewRequest(http.MethodGet, "/mcp/nosuchserver/tools/list", nil)
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
@@ -511,7 +497,7 @@ func TestHandleTargetProxy_UpgradeHeader_Returns501(t *testing.T) {
 	}
 }
 
-// --- empty rest proxies to target root ---
+// --- empty rest proxies to the target root ---
 
 func TestHandleTargetProxy_EmptyRest_ProxiesToRoot(t *testing.T) {
 	var gotPath string
@@ -545,12 +531,10 @@ func TestHandleTargetProxy_EmptyRest_ProxiesToRoot(t *testing.T) {
 	}
 }
 
-// --- URL joining, not string concatenation ---
+// --- URL joining ---
 
-// TestBuildUpstreamTargetURL covers buildUpstreamTargetURL directly:
-// good (ordinary join), bad (a target whose own path already ends in
-// "/", the doubled-slash bug), and edge (a target carrying its own query
-// string, which must survive alongside the request's own).
+// TestBuildUpstreamTargetURL: a trailing "/" on the target path must not double, and the target's own query
+// string survives.
 func TestBuildUpstreamTargetURL(t *testing.T) {
 	cases := []struct {
 		name            string
@@ -604,11 +588,8 @@ func TestBuildUpstreamTargetURL(t *testing.T) {
 	}
 }
 
-// TestHandleTargetProxy_TargetQueryString_MergedWithRequestQuery is the
-// F7 end-to-end regression test: a target URL configured with its own
-// query string (the only way TargetConfig can carry a credential today)
-// must reach the upstream intact, merged with — not overwritten or
-// corrupted by — the caller's own request query.
+// TestHandleTargetProxy_TargetQueryString_MergedWithRequestQuery: a target URL's query string, which can hold a
+// credential, is merged with the caller's query.
 func TestHandleTargetProxy_TargetQueryString_MergedWithRequestQuery(t *testing.T) {
 	var gotURL string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -651,7 +632,7 @@ func TestHandleTargetProxy_TargetQueryString_MergedWithRequestQuery(t *testing.T
 	}
 }
 
-// --- dead upstream maps to 502, same as native passthrough ---
+// --- dead upstream maps to 502 ---
 
 func TestHandleTargetProxy_DeadUpstream_Returns502(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
@@ -679,7 +660,7 @@ func TestHandleTargetProxy_DeadUpstream_Returns502(t *testing.T) {
 	}
 }
 
-// --- a2a proxies distinctly from mcp ---
+// --- a2a proxies separately from mcp ---
 
 func TestHandleTargetProxy_A2A_ProxiesToAgent(t *testing.T) {
 	var gotPath string
@@ -717,14 +698,8 @@ func TestHandleTargetProxy_A2A_ProxiesToAgent(t *testing.T) {
 	}
 }
 
-// --- rate limiting: rejected-before-upstream requests still count, and a
-// breached limit is enforced before the upstream is ever called ---
+// --- rate limiting happens before the upstream call ---
 
-// TestHandleTargetProxy_RateLimited_Returns429WithRetryAfter proves the
-// target proxy enforces the caller's group requestsPerMinute limit: the
-// first request within the window succeeds, the second is refused with
-// 429 and a Retry-After header, and the upstream is only ever called
-// once.
 func TestHandleTargetProxy_RateLimited_Returns429WithRetryAfter(t *testing.T) {
 	upstreamCalls := 0
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -770,15 +745,9 @@ func TestHandleTargetProxy_RateLimited_Returns429WithRetryAfter(t *testing.T) {
 	}
 }
 
-// --- accounting: a target request counts only against request-rate
-// counters, never token/cost, even for a JSON response shaped like a
-// usage-bearing one ---
+// --- a target request counts requests only, never tokens or cost ---
 
-// TestHandleTargetProxy_JSONResponse_OnlyRequestCounterMoves proves the
-// target proxy never tees or parses a response for usage accounting
-// (unlike native passthrough): a JSON body carrying usage-shaped fields
-// leaves the caller's token/cost counters untouched, while the
-// request-rate counter checkAndCount always increments still moves.
+// TestHandleTargetProxy_JSONResponse_OnlyRequestCounterMoves: the proxy never parses a reply for usage.
 func TestHandleTargetProxy_JSONResponse_OnlyRequestCounterMoves(t *testing.T) {
 	const respBody = `{"model":"gpt-native-x","usage":{"prompt_tokens":7,"completion_tokens":3}}`
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -834,19 +803,13 @@ func TestHandleTargetProxy_JSONResponse_OnlyRequestCounterMoves(t *testing.T) {
 		t.Errorf("user request/min counter = %d (ok=%v), want 1 — the request itself is still accounted", reqCount, ok)
 	}
 
-	// withTotalScope (handleTargetProxy, mcp_a2a.go) must have appended
-	// the synthetic total scope too (v0.2 data-layer task): counted like
-	// any other scope, still never token/cost-accounted here.
+	// The synthetic total scope is counted too.
 	totalReq, ok := gw.limiter.getCounter(totalScopeKind, totalScopeID, metricReq, windowMin, time.Now())
 	if !ok || totalReq != 1 {
 		t.Errorf("total request/min counter = %d (ok=%v), want 1", totalReq, ok)
 	}
 
-	// Feature A (v0.22): handleTargetProxy/proxyUpstream never wrap the
-	// request context with an attemptRecorder — an MCP/A2A target proxy
-	// attempt against the "openai" MCP server's own upstream must never be
-	// mistaken for provider traffic, even though a provider of the same
-	// name happens to be configured too.
+	// A target named like a provider must not count as provider traffic.
 	provAttempts, _ := gw.limiter.getCounter(kindProvider, "openai", metricProvAttempt, windowDay, time.Now())
 	if provAttempts != 0 {
 		t.Errorf("provider attempts/day = %d, want 0 — the MCP target proxy must never record provider accounting", provAttempts)
@@ -964,7 +927,7 @@ func TestNewGateway_TargetURLValidation(t *testing.T) {
 	}
 }
 
-// --- Feature B (v0.21): per-target request accounting ---
+// --- per-target request accounting ---
 
 func TestTargetScopeKind(t *testing.T) {
 	cases := []struct {
@@ -983,15 +946,9 @@ func TestTargetScopeKind(t *testing.T) {
 	}
 }
 
-// TestHandleTargetProxy_PerTargetCounters_AttributedAndCollisionSafe proves
-// handleTargetProxy attributes a proxied request to name's own per-target
-// scope (Feature B, v0.21) at every window countTargetRequest tracks
-// (min/hour/day/month), for both an MCP server and an A2A agent target,
-// AND that this never collides with a same-named user counter: both cases
-// deliberately name the target "alice" — identical to the calling user's
-// own name — so a bug that dropped kind from the counter key (windowKey,
-// limits.go) would show up as the user's own counters silently absorbing
-// the target's, or vice versa.
+// TestHandleTargetProxy_PerTargetCounters_AttributedAndCollisionSafe: MCP and agent targets count at min, hour,
+// day and month. The target is named "alice" like the calling user, so a counter key without kind would merge
+// them.
 func TestHandleTargetProxy_PerTargetCounters_AttributedAndCollisionSafe(t *testing.T) {
 	cases := []struct {
 		wantScopeKind string
@@ -1044,10 +1001,7 @@ func TestHandleTargetProxy_PerTargetCounters_AttributedAndCollisionSafe(t *testi
 				}
 			}
 
-			// Collision guard: the caller's own USER scope (kind="user")
-			// must stay independent of the TARGET scope above despite
-			// sharing the identical id string "alice" — proving kind, not
-			// id alone, is what makes a counter key unique.
+			// The user "alice" scope stays separate from the target "alice".
 			userReqMin, minOK := gw.limiter.getCounter("user", "alice", metricReq, windowMin, now)
 			if !minOK || userReqMin != 1 {
 				t.Errorf("user/alice req:min counter = %d (ok=%v), want 1 (its own scope, unaffected by the target scope of the same id)", userReqMin, minOK)
@@ -1060,7 +1014,7 @@ func TestHandleTargetProxy_PerTargetCounters_AttributedAndCollisionSafe(t *testi
 	}
 }
 
-// --- feat/target-health: passive recording via handleTargetProxy ---
+// --- passive target health via handleTargetProxy ---
 
 func newTargetHealthProxyConfig(mcpURL string) *Config {
 	cfg := CreateConfig()
@@ -1071,9 +1025,7 @@ func newTargetHealthProxyConfig(mcpURL string) *Config {
 	return cfg
 }
 
-// TestHandleTargetProxy_TargetHealth_200_RecordsHealthy proves an
-// ordinary successful proxy call records a healthy, "traffic"-sourced
-// observation.
+// TestHandleTargetProxy_TargetHealth_200_RecordsHealthy: recorded with source "traffic".
 func TestHandleTargetProxy_TargetHealth_200_RecordsHealthy(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
@@ -1103,9 +1055,7 @@ func TestHandleTargetProxy_TargetHealth_200_RecordsHealthy(t *testing.T) {
 	}
 }
 
-// TestHandleTargetProxy_TargetHealth_404_RecordsHealthy proves a 4xx
-// upstream response still counts as reachable — only 5xx (or an outright
-// failed attempt) is a failure.
+// TestHandleTargetProxy_TargetHealth_404_RecordsHealthy: 4xx means reachable.
 func TestHandleTargetProxy_TargetHealth_404_RecordsHealthy(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNotFound)
@@ -1129,8 +1079,6 @@ func TestHandleTargetProxy_TargetHealth_404_RecordsHealthy(t *testing.T) {
 	}
 }
 
-// TestHandleTargetProxy_TargetHealth_500_RecordsUnhealthy proves an
-// upstream 5xx is a failure, distinct from a 4xx above.
 func TestHandleTargetProxy_TargetHealth_500_RecordsUnhealthy(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusInternalServerError)
@@ -1158,9 +1106,6 @@ func TestHandleTargetProxy_TargetHealth_500_RecordsUnhealthy(t *testing.T) {
 	}
 }
 
-// TestHandleTargetProxy_TargetHealth_DeadUpstream_RecordsUnhealthy
-// proves an outright failed attempt (connection refused) is a failure,
-// exercising proxyResult's status=0/clientCanceled=false shape.
 func TestHandleTargetProxy_TargetHealth_DeadUpstream_RecordsUnhealthy(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {}))
 	deadURL := srv.URL
@@ -1184,11 +1129,7 @@ func TestHandleTargetProxy_TargetHealth_DeadUpstream_RecordsUnhealthy(t *testing
 	}
 }
 
-// TestHandleTargetProxy_TargetHealth_HangTripsWatchdog_RecordsUnhealthy
-// proves a stalled upstream that trips the idle-progress watchdog
-// (timeout.go) is recorded as a failure, not silently ignored — the
-// hang fixture mirrors TestHandlePassthrough_StalledUpstream_AbortedAtTimeout
-// (timeout_test.go).
+// TestHandleTargetProxy_TargetHealth_HangTripsWatchdog_RecordsUnhealthy: a watchdog timeout is a failure.
 func TestHandleTargetProxy_TargetHealth_HangTripsWatchdog_RecordsUnhealthy(t *testing.T) {
 	srv, release := newStallingServer(nil)
 	defer release()
@@ -1221,15 +1162,8 @@ func TestHandleTargetProxy_TargetHealth_HangTripsWatchdog_RecordsUnhealthy(t *te
 	}
 }
 
-// TestHandleTargetProxy_TargetHealth_ClientCanceled_RecordsNothing
-// proves a canceled CLIENT request records nothing at all — the target's
-// own health stays "unknown", not "unhealthy", since the client hanging
-// up says nothing about the target. F6, feat/target-health review: uses
-// a channel handshake (cancel only once the handler has genuinely been
-// reached, then release it) instead of a 30ms-cancel-vs-200ms-sleep
-// wall-clock margin, which left no slack under load and could either
-// cancel before the request reached the handler or fail to prove the
-// cancel raced a still-in-flight request.
+// TestHandleTargetProxy_TargetHealth_ClientCanceled_RecordsNothing: a client hang-up says nothing about the
+// target. The handshake cancels only after the handler was reached.
 func TestHandleTargetProxy_TargetHealth_ClientCanceled_RecordsNothing(t *testing.T) {
 	reached := make(chan struct{})
 	release := make(chan struct{})
@@ -1238,10 +1172,7 @@ func TestHandleTargetProxy_TargetHealth_ClientCanceled_RecordsNothing(t *testing
 		<-release
 		w.WriteHeader(http.StatusOK)
 	}))
-	// Registered in this order so t.Cleanup's LIFO order unblocks the
-	// handler (closing release) BEFORE srv.Close runs — see
-	// TestMaybeSweepTargetHealth_ConcurrentTriggers_SingleFlight's own
-	// comment (target_health_test.go) for the identical reasoning.
+	// t.Cleanup is LIFO: release closes before srv.Close, which waits for open requests.
 	t.Cleanup(srv.Close)
 	t.Cleanup(func() { close(release) })
 
@@ -1272,9 +1203,8 @@ func TestHandleTargetProxy_TargetHealth_ClientCanceled_RecordsNothing(t *testing
 	}
 }
 
-// TestHandleTargetProxy_TargetHealth_A2A_UsesAgentKind proves an A2A
-// target proxy call records under targetKindAgent, independent of an MCP
-// server sharing the same name.
+// TestHandleTargetProxy_TargetHealth_A2A_UsesAgentKind: recorded under targetKindAgent, apart from an MCP server
+// of the same name.
 func TestHandleTargetProxy_TargetHealth_A2A_UsesAgentKind(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusOK)
@@ -1306,11 +1236,8 @@ func TestHandleTargetProxy_TargetHealth_A2A_UsesAgentKind(t *testing.T) {
 
 // --- target x caller ---
 
-// TestHandleTargetProxy_CountsTargetCaller_OnlyWithAdminStats proves
-// handleTargetProxy threads the authenticated caller's own name
-// (u.name) into countTargetRequestBy — a proxied MCP request must move
-// targetCallerScopeID("mcp", "alpha", "alice")'s own req counter when
-// admin stats are on, and must not when they are off.
+// TestHandleTargetProxy_CountsTargetCaller_OnlyWithAdminStats: the caller is counted on the target only with
+// admin stats on.
 func TestHandleTargetProxy_CountsTargetCaller_OnlyWithAdminStats(t *testing.T) {
 	for _, adminOn := range []bool{false, true} {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

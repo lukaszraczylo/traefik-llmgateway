@@ -14,7 +14,6 @@ import (
 	"time"
 )
 
-// fakeResp builds a canned response for retryPolicy.do tests.
 func fakeResp(status int, hdr http.Header) *http.Response {
 	if hdr == nil {
 		hdr = http.Header{}
@@ -22,20 +21,14 @@ func fakeResp(status int, hdr http.Header) *http.Response {
 	return &http.Response{StatusCode: status, Header: hdr, Body: io.NopCloser(strings.NewReader("body"))}
 }
 
-// retryAfterResp builds a fakeResp carrying a Retry-After header set to
-// the raw value given — deliberately untyped (a caller passes a bogus
-// or negative string too) so waitBefore's parsing branches can be
-// exercised directly.
+// retryAfterResp builds a response with the raw Retry-After value, which may be bogus or negative.
 func retryAfterResp(status int, retryAfter string) *http.Response {
 	h := http.Header{}
 	h.Set("Retry-After", retryAfter)
 	return fakeResp(status, h)
 }
 
-// spyWait returns a waitFn that records every requested duration
-// instead of actually waiting, and always reports the wait completed
-// (true), so retry-wait tests run instantly and can assert on the exact
-// durations retryPolicy.do computed.
+// spyWait records each requested duration, does not wait, and returns true.
 func spyWait(waits *[]time.Duration) func(context.Context, time.Duration) bool {
 	return func(_ context.Context, d time.Duration) bool {
 		*waits = append(*waits, d)
@@ -43,16 +36,8 @@ func spyWait(waits *[]time.Duration) func(context.Context, time.Duration) bool {
 	}
 }
 
-// withoutRetryJitter pins retryJitterFn to the identity for one test and
-// restores it on cleanup. do() applies jitter ON TOP OF waitBefore's
-// ladder (retry.go, security audit run-1), so a test asserting the EXACT
-// ladder values neutralises the randomness here rather than loosening its
-// assertions into a range — the ladder contract is still pinned exactly,
-// and the jitter itself is pinned separately by
-// TestRetryPolicy_Do_JitterStaysWithinHalfToFullBackoff.
-//
-// Safe as a package-var swap because no test in this file calls
-// t.Parallel(); if one ever does, it must not use this helper.
+// withoutRetryJitter makes retryJitterFn the identity for one test, so that exact backoff values can be
+// asserted. It swaps a package variable: do not use it in a parallel test.
 func withoutRetryJitter(t *testing.T) {
 	t.Helper()
 	prev := retryJitterFn
@@ -60,9 +45,7 @@ func withoutRetryJitter(t *testing.T) {
 	t.Cleanup(func() { retryJitterFn = prev })
 }
 
-// callSequence returns a call func for retryPolicy.do that returns
-// results[i] on its i-th invocation (0-indexed), and counts invocations
-// into calls.
+// callSequence returns a call func that yields results[i] on call i and counts calls.
 func callSequence(calls *int32, results ...func() (*http.Response, error)) func() (*http.Response, error) {
 	return func() (*http.Response, error) {
 		n := int(atomic.AddInt32(calls, 1)) - 1
@@ -73,10 +56,6 @@ func callSequence(calls *int32, results ...func() (*http.Response, error)) func(
 	}
 }
 
-// TestIsTransient covers the transience classification retryPolicy.do
-// relies on: net errors (wrapping errUpstream) and HTTP 429/5xx are
-// transient; a successful or non-429 4xx status, a context
-// cancellation/deadline error, and a request-build failure, are not.
 func TestIsTransient(t *testing.T) {
 	tests := []struct {
 		resp *http.Response
@@ -104,13 +83,7 @@ func TestIsTransient(t *testing.T) {
 	}
 }
 
-// TestNewRetryPolicy_Disabled asserts the zero-value RetryConfig (the
-// v0.1-preserving default) produces a policy with enabled=false and no
-// validation error, even though Attempts/Backoff are left at their zero
-// values, and that it always carries a non-nil waitFn (totalTries()
-// never needs one, but do() calls p.waitFn only when a retry is
-// warranted, so a nil waitFn would only panic on a path this policy
-// shape never takes — still, newRetryPolicy always sets one).
+// TestNewRetryPolicy_Disabled: the zero RetryConfig gives a disabled policy without a validation error.
 func TestNewRetryPolicy_Disabled(t *testing.T) {
 	p, err := newRetryPolicy(RetryConfig{})
 	if err != nil {
@@ -130,9 +103,7 @@ func TestNewRetryPolicy_Disabled(t *testing.T) {
 	}
 }
 
-// TestNewRetryPolicy_Defaults asserts Enabled=true with Attempts/Backoff
-// left unset applies the spec defaults: 1 retry (two tries total, not
-// one) and 250ms backoff.
+// TestNewRetryPolicy_Defaults: Enabled alone means 1 retry (2 tries) and 250ms backoff.
 func TestNewRetryPolicy_Defaults(t *testing.T) {
 	p, err := newRetryPolicy(RetryConfig{Enabled: true})
 	if err != nil {
@@ -155,9 +126,7 @@ func TestNewRetryPolicy_Defaults(t *testing.T) {
 	}
 }
 
-// TestNewRetryPolicy_ValidatesAttempts covers the 1..3 range —
-// Attempts counts retries after the first try, so this range means
-// "1..3 retries", not "1..3 tries".
+// Attempts counts retries after the first try, so 1..3 means up to 4 tries.
 func TestNewRetryPolicy_ValidatesAttempts(t *testing.T) {
 	tests := []struct {
 		name    string
@@ -181,9 +150,6 @@ func TestNewRetryPolicy_ValidatesAttempts(t *testing.T) {
 	}
 }
 
-// TestNewRetryPolicy_ValidatesBackoff covers backoff parsing: an
-// unparseable duration string is a config error; a valid one is used
-// verbatim (not defaulted).
 func TestNewRetryPolicy_ValidatesBackoff(t *testing.T) {
 	if _, err := newRetryPolicy(RetryConfig{Enabled: true, Backoff: "not-a-duration"}); err == nil {
 		t.Fatal("newRetryPolicy: want error for unparseable backoff, got nil")
@@ -197,10 +163,7 @@ func TestNewRetryPolicy_ValidatesBackoff(t *testing.T) {
 	}
 }
 
-// TestRetryPolicy_TotalTries pins totalTries()'s retries-to-tries
-// conversion directly, including the defensive clamp on a malformed
-// attempts value (0 or negative) reachable only by constructing a
-// *retryPolicy by hand rather than through newRetryPolicy.
+// TestRetryPolicy_TotalTries includes the clamp for a hand-built policy with attempts 0 or less.
 func TestRetryPolicy_TotalTries(t *testing.T) {
 	tests := []struct {
 		policy *retryPolicy
@@ -224,12 +187,8 @@ func TestRetryPolicy_TotalTries(t *testing.T) {
 	}
 }
 
-// TestRetryPolicy_Do_MalformedAttempts_NeverReturnsNilNil proves the
-// totalTries() clamp keeps do's loop from ever skipping call() entirely:
-// a hand-built policy with an out-of-range attempts value (impossible
-// through newRetryPolicy, but not impossible through a direct struct
-// literal) must still make at least one real attempt, never returning
-// the disallowed (nil, nil) shape.
+// TestRetryPolicy_Do_MalformedAttempts_NeverReturnsNilNil: an out-of-range attempts value must still make one
+// call, never return (nil, nil).
 func TestRetryPolicy_Do_MalformedAttempts_NeverReturnsNilNil(t *testing.T) {
 	var calls int32
 	p := &retryPolicy{enabled: true, attempts: -1, backoff: time.Millisecond, waitFn: spyWait(&[]time.Duration{})}
@@ -244,10 +203,7 @@ func TestRetryPolicy_Do_MalformedAttempts_NeverReturnsNilNil(t *testing.T) {
 	}
 }
 
-// TestRetryPolicy_Do_EnabledDefaults_ExactlyOneRetry is the ruling's own
-// acceptance case: retry:{enabled:true} with every other field left at
-// its default must perform exactly one retry (two tries total), not
-// zero — the bug the controller's review caught.
+// TestRetryPolicy_Do_EnabledDefaults_ExactlyOneRetry: retry {enabled: true} retries once, not zero times.
 func TestRetryPolicy_Do_EnabledDefaults_ExactlyOneRetry(t *testing.T) {
 	p, err := newRetryPolicy(RetryConfig{Enabled: true})
 	if err != nil {
@@ -276,10 +232,6 @@ func TestRetryPolicy_Do_EnabledDefaults_ExactlyOneRetry(t *testing.T) {
 	}
 }
 
-// TestRetryPolicy_Do_EnabledDefaults_CapsAtTwoTotalTries is the same
-// default-config case against an upstream that never succeeds: it must
-// stop at 2 total tries (1 initial + 1 default retry), not loop forever
-// and not stop at 1.
 func TestRetryPolicy_Do_EnabledDefaults_CapsAtTwoTotalTries(t *testing.T) {
 	p, err := newRetryPolicy(RetryConfig{Enabled: true})
 	if err != nil {
@@ -301,11 +253,6 @@ func TestRetryPolicy_Do_EnabledDefaults_CapsAtTwoTotalTries(t *testing.T) {
 	}
 }
 
-// TestRetryPolicy_Do_RetriesOnTransientThenSucceeds covers the brief's
-// three canonical transient-then-success cases: 503, a raw network error
-// (connection reset), and 429 with a qualifying Retry-After header. Each
-// uses attempts:1 (one retry allowed) and retries exactly once, waits
-// the expected duration, and returns the second attempt's success.
 func TestRetryPolicy_Do_RetriesOnTransientThenSucceeds(t *testing.T) {
 	withoutRetryJitter(t)
 	tests := []struct {
@@ -357,9 +304,6 @@ func TestRetryPolicy_Do_RetriesOnTransientThenSucceeds(t *testing.T) {
 	}
 }
 
-// TestRetryPolicy_WaitBefore_RetryAfterHandling: a 429 with whole, non-negative Retry-After seconds is
-// honoured, clamped to maxRetryAfterWait, and reports fromRetryAfter. Anything else uses exponential backoff.
-// maxRetryWait caps only the gateway's own wait, and clamping never shortens one.
 func TestRetryPolicy_WaitBefore_RetryAfterHandling(t *testing.T) {
 	p := &retryPolicy{backoff: 100 * time.Millisecond}
 	backoffFallback := 100 * time.Millisecond // attempt=1: backoff * 2^0
@@ -391,8 +335,6 @@ func TestRetryPolicy_WaitBefore_RetryAfterHandling(t *testing.T) {
 	}
 }
 
-// TestRetryPolicy_Do_JitterNotAppliedToRetryAfter: jitter could retry sooner than the upstream asked, so it
-// applies only to the backoff ladder.
 func TestRetryPolicy_Do_JitterNotAppliedToRetryAfter(t *testing.T) {
 	const retryAfterSeconds = "4"
 	for range 32 {
@@ -418,9 +360,6 @@ func TestRetryPolicy_Do_JitterNotAppliedToRetryAfter(t *testing.T) {
 	}
 }
 
-// TestRetryPolicy_Do_NonTransientStatus_NoRetry asserts a 400 response
-// (not 429, not 5xx) is returned as-is on the first attempt, with no
-// retry and no wait.
 func TestRetryPolicy_Do_NonTransientStatus_NoRetry(t *testing.T) {
 	var calls int32
 	var waits []time.Duration
@@ -442,9 +381,6 @@ func TestRetryPolicy_Do_NonTransientStatus_NoRetry(t *testing.T) {
 	}
 }
 
-// TestRetryPolicy_Do_DisabledPolicy_NoRetry asserts an enabled=false
-// policy (the v0.1-preserving default shape) tries exactly once even on
-// a transient failure.
 func TestRetryPolicy_Do_DisabledPolicy_NoRetry(t *testing.T) {
 	var calls int32
 	p := &retryPolicy{enabled: false, waitFn: func(context.Context, time.Duration) bool {
@@ -465,10 +401,7 @@ func TestRetryPolicy_Do_DisabledPolicy_NoRetry(t *testing.T) {
 	}
 }
 
-// TestRetryPolicy_Do_NilPolicy_NoRetry asserts a nil *retryPolicy — the
-// shape every adapter constructed by v0.1's plain constructors has, since
-// they never set the retry field — behaves identically to an explicitly
-// disabled one: exactly one attempt, no panic.
+// TestRetryPolicy_Do_NilPolicy_NoRetry: adapters from the plain constructors have a nil policy.
 func TestRetryPolicy_Do_NilPolicy_NoRetry(t *testing.T) {
 	var calls int32
 	var p *retryPolicy
@@ -486,10 +419,6 @@ func TestRetryPolicy_Do_NilPolicy_NoRetry(t *testing.T) {
 	}
 }
 
-// TestRetryPolicy_Do_AttemptsCap asserts a policy that never sees
-// success stops after exactly p.attempts+1 total tries (attempts
-// retries after the first), waiting p.attempts times with exponential
-// backoff, capped at maxRetryWait.
 func TestRetryPolicy_Do_AttemptsCap(t *testing.T) {
 	withoutRetryJitter(t)
 	var calls int32
@@ -521,8 +450,6 @@ func TestRetryPolicy_Do_AttemptsCap(t *testing.T) {
 	}
 }
 
-// TestRetryPolicy_Do_BackoffCappedAtMaxWait asserts a backoff whose
-// exponential growth would exceed maxRetryWait is clamped to it.
 func TestRetryPolicy_Do_BackoffCappedAtMaxWait(t *testing.T) {
 	var calls int32
 	var waits []time.Duration
@@ -542,14 +469,8 @@ func TestRetryPolicy_Do_BackoffCappedAtMaxWait(t *testing.T) {
 	}
 }
 
-// TestRetryPolicy_Do_JitterStaysWithinHalfToFullBackoff pins the jitter
-// do() applies on top of waitBefore's ladder (security audit run-1).
-// Deterministic backoff made every request that failed at the same
-// instant retry in lockstep against the same upstream — the synchronized
-// retry shape that turns one upstream blip into a self-sustaining herd.
-// Equal jitter keeps each wait within [d/2, d]: never zero, so it can
-// never collapse into an immediate retry, and never longer than the
-// ladder value it is spreading.
+// TestRetryPolicy_Do_JitterStaysWithinHalfToFullBackoff: equal jitter keeps each wait in [d/2, d], so requests
+// that failed together do not retry in step.
 func TestRetryPolicy_Do_JitterStaysWithinHalfToFullBackoff(t *testing.T) {
 	const backoff = time.Second
 	seen := make([]time.Duration, 0, 32)
@@ -573,8 +494,7 @@ func TestRetryPolicy_Do_JitterStaysWithinHalfToFullBackoff(t *testing.T) {
 		seen = append(seen, waits[0])
 	}
 
-	// Assert the spread actually exists before concluding jitter works:
-	// an identity jitter would satisfy every bound check above.
+	// An identity jitter would pass the bounds, so also require spread.
 	allEqual := true
 	for _, w := range seen {
 		if w != seen[0] {
@@ -661,9 +581,7 @@ func TestRetryPolicy_Do_CtxCanceledDuringWait_ReturnsCtxErrNotDrainedResp(t *tes
 	}
 }
 
-// trackingReadCloser wraps an io.Reader with a Close method and an EOF
-// hook, for asserting a retried-away response body was both drained
-// (read to EOF) and closed — not just closed with data left unread.
+// trackingReadCloser records whether a body was read to EOF and closed.
 type trackingReadCloser struct {
 	io.Reader
 	onClose func()
@@ -683,10 +601,8 @@ func (c *trackingReadCloser) Close() error {
 	return nil
 }
 
-// TestRetryPolicy_Do_ClosesFailedAttemptBody asserts a retried-away
-// response's body is both drained to EOF and closed before the next
-// attempt, so the underlying connection is eligible for reuse instead of
-// being forced closed by an un-drained body.
+// TestRetryPolicy_Do_ClosesFailedAttemptBody: a retried response must be drained and closed, so that the
+// connection can be reused.
 func TestRetryPolicy_Do_ClosesFailedAttemptBody(t *testing.T) {
 	var calls int32
 	var waits []time.Duration
@@ -716,11 +632,7 @@ func TestRetryPolicy_Do_ClosesFailedAttemptBody(t *testing.T) {
 	}
 }
 
-// TestUpstreamJSON_RequestBuildFailure_NotRetried proves a failure to
-// build the outgoing *http.Request (an invalid method, here) is
-// classified non-transient and never retried — retrying an identically
-// malformed request would only waste attempts on a guaranteed repeat
-// failure.
+// TestUpstreamJSON_RequestBuildFailure_NotRetried: a request that cannot be built fails the same way every time.
 func TestUpstreamJSON_RequestBuildFailure_NotRetried(t *testing.T) {
 	p := &retryPolicy{enabled: true, attempts: 3, backoff: time.Millisecond, waitFn: func(context.Context, time.Duration) bool {
 		t.Error("waitFn called: a request-build failure must not be retried")
@@ -739,10 +651,6 @@ func TestUpstreamJSON_RequestBuildFailure_NotRetried(t *testing.T) {
 	}
 }
 
-// TestBuildAdapters_WiresRetryPolicyFromConfig asserts buildAdapters
-// derives a *retryPolicy from cfg.Retry and attaches it to every
-// constructed adapter, and that an invalid Retry config fails
-// construction the same way any other bad ProviderConfig does.
 func TestBuildAdapters_WiresRetryPolicyFromConfig(t *testing.T) {
 	cfg := CreateConfig()
 	cfg.Providers = map[string]*ProviderConfig{"p1": {Type: "openai", APIKey: "k"}}
@@ -767,9 +675,6 @@ func TestBuildAdapters_WiresRetryPolicyFromConfig(t *testing.T) {
 	}
 }
 
-// TestBuildAdapters_InvalidRetryConfig_ReturnsError asserts an
-// out-of-range Retry.Attempts fails buildAdapters the same way any other
-// invalid config value does.
 func TestBuildAdapters_InvalidRetryConfig_ReturnsError(t *testing.T) {
 	cfg := CreateConfig()
 	cfg.Providers = map[string]*ProviderConfig{"p1": {Type: "openai", APIKey: "k"}}
@@ -780,10 +685,7 @@ func TestBuildAdapters_InvalidRetryConfig_ReturnsError(t *testing.T) {
 	}
 }
 
-// TestNewGateway_RetryDisabledByDefault_Unwired asserts a Config that
-// never sets Retry at all — every v0.1 config — produces adapters whose
-// retry field is a disabled (not necessarily nil, but enabled=false)
-// policy, matching v0.1's always-one-attempt behavior.
+// TestNewGateway_RetryDisabledByDefault_Unwired: without Retry config every adapter makes one attempt.
 func TestNewGateway_RetryDisabledByDefault_Unwired(t *testing.T) {
 	cfg := CreateConfig()
 	cfg.Providers = map[string]*ProviderConfig{"openai": {Type: "openai", APIKey: "k"}}
@@ -802,12 +704,7 @@ func TestNewGateway_RetryDisabledByDefault_Unwired(t *testing.T) {
 	}
 }
 
-// TestRetryConfig_JSONDecode_WiresIntoGateway proves RetryConfig decodes
-// correctly off the wire (JSON — Traefik's YAML dynamic config decodes
-// to the same shape, per repository_test.go's own note) and that
-// newGateway builds a policy reflecting exactly what was decoded:
-// attempts=2 means 2 retries (3 total tries), not the literal number of
-// tries.
+// TestRetryConfig_JSONDecode_WiresIntoGateway: attempts 2 from JSON means 3 tries.
 func TestRetryConfig_JSONDecode_WiresIntoGateway(t *testing.T) {
 	cfg := CreateConfig()
 	blob := `{"providers":{"openai":{"type":"openai","apiKey":"k"}},
@@ -840,12 +737,8 @@ func TestRetryConfig_JSONDecode_WiresIntoGateway(t *testing.T) {
 	}
 }
 
-// ---- adapter-level wiring tests (stream-initiation path) ----
+// ---- adapter wiring ----
 
-// TestOpenAIAdapter_ChatCompletion_NonStream_RetriedOnTransientFailure
-// proves upstreamJSON's retry covers a non-streaming chatCompletion call
-// end to end: the client sees only the second (successful) response, and
-// the upstream received exactly two requests.
 func TestOpenAIAdapter_ChatCompletion_NonStream_RetriedOnTransientFailure(t *testing.T) {
 	const okBody = `{"id":"chatcmpl-1","choices":[{"message":{"role":"assistant","content":"hi"}}],"usage":{"prompt_tokens":1,"completion_tokens":2}}`
 	var calls int32
@@ -882,10 +775,6 @@ func TestOpenAIAdapter_ChatCompletion_NonStream_RetriedOnTransientFailure(t *tes
 	}
 }
 
-// TestOpenAIAdapter_ChatCompletion_Stream_RetriedBeforeFirstChunk proves
-// a streaming request whose first upstream exchange fails (before any
-// SSE chunk exists) is retried, and the client receives only the
-// successful stream — no trace of the failed first attempt.
 func TestOpenAIAdapter_ChatCompletion_Stream_RetriedBeforeFirstChunk(t *testing.T) {
 	var calls int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -928,11 +817,7 @@ func TestOpenAIAdapter_ChatCompletion_Stream_RetriedBeforeFirstChunk(t *testing.
 	}
 }
 
-// TestOpenAIAdapter_ChatCompletion_Stream_MidDeathNotRetried proves a
-// stream that dies after already forwarding a chunk is NOT retried: the
-// client keeps the partial data it already received (proving those bytes
-// were forwarded), chatCompletion returns an error, and the upstream saw
-// exactly one request.
+// TestOpenAIAdapter_ChatCompletion_Stream_MidDeathNotRetried: no retry after a chunk reached the client.
 func TestOpenAIAdapter_ChatCompletion_Stream_MidDeathNotRetried(t *testing.T) {
 	var calls int32
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -943,10 +828,7 @@ func TestOpenAIAdapter_ChatCompletion_Stream_MidDeathNotRetried(t *testing.T) {
 		_, _ = fmt.Fprintf(w, "data: %s\n\n", streamFrames[0])
 		fl.Flush()
 
-		// t.Error (not t.Fatal) — this handler runs on its own goroutine,
-		// spawned by net/http's server; t.FailNow (which t.Fatal calls)
-		// is documented to be safe only from the goroutine running the
-		// test function itself.
+		// t.Error, not t.Fatal: this handler runs on a server goroutine.
 		hj, ok := w.(http.Hijacker)
 		if !ok {
 			t.Error("ResponseWriter does not support Hijacker")
@@ -983,11 +865,8 @@ func TestOpenAIAdapter_ChatCompletion_Stream_MidDeathNotRetried(t *testing.T) {
 	}
 }
 
-// TestRetryPolicy_Do_AttemptRecorder_FiresOncePerAttempt proves
-// attempt-accounting (Feature A, v0.22 — see do's own doc comment and
-// limits.go's recordProviderAttempt): a request retried twice before
-// succeeding reports THREE attempts to ctx's attemptRecorder, not one —
-// each with that specific attempt's own resp, in call order.
+// TestRetryPolicy_Do_AttemptRecorder_FiresOncePerAttempt: ctx's attemptRecorder sees every attempt with its own
+// response, for provider accounting.
 func TestRetryPolicy_Do_AttemptRecorder_FiresOncePerAttempt(t *testing.T) {
 	var calls int32
 	p := &retryPolicy{enabled: true, attempts: 2, backoff: time.Millisecond, waitFn: spyWait(&[]time.Duration{})}
@@ -1024,10 +903,8 @@ func TestRetryPolicy_Do_AttemptRecorder_FiresOncePerAttempt(t *testing.T) {
 	}
 }
 
-// TestRetryPolicy_Do_NoAttemptRecorderInContext_NoPanic proves the common
-// case — a ctx that never called withAttemptRecorder, e.g. registry.go's
-// discovery listModels calls or the MCP/A2A target proxy — is a silent
-// no-op, not a nil-func-call panic.
+// TestRetryPolicy_Do_NoAttemptRecorderInContext_NoPanic: a ctx without withAttemptRecorder (discovery, MCP and
+// A2A proxy) is fine.
 func TestRetryPolicy_Do_NoAttemptRecorderInContext_NoPanic(t *testing.T) {
 	p := &retryPolicy{enabled: true, attempts: 1, backoff: time.Millisecond, waitFn: spyWait(&[]time.Duration{})}
 	call := func() (*http.Response, error) { return fakeResp(http.StatusOK, nil), nil }
@@ -1041,8 +918,6 @@ func TestRetryPolicy_Do_NoAttemptRecorderInContext_NoPanic(t *testing.T) {
 	}
 }
 
-// TestNewRetryPolicy_RejectsNonPositiveBackoff pins that a zero or
-// negative backoff is a config error, not a silent no-wait retry.
 func TestNewRetryPolicy_RejectsNonPositiveBackoff(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
@@ -1065,8 +940,7 @@ func TestNewRetryPolicy_RejectsNonPositiveBackoff(t *testing.T) {
 	}
 }
 
-// TestRetryPolicy_WaitBeforeLargeBackoffCapped pins that a backoff at or
-// above the cap returns the cap for every attempt, without overflowing.
+// TestRetryPolicy_WaitBeforeLargeBackoffCapped: a huge backoff returns the cap without overflowing.
 func TestRetryPolicy_WaitBeforeLargeBackoffCapped(t *testing.T) {
 	t.Parallel()
 	tests := []struct {

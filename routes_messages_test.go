@@ -14,9 +14,7 @@ import (
 	"time"
 )
 
-// newMessagesRequest builds a POST /v1/messages request, JSON-encoding
-// body. authHeader/authValue let a test choose which credential header to
-// send; authHeader == "" sends no credential at all.
+// newMessagesRequest builds a POST /v1/messages request. authHeader "" sends no credential.
 func newMessagesRequest(t *testing.T, body map[string]any, authHeader, authValue string) *http.Request {
 	t.Helper()
 	b, err := json.Marshal(body)
@@ -30,11 +28,8 @@ func newMessagesRequest(t *testing.T, body map[string]any, authHeader, authValue
 	return req
 }
 
-// newMessagesTestGateway builds a *Gateway wired with an "anthropic"
-// provider pointed at anthropicURL (skipped when "") and an "openai"
-// provider pointed at openaiURL (skipped when ""), one permissive
-// "default" group, and one inline user "alice" — the shared fixture
-// every handleMessages test below starts from.
+// newMessagesTestGateway builds a Gateway with "anthropic" and "openai" providers (each skipped when its URL is
+// ""), one open group and user "alice".
 func newMessagesTestGateway(t *testing.T, anthropicURL, openaiURL string) *Gateway {
 	t.Helper()
 	cfg := CreateConfig()
@@ -59,17 +54,8 @@ func newMessagesTestGateway(t *testing.T, anthropicURL, openaiURL string) *Gatew
 	return gw
 }
 
-// TestHandleMessages_AnthropicProvider_Passthrough proves a /v1/messages
-// request resolved to an anthropic-type provider is forwarded to that
-// provider's own Messages endpoint UNTRANSLATED (brief: "pass through, no
-// translation of the message body") and its response copied back to the
-// client with every field preserved except "model", which is rewritten to
-// the client's own requested alias (item 4 fix, 2026-08-22 review: a
-// routing rewrite, not message-body translation — every OTHER field,
-// including ones this translator does not itself know about, survives
-// unchanged), while still authenticating upstream, forwarding the
-// anthropic-beta header (item 5), billing prompt-cache tokens (item 6),
-// and accounting usage exactly like every other route.
+// TestHandleMessages_AnthropicProvider_Passthrough: an anthropic provider gets the body untranslated with auth
+// and anthropic-beta; only "model" is rewritten to the client's alias, and prompt-cache tokens are billed.
 func TestHandleMessages_AnthropicProvider_Passthrough(t *testing.T) {
 	const anthResp = `{"id":"msg_01ABC","type":"message","role":"assistant","content":[{"type":"text","text":"hi there"}],"model":"claude-real","stop_reason":"end_turn","stop_sequence":null,"usage":{"input_tokens":12,"output_tokens":6,"cache_creation_input_tokens":100,"cache_read_input_tokens":50}}`
 
@@ -110,8 +96,7 @@ func TestHandleMessages_AnthropicProvider_Passthrough(t *testing.T) {
 	if got["model"] != "claude-test" {
 		t.Errorf(`response["model"] = %v, want "claude-test" (the client's requested alias echoed back, item 4 fix — not the upstream's real model id)`, got["model"])
 	}
-	// Every other field must survive the passthrough unchanged, including
-	// ones this gateway does not itself interpret (stop_sequence).
+	// Unknown fields such as stop_sequence survive.
 	if got["id"] != "msg_01ABC" || got["role"] != "assistant" || got["stop_reason"] != "end_turn" {
 		t.Errorf("response id/role/stop_reason = %v/%v/%v, want the upstream's own values preserved", got["id"], got["role"], got["stop_reason"])
 	}
@@ -142,8 +127,7 @@ func TestHandleMessages_AnthropicProvider_Passthrough(t *testing.T) {
 		t.Error("upstream request carries gatewayAliasKey; must never reach an upstream provider")
 	}
 
-	// 12 input + 100 cache-creation + 50 cache-read (item 6 fix): all
-	// three fold into the billed prompt count, not just fresh input.
+	// 12 input + 100 cache creation + 50 cache read are all billed as prompt.
 	tokIn, ok := gw.limiter.getCounter("user", "alice", metricTokIn, windowDay, time.Now())
 	if !ok || tokIn != 162 {
 		t.Errorf("user tokin/day counter = %d (ok=%v), want 162 (12 input + 100 cache-creation + 50 cache-read)", tokIn, ok)
@@ -154,12 +138,6 @@ func TestHandleMessages_AnthropicProvider_Passthrough(t *testing.T) {
 	}
 }
 
-// TestHandleMessages_OpenAIProvider_TranslatesBothDirections proves a
-// /v1/messages request resolved to an openai-type provider is translated
-// to OpenAI's chat-completion shape going out (Anthropic's top-level
-// "system" field folded into a role:"system" message) and the upstream's
-// OpenAI-shaped response translated back to Anthropic's Messages shape
-// coming back, with usage accounted from the translated numbers.
 func TestHandleMessages_OpenAIProvider_TranslatesBothDirections(t *testing.T) {
 	const oaiResp = `{"id":"chatcmpl-99","object":"chat.completion","model":"gpt-real","choices":[{"index":0,"message":{"role":"assistant","content":"hi there"},"finish_reason":"stop"}],"usage":{"prompt_tokens":8,"completion_tokens":4}}`
 
@@ -242,11 +220,8 @@ func TestHandleMessages_OpenAIProvider_TranslatesBothDirections(t *testing.T) {
 	}
 }
 
-// TestHandleMessages_Auth table-drives the three credential cases the
-// brief calls out explicitly: x-api-key authenticates, Authorization:
-// Bearer authenticates, and a bad key gets a 401 in ANTHROPIC error
-// shape ({"type":"error","error":{"type":...}}), not OpenAI's
-// ({"error":{...}}).
+// TestHandleMessages_Auth: x-api-key and Bearer both work, and a bad key gets a 401 in the Anthropic error
+// shape.
 func TestHandleMessages_Auth(t *testing.T) {
 	const anthResp = `{"id":"msg_1","type":"message","role":"assistant","content":[{"type":"text","text":"ok"}],"model":"claude-real","stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":1}}`
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -299,14 +274,8 @@ func TestHandleMessages_Auth(t *testing.T) {
 	}
 }
 
-// TestHandleMessages_NullStream_IsNotStreaming is the regression for F7
-// (2026-08-23 review): isStreamingRequested's item-9 fix ("anything not
-// the literal false is streaming") had the side effect of also
-// rejecting "stream": null, since a bare v != false comparison treats a
-// JSON null (decoded as a Go nil interface) as "present and not false".
-// An SDK that serializes an unset optional field as explicit null must
-// still get an ordinary, successful non-streaming response, not a false
-// -positive 400.
+// TestHandleMessages_NullStream_IsNotStreaming: "stream": null is non-streaming, not a 400, because SDKs send
+// null for unset fields.
 func TestHandleMessages_NullStream_IsNotStreaming(t *testing.T) {
 	const anthResp = `{"id":"msg_1","type":"message","role":"assistant","content":[{"type":"text","text":"ok"}],"model":"claude-real","stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":1}}`
 	called := false
@@ -332,11 +301,8 @@ func TestHandleMessages_NullStream_IsNotStreaming(t *testing.T) {
 	}
 }
 
-// TestHandleMessages_RateLimited_Returns429 proves this route enforces
-// the caller's group/user requestsPerMinute limit exactly like
-// routes_unified.go's runUnified: a second request past the limit is
-// refused before any upstream call, carries a Retry-After header, and
-// only the first, successful request's usage is accounted.
+// TestHandleMessages_RateLimited_Returns429: the refused request reaches no upstream, carries Retry-After and is
+// not billed.
 func TestHandleMessages_RateLimited_Returns429(t *testing.T) {
 	upstreamCalls := 0
 	const anthResp = `{"id":"msg_1","type":"message","role":"assistant","content":[{"type":"text","text":"ok"}],"model":"claude-real","stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":1}}`
@@ -384,11 +350,7 @@ func TestHandleMessages_RateLimited_Returns429(t *testing.T) {
 		t.Errorf("upstream called %d times, want 1 (second request refused before any upstream call)", upstreamCalls)
 	}
 
-	// Envelope-shape assertion (item 8 fix, 2026-08-22 review): now that
-	// admitRequestForRoute threads an envelopeWriter through
-	// (routes_unified.go's writeLimitViolationEnvelope), a 429 on this
-	// route must answer in Anthropic's shape like every other error this
-	// route produces, not OpenAI's flat one.
+	// The 429 uses the Anthropic error shape.
 	var got map[string]any
 	if err := json.Unmarshal(rec2.Body.Bytes(), &got); err != nil {
 		t.Fatalf("decode 429 body: %v", err)
@@ -410,14 +372,7 @@ func TestHandleMessages_RateLimited_Returns429(t *testing.T) {
 	}
 }
 
-// TestHandleMessages_RateLimited_RecordsRateLimitEvent proves a
-// /v1/messages 429 is recorded to GET /admin/api/events (F3 hook 1, v0.3
-// dashboard task) exactly like every other metered route: handleMessages
-// switched from the route-blind admitRequest to admitRequestForRoute
-// (routes_unified.go) with routeMessages, so recordLimitEvent now runs
-// on this route's own rejection path too. Mirrors
-// events_test.go's TestAdminEvents_RateLimitEvent, scoped to this
-// route's own Anthropic-shaped request/response.
+// TestHandleMessages_RateLimited_RecordsRateLimitEvent: a 429 on this route appears in GET /admin/api/events.
 func TestHandleMessages_RateLimited_RecordsRateLimitEvent(t *testing.T) {
 	const anthResp = `{"id":"msg_1","type":"message","role":"assistant","content":[{"type":"text","text":"ok"}],"model":"claude-real","stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":1}}`
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -474,26 +429,11 @@ func TestHandleMessages_RateLimited_RecordsRateLimitEvent(t *testing.T) {
 	}
 }
 
-// TestHandleMessages_TranslationFailureAfterBilledUsage_PreservesUsage is
-// the regression for item 1 (CRITICAL, 2026-08-22 review): an
-// openai-type provider's response can succeed (200, real usage the
-// provider already charged for) yet still fail THIS route's own
-// translation into Anthropic's shape — here, a tool-call arguments
-// string that is not valid JSON although the finish_reason claims a complete
-// call (a "length" stop instead answers max_tokens). The previous version of callTranslatedMessages
-// returned usage{} on that path, discarding tokens the provider had
-// already billed — a client who could reliably induce a truncated
-// tool-call response got unlimited free tokens against any budget. This
-// proves the client gets a clean 502 (translation genuinely failed, no
-// valid Anthropic response could be produced) while the usage still
-// lands in the limiter's counters, and (item 12) that the log line
-// names the real cause — "response translation failed", never "upstream
-// connection error", which would misdirect an operator toward a network
-// problem that never happened.
+// TestHandleMessages_TranslationFailureAfterBilledUsage_PreservesUsage: when a billed 200 cannot be translated
+// (invalid tool-call arguments), the client gets 502 but the usage is still counted, else such failures are free
+// tokens.
 func TestHandleMessages_TranslationFailureAfterBilledUsage_PreservesUsage(t *testing.T) {
-	// From the review's repro: usage prompt=5000/
-	// completion=900 and a tool_calls[].function.
-	// arguments string truncated mid-object.
+	// Real usage, with tool-call arguments truncated mid-object.
 	const oaiResp = `{"id":"chatcmpl-trunc","object":"chat.completion","model":"gpt-real","choices":[{"index":0,"message":{"role":"assistant","content":null,"tool_calls":[{"id":"call_1","type":"function","function":{"name":"get_weather","arguments":"{\"city\": \"Lond"}}]},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":5000,"completion_tokens":900}}`
 
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -529,8 +469,7 @@ func TestHandleMessages_TranslationFailureAfterBilledUsage_PreservesUsage(t *tes
 		t.Errorf(`response["type"] = %v, want "error" (Anthropic error shape)`, got["type"])
 	}
 
-	// item 1: usage the provider already billed must still land in the
-	// counters, even though the client got an error.
+	// The billed usage is counted although the client got an error.
 	tokIn, ok := gw.limiter.getCounter("user", "alice", metricTokIn, windowDay, time.Now())
 	if !ok || tokIn != 5000 {
 		t.Errorf("user tokin/day counter = %d (ok=%v), want 5000 (the upstream's already-billed usage, not discarded on translation failure)", tokIn, ok)
@@ -540,9 +479,7 @@ func TestHandleMessages_TranslationFailureAfterBilledUsage_PreservesUsage(t *tes
 		t.Errorf("user tokout/day counter = %d (ok=%v), want 900", tokOut, ok)
 	}
 
-	// item 12: the log must name this a translation failure, never an
-	// upstream connection error — the connection and the upstream call
-	// both succeeded fine.
+	// The log must name a translation failure, not an upstream connection error.
 	if !strings.Contains(logs, "response translation failed") {
 		t.Errorf("log output = %q, want it to contain \"response translation failed\"", logs)
 	}
@@ -551,19 +488,8 @@ func TestHandleMessages_TranslationFailureAfterBilledUsage_PreservesUsage(t *tes
 	}
 }
 
-// TestHandleMessages_AnthropicProvider_Passthrough_PreservesExactBytes is
-// the regression for F1 (BLOCKING, 2026-08-23 review): the previous
-// alias-echo fix decoded the upstream's 200 into map[string]any and
-// re-marshaled it, which silently corrupted data on a route documented
-// as passthrough — a JSON integer beyond float64's exact-integer range
-// (verified repro: 12345678901234567890 became 12345678901234567000),
-// a trailing ".0" on a float (1.0 became 1), and HTML-escaped "<" and
-// "&". A tool_use block's "input" is arbitrary model-generated JSON, so
-// a long numeric id inside tool arguments was silently corrupted on
-// every anthropic-type request through this route. This proves the
-// fixed version (rewriteModelField, routes_messages.go) reproduces the
-// upstream body byte-for-byte apart from the "model" field alone: same
-// field order, same big-integer digits, same "1.0", same literal "<".
+// TestHandleMessages_AnthropicProvider_Passthrough_PreservesExactBytes: only "model" may change. A decode and
+// re-marshal corrupts large integers, "1.0" and "<", which occur in tool_use input.
 func TestHandleMessages_AnthropicProvider_Passthrough_PreservesExactBytes(t *testing.T) {
 	const anthResp = `{"id":"msg_01ABC","type":"message","role":"assistant","content":[{"type":"tool_use","id":"toolu_1","name":"calc","input":{"big_id":12345678901234567890,"score":1.0,"note":"1 < 2 & 3"}}],"model":"claude-real","stop_reason":"end_turn","usage":{"input_tokens":5,"output_tokens":3}}`
 	const wantBody = `{"id":"msg_01ABC","type":"message","role":"assistant","content":[{"type":"tool_use","id":"toolu_1","name":"calc","input":{"big_id":12345678901234567890,"score":1.0,"note":"1 < 2 & 3"}}],"model":"claude-test","stop_reason":"end_turn","usage":{"input_tokens":5,"output_tokens":3}}`
@@ -594,21 +520,8 @@ func TestHandleMessages_AnthropicProvider_Passthrough_PreservesExactBytes(t *tes
 	}
 }
 
-// TestHandleMessages_AnthropicProvider_Passthrough_HeaderAllowlist is the
-// regression for F3 (BLOCKING, 2026-08-23 review): negative assertions
-// that a blanket header-forward, or reordering injectAuth ahead of the
-// allowlist copy while adding x-api-key to it, would both defeat.
-// Authorization, x-api-key (the CLIENT's own value), and Cookie must
-// never reach the anthropic-type upstream, and the upstream must see
-// exactly ONE x-api-key value: the gateway's own configured key
-// ("sk-ant-up"), never the client's own ("sk-alice"). The exactly-ONE
-// check matters on its own: injectAuth's Set() call replaces any
-// existing x-api-key value, so a mutant that adds x-api-key to the
-// allowlist and reorders injectAuth BEFORE that copy would still leave
-// Get("x-api-key") returning "sk-ant-up" (Set ran first, Add appended
-// after) while a second, leaked "sk-alice" value silently rode along —
-// invisible to a bare .Get() check, which only ever returns the first
-// value.
+// TestHandleMessages_AnthropicProvider_Passthrough_HeaderAllowlist: the client's Authorization, x-api-key and
+// Cookie never reach the upstream. It counts all x-api-key values, because Get returns only the first.
 func TestHandleMessages_AnthropicProvider_Passthrough_HeaderAllowlist(t *testing.T) {
 	const anthResp = `{"id":"msg_1","type":"message","role":"assistant","content":[{"type":"text","text":"ok"}],"model":"claude-real","stop_reason":"end_turn","usage":{"input_tokens":1,"output_tokens":1}}`
 
@@ -624,12 +537,7 @@ func TestHandleMessages_AnthropicProvider_Passthrough_HeaderAllowlist(t *testing
 	gw := newMessagesTestGateway(t, srv.URL, "")
 
 	body := map[string]any{"model": "claude-test", "max_tokens": 10, "messages": []any{map[string]any{"role": "user", "content": "hi"}}}
-	// Authenticate via Authorization: Bearer (presentedKey, auth.go,
-	// gives it priority over x-api-key when both are present) and
-	// ADDITIONALLY send an x-api-key header of the client's own — unused
-	// for auth here, but still present on the request and must still
-	// never reach the upstream — plus a Cookie header. None of the three
-	// has any business reaching the upstream.
+	// Authorization wins over x-api-key (presentedKey); the extra x-api-key and Cookie must not be forwarded.
 	req := newMessagesRequest(t, body, "Authorization", "Bearer sk-alice")
 	req.Header.Set("x-api-key", "some-other-client-value") // #nosec G101 -- test fixture literal, not a real credential
 	req.Header.Set("Cookie", "session=client-side-secret")
@@ -655,17 +563,8 @@ func TestHandleMessages_AnthropicProvider_Passthrough_HeaderAllowlist(t *testing
 	}
 }
 
-// TestResponseTranslationError_ErrorPrefixesTranslateResponse proves
-// (*responseTranslationError).Error prefixes the wrapped error's own
-// message with "translate response: " — the text a log line built from
-// this error carries, distinguishing a translation failure (the upstream
-// already answered and was billed) from a connectivity failure in the
-// same log stream.
-//
-// MUTATION PROVEN: changing the method body to `return e.err.Error()`
-// (dropping the prefix) made this test fail — confirmed via `go test -run
-// TestResponseTranslationError_ErrorPrefixesTranslateResponse`, then
-// reverted with `git checkout -- routes_messages.go`.
+// TestResponseTranslationError_ErrorPrefixesTranslateResponse: the "translate response: " prefix tells a
+// translation failure from a connection failure in logs.
 func TestResponseTranslationError_ErrorPrefixesTranslateResponse(t *testing.T) {
 	err := &responseTranslationError{err: errors.New("boom")}
 	if got, want := err.Error(), "translate response: boom"; got != want {
@@ -673,20 +572,8 @@ func TestResponseTranslationError_ErrorPrefixesTranslateResponse(t *testing.T) {
 	}
 }
 
-// TestWriteAnthropicProviderUpstreamError_EmbedsStatusTypeAndDecodedBody
-// proves writeAnthropicProviderUpstreamError writes perr's own status
-// through as the HTTP status (not a fixed one), wraps it in the Anthropic
-// {"type":"error","error":{...}} envelope with error.type "upstream_error"
-// and error.code as perr's status stringified, and embeds perr.body —
-// decoded as JSON when it parses as one — under error.upstream
-// (decodeUpstreamErrorBody, routes_unified.go, shared with this
-// function's OpenAI-shaped counterpart writeProviderUpstreamError).
-//
-// MUTATION PROVEN: replacing `w.WriteHeader(perr.status)` with a
-// hardcoded `w.WriteHeader(http.StatusInternalServerError)` made the
-// status assertion fail — confirmed, then reverted. Separately proven:
-// removing `"upstream": decodeUpstreamErrorBody(perr)` from the envelope
-// made the upstream-body assertion fail — confirmed, then reverted.
+// TestWriteAnthropicProviderUpstreamError_EmbedsStatusTypeAndDecodedBody: the upstream status passes through,
+// and the decoded body goes under error.upstream.
 func TestWriteAnthropicProviderUpstreamError_EmbedsStatusTypeAndDecodedBody(t *testing.T) {
 	perr := &providerHTTPError{status: http.StatusServiceUnavailable, body: []byte(`{"error":{"message":"overloaded"}}`)}
 	rec := httptest.NewRecorder()
