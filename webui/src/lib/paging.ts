@@ -8,7 +8,7 @@ export interface PageWindow {
   to: number
 }
 
-/** pageWindow clamps `index` into [0, count-1] and returns the row range for it (formal/Gateway/Ui/Paging.lean). */
+/** Clamps `index` into range and returns that page's row range. */
 export function pageWindow(total: number, pageSize: number, index: number): PageWindow {
   const size = Math.max(1, Math.floor(pageSize))
   const count = Math.max(1, Math.ceil(total / size))

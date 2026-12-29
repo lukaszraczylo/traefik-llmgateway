@@ -2,12 +2,7 @@ import { defineStore } from 'pinia'
 
 import { clearStoredKey, getStoredKey, setStoredKey } from '@/lib/key-storage'
 
-/**
- * useAuthStore owns the admin API key gate: sessionStorage-backed key
- * entry, sent as the `x-api-key` header on every /admin/api/* fetch
- * (lib/api.ts). GET /admin itself needs no auth (admin.go serves the shell
- * unauthenticated) — this store only gates the JSON routes.
- */
+/** Owns the admin key gate. Only the /admin/api/* JSON routes need the key; the GET /admin shell does not. */
 export const useAuthStore = defineStore('auth', {
   state: () => ({
     apiKey: getStoredKey(),
@@ -26,12 +21,8 @@ export const useAuthStore = defineStore('auth', {
       setStoredKey(key)
     },
     /**
-     * reject clears the key and shows message — called by lib/api.ts on a
-     * 401/403. Guards against the late-401 race the vanilla-JS page this
-     * replaces also guarded against: adminFetch only calls reject() when
-     * the failing request's own key still matches what is currently
-     * stored, so a stale in-flight request for a key the user has since
-     * replaced can never clobber the newer, possibly-valid key.
+     * Called on 401/403. The caller passes only a failure of the key still stored, so a late request with
+     * an old key cannot clear a newer one.
      */
     reject(message: string): void {
       this.apiKey = ''

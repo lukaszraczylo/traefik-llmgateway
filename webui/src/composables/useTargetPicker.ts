@@ -10,21 +10,17 @@ export interface UseTargetPicker {
   targetName: Ref<string>
   /** Every configured name for the CURRENT targetKind — groupNames() while 'group', userNames() while 'user'. */
   targetNames: ComputedRef<string[]>
-  /** A group name follows NAME_PATTERN (isValidName); a user name only needs to be non-empty (isValidUserName) — auth.go's own two different name rules. */
+  /**
+   * auth.go has two name rules: a group name follows NAME_PATTERN, a user name only needs to be
+   * non-empty.
+   */
   nameValid: ComputedRef<boolean>
-  /** The SnippetBlock label every ChangeHelper form using this picker shows once its snippet is ready. */
   snippetLabel: ComputedRef<string>
 }
 
 /**
- * useTargetPicker (reuse-audit.md F12) is the ONE "Target kind, then Group
- * or User name" picker GrantForm.vue and LimitsForm.vue used to each
- * hand-roll — the same targetKind/targetName refs, targetNames/nameValid
- * computeds (down to the identical doc comments), and SnippetBlock label
- * ternary. `groupNames`/`userNames` are getters, not plain arrays, so a
- * caller can pass `() => props.groupNames` and keep this reactive to a
- * prop that changes after mount (destructuring `props.groupNames`
- * directly would freeze it at the value read at call time).
+ * State for the "target kind, then group or user name" picker. `groupNames` and `userNames` are getters
+ * so that a changed prop stays reactive.
  */
 export function useTargetPicker(groupNames: () => string[], userNames: () => string[]): UseTargetPicker {
   const targetKind = ref<GrantTargetKind>('group')

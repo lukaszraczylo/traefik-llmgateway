@@ -1,17 +1,6 @@
 /**
- * copyText writes text to the system clipboard via the Clipboard API
- * (navigator.clipboard.writeText), available only in secure contexts
- * (https, or localhost) with a user gesture — both satisfied by a click
- * handler on an https-served admin panel. When the API is unavailable or
- * the write itself rejects (permission denied, insecure context), falls
- * back to SELECTING sourceEl's text content so the user can copy it
- * manually (Ctrl/Cmd+C) — not `document.execCommand('copy')`, which is
- * deprecated and needs the exact same secure-context/permission
- * conditions that already ruled out the Clipboard API, so it would add
- * complexity without adding a real fallback path.
- *
- * Returns which outcome happened, so a caller can show the right
- * affordance ("Copied" vs "Selected — press ⌘/Ctrl+C").
+ * Copies with the Clipboard API (secure contexts only). On failure it selects `sourceEl` so the user can
+ * copy by hand, and returns which of the two happened.
  */
 export async function copyText(text: string, sourceEl?: HTMLElement): Promise<'copied' | 'selected' | 'failed'> {
   if (navigator.clipboard?.writeText) {

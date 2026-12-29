@@ -1,21 +1,8 @@
 import type { AdminCatalogResponse, AdminPerfResponse, AdminUsageModelsResponse, PriceSource } from '@/types/api'
 
 /**
- * ModelCatalogRow (redesign-plan.md section 3.4: "join catalog + ranking +
- * performance") is the Models page's one row shape, built by
- * buildModelCatalogRows below from THREE independent responses: GET
- * /admin/api/catalog (stores/catalog.ts, WP-D — every configured model,
- * regardless of traffic), GET /admin/api/usage/models?detail=1 (the
- * current global range's ranking — zero for a model with no traffic in
- * range), and GET /admin/api/performance?kind=model (fleet p50/p95/
- * attempts/failures — top 50 by req in span, server default; a model
- * outside that top 50 simply carries zero attempts/failures here, same as
- * one with no ranking entry).
- *
- * The catalog is the DRIVING list (one row per catalog model, not per
- * ranking/performance row) — this is a catalog table first, matching
- * AdminCatalogModel's own doc comment ("computed for EVERY catalog model,
- * not just ones with observed traffic").
+ * One Models page row: the catalog joined with the usage ranking and fleet performance. The catalog
+ * drives the rows. Both other responses are capped by the server, so a missing model reads as zero.
  */
 export interface ModelCatalogRow {
   /** Canonical "provider/model" — the join key across all three source responses. */
@@ -52,11 +39,7 @@ export interface ModelCatalogRow {
   failures: number
 }
 
-/**
- * buildModelCatalogRows joins the three source responses by canonical id.
- * Pure and Vue-free — testable directly, and reusable by stores/models.ts
- * without that store needing to know the join's own internals.
- */
+/** Joins the three responses by canonical id. */
 export function buildModelCatalogRows(
   catalog: AdminCatalogResponse,
   ranking: AdminUsageModelsResponse,

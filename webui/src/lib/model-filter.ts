@@ -1,15 +1,6 @@
 import type { ModelCatalogRow } from '@/lib/model-table-columns'
 
-/**
- * filterModelRows narrows the Models page's already-fetched catalog rows
- * (lib/model-table-columns.ts's ModelCatalogRow, built from GET
- * /admin/api/catalog + usage/models + performance) to whichever match a
- * free-text query (redesign-plan.md section 3.1's Models page `q` param) —
- * against the canonical id (the copyable model name) OR any of the
- * model's own aliases, case-insensitively. An empty/whitespace-only query
- * is "no filter", returning `rows` unchanged (the pre-redesign
- * filterModelsByPrefix this function replaces made the identical choice).
- */
+/** Case-insensitive match on the model id or any alias; a blank query returns all rows. */
 export function filterModelRows(rows: ModelCatalogRow[], query: string): ModelCatalogRow[] {
   const q = query.trim().toLowerCase()
   if (!q) return rows

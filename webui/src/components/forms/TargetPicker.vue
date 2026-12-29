@@ -5,14 +5,8 @@ import { computed, useId } from 'vue'
 import type { GrantTargetKind } from '@/composables/useTargetPicker'
 
 /**
- * TargetPicker (reuse-audit.md F12) is the "Target kind, then Group or
- * User name" two-Select block GrantForm.vue and LimitsForm.vue each
- * hand-rolled — pairs with the composables/useTargetPicker.ts composable,
- * which owns the state/validation this component only renders.
- * `userOptionLabel` stays a prop rather than a hardcoded string: GrantForm
- * ("User (personal grant, existing users.json entry)") and LimitsForm
- * ("User (existing users.json entry)") word the "user" option differently,
- * and unifying that wording is outside this refactor's scope.
+ * The "target kind, then group or user name" selects. useTargetPicker.ts owns the state;
+ * `userOptionLabel` differs between the forms that use it.
  */
 const props = defineProps<{
   targetKind: GrantTargetKind

@@ -22,25 +22,11 @@ const config = useConfigStore()
 const dashboard = useDashboardStore()
 const nav = useNavStore()
 
-// The old flat-tab shell (activeTab/useTabHash) is superseded by the
-// sidebar-page redesign (redesign-plan.md section 3.1): nav.page/params
-// now drive routing, and useHashState() keeps them — plus the global
-// filters (stores/filters.ts) — synced with a single
-// "#<page>?range=...&cmp=...&scope=...&<page params>" URL hash. MUST be
-// created here, before the `v-if="!auth.isAuthenticated"` branch below
-// (load-with-hash-then-authenticate) — every store write it makes is
-// safe to run before a key is stored, so the hash's selection is already
-// restored by the time the reader authenticates.
+// useHashState() syncs nav.page/params and the global filters with the URL hash. Call it before the auth gate
+// renders: its store writes are safe without a key, so the selection is restored once the reader signs in.
 useHashState()
 
-/**
- * PAGES maps each PageId (lib/pages.ts) to its own top-level page
- * component, lazily loaded — an admin session only ever looks at one
- * page at a time, so only that page's own code (and, for the pages
- * other work packages are filling in with chart.js-backed views) ships
- * on first load, generalizing the same reasoning the old shell already
- * applied to its one chart-heavy tab.
- */
+/** One lazily loaded component per PageId, so a session ships only the pages it opens. */
 function lazyPage(loader: () => Promise<Component>): Component {
   return defineAsyncComponent({ loader, errorComponent: PageLoadError, timeout: 30_000 })
 }
@@ -86,7 +72,6 @@ onMounted(() => {
     <AuthGate />
   </div>
   <AppLayout v-else>
-    <!-- GET /admin/api/overview's config warnings — renders nothing itself once `warnings` is empty, so this is always safe to mount. -->
     <ConfigWarningsBanner v-if="nav.page !== 'config' || (config.error !== '' && !config.data)" :warnings="dashboard.overview?.warnings ?? []" :warnings-dropped="dashboard.overview?.warningsDropped" />
     <component :is="currentPage" />
   </AppLayout>

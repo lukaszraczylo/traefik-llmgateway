@@ -1,39 +1,19 @@
-// Config page's ChangeHelper (redesign-plan.md section 3.4): every form
-// (LimitsForm, GrantForm, PricingForm, ModelMetaForm, UserForm) funnels
-// through this module to build the actual paste-ready text — the ONE place
-// that knows the production file's exact shapes (home-cluster namespaces/
-// traefik/base/llmgateway/middleware.yaml, users-configmap.yaml), so every
-// form's snippet output is provably identical in format, not five
-// independent guesses. Group/provider/admin snippets are YAML (lib/
-// yaml-emit.ts, nested at spec.plugin.llmgateway.<section>); a user's own
-// entry lives in users.json instead, so USER-targeted output is a
-// single-line JSON object (new user) or a bare JSON field fragment (adding
-// limits/a personal grant to an EXISTING user's line) — never YAML.
-//
-// Validation lives here too, not in each form component, for the same
-// "one place, not five copies" reason: NAME_PATTERN/isValidName (provider
-// and group names), isValidNonNegative (every limit/price field), and
-// validatePersonalGrant (auth.go's own "models without providers" rejection
-// — auth.go ~1006, a user/group with a `models` glob but an EMPTY
-// `providers` list can never actually reach any of those models, since
-// authorizedProviders is computed first and gates model resolution).
+// Builds the paste-ready config text of the helper forms, and validates it. Group, provider, pricing and
+// modelMeta output is YAML; a user's output is JSON for users.json.
 import { emitConfigSnippet, emitYamlFlowMap, emitYamlKey, emitYamlScalar, toYamlValue } from '@/lib/yaml-emit'
 import type { YamlValue } from '@/lib/yaml-emit'
 import type { LimitKey, LimitsConfig } from '@/types/api'
 
-/** NAME_PATTERN is the operator-facing name rule every provider/group id must satisfy — letters, digits, dot, underscore, hyphen, matching every real name in middleware.yaml (anthropic, gx10-embed, macstudio-rerank, friends, ...) and mirroring the plugin's own path.Match glob-safe charset. */
+/**
+ * Name rule of providers, mcpServers and agents in Go (configNamePattern); also applied to group names
+ * here. Not to user names.
+ */
 export const NAME_PATTERN = /^[a-zA-Z0-9._-]+$/
 
-/** isValidName reports whether a provider/group name satisfies NAME_PATTERN — GrantForm/LimitsForm's own `targetKind === 'group'` path, and PricingForm/ModelMetaForm's provider-prefixed model ids indirectly (via NAME_PATTERN-shaped provider segments). NOT for a user name — see isValidUserName below. */
 export function isValidName(name: string): boolean {
   return NAME_PATTERN.test(name)
 }
-/**
- * parseList (reuse-audit.md F12) splits a comma-separated form field into
- * trimmed, non-empty, de-duplicated entries — the ONE shared parser
- * GrantForm.vue's and UserForm.vue's own two identical copies (providers/
- * models/mcpServers/agents, extraGroups) each hand-rolled.
- */
+/** Splits a comma list into trimmed, unique, non-empty entries. */
 export function parseList(raw: string): string[] {
   const seen = new Set<string>()
   for (const part of raw.split(',')) {
@@ -60,62 +40,26 @@ export function listValue(text: string, original: string[] | undefined): string[
 }
 
 /**
- * isValidUserName mirrors auth.go's own buildEntry check (~955-975,
- * ground truth): a user name only needs to be non-empty. Go deliberately
- * does NOT apply configNamePattern's provider/mcpServers/agents character
- * restriction (providers.go ~497-502, `^[a-zA-Z0-9._-]+$`) to user names
- * — that pattern exists ONLY because those three kinds get embedded
- * verbatim as a URL path segment (passthroughRoute, targetRoute); a user
- * name is never used as a route path segment anywhere, only as a
- * counter-key component and a JSON field (auth.go's own doc comment,
- * word for word: "Restricting the character set beyond 'non-empty' would
- * risk rejecting a real, currently-working operator-chosen name"). P3
- * item 27: GrantForm.vue/LimitsForm.vue/UserForm.vue used to apply
- * isValidName (NAME_PATTERN) to a user name too, so a real user such as
- * "jan@x" could never get a snippet. userJsonLine/userGrantJsonFragment/
- * userLimitsJsonFragment all go through JSON.stringify for every string
- * field, so relaxing this check to match Go carries no injection risk.
+ * auth.go only requires a non-empty user name, so names such as "jan@x" must pass. All output goes
+ * through JSON.stringify.
  */
 export function isValidUserName(name: string): boolean {
   return name.trim() !== ''
 }
 
-/** isValidNonNegative reports whether a limit/price field is a finite, non-negative number — every LimitsConfig/pricing field's own domain (a negative or NaN limit/price is meaningless). Fractions ARE valid here: costPerDayUSD/costPerMonthUSD (LimitsConfig) and inputPerM/outputPerM (ModelPricing) are all Go float64 fields. */
 export function isValidNonNegative(n: number): boolean {
   return Number.isFinite(n) && n >= 0
 }
 
-/**
- * isValidNonNegativeInt reports whether a count/limit field is a finite,
- * non-negative WHOLE number — the domain LimitsForm.vue's
- * requestsPerMinute/requestsPerDay/tokensPerDay/tokensPerMonth
- * (LimitsConfig, all Go `int64`) and ModelMetaForm.vue's contextTokens
- * (ModelMetaConfig.ContextTokens, Go `int`) actually decode into (P2 item
- * 12): `json.Unmarshal` rejects a fractional value like `1.5` against an
- * int64/int target outright, so a snippet built from an unchecked
- * fraction would fail to apply, not just round unexpectedly.
- */
+/** For fields that Go decodes as int or int64: json.Unmarshal rejects a fraction. */
 export function isValidNonNegativeInt(n: number): boolean {
   return Number.isInteger(n) && n >= 0
 }
 
 /**
- * validatePersonalGrant mirrors auth.go's own buildEntry rejection
- * (~line 1005-1007, ground truth: redesign-plan.md section 0): a USER's
- * personal `models` glob list with an EMPTY `providers` list is rejected
- * outright — `llmgateway: user %q: personal "models" requires personal
- * "providers"`. This is a USER-ONLY rule (GrantForm.vue must call this
- * only when targetKind === 'user'): a GROUP's own `providers: []` means
- * "every configured provider" (matchesGlob's own empty-means-all
- * contract, auth.go ~487-490) and is applied directly with no such check
- * at group-construction time (auth.go ~763) — a group with `providers: []`
- * and a `models` list is valid config today. For a user's PERSONAL grant
- * specifically, that same empty-means-all reading is the problem, not the
- * fix: it would silently widen the grant to reach every configured
- * provider, including ones no member group of that user covers at all
- * (auth.go's own comment, ~995-1000) — so Go rejects it rather than
- * silently granting more than the operator meant to type. Returns an
- * error string when invalid, null when the grant is acceptable.
+ * Mirrors auth.go: a user's personal `models` need personal `providers`, else empty would silently grant
+ * every provider. User only: a group's empty `providers` legitimately means all. Returns the error, or
+ * null.
  */
 export function validatePersonalGrant(providers: string[], models: string[]): string | null {
   if (models.length > 0 && providers.length === 0) {
@@ -124,7 +68,7 @@ export function validatePersonalGrant(providers: string[], models: string[]): st
   return null
 }
 
-/** LIMITS_FIELD_ORDER is LimitsConfig's own field order (types/api.ts) — the single source of truth every limits snippet (YAML block or JSON fragment) below renders in, so the two never drift relative to each other. */
+/** The field order of every limits snippet. */
 const LIMITS_FIELD_ORDER: (LimitKey)[] = [
   'requestsPerMinute',
   'requestsPerDay',
@@ -135,7 +79,7 @@ const LIMITS_FIELD_ORDER: (LimitKey)[] = [
   'costPerMonthUSD',
 ]
 
-/** limitsEntries reads only the CONFIGURED (truthy) fields off a LimitsConfig, in canonical order — mirrors lib/format.ts's formatLimits/lib/usage-bars.ts's budgetRatios own "0/omitted means unlimited" convention: an unset limit is never emitted as `0`. */
+/** Only set limits: 0 or omitted means unlimited. */
 function limitsEntries(limits: LimitsConfig): [string, number][] {
   const out: [string, number][] = []
   for (const key of LIMITS_FIELD_ORDER) {
@@ -193,13 +137,12 @@ function jsonStringArray(values: string[]): string {
   return `[${values.map(jsonString).join(', ')}]`
 }
 
-/** jsonLimitsObject renders a LimitsConfig as a JSON object literal (no surrounding key) — "{\"requestsPerDay\": 1000}" — the SAME field order/omit-when-unset convention limitsEntries applies for the YAML path, just JSON syntax instead. */
 function jsonLimitsObject(limits: LimitsConfig): string {
   const parts = limitsEntries(limits).map(([key, value]) => `${jsonString(key)}: ${value}`)
   return `{${parts.join(', ')}}`
 }
 
-/** userLimitsJsonFragment builds the bare `"limits": {...}` field to paste into an EXISTING user's users.json line — LimitsForm's user-target output (a user's own limits live inside their JSON object, not a separate YAML block). */
+/** The `"limits": {...}` field to paste into an existing users.json line. */
 export function userLimitsJsonFragment(limits: LimitsConfig, base?: Entry): string {
   const parts = Object.entries(limitsBody(limits, base)).map(([key, value]) => `${jsonString(key)}: ${JSON.stringify(value)}`)
   return `"limits": {${parts.join(', ')}}`
@@ -221,9 +164,8 @@ export function emptiedGrants(grant: GroupGrant, base: Entry | undefined): strin
 }
 
 /**
- * groupGrantSnippet builds a group's YAML entry at spec.plugin.llmgateway.groups.<name>.
- * A new group gets all four lists. A running group (`base`) keeps every other key, and
- * a list it does not set stays absent.
+ * A new group gets all four lists. A running group (`base`) keeps its other keys, and a list it does not
+ * set stays absent.
  */
 export function groupGrantSnippet(groupName: string, grant: GroupGrant, base?: Entry): string {
   if (!base) return emitConfigSnippet(['groups', groupName], { ...grant })
@@ -235,7 +177,10 @@ export function groupGrantSnippet(groupName: string, grant: GroupGrant, base?: E
   return emitConfigSnippet(['groups', groupName], body)
 }
 
-/** userGrantJsonFragment builds the bare `"providers": [...], "models": [...]` fields to paste into an EXISTING user's users.json line — GrantForm's user-target (personal grant) output. An empty list is written only when the running user (`base`) has that list — callers MUST reject the grant first via validatePersonalGrant. */
+/**
+ * The `"providers": [...], "models": [...]` fields for an existing users.json line. An empty list is
+ * written only when `base` has that list. Call validatePersonalGrant first.
+ */
 export function userGrantJsonFragment(grant: { providers: string[]; models: string[] }, base?: Entry): string {
   const parts: string[] = []
   for (const key of ['providers', 'models'] as const) {
@@ -245,19 +190,8 @@ export function userGrantJsonFragment(grant: { providers: string[]; models: stri
 }
 
 /**
- * ModelMeta is a model's modelMeta entry — every field independently
- * optional (ModelMetaConfig, llmgateway.go: `contextTokens`,
- * `inputCostPerMTokMicroUsd`, `outputCostPerMTokMicroUsd`, `free`), mirroring
- * AdminModelMetaView/AdminCatalogModel's own "undefined means unset"
- * convention. ModelMetaForm sets only contextTokens/free — the two fields
- * this webui exposes an editor for (its own doc comment). PricingForm
- * does NOT go through this type or modelMetaSnippet below: per-token
- * price overrides that drive BILLING live in the top-level Config.Pricing
- * map (`spec.plugin.llmgateway.pricing`, ModelPricing{InputPerM,
- * OutputPerM} — see pricingSnippet), a config section entirely distinct
- * from modelMeta's own cost fields, which only drive metadata EXPOSURE
- * (GET /v1/models, Config's own ModelMeta doc comment: "distinct from
- * Pricing above, which drives request cost ACCOUNTING").
+ * One modelMeta entry. Its cost fields only change the exposed metadata; billing overrides are in
+ * `pricing` (pricingSnippet).
  */
 export interface ModelMeta {
   contextTokens?: number
@@ -265,10 +199,8 @@ export interface ModelMeta {
 }
 
 /**
- * modelMetaSnippet builds a model's modelMeta YAML entry as a single-line flow map,
- * e.g. `"gx10-embed/x": { contextTokens: 16384, free: true }`. modelId is always
- * quoted, as in production. Keys of `base` without a field are kept; a field the
- * operator cleared goes, and an explicit 0 or false that was not touched stays.
+ * One modelMeta line with a quoted id. Keys of `base` without a field are kept; a cleared field goes; an
+ * untouched explicit 0 or false stays.
  */
 export function modelMetaSnippet(modelId: string, meta: ModelMeta, base?: Entry): string {
   const body = (configValue(base ?? {}) as { [key: string]: YamlValue | undefined })
@@ -280,39 +212,23 @@ export function modelMetaSnippet(modelId: string, meta: ModelMeta, base?: Entry)
   return ['spec:', '  plugin:', '    llmgateway:', '      modelMeta:', `        ${JSON.stringify(modelId)}: ${flow}`].join('\n')
 }
 
-/** ModelPricingOverride mirrors ModelPricing exactly (llmgateway.go: `InputPerM float64 json:"inputPerM"`, `OutputPerM float64 json:"outputPerM"`) — the billing-authoritative per-token price override, keyed by canonical model id under the top-level Config.Pricing map. Both fields are required together (PricingForm.vue's own validation): a one-sided override has no billing meaning. */
+/** Mirrors Go ModelPricing; both prices are required. */
 export interface ModelPricingOverride {
   inputPerM: number
   outputPerM: number
 }
 
-/**
- * pricingSnippet builds one model's entry in the top-level `pricing` map
- * (`spec.plugin.llmgateway.pricing.<id>`, Config.Pricing/ModelPricing,
- * llmgateway.go) as a single-line flow map — matching examples/
- * kubernetes.yaml's own real shape exactly: `gpt-5-mini: {inputPerM: 0.25,
- * outputPerM: 2.0}`. Hand-built at `pricing`'s own fixed depth, the same
- * convention modelMetaSnippet above follows for its own sibling top-level
- * map — a flow map is a single line, not a further nested block, so it is
- * not routed through emitConfigSnippet's generic recursive block
- * renderer.
- */
+/** One line of the top-level `pricing` map. */
 export function pricingSnippet(modelId: string, pricing: ModelPricingOverride, base?: Entry): string {
   const kept = configValue(base ?? {}) as { [key: string]: YamlValue | undefined }
   const flow = emitYamlFlowMap(Object.entries({ ...kept, inputPerM: pricing.inputPerM, outputPerM: pricing.outputPerM }))
-  // Conditional (yaml-emit.ts's own emitYamlKey), NOT always-quoted —
-  // unlike modelMetaSnippet's own convention above: examples/
-  // kubernetes.yaml's real "pricing:" entry (line 146, read this session)
-  // is `gpt-5-mini: {inputPerM: 0.25, outputPerM: 2.0}`, a bare id with
-  // no quotes, so pricing does NOT share modelMeta's "always quote"
-  // production convention — it follows the general rule instead.
   return ['spec:', '  plugin:', '    llmgateway:', '      pricing:', `        ${emitYamlKey(modelId)}: ${flow}`].join('\n')
 }
 
-/** API_KEY_PLACEHOLDER is UserForm's default apiKey field value before the operator clicks "Generate" — visibly a placeholder, never mistaken for a real key (Q10, redesign-plan.md DECISIONS: "browser key generation offered, placeholder by default"). */
+/** A visible placeholder that cannot be mistaken for a real key. */
 export const API_KEY_PLACEHOLDER = 'sk-llmgw-REPLACE_ME'
 
-/** generateApiKey produces a real random bearer token client-side: 32 bytes from the Web Crypto CSPRNG, base64url-encoded — the same byte length and character set as the production tokens in users-configmap.yaml (openssl rand -hex 24 there is 24 bytes/48 hex chars; 32 raw bytes here is a comparable-or-stronger entropy budget, base64url rather than hex purely for a shorter pasted string). Never sent anywhere — ChangeHelper only ever displays it for the operator to copy into their own users.json edit. */
+/** 32 random bytes from Web Crypto, base64url. Shown to the operator only, never sent. */
 export function generateApiKey(): string {
   const bytes = crypto.getRandomValues(new Uint8Array(32))
   let binary = ''
@@ -325,9 +241,9 @@ export function generateApiKey(): string {
 export interface UserSnippetInput {
   name: string
   apiKey: string
-  /** Single primary group — production's own convention (users-configmap.yaml: every existing user sets exactly this field). Mutually exclusive with `groups` in practice (userJsonLine emits whichever is set; a caller offering both is a UserForm UI bug, not something this function arbitrates). */
+  /** One primary group; `groups` is for several. */
   group?: string
-  /** Multi-group membership (newer plugin support, mirrors AdminUsageEntryView.groups' own multi-group doc comment) — used instead of `group` when the operator selects more than one. */
+  /** Used instead of `group` for more than one group. */
   groups?: string[]
   providers?: string[]
   models?: string[]
@@ -336,16 +252,8 @@ export interface UserSnippetInput {
 }
 
 /**
- * userJsonLine builds one users.json array entry as a single-line JSON
- * object — GOLDEN-STRING matched against users-configmap.yaml's own real
- * entries, e.g. `{"name": "barteq", "apiKey": "sk-friend-...", "group":
- * "friends", "providers": ["gx10"]}`: key order name, apiKey, group,
- * groups, providers, models, limits, admin (redesign-plan.md section 3.4),
- * `": "` after every key and `", "` between fields (NOT JSON.stringify's
- * own no-space-after-colon default — production's own file has the space),
- * only present/truthy fields emitted, `admin` only ever appears as the
- * literal `true` (an admin:false entry is simply omitted, matching every
- * non-admin user in the production file).
+ * One users.json line in the style of the production file: fixed key order, a space after each ":" and
+ * ",", only set fields, `admin` only when true.
  */
 export function userJsonLine(user: UserSnippetInput): string {
   const parts: string[] = [`"name": ${jsonString(user.name)}`, `"apiKey": ${jsonString(user.apiKey)}`]
@@ -388,12 +296,7 @@ export interface RouterInput {
   contextEscalation: boolean
 }
 
-/**
- * validateRouter mirrors smart_router.go's validateSmartRouters rules: at
- * least one tier, unique tier names, first minScore 0, strictly rising
- * scores, models required and disjoint across tiers, keyword rules naming a
- * real tier. Returns every problem, empty when the router is valid.
- */
+/** Mirrors smart_router.go validateSmartRouters. Returns every problem. */
 export function validateRouter(router: RouterInput): string[] {
   const errors: string[] = []
   if (router.models) {

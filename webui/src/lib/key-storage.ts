@@ -1,10 +1,5 @@
-// sessionStorage helpers for the admin API key (auth.go / admin.go's
-// browser key-entry flow, ported from the replaced vanilla-JS admin page):
-// the key lives only in this tab's sessionStorage — never a cookie, never
-// localStorage — so it disappears when the tab closes and is sent only to
-// this page's own /admin/api/* fetches. Every call is wrapped: a browser
-// with storage disabled (private mode, some embedded webviews) must degrade
-// to "key not remembered across reload", never throw.
+// The admin key lives only in this tab's sessionStorage, never in a cookie or localStorage. Every access is
+// wrapped: with storage disabled the key is just not kept across a reload.
 
 const KEY_STORAGE = 'llmgwAdminKey'
 
@@ -20,8 +15,7 @@ export function setStoredKey(key: string): void {
   try {
     sessionStorage.setItem(KEY_STORAGE, key)
   } catch {
-    // storage unavailable — the key still lives in the Pinia store for the
-    // rest of this page load, only cross-reload persistence is lost.
+    // Storage unavailable: the key stays in the store for this page load.
   }
 }
 

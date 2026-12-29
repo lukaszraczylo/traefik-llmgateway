@@ -14,36 +14,22 @@ import type { AdminPerfResponse, AdminPerfRow, AdminRouterView, AdminSeriesRespo
 const PROVIDER_SERIES_MAX = 100
 
 /**
- * useModelsStore fetches the Models page's own catalog table (redesign-
- * plan.md section 3.3/3.4) — on demand, not part of the 5s dashboard poll
- * (Q12 DECISIONS), refetched on mount and whenever the global range
- * changes. Joins three independent responses via lib/model-table-columns.
- * ts's buildModelCatalogRows: the catalog (useCatalogStore, WP-D — shared
- * 5-minute-stale cache, so navigating here after Spend already paid this
- * read costs nothing extra), the current range's usage ranking
- * (`detail=1`, up to the server's own 100-row cap), and fleet performance
- * (`kind=model`, server default: top 50 by req in span).
- *
- * Ranking accepts any HistoryWindow (hour/day/month — redesign-plan.md
- * section 1.3.iv's metric x kind table, model scope), but performance does
- * not (PerfWindow is hour/day only, types/api.ts) — reuses
- * stores/reliability.ts's own hourOrDayWindow clamp for the performance
- * request only, leaving the ranking request on the global filters window
- * unclamped.
+ * The Models page data, on demand: catalog, usage ranking (detail=1) and performance. Performance has
+ * only hour and day windows, so its range is clamped with hourOrDayWindow; the ranking is not.
  */
 export const useModelsStore = defineStore('models', {
   state: () => ({
     rows: [] as ModelCatalogRow[],
-    /** The catalog's configured smart routers, shown read-only by SmartRoutersCard.vue. */
+    /** The configured smart routers from the catalog. */
     routers: [] as AdminRouterView[],
     /** When `routers` was read from the gateway, and why the last read failed. */
     routersUpdatedAt: null as Date | null,
     routersError: '',
-    /** GET /admin/api/performance?kind=provider's own rows (fleet p50/p95, attempts/failures, timeouts, failovers per provider) — ProviderHealthPanel.vue's own doc comment. Keyed by provider name at read time, not here, so this store stays a plain array like `rows` above. */
+    /** /performance?kind=provider rows, keyed by provider name at read time. */
     providerPerf: [] as AdminPerfRow[],
-    /** The hour/day window + span hourOrDayWindow actually resolved for both performance requests — ProviderHealthPanel.vue's badge titles read this rather than filters.window/span directly whenever a month-range clamp was applied. */
+    /** The window and span actually used for performance; differs from the filters after a month clamp. */
     perfWindow: { window: 'day' as Extract<HistoryWindow, 'hour' | 'day'>, span: 0 },
-    /** GET /admin/api/performance's own latencyEnabled (AdminPerfResponse) — shared by BOTH the model and provider performance requests below (the same admin.stats.latency toggle gates both), surfaced so ModelCatalogTable.vue/ProviderHealthPanel.vue can hint at it rather than silently showing every row's p50/p95 as "—". */
+    /** From the performance response (admin.stats.latency); false explains empty p50/p95. */
     latencyEnabled: false,
     /** False when the server gave the ranking without per-model detail for this range (48h, 30d), so tokens and prompt-cache figures are absent. */
     detailAvailable: true,
@@ -54,7 +40,7 @@ export const useModelsStore = defineStore('models', {
     loading: false,
     lastUpdated: null as Date | null,
     error: '',
-    /** reqId guards against an out-of-order response overwriting a newer one (latest-request-wins, stores/catalog.ts's own convention) — a range change mid-flight no longer gets silently dropped by an `if (this.loading) return` guard. */
+    /** Latest request wins, so a range change during a fetch is not dropped. */
     reqId: 0,
     /** Latest-request-wins guard for fetchProviderRequests. */
     providerReqId: 0,

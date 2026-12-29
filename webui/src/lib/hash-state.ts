@@ -4,10 +4,8 @@ import { isCmpMode, isRangeKey } from '@/lib/range'
 import type { CmpMode, RangeKey } from '@/lib/range'
 
 /**
- * Pre-redesign hash names that no longer exist as page ids, pointed at their
- * new home. A name that is also a current PageId (usage, events, targets)
- * is never looked up here: the new id wins. Old query params are dropped,
- * since they were shaped for the old page.
+ * Old hash names mapped to current pages; their old query params are dropped. A current PageId always
+ * wins over a legacy name.
  */
 const LEGACY_PAGE_MAP: Record<string, PageId> = {
   home: 'overview',
@@ -23,18 +21,8 @@ export interface HashState {
 }
 
 /**
- * parseHashState splits a raw location.hash ("#spend?range=30d&by=model")
- * into its outer page and the remaining query string. Three cases:
- *
- * 1. The page segment is a current PageId (lib/pages.ts) — parse the
- *    query normally.
- * 2. The page segment is a legacy name (LEGACY_PAGE_MAP) — map to the
- *    new page, with an EMPTY query.
- * 3. Anything else (absent, empty, or unrecognized) — DEFAULT_PAGE, query
- *    parsed as-is (so a malformed page segment does not also swallow an
- *    otherwise-valid query string).
- *
- * Never throws.
+ * Splits "#page?query". A PageId keeps the query, a legacy name maps with an empty query, anything else
+ * becomes DEFAULT_PAGE with the query kept. Never throws.
  */
 export function parseHashState(hash: string): HashState {
   const raw = hash.startsWith('#') ? hash.slice(1) : hash
@@ -50,16 +38,7 @@ export function parseHashState(hash: string): HashState {
   return { page: DEFAULT_PAGE, query: new URLSearchParams(queryPart) }
 }
 
-/**
- * buildHash re-serializes a page plus an already-default-stripped param
- * record (global filters and/or page params merged by the caller) back
- * into a "#<page>?<query>" string. "Omit defaults" is the CALLER's job —
- * composables/useHashState.ts's own computed decides what counts as
- * default for range/cmp/scope; buildHash itself only defends against an
- * explicitly empty-string value slipping through, dropping it the same
- * way. No query suffix at all when `params` ends up empty, so the common
- * "nothing but defaults" case round-trips to a bare "#<page>".
- */
+/** Builds "#page?query" and drops empty values. The caller omits defaults. */
 export function buildHash(page: PageId, params: Record<string, string>): string {
   const entries = Object.entries(params).filter(([, v]) => v !== '')
   if (entries.length === 0) return `#${page}`
@@ -72,18 +51,10 @@ export interface GlobalHashParams {
   scope?: string
 }
 
-/** SCOPE_PATTERN mirrors the global filter bar's own scope convention (redesign-plan.md section 3.1): "all", or one of the three "{kind}:{id}" forms — an id may contain almost anything, so each kind only checks its own prefix plus a non-empty remainder. Exported so GlobalFilterBar.vue validates its own scope input against the exact same rule this module uses to parse it back out of the hash. */
+/** "all" or "{group|user|provider}:{id}". Shared with the scope input so both accept the same text. */
 export const SCOPE_PATTERN = /^(all|group:.+|user:.+|provider:.+)$/
 
-/**
- * parseGlobalParams validates the three page-independent hash params
- * (range/cmp/scope) every page's hash shares. Each field is independently
- * OMITTED (never throws) when absent or not a recognized value — a
- * hand-edited or stale-version URL with `range=fortnight` degrades to
- * "use whatever this field already is" (the caller decides the actual
- * default), rather than failing the whole hash or resetting the other,
- * valid fields alongside the one bad one.
- */
+/** Reads range, cmp and scope. An unknown value is omitted on its own, so the other fields survive. */
 export function parseGlobalParams(query: URLSearchParams): GlobalHashParams {
   const result: GlobalHashParams = {}
   const range = query.get('range')
@@ -95,17 +66,9 @@ export function parseGlobalParams(query: URLSearchParams): GlobalHashParams {
   return result
 }
 
-/** GLOBAL_PARAM_KEYS names the three query keys parseGlobalParams reads — parsePageParams below excludes exactly these, and nothing else, from a page's own param record. */
 const GLOBAL_PARAM_KEYS: ReadonlySet<string> = new Set(['range', 'cmp', 'scope'])
 
-/**
- * parsePageParams returns every hash query param EXCEPT the three global
- * ones, verbatim, as a plain record. Deliberately opaque (no per-page
- * validation here — see stores/nav.ts's own doc comment for why): each
- * page owns interpreting its own param names/values, and a key this
- * build does not recognize (an older link, or one from a newer page)
- * simply passes through unused rather than being rejected.
- */
+/** Every query param except the three global ones, unvalidated: each page reads its own. */
 export function parsePageParams(query: URLSearchParams): Record<string, string> {
   const result: Record<string, string> = {}
   for (const [key, value] of query.entries()) {

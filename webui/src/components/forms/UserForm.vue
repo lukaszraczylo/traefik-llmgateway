@@ -8,14 +8,8 @@ import { API_KEY_PLACEHOLDER, generateApiKey, isValidUserName, parseList, userJs
 import { useToastsStore } from '@/stores/toasts'
 
 /**
- * UserForm (ChangeHelper, redesign-plan.md section 3.4) builds a whole new
- * users.json line — name, apiKey (placeholder by default, Q10 DECISION;
- * "Generate" produces a real client-side random key, never sent anywhere),
- * a primary group (production's own single-`group` convention) plus an
- * optional comma list of ADDITIONAL groups that switches the emitted field
- * to plural `groups` (lib/snippets.ts's userJsonLine), an optional
- * personal grant (validated the same way GrantForm.vue's user-target path
- * is), and an admin checkbox.
+ * Builds a new users.json line: name, apiKey (a placeholder until "Generate" makes a key in the browser),
+ * one `group` or several `groups`, an optional personal grant and an admin flag.
  */
 const props = defineProps<{ groupNames: string[]; userNames: string[] }>()
 
@@ -32,15 +26,8 @@ const admin = ref(false)
 const toasts = useToastsStore()
 
 /**
- * generate (states-plan.md item 3) confirms a fresh key via toast — unlike
- * the copy-to-clipboard actions elsewhere in this panel, nothing else on
- * screen visibly draws the eye to the API-key input changing (it is one
- * field among many, above the fold but easy to miss), so this one gets a
- * success toast, not just the failure-only treatment SnippetBlock/
- * CsvExportButton use. generateApiKey (lib/snippets.ts) reads
- * crypto.getRandomValues, which can theoretically throw in a context with
- * no Web Crypto — caught defensively rather than left to bubble into an
- * unhandled click-handler rejection.
+ * A toast confirms the new key, because the changed input is easy to miss. generateApiKey can throw
+ * without Web Crypto.
  */
 function generate(): void {
   try {

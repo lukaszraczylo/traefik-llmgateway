@@ -12,19 +12,14 @@ const keyInput = ref('')
 const showKey = ref(false)
 const keyInputEl = ref<InstanceType<typeof Input> | null>(null)
 
-/** Disable submit until there's non-whitespace to send — matches the store's
- * own `if (!key) return` guard in submit(), just surfaced to the button
- * instead of silently no-op'ing on click. */
+/** Mirrors the `if (!key) return` guard in the store's submit(). */
 const canSubmit = computed(() => keyInput.value.trim() !== '')
 
 function submit(): void {
   const value = keyInput.value
   keyInput.value = ''
   auth.submit(value)
-  // Fetch immediately rather than waiting for the next 5s poll tick
-  // (dashboard.startPolling's own interval, already running from App.vue's
-  // onMounted) — otherwise a freshly authenticated dashboard can sit blank
-  // for up to 5s after key entry.
+  // Fetch now: without this the dashboard stays blank until the next 5s poll tick.
   void dashboard.refresh()
 }
 
@@ -34,14 +29,8 @@ function focusKeyInput(): void {
 
 onMounted(focusKeyInput)
 
-// Explicit refocus on a failed key: auth.submit() optimistically sets
-// apiKey before the server has validated it, which flips isAuthenticated
-// and makes App.vue unmount AuthGate; the ensuing 401 calls auth.reject()
-// (apiKey='', error=message), isAuthenticated flips back, and AuthGate
-// remounts — re-running onMounted's focus above as a side effect. That
-// chain is real and correct today, but silent: if optimistic auth is ever
-// removed, refocus would stop working with no signal. Watching auth.error
-// directly makes refocus explicit and no longer dependent on the remount.
+// A rejected key remounts AuthGate (submit sets apiKey optimistically), which refocuses as a side effect.
+// Watching auth.error keeps refocus if optimistic auth is removed.
 watch(() => auth.error, (err) => {
   if (err) focusKeyInput()
 })
@@ -80,15 +69,8 @@ watch(() => auth.error, (err) => {
         </ul>
         <form class="flex flex-col gap-3" @submit.prevent="submit">
           <div class="relative">
-            <!--
-              authgate-shake retriggers via the AuthGate remount on a
-              failed submit (see the refocus watcher in <script> for the
-              exact chain) — a v-if unmount/remount recreates this
-              element, which replays the CSS animation. If that remount
-              chain ever changes, the shake stops retriggering silently
-              along with it (left as-is per review — the mechanism itself
-              is verified correct today).
-            -->
+            <!-- The shake replays because a failed submit remounts this element (see the auth.error
+                 watcher). Without the remount it stops silently. -->
             <Input
               ref="keyInputEl"
               v-model="keyInput"
@@ -123,17 +105,7 @@ watch(() => auth.error, (err) => {
 </template>
 
 <style scoped>
-/*
- * First scoped <style> block in webui/src/components — no other component
- * needs one yet (grep confirms) but nothing in the Vite/@vitejs/plugin-vue
- * pipeline forbids it, and the alternative (Tailwind-only) has no shake
- * keyframe to compose from: Tailwind v4 core ships only pulse/bounce/spin/
- * ping (node_modules/tailwindcss/theme.css), none of which reads as
- * "rejected". Contained to this file per the task's file-scope constraint.
- *
- * Applied only while auth.error is set (a failed submit), not on every
- * render, so it communicates state rather than decorating the page.
- */
+/* Applied only while auth.error is set. Scoped CSS because Tailwind ships no shake keyframe. */
 @keyframes authgate-shake {
   10%, 90% { transform: translateX(-1px); }
   20%, 80% { transform: translateX(2px); }

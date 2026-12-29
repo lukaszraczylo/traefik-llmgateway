@@ -7,18 +7,7 @@ import { useDashboardStore } from '@/stores/dashboard'
 import { useFiltersStore } from '@/stores/filters'
 import type { AdminPerfResponse, AdminPerfRow, AdminSeriesResponse, HistoryWindow } from '@/types/api'
 
-/**
- * hourOrDayWindow clamps an arbitrary HistoryWindow/span pair (usually the
- * global filters store's current range) down to the hour/day-only window
- * every Reliability metric accepts (redesign-plan.md section 1.3.iv's
- * metric x kind matrix: provider attempt/fail/timeout/fover and total
- * rej/r402 are BOTH "(h/d)" only — neither family has a month bucket at
- * all, matching their own 48h/35d TTLs, section 1.2). 'hour' and 'day' pass
- * through unchanged; 'month' (the 3mo/6mo/12mo global ranges) falls back to
- * a fixed 30-day day-window default — a deliberate, documented choice
- * rather than an arbitrary derived span, and comfortably within
- * HISTORY_MAX_SPAN.day (35, lib/range.ts).
- */
+/** Reliability metrics exist per hour and day only: 'month' falls back to 30 day buckets. */
 export function hourOrDayWindow(window: HistoryWindow, span: number): { window: Extract<HistoryWindow, 'hour' | 'day'>; span: number } {
   if (window === 'hour') return { window: 'hour', span }
   if (window === 'day') return { window: 'day', span }
@@ -31,20 +20,7 @@ export interface ProviderRatioSeries {
   points: (number | null)[]
 }
 
-/**
- * errorRateSeries joins two SAME-SHAPE AdminSeriesResponse results
- * (attempt and fail, fetched with the identical scope list/window/span/
- * offset) by scope, then delegates the actual per-bucket division to
- * WP-D's shared lib/series.ts ratioSeries (redesign-plan.md section 3.4:
- * "TimeSeriesChart for error rate per provider (lib/series.ts ratioSeries
- * fail/attempt per bucket)") — this function's own job is only the
- * scope-matching join AdminSeriesResponse's two independent responses
- * need, not the division itself, so there is exactly one place the ratio
- * math lives. A scope present in `attempts` but missing from `fails`
- * (should not happen — both requests share the same scope list — but
- * defensively handled) is treated as all-zero failures, matching
- * ratioSeries' own "missing point reads as 0" convention.
- */
+/** Joins attempt and fail series by scope; a scope without failures counts as 0. */
 export function errorRateSeries(attempts: AdminSeriesResponse, fails: AdminSeriesResponse): ProviderRatioSeries[] {
   const failByScope = new Map(fails.series.map((s) => [s.scope, s.points]))
   return attempts.series.map((a) => ({
@@ -59,18 +35,11 @@ export interface CountSeries {
   points: number[]
 }
 
-/**
- * useReliabilityStore fetches the Reliability page's own on-demand series
- * (redesign-plan.md section 3.3/3.4) — NOT part of the 5s dashboard poll
- * (Q12 DECISIONS: "new endpoints on demand or 60s"), refetched by the page
- * itself on mount and whenever the global filters range changes. Provider
- * scopes are read from useDashboardStore's already-polled overview
- * (overview.providers) rather than a second providers listing fetch.
- */
+/** Reliability series, on demand. Provider names come from the dashboard overview. */
 export const useReliabilityStore = defineStore('reliability', {
   state: () => ({
     buckets: [] as string[],
-    /** The hour/day window hourOrDayWindow actually resolved for the current buckets/series — ReliabilityPage.vue's formatBucketLabel calls need this, not filters.window, whenever a month-range clamp was applied. */
+    /** The window after the clamp; bucket labels need this, not filters.window. */
     windowUsed: 'day' as Extract<HistoryWindow, 'hour' | 'day'>,
     /** Per-provider fail/attempt ratio, one entry per configured provider. */
     errorRate: [] as ProviderRatioSeries[],
@@ -80,7 +49,7 @@ export const useReliabilityStore = defineStore('reliability', {
     failures: [] as CountSeries[],
     /** Per-provider timeout count series (metric `timeout`). */
     timeouts: [] as CountSeries[],
-    /** Per-provider failover count series (metric `fover`) — a provider's OWN candidates that were failed away FROM, per accountExtras.failoverFrom's own doc comment (redesign-plan.md section 2b). */
+    /** Failovers away from this provider. */
     failovers: [] as CountSeries[],
     /** Fleet-wide total rejections/minute-window-denied series (metric `rej`, scope `total`). */
     rejections: [] as number[],
@@ -89,17 +58,16 @@ export const useReliabilityStore = defineStore('reliability', {
     loading: false,
     lastUpdated: null as Date | null,
     error: '',
-    /** reqId guards against an out-of-order response overwriting a newer one (latest-request-wins, stores/catalog.ts's own convention) — a range change mid-flight no longer gets silently dropped by an `if (this.loading) return` guard (P2 item 6). */
+    /** Latest request wins. */
     reqId: 0,
 
-    // --- selected-provider performance series (N3/redesign-plan.md
-    // section 3.3: "performance series=1 for the selected provider") ---
-    /** GET /admin/api/performance?kind=provider&series=1's own bucket labels for the currently selected provider — separate from `buckets`/`windowUsed` above since fetchProviderPerf runs independently of fetch() and could in principle resolve against a different window (a fast provider switch mid-range-change). */
+    // --- selected provider performance series ---
+    /** Separate from `buckets`: fetchProviderPerf can resolve against another window. */
     providerPerfBuckets: [] as string[],
     providerPerfWindowUsed: 'day' as Extract<HistoryWindow, 'hour' | 'day'>,
-    /** One AdminPerfRow per bucket (its own `id` is the bucket string, not the provider name — AdminPerfResponse's own doc comment) — p50Ms/p95Ms/failures per bucket for ReliabilityPage.vue's selected-provider chart. */
+    /** One row per bucket; its `id` is the bucket, not the provider. */
     providerPerfPoints: [] as AdminPerfRow[],
-    /** AdminFeaturesView.latencyStats, as this SPECIFIC response reported it — ReliabilityPage.vue already reads dashboard.overview.features.latencyStats to decide whether to fetch at all, but keeping the response's own copy here avoids a stale read if the config toggles between fetches. */
+    /** As this response reported it, so a config change between fetches is seen. */
     providerPerfLatencyEnabled: false,
     providerPerfLoading: false,
     /** Provider whose perf response last landed successfully; '' until one does, so a miss never reads as an empty success. */
@@ -112,16 +80,8 @@ export const useReliabilityStore = defineStore('reliability', {
     async fetch(): Promise<void> {
       const dashboard = useDashboardStore()
       /**
-       * dashboard.overview not having loaded yet (live-preview fix) means
-       * the fleet's provider list is UNKNOWN, not genuinely zero — a
-       * no-op here, rather than falling into the zero-providers
-       * short-circuit below, which used to resolve `lastUpdated`/`buckets`
-       * as "loaded, empty" before the dashboard's own first poll had even
-       * landed, briefly rendering an empty chart grid on a cold reload
-       * instead of a skeleton. ReliabilityPage.vue's own watch on
-       * `dashboard.overview?.providers.length` re-fires this fetch the
-       * moment overview actually loads, so nothing is lost by skipping it
-       * here — this.loading/buckets/error are left exactly as they were.
+       * Without the overview the provider list is unknown, not empty: return without marking data loaded.
+       * The page fetches again when it arrives.
        */
       const overview = dashboard.overview
       if (overview === null) return
@@ -184,19 +144,8 @@ export const useReliabilityStore = defineStore('reliability', {
     },
 
     /**
-     * fetchProviderPerf (N3 fix, verify-redesign-final.md — plan §3.3's
-     * "performance series=1 for the selected provider" was never wired
-     * up) reads GET /admin/api/performance?kind=provider&series=1 for
-     * ONE provider — per-bucket p50/p95 latency and failure counts,
-     * matching this same store's hourOrDayWindow clamp. Only fetches
-     * when BOTH `provider` is non-empty (ReliabilityPage.vue passes ''
-     * for "All providers") AND admin.stats.latency is on
-     * (dashboard.overview.features.latencyStats) — series=1 payload is
-     * genuinely useless without latency (attempts/failures alone do not
-     * justify a second on-demand round trip Q12 would rather avoid), so
-     * this short-circuits to the empty state instead of firing a request
-     * neither the page nor the reader will use, mirroring fetch()'s own
-     * zero-providers short-circuit above.
+     * p50/p95 and failures per bucket for one provider. Skipped for "All providers" ('') or with latency
+     * stats off.
      */
     async fetchProviderPerf(provider: string): Promise<void> {
       const requestId = ++this.providerPerfReqId

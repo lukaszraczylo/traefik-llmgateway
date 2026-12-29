@@ -5,23 +5,12 @@ import { dayOrMonthWindow, seriesUrl, totalsUrl } from '@/lib/range'
 import { useAuthStore } from '@/stores/auth'
 import type { AdminConsumersResponse, AdminSeriesResponse, AdminTotalsResponse, HistoryWindow } from '@/types/api'
 
-/** REFRESH_STALE_MS is how long a previously-fetched /admin/api/consumers response is trusted before ConsumersPage.vue's mount triggers a fresh fetch — this endpoint reflects the operator's own config (users/groups/access lists), which changes on a config edit, not every 5s like the polled dashboard store. A 60s staleness window (matches Q12's "new endpoints on demand or 60s" DECISION) means switching between pages within the Consumers tab never re-fetches on every mount, while a long-open session still notices a config reload eventually. */
+/** The consumers response follows the config, not traffic, so it is reused this long. */
 const REFRESH_STALE_MS = 60_000
 
 /**
- * UserDetailState is one user's on-demand detail — UserDetail.vue's own
- * data (timeline series, per-model totals), fetched only when that
- * user's row is actually opened, keyed by user id so switching between
- * two already-opened users never re-fetches.
- *
- * `reqError`/`costError`/`modelError` are THREE independent fields
- * (verify-ui-states.md #4 fix — previously one shared `error`, joined
- * from all three requests): a failure in only ONE of the three
- * Promise.allSettled calls (say, the usermodel totals) used to set that
- * one shared field, and UserDetail.vue's template read it for BOTH the
- * "Requests over time" and "Cost over time" cards — an unrelated
- * modelTotals failure replaced two perfectly valid, already-loaded
- * charts with ErrorState. Each chart/table now reads only its own field.
+ * One user's detail. Each of the three requests has its own error field, so one failure does not hide the
+ * others' data.
  */
 export interface UserDetailState {
   loading: boolean
@@ -33,17 +22,20 @@ export interface UserDetailState {
   costSeries: AdminSeriesResponse | null
   /** null while userModelStats is off (no fetch attempted), the 404 case (see modelTotalsUnavailable), or before the first fetch resolves. */
   modelTotals: AdminTotalsResponse | null
-  /** True once the usermodel totals call itself came back 404 (admin.go: disabled feature gate) — checked INDEPENDENTLY of the caller's own userModelStatsEnabled flag, since that flag reads the polled overview, which may not have loaded yet on a fresh deep link/reload, or may be stale relative to a live config change (see UserDetail.vue's own featuresUserModelStats watch). */
+  /**
+   * The usermodel call answered 404: the feature is off. Tracked apart from the overview flag, which may
+   * be stale or not loaded.
+   */
   modelTotalsUnavailable: boolean
   fetchedAt: number | null
   /** reqId guards against an out-of-order response overwriting a newer one (latest-request-wins) — two ranges in flight for the same user can otherwise land out of order. */
   reqId: number
-  /** The (window, span) this state's OWN reqSeries/costSeries/modelTotals were fetched for, or null before the first fetch ever starts — fetchUserDetail's own "is this a genuine range change, not just a same-range refetch" check (verify-ui-states.md #4 fix), see that action's own doc comment. */
+  /** The (window, span) of this state's data; a change clears the data before the refetch. */
   window: HistoryWindow | null
   span: number | null
 }
 
-/** UserModelsState is one user's per-model totals alone (UserPanel), without the two series UserDetail also fetches. */
+/** One user's per-model totals without the two series. */
 export interface UserModelsState {
   loading: boolean
   error: string
@@ -92,13 +84,7 @@ function settledError(result: PromiseSettledResult<unknown>): string {
   return messageOf(result.reason)
 }
 
-/**
- * useConsumersStore backs the Consumers page (redesign-plan.md section
- * 3.3/3.4): the user/group directory + access lists from GET /admin/api/
- * consumers (fetched on demand, not on the 5s dashboard poll — this data
- * is config-shaped, not live traffic), plus each opened user's own detail
- * (timeline series, usermodel totals) fetched lazily per user id.
- */
+/** Users, groups and access lists on demand, plus per-user detail on first open. */
 export const useConsumersStore = defineStore('consumers', {
   state: () => ({
     data: null as AdminConsumersResponse | null,
@@ -110,14 +96,8 @@ export const useConsumersStore = defineStore('consumers', {
   }),
   actions: {
     /**
-     * fetchConsumers fetches GET /admin/api/consumers unconditionally —
-     * callers that want the staleness guard use ensureConsumers instead.
-     * The `this.loading` in-flight guard (verify-ui-states.md #11 fix)
-     * matches stores/dashboard.ts's/stores/events.ts's own identical
-     * guard on their refresh() — without it, AccessMatrix.vue's own
-     * ErrorState Retry button (wired directly to this action) could fire
-     * a second overlapping request on a rapid double-click, free to
-     * resolve in either order.
+     * The `loading` guard stops a double-clicked retry from sending two requests whose answers can arrive
+     * in any order.
      */
     async fetchConsumers(): Promise<void> {
       const auth = useAuthStore()
@@ -135,7 +115,7 @@ export const useConsumersStore = defineStore('consumers', {
         this.loading = false
       }
     },
-    /** ensureConsumers fetches only when there is no data yet, or the last fetch is older than REFRESH_STALE_MS — ConsumersPage.vue's own onMounted call, so navigating back to the page within a minute does not re-fetch. */
+    /** Fetches only when there is no data or it is older than REFRESH_STALE_MS. */
     async ensureConsumers(): Promise<void> {
       if (this.loading) return
       if (this.data && this.fetchedAt !== null && Date.now() - this.fetchedAt < REFRESH_STALE_MS) return
@@ -162,41 +142,16 @@ export const useConsumersStore = defineStore('consumers', {
       }
     },
     /**
-     * fetchUserDetail loads one user's timeline (req + cost series) and,
-     * only when `userModelStatsEnabled` is true (AdminFeaturesView.
-     * userModelStats — GET /admin/api/usage/totals?kind=usermodel 404s
-     * otherwise, admin.go), their per-model usermodel totals. Always
-     * re-fetches when called (UserDetail.vue calls this on mount and on
-     * every global range/span/features change) — the caller decides
-     * staleness, this action does not guess.
-     *
-     * The three requests run via Promise.allSettled, not Promise.all: a
-     * 400/404/503 on the usermodel call (or a transient failure on either
-     * series call) must never wipe out data from the OTHER two calls that
-     * did succeed — each field below keeps its previous value when its own
-     * request failed, rather than the whole detail view going blank over
-     * one failing endpoint (P1). The usermodel window/span is clamped to
-     * day/month (lib/range.ts's dayOrMonthWindow, shared with stores/
-     * spend.ts's drilldown and lib/target-columns.ts's targetcaller calls)
-     * — that endpoint has no hour bucket at all, so an hour-resolution
-     * global range (24h/48h) would otherwise 400 before the server's own
-     * 404-when-disabled feature gate even runs (stats_read.go).
+     * Loads the request and cost series, and the per-model totals when `userModelStatsEnabled`. Always
+     * refetches. allSettled, so a failed request keeps the data of the other two. The usermodel window is
+     * clamped to day or month, else the server answers 400.
      */
     async fetchUserDetail(userId: string, window: HistoryWindow, span: number, userModelStatsEnabled: boolean): Promise<void> {
       const auth = useAuthStore()
       if (!auth.isAuthenticated) return
       const existing = this.detail[userId] ?? emptyDetail()
       const requestId = existing.reqId + 1
-      // A genuine RANGE change for this same user (verify-ui-states.md #4
-      // fix) clears the previous range's own series/totals before the
-      // fetch starts — UserDetail.vue's own skeleton condition (`loading
-      // && !reqSeries`) then shows a skeleton instead of the WRONG
-      // range's numbers sitting under the new heading until the fresh
-      // response lands. A SAME-range refetch (re-opening this cached
-      // user, a retry, or the featuresUserModelStats-triggered follow-up
-      // UserDetail.vue's own watch fires) is NOT a selection change —
-      // `existing.window === null` (never fetched before) also takes this
-      // branch, which is harmless since there is nothing to clear yet.
+      // A range change clears the old data so a skeleton shows; a same-range refetch keeps it.
       const rangeChanged = existing.window !== null && (existing.window !== window || existing.span !== span)
       this.detail[userId] = {
         ...existing,
@@ -205,12 +160,7 @@ export const useConsumersStore = defineStore('consumers', {
         reqSeries: rangeChanged ? null : existing.reqSeries,
         costSeries: rangeChanged ? null : existing.costSeries,
         modelTotals: rangeChanged ? null : existing.modelTotals,
-        // verify-ui-states-2.md #7: a genuine range change also clears the
-        // PREVIOUS range's own per-section errors — without this, an old
-        // range's ErrorState (loadState's own "error beats loading"
-        // precedence) stayed on screen under the new range's heading until
-        // the fresh response landed, instead of the skeleton a cleared
-        // reqSeries/costSeries/modelTotals is meant to produce.
+        // Also clear the old errors: an error outranks loading in loadState.
         reqError: rangeChanged ? '' : existing.reqError,
         costError: rangeChanged ? '' : existing.costError,
         modelError: rangeChanged ? '' : existing.modelError,
@@ -228,8 +178,7 @@ export const useConsumersStore = defineStore('consumers', {
           : Promise.resolve(null as AdminTotalsResponse | null),
       ])
 
-      // A newer fetchUserDetail call for this same user already
-      // superseded this one (latest-request-wins) — drop this result.
+      // A newer fetch for this user superseded this one.
       if (this.detail[userId]?.reqId !== requestId) return
 
       const authRejected = [reqResult, costResult, modelResult].some((r) => r.status === 'rejected' && isAuthRejection(r.reason))
@@ -241,10 +190,7 @@ export const useConsumersStore = defineStore('consumers', {
       const current = this.detail[userId] ?? emptyDetail()
       this.detail[userId] = {
         loading: false,
-        // Per-section errors (verify-ui-states.md #4 fix) — see this
-        // state's own doc comment. A 404 on the usermodel call is a
-        // known, EXPECTED state (the feature is off server-side),
-        // surfaced via modelTotalsUnavailable instead, never as an error.
+        // A usermodel 404 is the expected "feature off" state, not an error.
         reqError: settledError(reqResult),
         costError: settledError(costResult),
         modelError: modelTotalsUnavailable ? '' : settledError(modelResult),

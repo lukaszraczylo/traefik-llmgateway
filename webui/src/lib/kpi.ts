@@ -1,28 +1,12 @@
-// Pure math behind the Home page's KpiTile.vue tiles (redesign-plan.md
-// section 3.4) — kept out of the component/page the same way lib/
-// provider-rate.ts and lib/usage-bars.ts keep their own tier math out of
-// their components, so vitest's node-environment config exercises it
-// directly, no component mount required. Deliberately reuses those two
-// modules' existing thresholds (BAR_AMBER_THRESHOLD/BAR_RED_THRESHOLD,
-// PROVIDER_RATE_AMBER_THRESHOLD/PROVIDER_RATE_DESTRUCTIVE_THRESHOLD)
-// rather than declaring a third, independent set of budget/error-rate
-// boundaries for the same two underlying concepts (a used/limit ratio,
-// a success rate) the rest of this panel already colors consistently.
+// Pure math for the overview tiles. Reuses the budget thresholds of usage-bars.ts and the success-rate
+// thresholds of provider-rate.ts, so tiles and bars agree on colors.
 import { providerRateStatus, providerSuccessRate } from '@/lib/provider-rate'
 import { ratioTier, usdToMicros } from '@/lib/usage-bars'
 import type { AdminGroupView, AdminProviderView } from '@/types/api'
 
-/** KpiTier is KpiTile.vue's own three-color scale — 'ok' (normal), 'warn' (approaching a limit / minor degradation), 'critical' (over a limit / severe degradation). */
 export type KpiTier = 'ok' | 'warn' | 'critical'
 
-/**
- * sumGroupBudgetMicros sums every configured group's costPerMonthUSD
- * limit, converted to micro-USD (Q2, redesign-plan.md DECISIONS: "Home
- * budget baseline = sum of group costPerMonthUSD"). A group with no
- * costPerMonthUSD configured (0 or undefined) contributes nothing — the
- * caller reads a 0 total as "no budget set" (budgetRatio below), never a
- * genuine zero-dollar budget.
- */
+/** Fleet budget: the sum of the groups' costPerMonthUSD in micro-USD. 0 means no budget set. */
 export function sumGroupBudgetMicros(groups: AdminGroupView[]): number {
   let total = 0
   for (const group of groups) {
@@ -32,13 +16,13 @@ export function sumGroupBudgetMicros(groups: AdminGroupView[]): number {
   return total
 }
 
-/** budgetRatio is `spentMicros / budgetMicros`, or null when budgetMicros is 0 or negative ("no budget set" — Q2) — the fleet has nothing configured to compare month-to-date spend against. */
+/** Null when no budget is set. */
 export function budgetRatio(spentMicros: number, budgetMicros: number): number | null {
   if (budgetMicros <= 0) return null
   return spentMicros / budgetMicros
 }
 
-/** budgetTier classifies a budgetRatio result into the Home spend tile's KpiTier, reusing lib/usage-bars.ts's own ratioTier thresholds (0.8 amber, 1.0 red) so a budget tile and a per-scope UsageBar agree on what "approaching the limit" means. A null ratio (no budget set) reads as 'ok' — there is nothing to warn about. */
+/** A null ratio reads as 'ok'. */
 export function budgetTier(ratio: number | null): KpiTier {
   if (ratio === null) return 'ok'
   switch (ratioTier(ratio)) {
@@ -51,12 +35,11 @@ export function budgetTier(ratio: number | null): KpiTier {
   }
 }
 
-/** openBreakerCount counts providers whose discovery circuit breaker is not 'closed' (AdminProviderView.healthState) — the Home "open breakers" tile's own count, per-replica like the field it reads (see AdminProviderView.healthState's own doc comment). */
+/** Providers whose discovery breaker is not closed, as seen by the replica that answered. */
 export function openBreakerCount(providers: AdminProviderView[]): number {
   return providers.filter((p) => p.healthState !== 'closed').length
 }
 
-/** FleetErrorRate is the Home error-rate tile's fleet-wide reading: summed minute-window attempts/failures across every provider, and the resulting rate. */
 export interface FleetErrorRate {
   /** failures/attempts as a 0-1 fraction, or null when there were no attempts in the last minute (never a fabricated 0%). */
   rate: number | null
@@ -64,7 +47,7 @@ export interface FleetErrorRate {
   failures: number
 }
 
-/** fleetErrorRate sums every provider's attemptsMinute/failuresMinute (AdminProviderView — the SAME per-replica, in-process minute counters ProviderRateBadge.vue's own minuteRateTitle reads) into one fleet-wide error rate. */
+/** Sums the per-replica minute counters of every provider. */
 export function fleetErrorRate(providers: AdminProviderView[]): FleetErrorRate {
   let attempts = 0
   let failures = 0
@@ -76,7 +59,7 @@ export function fleetErrorRate(providers: AdminProviderView[]): FleetErrorRate {
   return { rate: success === null ? null : 1 - success, attempts, failures }
 }
 
-/** errorRateTier classifies a fleetErrorRate() result into the Home error-rate tile's KpiTier, reusing lib/provider-rate.ts's own success-rate thresholds (99% amber, 90% red) inverted for an error-rate reading — the same boundaries the Providers tab's own badges already use. */
+/** The provider-rate.ts success thresholds, inverted. */
 export function errorRateTier(rate: number | null): KpiTier {
   if (rate === null) return 'ok'
   switch (providerRateStatus(1 - rate)) {

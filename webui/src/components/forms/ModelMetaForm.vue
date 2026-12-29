@@ -10,13 +10,8 @@ import { entryOf } from '@/lib/running-entry'
 import { isValidNonNegativeInt, modelMetaSnippet } from '@/lib/snippets'
 
 /**
- * ModelMetaForm (ChangeHelper, redesign-plan.md section 3.4) builds a
- * model's contextTokens/free modelMeta entry — independent fields (unlike
- * PricingForm.vue's paired input/output price), either or both may be
- * set: contextTokens alone documents a window the upstream cannot report;
- * free alone marks a self-hosted model billed as 0 regardless of any
- * discovered/override price (pricing.go: modelMetaFree short-circuits
- * before override/builtin/LiteLLM resolution).
+ * Builds a modelMeta entry with contextTokens and/or free. `free` bills the model as 0 whatever price is
+ * configured or discovered (pricing.go).
  */
 /** Pre-fills the model id (a detail panel opens the form for its own model). */
 const props = defineProps<{ presetModelId?: string }>()
@@ -38,9 +33,7 @@ const free = computed(() => target.value.form.free)
 const modelIdValid = computed(() => modelId.value.trim() !== '')
 const contextValue = computed(() => Number(contextRaw.value))
 const contextEntered = computed(() => contextRaw.value.trim() !== '')
-// ModelMetaConfig.ContextTokens is Go `int` (llmgateway.go) — a fraction
-// like "128000.5" fails json.Unmarshal outright, so isValidNonNegativeInt
-// (not isValidNonNegative) is the right domain check here (P2 item 12).
+// ContextTokens is a Go int: a fraction fails json.Unmarshal.
 const contextValid = computed(
   () => !contextEntered.value || (isValidNonNegativeInt(contextValue.value) && (contextValue.value > 0 || base.value?.contextTokens === 0)),
 )

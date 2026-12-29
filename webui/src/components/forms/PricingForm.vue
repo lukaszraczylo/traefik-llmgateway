@@ -10,17 +10,8 @@ import { entryOf } from '@/lib/running-entry'
 import { isValidNonNegative, pricingSnippet } from '@/lib/snippets'
 
 /**
- * PricingForm (ChangeHelper, redesign-plan.md section 3.4) builds a
- * model's per-token pricing override — inputPerM/outputPerM, the two
- * ModelPricing fields (llmgateway.go) that live in the top-level
- * Config.Pricing map (`spec.plugin.llmgateway.pricing`) and OVERRIDE the
- * built-in/LiteLLM-derived price for one model id (pricing.go's
- * billingPriceSource: `override` always wins). This is a DIFFERENT config
- * section from ModelMetaForm.vue's own modelMeta entry — ModelMeta's own
- * cost fields drive metadata exposure only, never billing (see
- * lib/snippets.ts's own ModelMeta doc comment). Both fields are required
- * together — a one-sided price makes no billing sense — unlike
- * ModelMetaForm.vue's independent contextTokens/free fields.
+ * Builds a `pricing` override, which decides billing for one model id. modelMeta cost fields change only
+ * the exposed metadata. Input and output price are both required.
  */
 /** Pre-fills the model id (a detail panel opens the form for its own model). */
 const props = defineProps<{ presetModelId?: string }>()

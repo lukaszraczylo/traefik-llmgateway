@@ -21,13 +21,8 @@ import {
 import type { LimitKey } from '@/types/api'
 
 /**
- * LimitsForm (ChangeHelper, redesign-plan.md section 3.4) builds a
- * group's or a user's limits snippet — a group's is a full YAML block
- * (lib/snippets.ts's groupLimitsSnippet); a user's own limits live inside
- * their users.json line, so it is a bare JSON field fragment
- * (userLimitsJsonFragment) meant to be merged into that user's existing
- * entry, not a whole new line (UserForm.vue owns building a whole new
- * line).
+ * Builds a limits snippet: a YAML block for a group, or a JSON field fragment to merge into a user's
+ * existing users.json line.
  */
 const props = defineProps<{
   groupNames: string[]
@@ -47,10 +42,13 @@ if (props.presetName) {
   targetName.value = props.presetName
 }
 
-/** INTEGER_FIELDS is every LimitsConfig field Go decodes as `int64` (llmgateway.go) — requestsPerMinute/requestsPerDay/tokensPerDay/tokensPerMonth reject a fractional value like "1.5" at json.Unmarshal outright (P2 item 12), unlike costPerDayUSD/costPerMonthUSD, which are `float64`. */
+/** Fields that Go decodes as int64 (llmgateway.go): json.Unmarshal rejects a fraction. */
 const INTEGER_FIELDS = new Set<LimitKey>(['requestsPerMinute', 'requestsPerDay', 'tokensPerMinute', 'tokensPerDay', 'tokensPerMonth'])
 
-/** fieldValid applies isValidNonNegativeInt to the four int64 fields and isValidNonNegative (fractions allowed) to the two float64 cost fields — the ONE gate both invalidFields and limits below share, so they can never disagree on which fields are int-only. */
+/**
+ * The one check that invalidFields and `limits` share: whole numbers for INTEGER_FIELDS, fractions
+ * allowed for the cost fields.
+ */
 function fieldValid(key: LimitKey, value: number): boolean {
   return INTEGER_FIELDS.has(key) ? isValidNonNegativeInt(value) : isValidNonNegative(value)
 }
@@ -86,11 +84,10 @@ const target = usePrefill(
 )
 const raw = computed(() => target.value.form)
 
-/** invalidFields lists every field whose entered text is non-empty but fails its own domain check (fieldValid above) — surfaced individually rather than one generic "invalid input" message, so the operator can see exactly which field to fix. Split by INTEGER_FIELDS so the error text is accurate for both: a fraction is invalid for requestsPerMinute etc. but perfectly valid for costPerDayUSD/costPerMonthUSD. */
+/** Fields with non-empty text that fails fieldValid. */
 const invalidFields = computed(() =>
   FIELDS.filter(({ key }) => String(raw.value[key]).trim() !== '' && !fieldValid(key, Number(raw.value[key]))).map((f) => f.label),
 )
-/** fieldInvalid is the per-input twin of invalidFields, so each input can carry aria-invalid. */
 function fieldInvalid(key: (typeof FIELDS)[number]['key']): boolean {
   return String(raw.value[key]).trim() !== '' && !fieldValid(key, Number(raw.value[key]))
 }

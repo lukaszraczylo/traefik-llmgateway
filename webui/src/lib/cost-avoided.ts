@@ -1,51 +1,20 @@
-// Pure math behind CostAvoidedCard.vue (redesign-plan.md section 3.4): how
-// much a fleet's FREE-tier traffic would have cost against a real, priced
-// reference models. Kept out
-// of the component the same way lib/forecast.ts/lib/burndown.ts keep their
-// own math out of theirs.
+// Pure math for the "cost avoided" figure: what free-model traffic would cost at a priced reference model.
 import type { AdminCatalogModel, AdminUsageModelEntry } from '@/types/api'
 
-/**
- * FreeUsageRow is the subset of a GET /admin/api/usage/models `detail=1`
- * entry costAvoidedMicros needs — deliberately narrower than
- * AdminUsageModelEntry so the function is testable against plain literals
- * without constructing a full entry.
- */
+/** The fields of a `detail=1` usage row that costAvoidedMicros needs. */
 export interface FreeUsageRow {
   tokensIn: number
   tokensOut: number
 }
 
-/**
- * freeRows filters a model ranking down to its FREE rows (detail=1's own
- * `free` flag — a model billed as $0, whether a configured modelMeta.free
- * override or a genuinely unpriced model, types/api.ts's PriceSource doc
- * comment) and reads out just the token counts costAvoidedMicros needs.
- * `tokensIn`/`tokensOut` default to 0 for a detail-less entry (should not
- * happen once the caller has requested detail=1, but this keeps the
- * function total rather than reading `undefined` into arithmetic).
- */
+/** The free-model rows of a ranking; missing token counts read as 0. */
 export function freeRows(models: AdminUsageModelEntry[]): FreeUsageRow[] {
   return models.filter((m) => m.free).map((m) => ({ tokensIn: m.tokensIn ?? 0, tokensOut: m.tokensOut ?? 0 }))
 }
 
 /**
- * costAvoidedMicros sums, over every free-tier row, what that traffic
- * would have cost at a REAL reference model's own per-token-million rates
- * — the fleet's "cost avoided by routing to free models" figure
- * (redesign-plan.md section 3.4).
- *
- * Unit derivation (why no explicit /1e6 appears despite `refInputPerMTokUsd`
- * being USD PER MILLION tokens, types/api.ts's AdminCatalogModel doc
- * comment): cost_usd = tokensIn * (refInputPerMTokUsd / 1_000_000);
- * cost_micros = cost_usd * 1_000_000 (MICROS_PER_USD, lib/usage-bars.ts) =
- * tokensIn * refInputPerMTokUsd. The two factors of 1_000_000 cancel
- * exactly, so multiplying token counts directly by the $-per-million-token
- * rate already yields micro-USD — the same unit AdminUsageEntryView's own
- * costPerDayMicroUsd/costPerMonthMicroUsd fields use, with no separate
- * scaling step. Rounded once, over the summed total, not per-row, so a sum
- * of many sub-micro rows never underflows to a visibly wrong 0 before
- * accumulating.
+ * Prices the free rows at the reference rates. Rates are USD per 1M tokens, so tokens times rate is
+ * already micro-USD. Rounded once, on the total.
  */
 export function costAvoidedMicros(rows: FreeUsageRow[], refInputPerMTokUsd: number, refOutputPerMTokUsd: number): number {
   let total = 0

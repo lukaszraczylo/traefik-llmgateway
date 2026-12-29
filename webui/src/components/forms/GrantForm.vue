@@ -11,15 +11,8 @@ import { entryOf, inlineUser, listOf } from '@/lib/running-entry'
 import { emptiedGrants, GRANT_KEYS, groupGrantSnippet, listValue, userGrantJsonFragment, validatePersonalGrant } from '@/lib/snippets'
 
 /**
- * GrantForm (ChangeHelper, redesign-plan.md section 3.4) builds a group's
- * access-list snippet (providers/models/mcpServers/agents, YAML) or a
- * user's personal grant (providers/models only — GroupConfig has no
- * per-user mcpServers/agents grant field, auth.go's own UserConfig shape)
- * as a bare JSON fragment for an existing users.json entry.
- *
- * Every list field is a comma-separated text Input rather than a proper
- * multi-select (a multi-select is not worth the weight here) —
- * parsed, trimmed, and de-duplicated below. The fields start from the running entry.
+ * Builds a group's access snippet (providers, models, mcpServers, agents; YAML) or a user's personal
+ * grant (providers and models only, as a users.json fragment). Fields start from the running entry.
  */
 const props = defineProps<{
   groupNames: string[]
@@ -52,12 +45,7 @@ const models = values('models')
 const mcpServers = values('mcpServers')
 const agents = values('agents')
 
-// validatePersonalGrant is a USER-ONLY rule (lib/snippets.ts's own doc
-// comment) — a group's own `providers: []` legitimately means "every
-// provider" and Go applies it with no such check at group-construction
-// time (auth.go). Gated on targetKind so a group grant with an empty
-// providers list + a models list (a perfectly valid group config) no
-// longer shows a rejection that does not apply to it (P1 item 13).
+// User-only rule: a group with `providers: []` means every provider, so the check must not apply to a group.
 const grantError = computed(() => (targetKind.value === 'user' ? validatePersonalGrant(providers.value, models.value) : null))
 
 const isEmpty = computed(

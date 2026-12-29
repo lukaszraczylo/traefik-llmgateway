@@ -14,44 +14,16 @@ export const EVENT_KIND_LABEL: Record<AdminEventKind, string> = {
   router_timeout_fallback: 'Router timeout fallback',
 }
 
-/**
- * EVENT_KINDS (P11 review fix, DRY) is the ONE ordered list of every known
- * AdminEventKind, derived from EVENT_KIND_LABEL's own keys rather than a
- * third independent literal array — this codebase had the kind set spelled
- * out three times (the AdminEventKind union itself, types/api.ts;
- * EVENT_KIND_LABEL's keys, above; and EventsView.vue's own local
- * KIND_OPTIONS array), which is exactly the vue.md "if you've written it
- * twice, you owe an abstraction" case. `Object.keys` on a `Record<K,
- * string>` widens to `string[]`, so this re-asserts the same union type
- * the object literal above was already checked against — never a runtime
- * risk of drifting from it, since adding/removing a kind requires editing
- * EVENT_KIND_LABEL either way (a missing/extra key is a compile error
- * there first).
- */
+/** Every known AdminEventKind, derived from EVENT_KIND_LABEL. */
 export const EVENT_KINDS = Object.keys(EVENT_KIND_LABEL) as AdminEventKind[]
-/**
- * kindLabel (reuse-audit.md F13) renders one event's kind as display text,
- * falling back to the raw kind string for a kind EVENT_KIND_LABEL does not
- * know (a server newer than this webui build) — same forward-compat
- * convention AdminEventView.kind's own `| string` union documents. The ONE
- * shared implementation: lib/events-columns.ts's Events-tab column and
- * HomePage.vue's "Latest events" card used to each hand-roll an identical
- * copy of this exact ternary.
- */
+/** Display text of a kind; a kind from a newer server shows as its raw string. */
 export function kindLabel(kind: string): string {
   return EVENT_KIND_LABEL[kind as AdminEventKind] ?? kind
 }
 
 /**
- * eventKindVariant maps a kind to the Badge variant its row renders: destructive for the three kinds where a
- * request was actually DENIED (rate_limit, budget, capacity — money or
- * quota was protected), secondary for an infra/upstream failure that is
- * not itself a policy decision (store_down, upstream, timeout), outline
- * for the purely informational unpriced kind (nothing was denied or
- * failed) — and outline again as the fallback for a kind this webui build
- * does not recognize (a server newer than this client), mirroring
- * target-columns.ts's healthCell "unrecognized reads as the neutral
- * state, never the alarming one" convention.
+ * destructive: the request was denied. secondary: infrastructure or upstream failure. outline: unpriced
+ * and unknown kinds.
  */
 export function eventKindVariant(kind: string): 'destructive' | 'secondary' | 'outline' {
   switch (kind) {
@@ -68,7 +40,10 @@ export function eventKindVariant(kind: string): 'destructive' | 'secondary' | 'o
   }
 }
 
-/** EventFilter is filterEvents' own query shape — kind is an exact AdminEventKind match ('' means "every kind"); user is matched, case-insensitively, against EITHER the event's user OR its group; provider is an exact match and route a substring match, both case-insensitive and ignored when absent or empty. */
+/**
+ * `kind` is exact ('' is every kind), `user` matches the user or the group, `provider` is exact, `route`
+ * is a substring; text matches ignore case.
+ */
 export interface EventFilter {
   kind: string
   user: string
@@ -76,11 +51,7 @@ export interface EventFilter {
   route?: string
 }
 
-/**
- * filterEvents narrows the (already newest-first) event list to the
- * current selection. `filter.user` is matched pre-normalized by the
- * caller; a defensive trim and lower-casing keeps it correct on raw input.
- */
+/** Filters the newest-first event list; the caller passes `filter.user` normalized. */
 export function filterEvents(events: AdminEventView[], filter: EventFilter): AdminEventView[] {
   const kind = filter.kind
   const user = filter.user.trim().toLowerCase()

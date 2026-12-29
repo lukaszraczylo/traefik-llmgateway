@@ -8,9 +8,8 @@ export interface LabeledSelectOption {
 }
 
 /**
- * LabeledSelect is the one "label above a native select" block the panel's pickers share.
- * `allLabel`, when set, adds an "All X" option whose value is '' (modelValue === '');
- * omit it for a required-selection picker with no "All" concept.
+ * A native select with a label above it. `allLabel` adds an "All X" option with value ''; omit it when a
+ * selection is required.
  */
 const props = withDefaults(
   defineProps<{

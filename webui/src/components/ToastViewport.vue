@@ -6,27 +6,9 @@ import type { Toast, ToastKind } from '@/stores/toasts'
 import { useToastsStore } from '@/stores/toasts'
 
 /**
- * ToastViewport (states-plan.md item 3) is the panel's one toast stack —
- * mounted ONCE in App.vue, reading stores/toasts.ts. Bottom-right, a
- * fixed width, on desktop; a full-width bottom sheet on mobile, inset by
- * the device's own safe area (the `pb-[calc(env(safe-area-inset-bottom)…
- * )]` arbitrary value below, not an inline style — this panel styles
- * with Tailwind only).
- *
- * TWO always-mounted live regions (verify-ui-states.md #5/#6 fix,
- * replacing the earlier per-toast `role="status"`/`role="alert"`
- * approach): a live region must exist in the DOM BEFORE its content
- * changes to be reliably announced — a `role="status"`/`role="alert"`
- * node inserted already filled with text is often missed entirely
- * (NVDA/JAWS, and VoiceOver in some cases). `politeRegion` below
- * (`aria-live="polite"`) is present from this component's first render
- * and holds success/info toasts; `assertiveRegion` (`aria-live="assertive"`)
- * is likewise always present and holds error toasts — toasts render AS
- * CHILDREN into whichever already-mounted region matches their kind,
- * so only their own text content changes, which every live-region
- * implementation reliably announces. `motion-reduce:transition-none` on
- * both TransitionGroups honors prefers-reduced-motion instead of
- * animating regardless.
+ * The one toast stack, mounted once in App.vue. Both live regions stay mounted from the first render:
+ * screen readers often miss a live region that is inserted already filled. Toasts render inside the
+ * region that matches their kind, so only its content changes.
  */
 const toasts = useToastsStore()
 
@@ -36,7 +18,7 @@ const VARIANT: Record<ToastKind, 'success' | 'danger' | 'info'> = {
   info: 'info',
 }
 
-/** politeToasts/assertiveToasts split the store's single ordered list by kind — success/info are politely announced, error assertively, matching each region's own aria-live level. */
+/** success/info announce politely, error assertively. */
 const politeToasts = computed<Toast[]>(() => toasts.toasts.filter((t) => t.kind !== 'error'))
 const assertiveToasts = computed<Toast[]>(() => toasts.toasts.filter((t) => t.kind === 'error'))
 
