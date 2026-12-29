@@ -1,101 +1,21 @@
-// Command pricing-sync regenerates the plugin's repo-root
-// pricing_data_gen.go: a built-in, LiteLLM-synced table of per-model
-// context window and per-token cost (feature v0.23's builtin layer,
-// modelmeta.go's builtinModelMeta/builtinModelMetaTable), which
-// resolveModelMeta falls back to when neither an operator's modelMeta
-// config override nor a provider's own discovery capture knows a value.
+// Command pricing-sync regenerates pricing_data_gen.go, the built-in table of
+// context window and cost per model that resolveModelMeta falls back to. It
+// fetches LiteLLM's price file at build time only, never at plugin runtime.
 //
-// It fetches LiteLLM's community-maintained
-// model_prices_and_context_window.json (litellmSourceURL below — 3111
-// entries as of this feature's own snapshot, 2026-08) at BUILD TIME
-// only, never at plugin runtime: the plugin module stays free of any
-// network dependency, and the generated table is a plain, checked-in Go
-// map literal an operator's `go build`/Yaegi interpretation never
-// fetches anything to produce.
+// Pruning keeps the interpreted table small. An entry must pass all of:
+//   - a provider in allowedProviders (only those whose model ids operators use
+//     bare; openrouter and novita are left out to keep the table small);
+//   - a mode in allowedModes;
+//   - numeric input and output cost per token (undecodable entries are
 //
-// # Pruning rule
+// skipped);
+//   - freshness: deprecation_date not past, and no date in the id older than
+//     -max-age-months (0 disables). Undated ids are kept; -keep and alwaysKeep
+//     are exempt.
 //
-// A 3111-entry table in Yaegi-interpreted source is a real startup cost
-// (parsing and evaluating a large map literal under an AST interpreter
-// is far slower than under a compiler) — this tool prunes aggressively,
-// on three independent axes, ALL of which an entry must pass to survive:
-//
-//  1. Provider allowlist (allowedProviders below): only LiteLLM's own
-//     "litellm_provider" tag values this gateway's provider TYPES can
-//     meaningfully match against an operator's OWN model ids —
-//     "openai", "anthropic", "deepseek", "xai" (Grok), "minimax",
-//     "cerebras", "dashscope" (Alibaba Cloud's DashScope API, which is
-//     where LiteLLM files its Qwen models — verified against a live
-//     fetch of the source JSON while building this generator, 2026-08:
-//     there is no "qwen" or "alibaba" litellm_provider tag, and no
-//     "qwen/"-prefixed key exists in the source either), and "moonshot"
-//     (Kimi models — coverage-audit addendum, 2026-08). Every other
-//     provider LiteLLM tracks (bedrock, azure, vertex_ai, openrouter,
-//     novita, github_copilot, ...) is dropped outright — this gateway
-//     has no adapter type that would ever route to most of them under a
-//     bare model id anyway. Notably NOT allowlisted despite being
-//     considered during the coverage audit: "openrouter" (no entry in
-//     the fetched source carries a ":free"-suffixed key — a claimed
-//     free-tier naming convention that does not appear in this file as
-//     fetched) and "novita" (where LiteLLM does track a few otherwise-
-//     uncovered ids, e.g. xiaomi's mimo-v2.5 family, but adding either
-//     whole catalog — openrouter alone re-adds ~100 entries — cuts
-//     against this rule's own "keep the interpreted table small" goal;
-//     left as an operator decision, not made unilaterally here).
-//  2. Mode allowlist (allowedModes below): "chat" and "embedding" only —
-//     LiteLLM also prices image generation, audio transcription/speech,
-//     moderation, and rerank endpoints under the same file, none of
-//     which this feature's context-window/cost metadata is meant to
-//     describe.
-//  3. A well-formed entry: both input_cost_per_token and
-//     output_cost_per_token must decode as JSON numbers (many LiteLLM
-//     entries price only per-image or per-request and leave these
-//     null); an entry whose JSON shape does not even decode into
-//     litellmEntry at all (LiteLLM's own "sample_spec" schema-example
-//     key mixes description STRINGS into fields this tool expects as
-//     numbers) is skipped rather than aborting the whole sync — this is
-//     a defensive fallback, not just a hardcoded "sample_spec" skip, so
-//     a future upstream schema-example entry with some other key name
-//     degrades the same way.
-//  4. Freshness: an entry is dropped when LiteLLM's own deprecation_date
-//     has already passed, or when a full calendar date embedded in its
-//     bare id ("claude-opus-4-1-20250805", "gpt-4o-2024-11-20") is
-//     older than the -max-age-months flag (default 12; 0 turns the whole
-//     rule off). LiteLLM carries no release date, so an id with no such
-//     date and no deprecation_date is always kept: an undated alias is
-//     never dropped on a guess. An id in alwaysKeep, or in the -keep
-//     flag's comma-separated list, is exempt.
-//
-// # Bare-id collision resolution
-//
-// The plugin's builtin tables (both the pre-existing builtinPricing,
-// pricing.go, and this feature's builtinModelMetaTable) are keyed by
-// BARE model id only, never "provider/model" — an operator's own
-// provider config key never matches LiteLLM's canonical provider name,
-// so a provider-qualified builtin entry would never be reachable via
-// resolveModelMeta's actual lookup (modelmeta.go). LiteLLM itself often
-// carries BOTH a bare key ("deepseek-chat") and one or more
-// provider-prefixed keys for the identical or a re-hosted model
-// ("deepseek/deepseek-chat", sometimes "dashscope/deepseek-v4-flash"
-// with DIFFERENT pricing served through a different host) — chooseWinner
-// resolves this deterministically: prefer a key that carries no
-// "provider/" prefix at all, then the earliest provider in
-// providerPriority (declared in the same order as allowedProviders'
-// documentation above), then the lexicographically smallest full key as
-// a final, always-deterministic tiebreak.
-//
-// # Naming bridges
-//
-// LiteLLM's own model naming occasionally disagrees with what a
-// provider's own live API reports for the IDENTICAL model — not a
-// pricing disagreement (chooseWinner's problem above), but a pure label
-// mismatch. namingBridges (below) is a small, explicitly data-driven
-// table for exactly this: each entry matches a bare id's suffix under
-// one provider and additionally emits an identical-valued duplicate
-// under a second suffix, so a future one-off naming split is a one-line
-// table addition, not new code. Never invents a value: a bridge only
-// ever duplicates an entry LiteLLM already priced, and never overwrites
-// an id LiteLLM already prices directly under its own bridged name.
+// The table is keyed by bare id, so chooseWinner picks one of several LiteLLM
+// keys. namingBridges copies an entry under a second name where a provider's
+// API names the same model differently.
 package main
 
 import (
@@ -117,33 +37,24 @@ import (
 	"time"
 )
 
-// litellmSourceURL is LiteLLM's community-maintained model price/context
-// table, fetched fresh on every `make pricing-sync` run — never at
-// plugin runtime (this tool's own doc comment above).
+// litellmSourceURL is fetched on every `make pricing-sync`.
 const litellmSourceURL = "https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json"
 
-// fetchTimeout bounds the network fetch: generous for a ~2MB JSON file
-// over a normal connection, while still failing a hung request instead
-// of blocking a `make pricing-sync` run indefinitely.
+// fetchTimeout bounds the fetch of a ~2MB file.
 const fetchTimeout = 60 * time.Second
 
-// microUSDPerUSDPerToken converts a LiteLLM per-SINGLE-token USD price
-// to micro-USD PER MILLION tokens in one multiplication:
-// cost_per_token (USD/token) * 1_000_000 (tokens/Mtok) * 1_000_000
-// (micro-USD/USD) = cost_per_token * 1e12.
+// microUSDPerUSDPerToken converts USD per token to micro-USD per million
+// tokens: 1e6 tokens * 1e6 micro-USD.
 const microUSDPerUSDPerToken = 1e12
 
-// sampleSpecKey is LiteLLM's own schema-example entry — explicitly named
-// here (in addition to the generic decode-failure fallback the package
-// doc comment describes) so the pruning rule reads unambiguously for
-// this specific, known case.
+// sampleSpecKey is LiteLLM's schema-example entry.
 const sampleSpecKey = "sample_spec"
 
 // defaultMaxAgeMonths is the -max-age-months flag's default.
 const defaultMaxAgeMonths = 12
 
-// alwaysKeep lists bare ids the freshness rule never drops, because they
-// are still served after their age or deprecation date says otherwise.
+// alwaysKeep lists ids that the freshness rule never drops because they are
+// still served.
 var alwaysKeep = map[string]bool{
 	"claude-sonnet-4-5-20250929": true,
 }
@@ -160,10 +71,9 @@ type pruneOptions struct {
 // YYYY-MM-DD, delimited by the id's ends or a "-" or "_".
 var idDatePattern = regexp.MustCompile(`(?:^|[-_])(20\d{2})-?(0[1-9]|1[0-2])-?(0[1-9]|[12]\d|3[01])(?:$|[-_])`)
 
-// isStale reports whether an entry fails the freshness rule: its
-// deprecation_date (YYYY-MM-DD) is before opts.now, or a date embedded in
-// bareID is more than opts.maxAgeMonths before it. Ids in opts.keep and
-// alwaysKeep never fail.
+// isStale reports an entry whose deprecation_date is before opts.now, or whose
+// id date is older than opts.maxAgeMonths. Ids in opts.keep and alwaysKeep
+// never fail.
 func isStale(bareID, deprecationDate string, opts pruneOptions) bool {
 	if opts.maxAgeMonths <= 0 || opts.keep[bareID] || alwaysKeep[bareID] {
 		return false
@@ -184,9 +94,8 @@ func isStale(bareID, deprecationDate string, opts pruneOptions) bool {
 	return d.Before(opts.now.AddDate(0, -opts.maxAgeMonths, 0))
 }
 
-// allowedProviders is the pruning rule's provider allowlist — see the
-// package doc comment for the full rationale and the qwen/alibaba ->
-// dashscope mapping.
+// allowedProviders is the provider allowlist. LiteLLM files Qwen under
+// "dashscope"; it has no "qwen" or "alibaba" provider.
 var allowedProviders = map[string]bool{
 	"openai":    true,
 	"anthropic": true,
@@ -195,16 +104,7 @@ var allowedProviders = map[string]bool{
 	"minimax":   true,
 	"cerebras":  true,
 	"dashscope": true, // Qwen / Alibaba Cloud
-	// moonshot: Kimi models (coverage-audit addendum, 2026-08) —
-	// verified live against a fetch of the source JSON: 23 entries,
-	// litellm_provider "moonshot", all mode "chat", bare ids like
-	// "kimi-k2.5"/"kimi-k3". Added as a first-class allowlisted provider
-	// (not a per-id bridge): builtinModelMetaTable is already keyed by
-	// bare id only (bareModelID strips ANY matching allowlisted
-	// provider's own "provider/" prefix), so an operator's own
-	// Kimi-serving deployment — whether addressed directly or through an
-	// aggregator such as Alibaba's DashScope — resolves against these
-	// bare ids the same way any other allowlisted provider's entries do.
+	// moonshot holds the Kimi models.
 	"moonshot": true,
 }
 
@@ -213,44 +113,25 @@ var allowedProviders = map[string]bool{
 // map.
 var providerPriority = []string{"openai", "anthropic", "deepseek", "xai", "minimax", "cerebras", "dashscope", "moonshot"}
 
-// allowedModes is the pruning rule's mode allowlist — see the package
-// doc comment.
+// allowedModes is the mode allowlist.
 var allowedModes = map[string]bool{"chat": true, "embedding": true}
 
-// namingBridge is one entry in namingBridges — see the package doc
-// comment's "Naming bridges" section.
+// namingBridge is one entry of namingBridges.
 type namingBridge struct {
 	provider   string
 	fromSuffix string
 	toSuffix   string
 }
 
-// namingBridges documents known cases where a LiteLLM key's own naming
-// differs from what an operator's live discovery reports for the exact
-// same model. Seeded with MiniMax's dual naming (generator addendum,
-// 2026-08): LiteLLM's own model list calls the fast tier "-lightning"
-// (its international/global naming); MiniMax's own live API
-// (api.minimax.io, verified against a running deployment discovering
-// bare ids MiniMax-M2, -M2.1, -M2.1-highspeed, -M2.5, -M2.5-highspeed,
-// -M2.7, -M2.7-highspeed, -M3) reports the identical models as
-// "-highspeed" — same weights, same price, a different marketing label
-// per region. -M2.7/-M2.7-highspeed have no LiteLLM entry at all as of
-// this generator's own snapshot (verified live) and are deliberately
-// left uncovered here — applyNamingBridges only ever duplicates an
-// entry LiteLLM already priced, never invents one; -M2.7 is a candidate
-// for an operator's own modelMeta config override instead.
+// namingBridges: LiteLLM calls MiniMax's fast tier "-lightning", MiniMax's API
+// reports "-highspeed". MiniMax-M2.7 has no LiteLLM entry; price it in
+// modelMeta.
 var namingBridges = []namingBridge{
 	{provider: "minimax", fromSuffix: "-lightning", toSuffix: "-highspeed"},
 }
 
-// applyNamingBridges adds one extra table entry per namingBridges match:
-// for each winning candidate whose provider and bare-id suffix match a
-// bridge, it duplicates that entry (identical ContextTokens/cost — the
-// SAME model under a different label, not a different price point)
-// under the bridged id. A bridged id that collides with an id already
-// present in table (because LiteLLM prices it directly, under its own
-// entry) is left untouched — an entry LiteLLM already prices directly
-// always wins over a bridged duplicate.
+// applyNamingBridges duplicates each matching winner under the bridged id. A
+// directly priced id always wins.
 func applyNamingBridges(table map[string]builtinEntry, winners map[string]candidate) {
 	for bare, w := range winners {
 		for _, br := range namingBridges {
@@ -266,12 +147,8 @@ func applyNamingBridges(table map[string]builtinEntry, winners map[string]candid
 	}
 }
 
-// litellmEntry is the subset of one LiteLLM model entry this tool reads.
-// Cost and max-token fields are *float64, not *int: most LiteLLM entries
-// report integer token counts, but a handful (observed live among xai's
-// own entries, e.g. "xai/grok-4-fast-reasoning") report
-// max_input_tokens/max_tokens as a JSON float (2000000.0) — decoding
-// those into *int would fail outright and drop the entry.
+// litellmEntry is the subset read. Token fields are *float64 because some
+// entries report JSON floats (2000000.0), which *int rejects.
 type litellmEntry struct {
 	DeprecationDate    string   `json:"deprecation_date"`
 	InputCostPerToken  *float64 `json:"input_cost_per_token"`
@@ -284,10 +161,8 @@ type litellmEntry struct {
 	Mode               string   `json:"mode"`
 }
 
-// builtinEntry mirrors the plugin's own builtinModelMeta (modelmeta.go)
-// field for field — kept as a separate, tool-local type rather than
-// importing the plugin package, so this generator never depends on the
-// (interpreted-only-constrained) plugin module at all.
+// builtinEntry mirrors the plugin's builtinModelMeta, so the generator does not
+// import the plugin.
 type builtinEntry struct {
 	ContextTokens                  int
 	InputCostPerMTokMicroUSD       int64
@@ -296,9 +171,7 @@ type builtinEntry struct {
 	CacheWriteCostPerMTokMicroUSD  int64
 }
 
-// candidate is one surviving LiteLLM key considered for a given bare
-// model id — chooseWinner's input, when more than one key collapses to
-// the same bare id.
+// candidate is one LiteLLM key competing for a bare id.
 type candidate struct {
 	fullKey  string
 	provider string
@@ -382,12 +255,8 @@ func fetchLiteLLMPrices(ctx context.Context, url string) ([]byte, error) {
 	return body, nil
 }
 
-// parseAndPrune decodes data (LiteLLM's top-level {key: entry} JSON
-// object) and applies the pruning rule (package doc comment): the
-// provider and mode allowlists, well-formed cost fields, and
-// chooseWinner's deterministic bare-id collision resolution. It returns
-// the pruned table and the total number of top-level keys data carried
-// (including ones this function skips), for the summary line run prints.
+// parseAndPrune applies the pruning rules to LiteLLM's {key: entry} object and
+// returns the table and the total key count.
 func parseAndPrune(data []byte, opts pruneOptions) (map[string]builtinEntry, int, error) {
 	var raw map[string]json.RawMessage
 	if err := json.Unmarshal(data, &raw); err != nil {
@@ -401,10 +270,7 @@ func parseAndPrune(data []byte, opts pruneOptions) (map[string]builtinEntry, int
 		}
 		var e litellmEntry
 		if err := json.Unmarshal(rawEntry, &e); err != nil {
-			// Not this tool's problem to solve generically — an entry
-			// whose shape does not match litellmEntry at all (the
-			// package doc comment's "sample_spec-shaped" fallback) is
-			// simply not a model this table can describe.
+			// An entry of another shape is not a model.
 			continue
 		}
 		if !allowedProviders[e.LiteLLMProvider] || !allowedModes[e.Mode] {
@@ -451,10 +317,8 @@ func parseAndPrune(data []byte, opts pruneOptions) (map[string]builtinEntry, int
 	return table, len(raw), nil
 }
 
-// bareModelID strips a literal "{provider}/" prefix from key when
-// present, returning the bare id and whether key itself already WAS
-// bare (carried no such prefix) — chooseWinner's first, strongest
-// collision tiebreak.
+// bareModelID strips a "{provider}/" prefix and reports whether key was already
+// bare.
 func bareModelID(key, provider string) (bare string, isBareKey bool) {
 	prefix := provider + "/"
 	if strings.HasPrefix(key, prefix) {
@@ -463,11 +327,7 @@ func bareModelID(key, provider string) (bare string, isBareKey bool) {
 	return key, true
 }
 
-// contextTokens picks e's context window: max_input_tokens when
-// reported, else max_tokens (LiteLLM's own documented fallback — see
-// this repo's litellm_prices.json "sample_spec" field descriptions),
-// else 0 (unknown — resolveModelMeta, modelmeta.go, never trusts a
-// zero).
+// contextTokens is max_input_tokens, else max_tokens, else 0 (unknown).
 func contextTokens(e litellmEntry) int {
 	if e.MaxInputTokens != nil && *e.MaxInputTokens > 0 {
 		return int(math.Round(*e.MaxInputTokens))
@@ -478,20 +338,13 @@ func contextTokens(e litellmEntry) int {
 	return 0
 }
 
-// microUSDPerMTok converts a LiteLLM per-token USD price to micro-USD
-// per million tokens, rounded to the nearest micro-USD — the same
-// round-to-nearest discipline pricing.go's costMicros already documents
-// for the plugin's own cost-accounting math, to avoid float64
-// representation drift undershooting by one unit.
+// microUSDPerMTok converts and rounds to nearest, so float drift cannot
+// undershoot by one unit.
 func microUSDPerMTok(costPerToken float64) int64 {
 	return int64(math.Round(costPerToken * microUSDPerUSDPerToken))
 }
 
-// chooseWinner picks the deterministic survivor among candidates that
-// all collapsed to the same bare model id — see the package doc
-// comment's "Bare-id collision resolution" section for the full
-// rationale. candidates is never empty (only ever built by appending at
-// least one entry, parseAndPrune above).
+// chooseWinner picks one candidate for a bare id; candidates is never empty.
 func chooseWinner(candidates []candidate) candidate {
 	best := candidates[0]
 	for _, c := range candidates[1:] {
@@ -502,11 +355,8 @@ func chooseWinner(candidates []candidate) candidate {
 	return best
 }
 
-// candidateLess reports whether a should win over b: a bare key (no
-// "provider/" prefix) beats a prefixed one; failing that, an earlier
-// providerPriority index wins; failing that, the lexicographically
-// smaller full key wins — always deterministic, since fullKey is unique
-// per candidate by construction.
+// candidateLess: a bare key beats a prefixed one, then provider priority, then
+// the smaller full key.
 func candidateLess(a, b candidate) bool {
 	if a.bare != b.bare {
 		return a.bare
@@ -531,42 +381,25 @@ func providerPriorityIndex(provider string) int {
 	return len(providerPriority)
 }
 
-// contentDigestLen is how many leading hex characters of the SHA-256
-// digest contentDigest keeps — enough to be a stable, practically
-// collision-free content fingerprint for a header comment, without
-// printing a full 64-character hash nobody reads in full.
+// contentDigestLen is the number of hex characters kept of the digest.
 const contentDigestLen = 12
 
-// contentDigest returns a short SHA-256 fingerprint of data, hex
-// encoded — the generated file's snapshot label (review fix, folded
-// minor), so a `make pricing-sync` re-run against UNCHANGED upstream
-// bytes reproduces an identical file, with no diff at all, rather than a
-// wall-clock date bumping every run regardless of whether the data
-// itself changed.
+// contentDigest is a short SHA-256 of data.
 func contentDigest(data []byte) string {
 	sum := sha256.Sum256(data)
 	return hex.EncodeToString(sum[:])[:contentDigestLen]
 }
 
-// sourceMeta is renderGoSource's header-comment material. sourceDigest is
-// a short content hash of the FETCHED upstream bytes (review fix,
-// folded minor), not a wall-clock date: a date-stamped header made every
-// `make pricing-sync` run touch the generated file even when the
-// upstream data had not changed at all, producing a spurious daily diff
-// with nothing real to review. A content hash changes only when the
-// underlying data actually changes.
+// sourceMeta is the generated file's header. The digest, not a date, keeps the
+// file unchanged when the data is.
 type sourceMeta struct {
 	sourceDigest  string
 	totalUpstream int
 	kept          int
 }
 
-// renderGoSource formats table as the generated pricing_data_gen.go
-// source: a documented header, then a single, gofmt-canonical map
-// literal — plain, no generics (the plugin package is Yaegi-interpreted;
-// see this tool's own package doc comment and modelmeta.go's
-// builtinModelMeta doc comment) — entries sorted by key for a stable,
-// reviewable diff on every regeneration.
+// renderGoSource formats the generated file: a header and one gofmt'd map
+// literal, no generics (Yaegi), sorted by key.
 func renderGoSource(table map[string]builtinEntry, meta sourceMeta) (string, error) {
 	keys := make([]string, 0, len(table))
 	for k := range table {
