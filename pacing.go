@@ -302,15 +302,12 @@ func pace(ctx context.Context, d time.Duration) bool {
 	}
 }
 
-// admitCounted runs checkAndCount for scopes, writes the rate-limit headers
-// on w for the user's effective limits, and on admission waits out the
-// pacing delay. Unified and passthrough routes wait before reading the body;
-// /v1/messages waits after, because it must decode the body first to reject
-// streaming without charging the limit. Validation therefore requires
-// requestsPerMinute for pacing, which bounds how many requests can wait, and
-// each user has at most maxConcurrentPaced waiting: further requests proceed
-// without delay. gone is true when the client cancelled during the wait; the
-// caller must then write nothing.
+// admitCounted runs checkAndCount, writes the rate-limit headers for the user's
+// limits and, when admitted, waits the pacing delay. /v1/messages waits after
+// the body is decoded, other routes before reading it. So validation requires
+// requestsPerMinute with pacing, and each user has at most maxConcurrentPaced
+// requests waiting. gone means the client cancelled during the wait: write
+// nothing.
 func (g *Gateway) admitCounted(ctx context.Context, w http.ResponseWriter, scopes []limitScope, reserve int64, exempt bool) (*limitViolation, bool) {
 	if exempt {
 		g.limiter.countExempt(scopes)
