@@ -21,25 +21,16 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// goldenTestdataDir is where every fixture this file walks lives.
 const goldenTestdataDir = "testdata/anthropic"
 
-// goldenGatewayModel and goldenCreated are the fixed model/created values
-// every response- and stream-translation golden fixture's "_want.json"
-// bakes in — openAIResponseFromAnthropic and newAnthropicStreamState both
-// take these as caller-supplied parameters (Anthropic's own wire formats
-// carry neither), so the golden tests must supply the same fixed values
-// the "_want.json" files were written against.
+// The fixed model and created values that the response and stream "_want.json" fixtures contain.
+// Anthropic's wire formats carry neither.
 const (
 	goldenGatewayModel = "gw-anthropic-model"
 	goldenCreated      = int64(1734000000)
 )
 
-// normalizeJSON round-trips b through json.Unmarshal into a generic
-// map[string]any (or []any), so a comparison via reflect.DeepEqual is not
-// tripped up by Go-native numeric types (int64, e.g.) that differ from
-// the float64 every JSON number decodes to — both v and w.json.Unmarshal
-// output use the same generic decode, so both land on float64 either way.
+// normalizeJSON round-trips v through JSON, so that Go numeric types compare equal to decoded float64.
 func normalizeJSON(t *testing.T, v any) any {
 	t.Helper()
 	b, err := json.Marshal(v)
@@ -53,8 +44,6 @@ func normalizeJSON(t *testing.T, v any) any {
 	return out
 }
 
-// readGoldenJSON reads and json.Unmarshals name (relative to
-// testdata/anthropic) into a fresh map[string]any.
 func readGoldenJSON(t *testing.T, name string) map[string]any {
 	t.Helper()
 	b, err := os.ReadFile(filepath.Join(goldenTestdataDir, name))
@@ -68,15 +57,12 @@ func readGoldenJSON(t *testing.T, name string) map[string]any {
 	return m
 }
 
-// wantErrFixture is the shape a "{name}_wanterr.json" fixture decodes
-// into: a substring the produced *translateError.Error() must contain,
-// and whether it must set notSupported.
+// wantErrFixture is the shape of a "{name}_wanterr.json" fixture.
 type wantErrFixture struct {
 	ErrContains  string `json:"errContains"`
 	NotSupported bool   `json:"notSupported"`
 }
 
-// assertTranslateError asserts err is a *translateError matching want.
 func assertTranslateError(t *testing.T, err error, want wantErrFixture) {
 	t.Helper()
 	if err == nil {
@@ -94,11 +80,7 @@ func assertTranslateError(t *testing.T, err error, want wantErrFixture) {
 	}
 }
 
-// TestAnthropicRequestGolden walks every "chat_*_in.json" fixture under
-// testdata/anthropic, translating it via anthropicRequestFromOpenAI, and
-// asserts the result against the sibling "_want.json" fixture (a
-// successful translation) or "_wanterr.json" fixture (a *translateError),
-// whichever is present — exactly one of the two exists per fixture.
+// Each chat_*_in.json has exactly one of _want.json or _wanterr.json.
 func TestAnthropicRequestGolden(t *testing.T) {
 	entries, err := os.ReadDir(goldenTestdataDir)
 	if err != nil {
@@ -151,10 +133,6 @@ func TestAnthropicRequestGolden(t *testing.T) {
 	}
 }
 
-// TestAnthropicResponseGolden walks every "resp_*_in.json" fixture,
-// translating it via openAIResponseFromAnthropic with the fixed
-// goldenGatewayModel/goldenCreated, and asserts the result against the
-// sibling "_want.json" fixture.
 func TestAnthropicResponseGolden(t *testing.T) {
 	entries, err := os.ReadDir(goldenTestdataDir)
 	if err != nil {
@@ -196,19 +174,14 @@ func TestAnthropicResponseGolden(t *testing.T) {
 	}
 }
 
-// streamUsageFixture is the shape a "{name}_usage.json" fixture decodes
-// into: the prompt/completion totals anthropicStreamState.usage() must
-// report once every event in the sibling ".sse" fixture has been
-// translated.
+// streamUsageFixture holds the usage() totals expected after all events of the ".sse" fixture.
 type streamUsageFixture struct {
 	Prompt     int64 `json:"prompt"`
 	Completion int64 `json:"completion"`
 }
 
-// runStreamGolden translates every event in testdata/anthropic/{name}.sse
-// through a fresh anthropicStreamState, in order, and asserts the
-// flattened list of emitted chunks against "{name}_want.json" and the
-// final usage() against "{name}_usage.json".
+// runStreamGolden feeds {name}.sse through one stream state and checks the chunks and usage() against
+// the fixtures.
 func runStreamGolden(t *testing.T, name string) {
 	t.Helper()
 
@@ -263,32 +236,22 @@ func runStreamGolden(t *testing.T, name string) {
 	}
 }
 
-// TestAnthropicStreamGolden_Text covers a text-only stream: role chunk,
-// two content deltas, a finish chunk mapped from end_turn, with a ping
-// and a content_block_start/stop interspersed that must produce nothing.
+// A ping and the content block start and stop events must produce nothing.
 func TestAnthropicStreamGolden_Text(t *testing.T) {
 	runStreamGolden(t, "stream_text")
 }
 
-// TestAnthropicStreamGolden_ToolUse covers a tool_use stream: role chunk,
-// a tool_calls-start chunk, two input_json_delta argument fragments, and
-// a finish chunk mapped from tool_use.
 func TestAnthropicStreamGolden_ToolUse(t *testing.T) {
 	runStreamGolden(t, "stream_tooluse")
 }
 
-// TestAnthropicStreamGolden_TextThenTool: tool_calls[].index counts tool calls from 0, not Anthropic content
-// blocks.
+// tool_calls[].index counts tool calls from 0, not Anthropic content blocks.
 func TestAnthropicStreamGolden_TextThenTool(t *testing.T) {
 	runStreamGolden(t, "stream_text_then_tool")
 }
 
-// TestAnthropicStreamState_ErrorEvent proves an "error" SSE event
-// translates to one OpenAI-shaped {"error":{...}} chunk and a non-nil
-// terminal error, per the stream mapping table's error row — built
-// inline rather than as a golden fixture since it is the one case
-// runStreamGolden's readSSE-drives-to-completion harness cannot express
-// (the whole point is that translation stops here).
+// An "error" event gives one error chunk and a terminal error. It is inline because runStreamGolden
+// reads to completion.
 func TestAnthropicStreamState_ErrorEvent(t *testing.T) {
 	st := newAnthropicStreamState(goldenGatewayModel, goldenCreated)
 	ev := sseEvent{
@@ -320,8 +283,7 @@ func TestAnthropicStreamState_ErrorEvent(t *testing.T) {
 	}
 }
 
-// TestAnthropicStreamState_MalformedEventReturnsError: invalid JSON in a known event is an errUpstream error;
-// dropping it would corrupt tool arguments. TestAnthropicStreamState_ErrorEvent covers "error".
+// Invalid JSON in a known event is errUpstream: dropping it would corrupt tool arguments.
 func TestAnthropicStreamState_MalformedEventReturnsError(t *testing.T) {
 	const corrupt = `{"type":"message_start","message":{`
 
@@ -342,11 +304,8 @@ func TestAnthropicStreamState_MalformedEventReturnsError(t *testing.T) {
 	}
 }
 
-// TestAnthropicListModels_404NotSpeciallyHandled proves listModels
-// returns a plain *providerHTTPError on a 404 (an older Anthropic API
-// version that predates the Models endpoint) rather than any special
-// fallback — the registry, not this adapter, decides what to do with a
-// provider's explicitly configured models on a listModels failure.
+// A 404 from the Models endpoint (an old API version) is a plain *providerHTTPError: the registry
+// decides what to do with configured models.
 func TestAnthropicListModels_404NotSpeciallyHandled(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNotFound)
@@ -372,8 +331,6 @@ func TestAnthropicListModels_404NotSpeciallyHandled(t *testing.T) {
 	}
 }
 
-// TestAnthropicAdapter_Embeddings_NotSupported: no upstream call, and a notSupported *translateError (HTTP
-// 501).
 func TestAnthropicAdapter_Embeddings_NotSupported(t *testing.T) {
 	called := false
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -400,17 +357,13 @@ func TestAnthropicAdapter_Embeddings_NotSupported(t *testing.T) {
 	}
 }
 
-// TestNewAnthropicAdapter_KeylessIsAConstructorError proves ruling (c):
-// an empty resolved API key is a constructor error for anthropic-type
-// providers, unlike the openai-type keyless ruling.
+// Unlike openai-type providers, anthropic has no keyless mode.
 func TestNewAnthropicAdapter_KeylessIsAConstructorError(t *testing.T) {
 	if _, err := newAnthropicAdapter("p1", "https://api.anthropic.com", ""); err == nil {
 		t.Fatalf("newAnthropicAdapter: want error for empty API key, got nil")
 	}
 }
 
-// TestAnthropicAdapter_InjectAuth proves injectAuth sets both the
-// x-api-key and anthropic-version headers unconditionally.
 func TestAnthropicAdapter_InjectAuth(t *testing.T) {
 	a, err := newAnthropicAdapter("p1", "https://api.anthropic.com", "sk-test")
 	if err != nil {
@@ -427,9 +380,7 @@ func TestAnthropicAdapter_InjectAuth(t *testing.T) {
 	}
 }
 
-// TestAnthropicRequestFromOpenAI_MaxCompletionTokensPrecedence proves
-// max_completion_tokens takes precedence over max_tokens when an OpenAI
-// request sends both — the newer field wins.
+// max_completion_tokens wins over max_tokens.
 func TestAnthropicRequestFromOpenAI_MaxCompletionTokensPrecedence(t *testing.T) {
 	req := map[string]any{
 		"model":                 "claude-opus-5",
@@ -446,10 +397,8 @@ func TestAnthropicRequestFromOpenAI_MaxCompletionTokensPrecedence(t *testing.T) 
 	}
 }
 
-// TestIsTruthy pins isTruthy's truthy-only semantics (per its own doc
-// comment): only a present AND non-empty value counts as "the client
-// actually asked for this" — nil, false, 0, "", and an empty map/slice
-// must not trip a truthy-only unsupported-field check.
+// isTruthy: nil, false, 0, "" and empty maps or slices do not count as a request for an unsupported
+// field.
 func TestIsTruthy(t *testing.T) {
 	cases := []struct {
 		v    any
@@ -476,10 +425,6 @@ func TestIsTruthy(t *testing.T) {
 	}
 }
 
-// TestToFloat64 covers every numeric shape toFloat64 accepts — the normal
-// post-json.Unmarshal float64, plus the Go-native int/int64/float32 shapes
-// a test or hand-built request can supply — and the fallback for anything
-// else.
 func TestToFloat64(t *testing.T) {
 	cases := []struct {
 		v      any
@@ -503,17 +448,10 @@ func TestToFloat64(t *testing.T) {
 	}
 }
 
-// --- openAIRequestFromAnthropic / anthropicResponseFromOpenAI: the
-// reverse-direction translators routes_messages.go uses (/v1/messages
-// resolved to a non-anthropic-type provider) ---
+// --- reverse translators that routes_messages.go uses for non-anthropic providers ---
 
-// TestOpenAIRequestFromAnthropic_ToolResultBecomesToolMessage proves an
-// assistant tool_use block becomes an OpenAI tool_calls[] entry (with its
-// decoded "input" re-marshaled to a JSON string, matching OpenAI's
-// arguments field) and a following user tool_result block becomes its
-// own separate role:"tool" message — the mirror of
-// anthropicRequestFromOpenAI's pendingToolResults collapse in the other
-// direction.
+// tool_use becomes tool_calls with string arguments, and tool_result becomes its own role "tool"
+// message.
 func TestOpenAIRequestFromAnthropic_ToolResultBecomesToolMessage(t *testing.T) {
 	req := map[string]any{
 		"model": "claude-x",
@@ -551,10 +489,6 @@ func TestOpenAIRequestFromAnthropic_ToolResultBecomesToolMessage(t *testing.T) {
 	assert.Equal(t, "sunny", toolMsg["content"])
 }
 
-// TestOpenAIRequestFromAnthropic_SystemStringFoldedIntoMessages proves a
-// plain-string Anthropic "system" field becomes a role:"system" message
-// prepended ahead of the rest, and the Anthropic-only top-level "system"
-// key never survives into the OpenAI-shaped output.
 func TestOpenAIRequestFromAnthropic_SystemStringFoldedIntoMessages(t *testing.T) {
 	req := map[string]any{
 		"model":    "claude-x",
@@ -578,11 +512,6 @@ func TestOpenAIRequestFromAnthropic_SystemStringFoldedIntoMessages(t *testing.T)
 	assert.Equal(t, "Be terse.", sysMsg["content"])
 }
 
-// TestAnthropicResponseFromOpenAI_ToolCallsBecomeToolUseBlocks proves an
-// OpenAI tool_calls[] entry becomes an Anthropic tool_use content block
-// with its arguments STRING decoded back to a structured "input" value,
-// stop_reason maps tool_calls -> tool_use, and the caller-supplied model
-// (the client's own requested alias) is echoed into the response.
 func TestAnthropicResponseFromOpenAI_ToolCallsBecomeToolUseBlocks(t *testing.T) {
 	const body = `{"id":"chatcmpl-77","choices":[{"index":0,"message":{"content":null,"tool_calls":[{"id":"call_9","function":{"name":"get_weather","arguments":"{\"city\":\"Paris\"}"}}]},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":3,"completion_tokens":2}}`
 
@@ -609,9 +538,6 @@ func TestAnthropicResponseFromOpenAI_ToolCallsBecomeToolUseBlocks(t *testing.T) 
 	assert.Equal(t, int64(2), usageMap["output_tokens"])
 }
 
-// TestAnthropicResponseFromOpenAI_PlainTextResponse proves the common
-// case: a plain-text OpenAI response becomes a single Anthropic text
-// content block with stop_reason "stop" -> "end_turn".
 func TestAnthropicResponseFromOpenAI_PlainTextResponse(t *testing.T) {
 	const body = `{"id":"chatcmpl-1","choices":[{"index":0,"message":{"content":"hi there"},"finish_reason":"stop"}],"usage":{"prompt_tokens":5,"completion_tokens":2}}`
 
@@ -631,10 +557,7 @@ func TestAnthropicResponseFromOpenAI_PlainTextResponse(t *testing.T) {
 	assert.Equal(t, "hi there", block["text"])
 }
 
-// TestOpenAIContentPartFromAnthropicImage_RejectsNonBase64Source proves an
-// Anthropic image block whose source is not base64-encoded (a URL-sourced
-// image, which this translator does not support) returns a
-// *translateError rather than silently dropping or mistranslating it.
+// A URL image source is refused, not dropped.
 func TestOpenAIContentPartFromAnthropicImage_RejectsNonBase64Source(t *testing.T) {
 	_, err := openAIContentPartFromAnthropicImage(map[string]any{"source": map[string]any{"type": "url", "url": "https://example.com/x.png"}})
 	if err == nil {
@@ -645,17 +568,8 @@ func TestOpenAIContentPartFromAnthropicImage_RejectsNonBase64Source(t *testing.T
 	}
 }
 
-// TestOpenAIMessagesFromAnthropic_PreservesToolResultThenTextOrder is the
-// regression for item 3 (IMPORTANT, 2026-08-22 review): a legal Anthropic
-// user turn shaped [tool_result, text] must translate preserving that
-// order — tool message first, then the content message — since OpenAI
-// requires a role:"tool" message to directly follow the assistant
-// message carrying the tool_calls it answers, with nothing in between.
-// The previous version of this function always emitted every tool_result
-// AFTER the combined content/tool_calls message regardless of its
-// original position, which turned this exact shape into
-// [assistant(tool_calls), user(text), tool(...)] — an OpenAI 400, since
-// user(text) sits between the tool_calls and its answer.
+// OpenAI requires the "tool" message directly after the assistant tool_calls, so [tool_result, text]
+// must keep that order.
 func TestOpenAIMessagesFromAnthropic_PreservesToolResultThenTextOrder(t *testing.T) {
 	content := []any{
 		map[string]any{"type": "tool_result", "tool_use_id": "call_1", "content": "sunny"},
@@ -685,11 +599,7 @@ func TestOpenAIMessagesFromAnthropic_PreservesToolResultThenTextOrder(t *testing
 	}
 }
 
-// TestOpenAIMessagesFromAnthropic_InterspersedToolResults proves the fix
-// generalizes beyond one tool_result: [tool_result A, text, tool_result
-// B] must translate to [tool(A), user(text), tool(B)] — each tool_result
-// flushing whatever content/tool_calls had accumulated before it, not
-// just the first one.
+// Each tool_result flushes the content before it.
 func TestOpenAIMessagesFromAnthropic_InterspersedToolResults(t *testing.T) {
 	content := []any{
 		map[string]any{"type": "tool_result", "tool_use_id": "call_A", "content": "a"},
@@ -718,16 +628,8 @@ func TestOpenAIMessagesFromAnthropic_InterspersedToolResults(t *testing.T) {
 	}
 }
 
-// TestOpenAIToolMessageFromAnthropic_PreservesIsError is the regression
-// for item 11a and F4 (IMPORTANT/BLOCKING-adjacent, 2026-08-22/23
-// review): Anthropic's tool_result.is_error has no native OpenAI
-// tool-message field, so a prior version of this function silently
-// dropped it — and a second prior version prefixed only a Go string,
-// silently dropping the signal again for the array-content form Claude
-// Code actually sends. All content shapes now normalize to a string
-// (openAIToolResultContentString) before the "Error: " prefix applies,
-// and an absent content becomes "" rather than the JSON null OpenAI
-// rejects for a tool message.
+// OpenAI has no is_error field, so every content shape becomes a string with an "Error: " prefix.
+// Absent content becomes "", because OpenAI rejects null.
 func TestOpenAIToolMessageFromAnthropic_PreservesIsError(t *testing.T) {
 	cases := []struct {
 		content     any
@@ -757,13 +659,7 @@ func TestOpenAIToolMessageFromAnthropic_PreservesIsError(t *testing.T) {
 	}
 }
 
-// TestOpenAIRequestFromAnthropic_ThinkingFieldReportedAsDropped is the
-// regression for item 11b (IMPORTANT, 2026-08-22 review): Anthropic's
-// "thinking" (extended-thinking config) has no OpenAI equivalent.
-// openAIRequestFromAnthropic must report it in its dropped-fields return
-// rather than silently discarding it, so the caller (routes_messages.go's
-// callTranslatedMessages) can log a warning instead of the drop being
-// invisible.
+// OpenAI has no "thinking" equivalent, so it is reported as dropped, for the caller to log.
 func TestOpenAIRequestFromAnthropic_ThinkingFieldReportedAsDropped(t *testing.T) {
 	req := map[string]any{
 		"model":    "claude-x",
@@ -780,10 +676,6 @@ func TestOpenAIRequestFromAnthropic_ThinkingFieldReportedAsDropped(t *testing.T)
 	}
 }
 
-// TestOpenAIRequestFromAnthropic_ThinkingAbsent_NothingDropped proves the
-// dropped-fields list stays empty for a request that never set
-// "thinking" in the first place — the previous test's absence is not
-// itself evidence of a bug.
 func TestOpenAIRequestFromAnthropic_ThinkingAbsent_NothingDropped(t *testing.T) {
 	req := map[string]any{
 		"model":    "claude-x",
@@ -799,7 +691,6 @@ func TestOpenAIRequestFromAnthropic_ThinkingAbsent_NothingDropped(t *testing.T) 
 	}
 }
 
-// TestOpenAIRequestFromAnthropic_TopKReportedAsDropped: "top_k" has no OpenAI field and must be reported.
 func TestOpenAIRequestFromAnthropic_TopKReportedAsDropped(t *testing.T) {
 	req := map[string]any{
 		"model":    "claude-x",
@@ -816,8 +707,6 @@ func TestOpenAIRequestFromAnthropic_TopKReportedAsDropped(t *testing.T) {
 	}
 }
 
-// TestOpenAIRequestFromAnthropic_ToolChoiceNoneReportedAsDropped: tool_choice "none" is omitted and must be
-// reported.
 func TestOpenAIRequestFromAnthropic_ToolChoiceNoneReportedAsDropped(t *testing.T) {
 	req := map[string]any{
 		"model":       "claude-x",
@@ -837,8 +726,6 @@ func TestOpenAIRequestFromAnthropic_ToolChoiceNoneReportedAsDropped(t *testing.T
 	}
 }
 
-// TestOpenAIRequestFromAnthropic_DroppedContentBlockTypesReported: "thinking" and "document" blocks must be
-// reported.
 func TestOpenAIRequestFromAnthropic_DroppedContentBlockTypesReported(t *testing.T) {
 	req := map[string]any{
 		"model": "claude-x",
@@ -865,10 +752,7 @@ func TestOpenAIRequestFromAnthropic_DroppedContentBlockTypesReported(t *testing.
 	}
 }
 
-// TestOpenAIRequestFromAnthropic_DroppedFieldsDeduped proves repeated
-// occurrences of the same dropped content-block type across several
-// messages log once, not once per occurrence — a transcript with five
-// "thinking" blocks must not flood the log with five identical warnings.
+// A dropped type is reported once, however often it occurs.
 func TestOpenAIRequestFromAnthropic_DroppedFieldsDeduped(t *testing.T) {
 	thinkingBlock := map[string]any{"type": "thinking", "thinking": "...", "signature": "sig"}
 	req := map[string]any{
@@ -888,11 +772,7 @@ func TestOpenAIRequestFromAnthropic_DroppedFieldsDeduped(t *testing.T) {
 	}
 }
 
-// TestOpenAIRequestFromAnthropic_ReasoningModel_UsesMaxCompletionTokens is
-// the regression for item 10 (IMPORTANT, 2026-08-22 review): OpenAI's
-// o-series and gpt-5-family reasoning models reject the "max_tokens"
-// request field with a 400 and require "max_completion_tokens" instead.
-// Every other model keeps using "max_tokens" as before.
+// o-series and gpt-5 models reject max_tokens with a 400 and need max_completion_tokens.
 func TestOpenAIRequestFromAnthropic_ReasoningModel_UsesMaxCompletionTokens(t *testing.T) {
 	cases := []struct {
 		model      string
@@ -930,10 +810,7 @@ func TestOpenAIRequestFromAnthropic_ReasoningModel_UsesMaxCompletionTokens(t *te
 	}
 }
 
-// TestAnthropicUsagePayload_TotalInputTokens_FoldsCacheCounters is the
-// unit-level regression for item 6 (IMPORTANT, 2026-08-22 review):
-// cache_creation_input_tokens and cache_read_input_tokens must fold into
-// the billed prompt count alongside fresh input_tokens, not be dropped.
+// Cache creation and cache read tokens count in the prompt total.
 func TestAnthropicUsagePayload_TotalInputTokens_FoldsCacheCounters(t *testing.T) {
 	p := anthropicUsagePayload{InputTokens: 4, CacheCreationInputTokens: 180000, CacheReadInputTokens: 20000}
 	if got, want := p.totalInputTokens(), int64(200004); got != want {
@@ -941,21 +818,9 @@ func TestAnthropicUsagePayload_TotalInputTokens_FoldsCacheCounters(t *testing.T)
 	}
 }
 
-// --- openAIToolsFromAnthropic and openAIToolChoiceFromAnthropic (/v1/messages to a non-anthropic provider)
-// ---
+// --- openAIToolsFromAnthropic and openAIToolChoiceFromAnthropic ---
 
-// TestOpenAIToolsFromAnthropic_MapsFieldsAndSkipsMalformedEntries proves
-// each Anthropic tool{name, description, input_schema} maps IN ORDER to
-// an OpenAI {"type":"function","function":{"name","description",
-// "parameters"}} entry, that "description" is OMITTED (not set to a zero
-// value) when the source tool carries none, and that a non-map entry in
-// toolsRaw is skipped rather than panicking or producing a garbage entry.
-//
-// MUTATION PROVEN: changing `"parameters": tm["input_schema"]` to
-// `"parameters": tm["name"]` made this test fail (parameters carried the
-// tool's name string instead of its JSON schema) — confirmed via `go test
-// -run TestOpenAIToolsFromAnthropic`, then reverted with `git checkout --
-// translate_anthropic.go`.
+// Order is kept, an absent description is omitted, and a non-map entry is skipped.
 func TestOpenAIToolsFromAnthropic_MapsFieldsAndSkipsMalformedEntries(t *testing.T) {
 	schema := map[string]any{"type": "object", "properties": map[string]any{"city": map[string]any{"type": "string"}}}
 	toolsRaw := []any{
@@ -991,18 +856,8 @@ func TestOpenAIToolsFromAnthropic_MapsFieldsAndSkipsMalformedEntries(t *testing.
 	assert.Equal(t, map[string]any{}, fn3["parameters"])
 }
 
-// TestOpenAIToolChoiceFromAnthropic_AllForms proves each of Anthropic's
-// tool_choice shapes maps to OpenAI's, per the function's own doc
-// comment: "auto"->"auto", "any"->"required" (OpenAI's force-some-tool
-// value), {"type":"tool","name":n}->{"type":"function","function":
-// {"name":n}}, and an unrecognized type, an absent type, a non-map value,
-// or nil all map to a Go nil — the signal openAIRequestFromAnthropic's own
-// caller-side `if choice := ...; choice != nil` uses to decide whether to
-// set "tool_choice" on the OpenAI request at all.
-//
-// MUTATION PROVEN: changing the "any" case to `return "auto"` (collapsing
-// it into the "auto" case, so a forced tool call silently became merely
-// advisory) made this test fail — confirmed, then reverted.
+// "auto" maps to "auto", "any" to "required", a named tool to a function choice. Anything else maps to
+// nil, which leaves tool_choice unset.
 func TestOpenAIToolChoiceFromAnthropic_AllForms(t *testing.T) {
 	cases := []struct {
 		tc   any
@@ -1025,15 +880,8 @@ func TestOpenAIToolChoiceFromAnthropic_AllForms(t *testing.T) {
 	}
 }
 
-// TestOpenAIRequestFromAnthropic_ToolsAndToolChoiceRoundTrip is the
-// end-to-end regression for openAIToolsFromAnthropic and
-// openAIToolChoiceFromAnthropic wired through their only real caller,
-// openAIRequestFromAnthropic: an Anthropic /v1/messages request carrying a
-// multi-tool tools[] array and a tool_choice forcing one specific tool
-// translates to a request shape a real OpenAI chat-completions endpoint
-// accepts, and the tool_calls[] such an endpoint would answer with
-// translates back to Anthropic's own tool_use content-block shape — the
-// full round trip Claude Code actually drives on this route.
+// Forced tool choice, then the upstream's tool_calls back to tool_use: the round trip that Claude Code
+// drives.
 func TestOpenAIRequestFromAnthropic_ToolsAndToolChoiceRoundTrip(t *testing.T) {
 	req := map[string]any{
 		"model": "claude-x",
@@ -1064,13 +912,13 @@ func TestOpenAIRequestFromAnthropic_ToolsAndToolChoiceRoundTrip(t *testing.T) {
 	wantChoice := map[string]any{"type": "function", "function": map[string]any{"name": "get_weather"}}
 	assert.Equal(t, wantChoice, out["tool_choice"])
 
-	// A real OpenAI-shaped response answering that forced tool call...
+	// The upstream answer to the forced call
 	const body = `{"id":"chatcmpl-1","choices":[{"index":0,"message":{"content":null,"tool_calls":[{"id":"call_1","function":{"name":"get_weather","arguments":"{\"city\":\"London\"}"}}]},"finish_reason":"tool_calls"}],"usage":{"prompt_tokens":10,"completion_tokens":5}}`
 	anthropicOut, err := anthropicResponseFromOpenAI([]byte(body), "claude-x")
 	if err != nil {
 		t.Fatalf("anthropicResponseFromOpenAI: %v", err)
 	}
-	// ...must translate back to Anthropic's tool_use shape.
+	// must translate back to tool_use.
 	assert.Equal(t, "tool_use", anthropicOut["stop_reason"])
 	content, _ := anthropicOut["content"].([]any)
 	if len(content) != 1 {
@@ -1082,16 +930,8 @@ func TestOpenAIRequestFromAnthropic_ToolsAndToolChoiceRoundTrip(t *testing.T) {
 	assert.Equal(t, "London", input["city"])
 }
 
-// TestOpenAIRequestFromAnthropic_NoTools_OmitsToolsAndToolChoiceFields
-// proves a request that never set Anthropic's "tools"/"tool_choice"
-// fields produces an OpenAI request with NEITHER key present at all — not
-// an empty "tools":[] array, which some OpenAI-compatible upstreams treat
-// differently from the field's outright absence.
-//
-// MUTATION PROVEN: changing `if toolsRaw, ok := req["tools"].([]any); ok`
-// to always assign `out["tools"] = openAIToolsFromAnthropic(toolsRaw)`
-// regardless of ok made this test fail (an empty "tools" key appeared) —
-// confirmed, then reverted.
+// No "tools" or "tool_choice" key at all: some upstreams treat an empty tools array differently from
+// an absent one.
 func TestOpenAIRequestFromAnthropic_NoTools_OmitsToolsAndToolChoiceFields(t *testing.T) {
 	req := map[string]any{
 		"model":    "claude-x",
@@ -1109,9 +949,8 @@ func TestOpenAIRequestFromAnthropic_NoTools_OmitsToolsAndToolChoiceFields(t *tes
 	}
 }
 
-// sameJSON reports whether got and want encode the same value. Invalid UTF-8
-// input is escaped as \ufffd by encoding/json before Go 1.26 and written as
-// the raw replacement rune after, so those inputs compare semantically.
+// sameJSON compares invalid UTF-8 input semantically: encoding/json escapes it before Go 1.26 and
+// writes the replacement rune after.
 func sameJSON(t *testing.T, input string, got, want []byte) bool {
 	t.Helper()
 	if bytes.Equal(got, want) {
@@ -1169,8 +1008,8 @@ func TestAppendJSONStringMatchesMarshal(t *testing.T) {
 	}
 }
 
-// TestToInt64_Saturates pins toInt64's defined behaviour for out-of-range
-// and non-finite floats, which Go otherwise leaves implementation-defined.
+// Go leaves an out-of-range or non-finite float conversion implementation-defined, so toInt64
+// saturates.
 func TestToInt64_Saturates(t *testing.T) {
 	t.Parallel()
 	tests := []struct {

@@ -18,11 +18,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// newMultipartTranscriptionRequest builds a POST /v1/audio/transcriptions
-// request with a "file" part and, unless omitModel is true, a "model"
-// part carrying model. modelFirst controls part order — false writes the
-// file part first and the model part last, covering spec §3's "model
-// field arriving after other parts" case.
+// modelFirst=false writes the file part before the model part.
 func newMultipartTranscriptionRequest(t *testing.T, apiKey, model string, modelFirst, omitModel bool) *http.Request {
 	t.Helper()
 	var buf bytes.Buffer
@@ -66,29 +62,17 @@ func newMultipartTranscriptionRequest(t *testing.T, apiKey, model string, modelF
 	return req
 }
 
-// newMediaTestConfig returns a base Config wired with an "openai" provider
-// pointed at openaiURL, a permissive "default" group, and one inline user
-// "alice" — the shared fixture every routes_media.go handler test starts
-// from, customized further per test as needed.
+// newMediaTestConfig has provider "openai" at openaiURL, group "default" and user "alice".
 func newMediaTestConfig(openaiURL string, models ...string) *Config {
 	cfg := CreateConfig()
 	cfg.Providers = map[string]*ProviderConfig{
 		"openai": {Type: "openai", BaseURL: openaiURL, APIKey: "sk-up", Models: models},
 	}
 	cfg.Groups = map[string]*GroupConfig{"default": {}}
-	// Limits is a non-nil (if all-zero, i.e. unlimited) *LimitsConfig —
-	// matching routes_unified_test.go's own happy-path fixture. Since the
-	// v0.21 accounting fix, buildLimitScopes (routes_media.go/
-	// routes_unified.go) always builds a "user" scope for alice regardless
-	// of whether Limits is set at all; this fixture keeps a non-nil value
-	// only for parity with the other unified-route fixtures, not because it
-	// is required for checkAndCount to have a scope to increment.
 	cfg.Users = &UsersConfig{Inline: []*UserConfig{{Name: "alice", Group: "default", APIKey: "sk-alice", Limits: &LimitsConfig{}}}}
 	return cfg
 }
 
-// newMediaTestGateway constructs a *Gateway from cfg via New, failing the
-// test on any construction error.
 func newMediaTestGateway(t *testing.T, cfg *Config) *Gateway {
 	t.Helper()
 	next := http.HandlerFunc(func(http.ResponseWriter, *http.Request) {})
@@ -100,17 +84,14 @@ func newMediaTestGateway(t *testing.T, cfg *Config) *Gateway {
 	if !ok {
 		t.Fatal("handler is not *Gateway")
 	}
-	// Run the provider-counter write synchronously so callers can assert on it at once.
+	// Counter writes run synchronously, so callers can assert at once.
 	gw.limiter.spawn = func(f func()) { f() }
 	return gw
 }
 
-// ---- routing: ServeHTTP recognizes all three media paths ahead of auth ----
+// ---- routing: the media paths are matched ahead of auth ----
 
-// TestServeHTTP_MediaRoutes_RequireAuth proves llmgateway.go's dispatch
-// recognizes all three media paths (spec §3) before falling through to
-// the unknown-route 404: an unauthenticated request to each gets 401, not
-// 404.
+// 401, not the unknown-route 404.
 func TestServeHTTP_MediaRoutes_RequireAuth(t *testing.T) {
 	cfg := CreateConfig()
 	cfg.Providers = map[string]*ProviderConfig{"openai": {Type: "openai", APIKey: "k"}}
@@ -175,18 +156,13 @@ func TestHandleImagesGenerations_OpenAI_HappyPath_NativeForward(t *testing.T) {
 		t.Errorf("user tokout/day counter = %d, want 0 (images are never token-accounted)", tokOut)
 	}
 
-	// withTotalScope (resolveMediaRequest, routes_media.go) must have
-	// appended the synthetic total scope too (v0.2 data-layer task).
+	// resolveMediaRequest adds the total scope too.
 	totalReq, ok := gw.limiter.getCounter(totalScopeKind, totalScopeID, metricReq, windowMin, time.Now())
 	if !ok || totalReq != 1 {
 		t.Errorf("total request/min counter = %d (ok=%v), want 1", totalReq, ok)
 	}
 
-	// Feature A (v0.22): handleImagesGenerations wraps the request context
-	// with an attemptRecorder before calling adapter.imagesGeneration
-	// (routes_media.go) — a successful 200 upstream attempt must land as
-	// one attempt, zero failures, at both provider and (provider, model)
-	// scope.
+	// One 200 records one attempt and no failure, per provider and per (provider, model).
 	attempts, ok := gw.limiter.getCounter(kindProvider, "openai", metricProvAttempt, windowDay, time.Now())
 	if !ok || attempts != 1 {
 		t.Errorf("provider attempts/day = %d (ok=%v), want 1", attempts, ok)
@@ -201,11 +177,6 @@ func TestHandleImagesGenerations_OpenAI_HappyPath_NativeForward(t *testing.T) {
 	}
 }
 
-// TestHandleImagesGenerations_ModelAlias_ResolvesToTargetUpstreamModel
-// proves an operator-defined modelAliases entry (spec §5, v0.2) routes
-// /v1/images/generations exactly like a bare or provider-prefixed id: the
-// upstream call carries the target's own upstream model id, never the
-// alias.
 func TestHandleImagesGenerations_ModelAlias_ResolvesToTargetUpstreamModel(t *testing.T) {
 	var gotBody map[string]any
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -233,12 +204,8 @@ func TestHandleImagesGenerations_ModelAlias_ResolvesToTargetUpstreamModel(t *tes
 	}
 }
 
-// TestHandleImagesGenerations_StripsClientSuppliedAliasKey proves a
-// client independently including a literal "__alias" field in its own
-// JSON body (never one the gateway itself injects for a media route —
-// routes_media.go never sets gatewayAliasKey here) never reaches the
-// upstream provider: openaiAdapter.imagesGeneration deletes it
-// unconditionally, mirroring chatCompletion's identical delete.
+// A client's own "__alias" field must not reach the upstream: openaiAdapter.imagesGeneration deletes
+// it.
 func TestHandleImagesGenerations_StripsClientSuppliedAliasKey(t *testing.T) {
 	var gotBody map[string]any
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -289,10 +256,6 @@ func TestHandleImagesGenerations_InvalidJSON_400(t *testing.T) {
 	}
 }
 
-// TestHandleImagesGenerations_RetriedOnTransientFailure proves retry
-// (spec §1) covers the images endpoint end to end through the full
-// Gateway/ServeHTTP pipeline: the upstream fails once with 503, then
-// succeeds, and the client sees only the successful response.
 func TestHandleImagesGenerations_RetriedOnTransientFailure(t *testing.T) {
 	const respBody = `{"created":1,"data":[{"b64_json":"xyz"}]}`
 	var calls int32
@@ -327,10 +290,6 @@ func TestHandleImagesGenerations_RetriedOnTransientFailure(t *testing.T) {
 	}
 }
 
-// TestHandleImagesGenerations_Gemini_TranslatesToImagen exercises the
-// full gemini translation chain (translate_gemini_images.go) through
-// ServeHTTP: request translated to Imagen's :predict shape, response
-// translated back to OpenAI's images.generations shape.
 func TestHandleImagesGenerations_Gemini_TranslatesToImagen(t *testing.T) {
 	var gotPath string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -376,18 +335,8 @@ func TestHandleImagesGenerations_Gemini_TranslatesToImagen(t *testing.T) {
 
 // ---- audio.speech: openai native forward, binary streaming ----
 
-// TestHandleAudioSpeech_OpenAI_StreamsBinary_WithFlushes proves the binary
-// audio response is streamed to the client chunk by chunk, flushing after
-// each one, rather than buffered until the response completes — mirroring
-// TestHandleChat_Streaming_FlushesIncrementally's assertions
-// (routes_unified_test.go) for the SSE case. Unlike that SSE test, a raw
-// binary stream carries no application-level event framing for readSSE's
-// line-based scanner to dispatch on, so a short sleep between the fake
-// upstream's writes is needed here to force the client's io.Copy to see
-// each chunk as its own Read — without it, chunks written back-to-back
-// with no delay can legitimately coalesce into a single Read on a fast
-// loopback connection, which would make this test flaky rather than prove
-// anything about audioSpeech's own streaming behavior.
+// The fake upstream sleeps between writes: without that, chunks on loopback can coalesce into one Read
+// and the test turns flaky.
 func TestHandleAudioSpeech_OpenAI_StreamsBinary_WithFlushes(t *testing.T) {
 	chunks := []string{"RIFF-chunk-one-", "RIFF-chunk-two-", "RIFF-chunk-three"}
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -440,15 +389,8 @@ func TestHandleAudioSpeech_OpenAI_StreamsBinary_WithFlushes(t *testing.T) {
 	}
 }
 
-// TestHandleAudioSpeech_StripsClientSuppliedAliasKey mirrors
-// TestHandleImagesGenerations_StripsClientSuppliedAliasKey: a client
-// independently including a literal "__alias" field in its own JSON body
-// (never one the gateway itself injects for a media route —
-// routes_media.go never sets gatewayAliasKey here) must never reach the
-// upstream provider. handleAudioSpeech re-marshals req into the []byte
-// body it hands openaiAdapter.audioSpeech, so the delete has to happen
-// in routes_media.go itself rather than in the adapter (audioSpeech's
-// interface method takes []byte, not a map, unlike imagesGeneration).
+// audioSpeech takes []byte, so handleAudioSpeech in routes_media.go must delete "__alias" before it
+// marshals.
 func TestHandleAudioSpeech_StripsClientSuppliedAliasKey(t *testing.T) {
 	var gotBody map[string]any
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -488,10 +430,7 @@ func TestHandleAudioSpeech_MissingModel_400(t *testing.T) {
 
 // ---- audio.transcriptions: openai native forward, multipart replay ----
 
-// buildMultipartTranscription returns the raw bytes of a multipart/
-// form-data body carrying a "model" field (after the "file" part, per
-// spec §3's "model field arriving after other parts" case) and its
-// Content-Type header value.
+// The "model" field follows the "file" part.
 func buildMultipartTranscription(t *testing.T, model string) (body []byte, contentType string) {
 	t.Helper()
 	var buf bytes.Buffer
@@ -516,13 +455,7 @@ func buildMultipartTranscription(t *testing.T, model string) (body []byte, conte
 	return buf.Bytes(), mw.FormDataContentType()
 }
 
-// TestHandleAudioTranscriptions_OpenAI_HappyPath_MultipartReplayed
-// exercises the bare-id fast path: the client's own "model" field
-// ("whisper-test") already equals the resolved upstream model id, so
-// handleAudioTranscriptions replays the original multipart bytes
-// byte-for-byte unchanged rather than calling rewriteMultipartModel — see
-// TestHandleAudioTranscriptions_PrefixedAlias_RewritesModelFieldOnly for
-// the alias case that does rewrite.
+// A bare upstream id replays the multipart bytes unchanged, without rewriteMultipartModel.
 func TestHandleAudioTranscriptions_OpenAI_HappyPath_MultipartReplayed(t *testing.T) {
 	const respBody = `{"text":"hello world"}`
 	var gotContentType string
@@ -541,9 +474,6 @@ func TestHandleAudioTranscriptions_OpenAI_HappyPath_MultipartReplayed(t *testing
 
 	gw := newMediaTestGateway(t, newMediaTestConfig(srv.URL, "whisper-test"))
 
-	// The "model" field is placed after the "file" part in the built body
-	// (buildMultipartTranscription), covering spec §3's "model field
-	// arriving after other parts" case end to end.
 	origBody, contentType := buildMultipartTranscription(t, "whisper-test")
 	req := httptest.NewRequest(http.MethodPost, audioTranscriptionsPath, bytes.NewReader(origBody))
 	req.Header.Set("Content-Type", contentType)
@@ -595,13 +525,7 @@ func TestHandleAudioTranscriptions_InvalidContentType_400(t *testing.T) {
 	}
 }
 
-// TestHandleAudioTranscriptions_ContentTypeNotFormData_400 covers the
-// case a plain "not multipart at all" Content-Type does not: a
-// syntactically valid multipart Content-Type, with a real boundary
-// parameter, whose subtype is not "form-data". Before the folded review
-// fix, this fell through the boundary check (a boundary was present) and
-// produced a misleading "model is required" 400 instead of naming the
-// actual problem.
+// A multipart Content-Type that is not form-data must say so, not "model is required".
 func TestHandleAudioTranscriptions_ContentTypeNotFormData_400(t *testing.T) {
 	gw := newMediaTestGateway(t, newMediaTestConfig("http://127.0.0.1:1", "whisper-test"))
 
@@ -619,14 +543,7 @@ func TestHandleAudioTranscriptions_ContentTypeNotFormData_400(t *testing.T) {
 	}
 }
 
-// TestHandleAudioTranscriptions_MalformedTail_400 proves a syntactically
-// valid Content-Type and boundary, but a body whose closing boundary
-// marker is truncated, is reported as "malformed multipart body" — a
-// review-sweep fix (2026-08-20) distinct from "model is required": before
-// it, any error extractMultipartModel returned that was not
-// errDuplicateModelField collapsed into the same misleading
-// "model is required" 400, even though the body never got far enough to
-// evaluate whether a "model" part was present at all.
+// A truncated closing boundary is "malformed multipart body", not "model is required".
 func TestHandleAudioTranscriptions_MalformedTail_400(t *testing.T) {
 	gw := newMediaTestGateway(t, newMediaTestConfig("http://127.0.0.1:1", "whisper-test"))
 
@@ -644,10 +561,7 @@ func TestHandleAudioTranscriptions_MalformedTail_400(t *testing.T) {
 	}
 	contentType := mw.FormDataContentType()
 
-	// Cut the last 20 bytes off — well within the closing "--boundary--"
-	// marker for Go's own (60-character) generated boundary — so reading
-	// the "model" part's content runs past the truncated tail without ever
-	// finding a delimiter, instead of cleanly reaching io.EOF.
+	// Cut inside the closing boundary, so reading the "model" part never finds a delimiter.
 	truncated := buf.Bytes()[:buf.Len()-20]
 
 	req := httptest.NewRequest(http.MethodPost, audioTranscriptionsPath, bytes.NewReader(truncated))
@@ -667,10 +581,7 @@ func TestHandleAudioTranscriptions_MalformedTail_400(t *testing.T) {
 	}
 }
 
-// TestHandleAudioTranscriptions_DuplicateModelField_400 proves a
-// multipart body carrying two "model" parts is rejected outright (400)
-// rather than silently resolving to whichever one extractMultipartModel
-// happened to see first.
+// Two "model" parts are refused, not resolved to the first.
 func TestHandleAudioTranscriptions_DuplicateModelField_400(t *testing.T) {
 	gw := newMediaTestGateway(t, newMediaTestConfig("http://127.0.0.1:1", "whisper-test"))
 
@@ -703,12 +614,8 @@ func TestHandleAudioTranscriptions_DuplicateModelField_400(t *testing.T) {
 	}
 }
 
-// TestHandleAudioTranscriptions_PrefixedAlias_RewritesModelFieldOnly
-// proves the controller ruling (2026-08-20, amends spec §3): a
-// provider-prefixed model id ("openai/whisper-test") must never reach
-// the real upstream verbatim. rewriteMultipartModel rebuilds the
-// multipart body with the bare upstream id in the "model" field, leaving
-// every other part (here, the audio file) byte-for-byte unchanged.
+// A provider-prefixed id must not reach the upstream: the body is rebuilt with the bare id and the
+// other parts unchanged.
 func TestHandleAudioTranscriptions_PrefixedAlias_RewritesModelFieldOnly(t *testing.T) {
 	const fileContent = "FAKEAUDIOBYTES-DISTINCTIVE-PAYLOAD"
 	var gotContentType string
@@ -737,8 +644,7 @@ func TestHandleAudioTranscriptions_PrefixedAlias_RewritesModelFieldOnly(t *testi
 	if err != nil {
 		t.Fatalf("CreateFormField(model): %v", err)
 	}
-	// "openai/whisper-test" is a provider-prefixed alias resolving to the
-	// same upstream model the bare form registers under.
+	// Provider-prefixed form of the same upstream model.
 	if _, err = mfw.Write([]byte("openai/whisper-test")); err != nil {
 		t.Fatalf("write model field: %v", err)
 	}
@@ -793,16 +699,7 @@ func TestHandleAudioTranscriptions_PrefixedAlias_RewritesModelFieldOnly(t *testi
 	}
 }
 
-// TestHandleAudioTranscriptions_ModelAlias_RewritesModelFieldToTargetUpstreamID
-// mirrors TestHandleAudioTranscriptions_PrefixedAlias_RewritesModelFieldOnly
-// above, but through an operator-defined modelAliases entry (spec §5,
-// v0.2) rather than a bare provider-prefixed id: the client's "model"
-// form field ("aliased/whisper") differs from the resolved upstream model
-// id ("whisper-test"), so rewriteMultipartModel (routes_media.go) must
-// rebuild the multipart body — every part copied verbatim except "model",
-// which becomes the target's own upstream id. The alias must never reach
-// the real provider, the same invariant every other unified route
-// already enforces.
+// The alias must not reach the upstream: rewriteMultipartModel writes the target's id.
 func TestHandleAudioTranscriptions_ModelAlias_RewritesModelFieldToTargetUpstreamID(t *testing.T) {
 	const fileContent = "FAKEAUDIOBYTES-DISTINCTIVE-PAYLOAD"
 	var gotContentType string
@@ -887,11 +784,8 @@ func TestHandleAudioTranscriptions_ModelAlias_RewritesModelFieldToTargetUpstream
 	}
 }
 
-// TestHandleAudioTranscriptions_OversizeBody_413 proves a multipart body
-// above maxRequestBytes is rejected with 413 (spec §3), the one media
-// route with an explicit oversize check — unlike images/speech's shared
-// JSON decode path, which silently truncates instead (routes_media.go's
-// readCapped doc comment explains why).
+// A multipart body over maxRequestBytes is a 413: a truncated payload could still parse and forward
+// partial audio.
 func TestHandleAudioTranscriptions_OversizeBody_413(t *testing.T) {
 	gw := newMediaTestGateway(t, newMediaTestConfig("http://127.0.0.1:1", "whisper-test"))
 
@@ -1030,12 +924,7 @@ func TestHandleAudioTranscriptions_Gemini_Returns501(t *testing.T) {
 
 // ---- anthropic: all three endpoints 501, never dial upstream ----
 
-// TestAnthropicMediaEndpoints_Return501_NeverCallUpstream proves anthropic's
-// three media adapter methods (provider_anthropic.go) return their
-// *translateError{notSupported:true} before making any upstream HTTP
-// request: BaseURL points at a port nothing listens on, so a 502
-// (upstream connection error) instead of 501 would mean the adapter tried
-// to dial anyway.
+// The BaseURL has no listener, so a 502 instead of 501 would mean that the adapter dialled.
 func TestAnthropicMediaEndpoints_Return501_NeverCallUpstream(t *testing.T) {
 	cfg := CreateConfig()
 	cfg.Providers = map[string]*ProviderConfig{
@@ -1071,17 +960,8 @@ func TestAnthropicMediaEndpoints_Return501_NeverCallUpstream(t *testing.T) {
 	})
 }
 
-// ---- resolveMediaRequest: the shared resolve/limit failure branches ----
-//
-// Every other media-route test above drives resolveMediaRequest's success
-// path only; these two cover its two failure returns (routes_media.go) —
-// a model no configured provider knows, and a limit violation — using
-// images.generations as the representative caller, since all three media
-// routes share the same resolveMediaRequest call.
+// ---- resolveMediaRequest failure branches, tested through images.generations ----
 
-// TestHandleImagesGenerations_UnknownModel_404 covers resolveMediaRequest's
-// registry.resolve error branch: a model id no configured provider knows at
-// all.
 func TestHandleImagesGenerations_UnknownModel_404(t *testing.T) {
 	gw := newMediaTestGateway(t, newMediaTestConfig("http://127.0.0.1:1", "img-test"))
 
@@ -1093,9 +973,6 @@ func TestHandleImagesGenerations_UnknownModel_404(t *testing.T) {
 	assert.Equal(t, http.StatusNotFound, rec.Code, "body=%s", rec.Body.String())
 }
 
-// TestHandleImagesGenerations_LimitExceeded_429WithRetryAfter covers
-// resolveMediaRequest's checkAndCount violation branch: a second request
-// past a one-per-minute limit is refused before the adapter is ever called.
 func TestHandleImagesGenerations_LimitExceeded_429WithRetryAfter(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -1124,17 +1001,9 @@ func TestHandleImagesGenerations_LimitExceeded_429WithRetryAfter(t *testing.T) {
 	assert.NotEmpty(t, rec2.Header().Get("Retry-After"))
 }
 
-// ---- recordMediaModelUsage: the per-model request counter (free-models feature) ----
+// ---- recordMediaModelUsage: the per-model request counter ----
 
-// TestHandleImagesGenerations_RecordsMediaModelUsage proves
-// recordMediaModelUsage (routes_media.go) writes the served model's own
-// kindModel request counter on a successful (2xx) upstream call, and
-// that a failed upstream call writes nothing at all for that scope — the
-// same 2xx/failure boundary handleAdapterError's own err != nil branch
-// already uses. images.generations is the representative route here,
-// mirroring TestHandleImagesGenerations_UnknownModel_404/
-// _LimitExceeded_429WithRetryAfter's own "one representative caller for
-// a shared code path" convention above.
+// The model request counter is written on a 2xx only.
 func TestHandleImagesGenerations_RecordsMediaModelUsage(t *testing.T) {
 	t.Run("2xx writes the model scope's req counter", func(t *testing.T) {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1155,16 +1024,12 @@ func TestHandleImagesGenerations_RecordsMediaModelUsage(t *testing.T) {
 		assert.True(t, ok)
 		assert.Equal(t, int64(1), modelReq, "kindModel req counter")
 
-		// Only the model scope is new here — admission (checkAndCount)
-		// already wrote the user's own req counter, and this call must
-		// not add a second one on top of it.
+		// checkAndCount already counted the user's request, so it must stay 1.
 		userReq, ok := gw.limiter.getCounter("user", "alice", metricReq, windowMin, time.Now())
 		assert.True(t, ok)
 		assert.Equal(t, int64(1), userReq, "user scope req counter must still be exactly 1 (written once, by admission)")
 
-		// Images are never token/cost-accounted (spec §3) — the model
-		// scope's own tokin/tokout/cost must stay unwritten too, matching
-		// account's own "usage{}, cost 0 writes nothing beyond req" contract.
+		// Images have no token or cost accounting.
 		if tokIn, okIn := gw.limiter.getCounter(kindModel, "openai/img-test", metricTokIn, windowDay, time.Now()); okIn && tokIn != 0 {
 			t.Errorf("model scope tokin counter = %d, want 0", tokIn)
 		}
@@ -1193,10 +1058,7 @@ func TestHandleImagesGenerations_RecordsMediaModelUsage(t *testing.T) {
 	})
 }
 
-// TestHandleAudioSpeech_RecordsMediaModelUsage is
-// TestHandleImagesGenerations_RecordsMediaModelUsage's audio/speech
-// counterpart, proving the same model-scope counter lands through the
-// binary-streaming forward path (openaiAdapter.audioSpeech) too.
+// The same through openaiAdapter.audioSpeech.
 func TestHandleAudioSpeech_RecordsMediaModelUsage(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "audio/mpeg")
@@ -1217,11 +1079,7 @@ func TestHandleAudioSpeech_RecordsMediaModelUsage(t *testing.T) {
 	assert.Equal(t, int64(1), modelReq, "kindModel req counter")
 }
 
-// TestHandleAudioTranscriptions_RecordsMediaModelUsage is
-// TestHandleImagesGenerations_RecordsMediaModelUsage's audio/
-// transcriptions counterpart, proving the same model-scope counter lands
-// through the multipart-replay forward path
-// (openaiAdapter.audioTranscription) too.
+// The same through openaiAdapter.audioTranscription.
 func TestHandleAudioTranscriptions_RecordsMediaModelUsage(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -1246,11 +1104,7 @@ func TestHandleAudioTranscriptions_RecordsMediaModelUsage(t *testing.T) {
 
 // --- media routes' latency ---
 
-// TestHandleImagesGenerations_Latency_WrittenWhenStatsLatencyOn proves
-// recordMediaModelUsage threads the completed request's own latSample/
-// hasLat through to accountWith — exactly one provider-level and one
-// model-level latency duration bucket must have been incremented, when
-// admin.stats.latency is on.
+// With admin.stats.latency on, one provider and one model latency bucket are written.
 func TestHandleImagesGenerations_Latency_WrittenWhenStatsLatencyOn(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -1286,9 +1140,6 @@ func TestHandleImagesGenerations_Latency_WrittenWhenStatsLatencyOn(t *testing.T)
 	assert.Equal(t, int64(1), totalModelLat, "exactly one model-level latency duration bucket must have been incremented")
 }
 
-// TestHandleImagesGenerations_Latency_OffByDefault proves no latency
-// bucket is ever written when admin.stats.latency (and metrics) are both
-// off — the default, additive-and-preserving behavior.
 func TestHandleImagesGenerations_Latency_OffByDefault(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
