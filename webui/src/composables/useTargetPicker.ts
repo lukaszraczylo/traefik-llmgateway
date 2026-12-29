@@ -2,18 +2,15 @@ import { computed, ref, watch, type ComputedRef, type Ref } from 'vue'
 
 import { isValidName, isValidUserName } from '@/lib/snippets'
 
-/** GrantTargetKind — named to avoid colliding with lib/target-columns.ts's own unrelated TargetKind ('mcp' | 'agent'). */
+/** Not TargetKind (lib/target-columns.ts), which means MCP server or agent. */
 export type GrantTargetKind = 'group' | 'user'
 
 export interface UseTargetPicker {
   targetKind: Ref<GrantTargetKind>
   targetName: Ref<string>
-  /** Every configured name for the CURRENT targetKind — groupNames() while 'group', userNames() while 'user'. */
+  /** The configured names of the current targetKind. */
   targetNames: ComputedRef<string[]>
-  /**
-   * auth.go has two name rules: a group name follows NAME_PATTERN, a user name only needs to be
-   * non-empty.
-   */
+  /** A group name is checked against NAME_PATTERN, a user name only needs to be non-empty. */
   nameValid: ComputedRef<boolean>
   snippetLabel: ComputedRef<string>
 }

@@ -6,7 +6,6 @@ const RESET_MS = 1500
 export type CopyFeedbackState = 'idle' | 'copied' | 'selected' | 'failed'
 
 export interface UseCopyFeedback {
-  /** The current feedback state — drives a caller's own icon/label swap. */
   state: Ref<CopyFeedbackState>
   /** Records a copyText() outcome and restarts the reset timer. */
   set: (result: 'copied' | 'selected' | 'failed') => void

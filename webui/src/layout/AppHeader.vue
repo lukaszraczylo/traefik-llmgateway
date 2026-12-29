@@ -13,7 +13,7 @@ defineProps<{ triggerProps: Record<string, string> }>()
 const emit = defineEmits<{ toggleSidebar: []; openPalette: [] }>()
 
 const RANGE_OPTIONS = RANGE_KEYS.map((key) => ({ value: key, label: key }))
-/** Matches the dashboard store's 5s poll: data older than this means polling has stalled. */
+/** Six missed 5 s dashboard polls: older data means polling has stalled. */
 const STALE_AFTER_MS = 30_000
 
 const filters = useFiltersStore()

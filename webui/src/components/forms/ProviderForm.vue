@@ -8,7 +8,7 @@ import { useRunningSection } from '@/composables/useRunningSection'
 import { mayBecomeSecretRef, parseList, PROVIDER_TYPES, providerSnippet, validateProvider } from '@/lib/snippets'
 import type { ProviderInput, ProviderType } from '@/lib/snippets'
 
-/** ProviderForm (ChangeHelper) builds one new `providers` entry. It holds key references only, never a key value. */
+/** Builds one new `providers` entry. It holds key references only, never a key value. */
 const typeOptions = PROVIDER_TYPES.map((t) => ({ value: t, label: t }))
 
 const name = ref('')

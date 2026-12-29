@@ -10,7 +10,7 @@ import type { RouterTarget } from '@/lib/router-form'
 import { isValidName, routerSnippet, validateRouter } from '@/lib/snippets'
 
 /**
- * RouterForm (ChangeHelper) builds one `smartRouters` entry. A name that is in
+ * Builds one `smartRouters` entry. A name that is in
  * the running config prefills from that router and keeps the keys the form has
  * no field for. `name` opens it on one router.
  */

@@ -15,7 +15,7 @@ app.config.errorHandler = (err) => {
   console.error(err)
   useToastsStore(pinia).push({ kind: 'error', message: `Unexpected error: ${messageOf(err)}` })
 }
-// Workbench is the app-wide style; init() restores the saved mode and the persisted choice survives reloads.
+// Workbench is the app-wide style; init() restores the saved mode.
 const theme = useThemeStore(pinia)
 theme.init()
 theme.setStyle('workbench')

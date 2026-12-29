@@ -12,7 +12,7 @@ const keyInput = ref('')
 const showKey = ref(false)
 const keyInputEl = ref<InstanceType<typeof Input> | null>(null)
 
-/** Mirrors the `if (!key) return` guard in the store's submit(). */
+/** Refuses blank input here: the store's submit() ignores only an empty string. */
 const canSubmit = computed(() => keyInput.value.trim() !== '')
 
 function submit(): void {
