@@ -10,16 +10,12 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// costMicrosOnly is costMicrosKnown without the ok result, for tests that only check the price.
 func costMicrosOnly(model string, u usage, overrides map[string]*ModelPricing) int64 {
 	got, _ := costMicrosKnown(model, u, overrides)
 	return got
 }
 
-// TestCostMicrosBuiltin exercises the integer micro-USD math against
-// builtinPricing entries directly, so a regression to float-based pricing
-// (drift) or a wrong tokensPerMillion divisor shows up as an exact
-// mismatch, not a tolerance check.
+// Exact integer micro-USD: float pricing or a wrong divisor shows as a mismatch.
 func TestCostMicrosBuiltin(t *testing.T) {
 	cases := []struct {
 		model string
@@ -44,9 +40,6 @@ func TestCostMicrosBuiltin(t *testing.T) {
 	}
 }
 
-// TestCostMicrosOverride asserts an exact-match override takes priority
-// over a builtin entry for the same model id, and that an override for a
-// model absent from builtinPricing still prices correctly.
 func TestCostMicrosOverride(t *testing.T) {
 	overrides := map[string]*ModelPricing{
 		"gpt-5":          {InputPerM: 1, OutputPerM: 1}, // overrides the builtin gpt-5 price
@@ -62,9 +55,7 @@ func TestCostMicrosOverride(t *testing.T) {
 	}
 }
 
-// TestCostMicrosOverrideNilEntryFallsBack asserts a nil override map entry
-// does not shadow the builtin price with a silent zero — it falls through
-// to builtinPricing, same as if the key were absent.
+// A nil override entry falls back to builtinPricing, never to zero.
 func TestCostMicrosOverrideNilEntryFallsBack(t *testing.T) {
 	overrides := map[string]*ModelPricing{"gpt-5": nil}
 	u := usage{prompt: 1_000_000, completion: 1_000_000}
@@ -73,9 +64,7 @@ func TestCostMicrosOverrideNilEntryFallsBack(t *testing.T) {
 	}
 }
 
-// pricingWarnFn is the test-only warn sink costMicrosKnown passes to
-// costMicrosKnownFor; production callers pass their own g.pricingWarn.
-// Guarded by warnedModelsMu so tests stay race-clean.
+// pricingWarnFn is the test's warn sink. warnedModelsMu guards it.
 var pricingWarnFn = func(string) {}
 
 func setPricingWarnFn(fn func(string)) {
@@ -84,8 +73,6 @@ func setPricingWarnFn(fn func(string)) {
 	pricingWarnFn = fn
 }
 
-// costMicrosKnown is a test convenience wrapper around costMicrosKnownFor
-// using the test-controlled pricingWarnFn.
 func costMicrosKnown(model string, u usage, overrides map[string]*ModelPricing) (int64, bool) {
 	warnedModelsMu.Lock()
 	warn := pricingWarnFn
@@ -93,12 +80,7 @@ func costMicrosKnown(model string, u usage, overrides map[string]*ModelPricing) 
 	return costMicrosKnownFor(model, u, overrides, warn)
 }
 
-// resetPricingWarnState snapshots and clears the package-level unknown-
-// model dedup state (warnedModels, warnCapNotified) and pricingWarnFn, and
-// registers a t.Cleanup to restore them — so tests exercising the
-// warn-once/warn-cap behavior are independent of each other and of test
-// order. All access goes through setPricingWarnFn / warnedModelsMu so
-// these tests stay race-clean.
+// resetPricingWarnState clears the package-level warn dedup state and restores it at cleanup.
 func resetPricingWarnState(t *testing.T) *[]string {
 	t.Helper()
 	warnedModelsMu.Lock()
@@ -124,9 +106,6 @@ func resetPricingWarnState(t *testing.T) *[]string {
 	return &warned
 }
 
-// TestCostMicrosUnknownModelWarnsOnce asserts an unpriced model costs 0
-// and fires pricingWarnFn exactly once even across repeated calls, then
-// resumes warning for a second distinct unknown model.
 func TestCostMicrosUnknownModelWarnsOnce(t *testing.T) {
 	warned := resetPricingWarnState(t)
 
@@ -150,12 +129,8 @@ func TestCostMicrosUnknownModelWarnsOnce(t *testing.T) {
 	}
 }
 
-// TestCostMicrosUnknownModelWarnCap asserts warnedModels never grows past
-// unknownModelWarnCap, however many distinct unknown model ids costMicros
-// sees — the model id comes from client-controlled request bodies (a
-// group with an empty Models allowlist accepts any string), so an
-// unbounded dedup set would be a memory-growth vector. Once the cap is
-// reached, one summary warning fires and no more do.
+// Model ids are client-controlled, so warnedModels is capped at unknownModelWarnCap, with one summary
+// warning at the cap.
 func TestCostMicrosUnknownModelWarnCap(t *testing.T) {
 	warned := resetPricingWarnState(t)
 
@@ -184,11 +159,7 @@ func TestCostMicrosUnknownModelWarnCap(t *testing.T) {
 	}
 }
 
-// TestCostMicrosRoundsPriceConversion pins costMicros' per-1M-token price
-// conversion to round-to-nearest rather than truncate: at $8.20/M, a
-// truncating int64(8.2*1e6) undershoots to 8_199_999 (float64 can
-// represent 8.2 as very slightly under its true value); rounding must
-// yield the intended 8_200_000.
+// Price conversion rounds: int64(8.2*1e6) truncates to 8199999.
 func TestCostMicrosRoundsPriceConversion(t *testing.T) {
 	overrides := map[string]*ModelPricing{"round-test": {InputPerM: 8.2, OutputPerM: 8.2}}
 	u := usage{prompt: 1_000_000, completion: 1_000_000}
@@ -197,9 +168,7 @@ func TestCostMicrosRoundsPriceConversion(t *testing.T) {
 	}
 }
 
-// TestBuiltinPricingSeedComplete asserts every model the task brief seeds
-// is present in builtinPricing with a positive price on both sides — a
-// missing or zeroed entry would silently price real traffic at $0.
+// A missing or zero seed entry would price real traffic at $0.
 func TestBuiltinPricingSeedComplete(t *testing.T) {
 	want := []string{
 		"gpt-5", "gpt-5-mini", "gpt-4o", "o3",
@@ -221,8 +190,7 @@ func TestBuiltinPricingSeedComplete(t *testing.T) {
 	}
 }
 
-// TestLookupPricing_FallsBackToGeneratedTable: a model only in builtinModelMetaTable must bill the price that
-// /v1/models advertises, not 0.
+// A model only in builtinModelMetaTable must bill the price that /v1/models advertises.
 func TestLookupPricing_FallsBackToGeneratedTable(t *testing.T) {
 	if _, ok := builtinPricing["deepseek-chat"]; ok {
 		t.Fatal("test assumption broken: deepseek-chat must not be in the curated builtinPricing table")
@@ -252,10 +220,7 @@ func TestLookupPricing_FallsBackToGeneratedTable(t *testing.T) {
 	}
 }
 
-// TestLookupPricing_OverrideWinsOverGeneratedTable (finding F2) pins that
-// an operator override still takes priority over the generated-table
-// fallback added by this fix, for a model that has no builtinPricing
-// entry at all — the fallback must never shadow a configured override.
+// An override wins over the generated table.
 func TestLookupPricing_OverrideWinsOverGeneratedTable(t *testing.T) {
 	overrides := map[string]*ModelPricing{"deepseek-chat": {InputPerM: 9, OutputPerM: 9}}
 	price, ok := lookupPricing("deepseek-chat", overrides)
@@ -264,9 +229,8 @@ func TestLookupPricing_OverrideWinsOverGeneratedTable(t *testing.T) {
 	}
 }
 
-// TestCostMicrosKnown_RoundsCombinedTotal: input and output are summed before the division to micro-USD; 30 +
-// 30 tokens at $0.02/M bill 1, not 0. TestLookupPricingSource_MatchesLookupPricing pins that lookupPricing
-// and lookupPricingSource agree on price and ok for every layer, with the right source label.
+// lookupPricing and lookupPricingSource must agree on price and ok at every layer, with the right
+// source label.
 func TestLookupPricingSource_MatchesLookupPricing(t *testing.T) {
 	overrides := map[string]*ModelPricing{"custom-model": {InputPerM: 7, OutputPerM: 7}}
 	cases := []struct {
@@ -293,9 +257,8 @@ func TestLookupPricingSource_MatchesLookupPricing(t *testing.T) {
 	}
 }
 
-// TestBillingPriceSource_Table pins the precedence: modelMeta.free, override on "provider/model", override on
-// the bare id, builtinPricing, generated table, unpriced. A ':free' suffix alone does not make a model
-// priced.
+// Precedence: modelMeta.free, override on "provider/model", override on the bare id, builtinPricing,
+// generated table, unpriced. A ':free' suffix alone does not price a model.
 func TestBillingPriceSource_Table(t *testing.T) {
 	overrides := map[string]*ModelPricing{
 		"providerA/canonical-model": {InputPerM: 1, OutputPerM: 2},
@@ -332,9 +295,7 @@ func TestBillingPriceSource_Table(t *testing.T) {
 	}
 }
 
-// mustLookupPrice is a small test helper for TestBillingPriceSource_Table's
-// generated-table case, so its "want" value stays derived from the real
-// table rather than a value that silently drifts if the table changes.
+// mustLookupPrice derives the expected value from the real table.
 func mustLookupPrice(t *testing.T, model string, overrides map[string]*ModelPricing) ModelPricing {
 	t.Helper()
 	price, ok := lookupPricing(model, overrides)
@@ -344,14 +305,8 @@ func mustLookupPrice(t *testing.T, model string, overrides map[string]*ModelPric
 	return price
 }
 
-// TestBillingPriceSource_ParityWithUnifiedCostMicros pins billingPriceSource
-// against unifiedCostMicros' OWN resolution order (routes_unified.go),
-// which it must mirror exactly: whenever billingPriceSource reports a
-// priced source (anything but unpriced), costMicrosKnownFor against the
-// SAME id unifiedCostMicros itself would have picked must resolve a price
-// too, and the price itself must match what billingPriceSource reports —
-// so GET /admin/api/catalog's PriceSource field can never disagree with
-// what a real request actually gets charged.
+// billingPriceSource must mirror unifiedCostMicros' resolution order, so the catalog's PriceSource
+// matches what a request is charged.
 func TestBillingPriceSource_ParityWithUnifiedCostMicros(t *testing.T) {
 	overrides := map[string]*ModelPricing{
 		"providerA/canonical-model": {InputPerM: 1, OutputPerM: 2},
@@ -398,25 +353,14 @@ func TestCostMicrosKnown_RoundsCombinedTotal(t *testing.T) {
 	}
 }
 
-// TestCostMicrosKnown_OverflowSaturates (finding F10, 2026-09 review)
-// asserts an absurd upstream-reported token count saturates at
-// math.MaxInt64 instead of silently wrapping to a negative or garbage
-// value through an unchecked int64 multiply — upstream-controlled per
-// limits.go's account (security audit run-1), since the token counts come
-// from the provider's own reported usage.
+// Token counts come from the upstream, so an absurd value saturates and does not wrap.
 func TestCostMicrosKnown_OverflowSaturates(t *testing.T) {
 	overrides := map[string]*ModelPricing{"expensive-model": {InputPerM: 75, OutputPerM: 75}}
 	got, ok := costMicrosKnown("expensive-model", usage{prompt: math.MaxInt64 / 2, completion: math.MaxInt64 / 2}, overrides)
 	if !ok {
 		t.Fatal("costMicrosKnown ok = false, want true")
 	}
-	// Both inputCost and outputCost individually overflow the int64
-	// multiply and saturate at math.MaxInt64 (saturatingMulInt64), and
-	// their sum saturates there too (saturatingAddInt64) rather than
-	// wrapping to a negative/garbage value — but the value costMicrosKnown
-	// actually RETURNS is that saturated total divided back down to
-	// micro-USD (roundedDivInt64, computeCostMicros' own final step), not
-	// raw math.MaxInt64 itself.
+	// The saturated total is then divided down to micro-USD, so the result is not math.MaxInt64.
 	want := roundedDivInt64(math.MaxInt64, tokensPerMillion)
 	if got != want {
 		t.Errorf("costMicrosKnown with an absurd upstream-reported token count = %d, want %d (the saturated total divided back to micro-USD)", got, want)
@@ -426,10 +370,6 @@ func TestCostMicrosKnown_OverflowSaturates(t *testing.T) {
 	}
 }
 
-// TestValidatePricing_RejectsBadEntries (finding F4, 2026-09 review)
-// table-tests validatePricing's construction-time checks: nil, NaN, Inf,
-// and negative entries must all fail with a config error; a valid entry
-// must pass unchanged.
 func TestValidatePricing_RejectsBadEntries(t *testing.T) {
 	cases := []struct {
 		pricing map[string]*ModelPricing

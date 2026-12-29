@@ -15,9 +15,6 @@ import (
 
 // --- eventRing: cap, order, copy semantics ---
 
-// TestEventRing_AddSnapshot_OrderAndCap proves add overwrites the oldest
-// entry once the ring exceeds eventRingCap, and snapshot returns the
-// survivors newest-first.
 func TestEventRing_AddSnapshot_OrderAndCap(t *testing.T) {
 	r := &eventRing{}
 	const total = eventRingCap + 10
@@ -37,8 +34,6 @@ func TestEventRing_AddSnapshot_OrderAndCap(t *testing.T) {
 	}
 }
 
-// TestEventRing_Snapshot_LimitTruncates proves limit caps how many of the
-// most recent entries snapshot returns, still newest-first.
 func TestEventRing_Snapshot_LimitTruncates(t *testing.T) {
 	r := &eventRing{}
 	for i := 0; i < 10; i++ {
@@ -56,8 +51,6 @@ func TestEventRing_Snapshot_LimitTruncates(t *testing.T) {
 	}
 }
 
-// TestEventRing_Snapshot_ReturnsFreshCopy proves a caller mutating its own
-// snapshot slice never corrupts the ring's own backing array.
 func TestEventRing_Snapshot_ReturnsFreshCopy(t *testing.T) {
 	r := &eventRing{}
 	r.add(gatewayEvent{Message: "orig"})
@@ -71,8 +64,6 @@ func TestEventRing_Snapshot_ReturnsFreshCopy(t *testing.T) {
 	}
 }
 
-// TestEventRing_Snapshot_Empty proves an empty ring answers a limit
-// request with an empty, non-panicking slice.
 func TestEventRing_Snapshot_Empty(t *testing.T) {
 	r := &eventRing{}
 	got := r.snapshot(50)
@@ -81,11 +72,8 @@ func TestEventRing_Snapshot_Empty(t *testing.T) {
 	}
 }
 
-// --- eventLog: push-rate throttle (Q3: 50/s/replica) ---
+// --- eventLog: push-rate throttle per replica ---
 
-// TestEventLog_AllowPush_ThrottledAt50PerSecond proves eventPushPerSecond
-// pushes are allowed within one second, the next is throttled, and a new
-// second resets the window.
 func TestEventLog_AllowPush_ThrottledAt50PerSecond(t *testing.T) {
 	el := &eventLog{}
 	now := time.Date(2026, 9, 23, 9, 0, 0, 0, time.UTC)
@@ -105,10 +93,7 @@ func TestEventLog_AllowPush_ThrottledAt50PerSecond(t *testing.T) {
 
 // --- gatewayEvent: JSON round trip (Redis storage shape == API shape) ---
 
-// TestGatewayEvent_JSONRoundTrip proves every field survives a
-// marshal/unmarshal cycle unchanged — the exact contract eventLog.push/
-// read depend on (the stored Redis payload IS the API view, with no
-// translation step).
+// The stored Redis payload is the API view.
 func TestGatewayEvent_JSONRoundTrip(t *testing.T) {
 	ev := gatewayEvent{
 		Time:     time.Date(2026, 9, 23, 9, 0, 0, 0, time.UTC),
@@ -140,11 +125,6 @@ func TestGatewayEvent_JSONRoundTrip(t *testing.T) {
 	}
 }
 
-// TestGatewayEvent_JSON_OmitsOptionalFields proves a minimal event (no
-// Instance/User/Group/Model/Provider/Status) omits those keys entirely,
-// matching gatewayEvent's own omitempty tags — Route/Kind/Message/Time/
-// Replica are the only fields a minimal event (e.g. the capacity hook)
-// always carries.
 func TestGatewayEvent_JSON_OmitsOptionalFields(t *testing.T) {
 	ev := gatewayEvent{Route: routeCapacity, Kind: eventKindCapacity, Message: "server is at capacity; try again shortly"}
 	b, err := json.Marshal(ev)
@@ -163,30 +143,20 @@ func TestGatewayEvent_JSON_OmitsOptionalFields(t *testing.T) {
 	}
 }
 
-// --- recordUpstreamEvent: error classification (F3 hook 2) ---
+// --- recordUpstreamEvent: error classification ---
 
-// TestRecordUpstreamEvent_Classification drives every classification
-// branch recordUpstreamEvent's own doc comment promises: a wrapped
-// errProviderTimeout or context.DeadlineExceeded is a timeout/504; a
-// *providerHTTPError is an upstream event only at 429 or >=500, never at
-// an ordinary 4xx; *translateError and context.Canceled record nothing;
-// anything else is upstream/502 with the message scrubbed via
-// sanitizeProviderErr — proven here with a genuine credential-bearing
-// *url.Error, matching the plan's own risk-section requirement (§6).
+// Timeouts record 504. A *providerHTTPError records only at 429 or 500 and above. *translateError and
+// context.Canceled record nothing. Anything else records 502 with a sanitized message.
 func TestRecordUpstreamEvent_Classification(t *testing.T) {
-	// Built via net/url, not a literal credential-shaped string constant
-	// (matches TestAdminOverview_BaseURLStripsCredentials' own reasoning,
-	// admin_test.go): this is a fabricated test fixture, not a real
-	// credential, but a literal userinfo URL string in source still
-	// trips generic secret scanners.
+	// Built with net/url: a literal userinfo URL trips secret scanners.
 	credentialBaseURL := (&url.URL{
 		Scheme: "https",
 		User:   url.UserPassword("secretuser", "secretpass"),
 		Host:   "openai.invalid",
 	}).String()
 
-	// This base URL also carries a "?key=" credential: a timeout error embeds the dialed URL, so both userinfo
-	// and query must be scrubbed. A separate provider keeps the "openai" cases unaffected.
+	// A timeout error embeds the dialled URL, so userinfo and "?key=" must both be scrubbed. A
+	// separate provider keeps the "openai" cases unaffected.
 	credentialAndKeyBaseURL := (&url.URL{
 		Scheme:   "https",
 		User:     url.UserPassword("secretuser", "secretpass"),
@@ -236,8 +206,7 @@ func TestRecordUpstreamEvent_Classification(t *testing.T) {
 			wantMsgHas: "connection refused",
 		},
 		{
-			// A *url.Error around DeadlineExceeded takes the timeout branch, which must sanitize too: it embeds
-			// userinfo and the "?key=" credential.
+			// The timeout branch must sanitize too.
 			name:       "timeout: *url.Error wrapping DeadlineExceeded, userinfo and ?key= scrubbed",
 			provider:   "openai-keyed",
 			err:        &url.Error{Op: "Get", URL: credentialAndKeyBaseURL + "/v1/chat/completions", Err: context.DeadlineExceeded},
@@ -285,9 +254,7 @@ func TestRecordUpstreamEvent_Classification(t *testing.T) {
 	}
 }
 
-// TestRecordProxyEvent_Classification covers recordProxyEvent's own
-// status-based rule (F3 hook 3): 0/429/>=500 record an event, everything
-// else (including a client-canceled result) does not.
+// recordProxyEvent records status 0, 429 and 500 or above. A client cancel records nothing.
 func TestRecordProxyEvent_Classification(t *testing.T) {
 	g := &Gateway{name: "llmgw", replica: "test-replica"}
 	g.events = &eventLog{ring: &eventRing{}, nowFn: time.Now, spawn: func(f func()) { f() }}
@@ -328,10 +295,7 @@ func TestRecordProxyEvent_Classification(t *testing.T) {
 	}
 }
 
-// TestApplyScopeAttribution_FirstUserAndGroupWin proves
-// applyScopeAttribution takes the FIRST user-kind and FIRST group-kind
-// scope, ignoring a later total/other scope, matching
-// buildLimitScopes/withTotalScope's own user-then-group-then-total order.
+// The first user scope and the first group scope win.
 func TestApplyScopeAttribution_FirstUserAndGroupWin(t *testing.T) {
 	scopes := []limitScope{
 		{kind: "user", id: "alice"},
@@ -345,11 +309,8 @@ func TestApplyScopeAttribution_FirstUserAndGroupWin(t *testing.T) {
 	}
 }
 
-// newEventsTestConfig builds a Config with Admin enabled, one openai-type
-// provider pointed at upstreamURL, and two users: "alice" (an ordinary
-// caller, Limits left to the test to set) and "admin1" (Admin: true, for
-// reading GET /admin/api/events). Callers may mutate the returned Config
-// (in particular cfg.Users.Inline[0].Limits) before calling New.
+// newEventsTestConfig has one openai provider, user "alice" (the test sets Limits) and "admin1", an
+// admin.
 func newEventsTestConfig(upstreamURL string) *Config {
 	cfg := CreateConfig()
 	cfg.Admin = &AdminConfig{Enabled: true}
@@ -364,8 +325,6 @@ func newEventsTestConfig(upstreamURL string) *Config {
 	return cfg
 }
 
-// getAdminEvents drives GET /admin/api/events?limit=... as sk-admin1 and
-// decodes the response.
 func getAdminEvents(t *testing.T, h http.Handler, query string) adminEventsResponse {
 	t.Helper()
 	req := httptest.NewRequest(http.MethodGet, adminEventsPath+query, nil)
@@ -454,7 +413,7 @@ func TestAdminEvents_LimitValidation(t *testing.T) {
 	}
 }
 
-// --- hook 1: rate_limit / budget events via a real admission rejection ---
+// --- rate_limit and budget events from a real admission rejection ---
 
 func TestAdminEvents_RateLimitEvent(t *testing.T) {
 	t.Parallel()
@@ -540,7 +499,7 @@ func TestAdminEvents_BudgetEvent(t *testing.T) {
 	}
 }
 
-// --- hook 2: upstream event via a real 500 from the provider ---
+// --- upstream event from a real provider 500 ---
 
 func TestAdminEvents_UpstreamEvent(t *testing.T) {
 	t.Parallel()
@@ -582,13 +541,10 @@ func TestAdminEvents_UpstreamEvent(t *testing.T) {
 	}
 }
 
-// --- hook 4: unpriced event via pricingWarn ---
+// --- unpriced event from pricingWarn ---
 
 func TestAdminEvents_UnpricedEvent(t *testing.T) {
-	// warnedModels is a process-global dedup set (pricing.go) — reset
-	// around this test exactly like TestGateway_PricingWarn_LogsUnderOwnInstance
-	// (llmgateway_test.go) does, so a prior test's own warning for the
-	// same model id can't suppress this one.
+	// warnedModels is process-global, so reset it, or an earlier test suppresses this warning.
 	warnedModelsMu.Lock()
 	prevWarned, prevCapNotified := warnedModels, warnCapNotified
 	warnedModels = map[string]bool{}
@@ -631,9 +587,7 @@ func TestAdminEvents_UnpricedEvent(t *testing.T) {
 
 // --- source/degraded: local ring vs Redis-backed list ---
 
-// TestAdminEvents_RingFallback_NoRedisConfigured proves the local ring
-// always answers, labeled source "replica", not degraded, when Redis is
-// simply not configured (the common single-replica/no-Redis deployment).
+// Without Redis the source is "replica" and not degraded.
 func TestAdminEvents_RingFallback_NoRedisConfigured(t *testing.T) {
 	t.Parallel()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusOK) }))
@@ -659,12 +613,7 @@ func TestAdminEvents_RingFallback_NoRedisConfigured(t *testing.T) {
 	}
 }
 
-// TestAdminEvents_RedisSource drives a real GET /admin/api/events against
-// a scripted fake RESP server (F3, v0.3 dashboard task): the response
-// carries a fixture event whose Replica ("other-pod") differs from this
-// process's own — proving the multi-replica point of the feature: a
-// dashboard reading through ANY replica sees every replica's events via
-// the shared Redis-backed list, not just its own local ring.
+// An event from another replica must come through the shared Redis list.
 func TestAdminEvents_RedisSource(t *testing.T) {
 	t.Parallel()
 	fixture := gatewayEvent{
@@ -708,11 +657,8 @@ func TestAdminEvents_RedisSource(t *testing.T) {
 	}
 }
 
-// TestAdminEvents_Degraded_OnLRangeError proves a Redis error reply to
-// LRANGE (not just a dead connection) falls back to the local ring,
-// labeled source "replica" with Degraded true — Redis IS configured, this
-// particular read just failed, which is exactly what Degraded means
-// (never "Redis not configured at all", eventLog.read's own doc comment).
+// An error reply to LRANGE falls back to the ring with Degraded true, which means that Redis is
+// configured but the read failed.
 func TestAdminEvents_Degraded_OnLRangeError(t *testing.T) {
 	t.Parallel()
 	ln := newFakeListener(t)
@@ -745,9 +691,8 @@ func TestAdminEvents_Degraded_OnLRangeError(t *testing.T) {
 	}
 }
 
-// TestAdminEvents_Latched_SkipsLRANGE: while the store-down latch is open, events come from the local ring
-// without LRANGE, which would cost respCallTimeout on each poll. The fake server answers LRANGE with a marker
-// event, so a wrong call shows as source "redis".
+// While the store-down latch is open, LRANGE is skipped, or each poll costs respCallTimeout. The fake
+// server would answer with a marker event, so a wrong call shows as source "redis".
 func TestAdminEvents_Latched_SkipsLRANGE(t *testing.T) {
 	t.Parallel()
 	fixture := gatewayEvent{
@@ -776,9 +721,7 @@ func TestAdminEvents_Latched_SkipsLRANGE(t *testing.T) {
 	}
 	gw := h.(*Gateway)
 	gw.events.ring.add(gatewayEvent{Route: routeCapacity, Kind: eventKindCapacity, Message: "local-fallback-seed"})
-	// Opens the SAME latch storeIncrMulti/storeGetMulti already respect
-	// (limits.go's own storeLatched doc comment) — recordStoreFailure is
-	// the real trigger a live store outage uses, not a hand-set field.
+	// recordStoreFailure opens the latch, as a live outage does.
 	gw.limiter.recordStoreFailure(errors.New("simulated store outage for this test"))
 
 	got := getAdminEvents(t, h, "")
