@@ -9,36 +9,22 @@ import (
 	"time"
 )
 
-// adminUsageSeriesPath, adminUsageTotalsPath and adminPerformancePath are
-// GET /admin/api/usage/series, GET /admin/api/usage/totals and GET
-// /admin/api/performance's routes (admin dashboard redesign, WP-B) —
-// defined here, alongside the rest of these features' own constants,
-// mirroring adminEventsPath's own precedent (events.go).
+// Routes of GET /admin/api/usage/series, /usage/totals and /performance.
 const (
 	adminUsageSeriesPath = "/admin/api/usage/series"
 	adminUsageTotalsPath = "/admin/api/usage/totals"
 	adminPerformancePath = "/admin/api/performance"
 )
 
-// adminMaxKeysPerRequest is the hard cap on how many counterStore keys any
-// single stats_read.go endpoint may read in one request (DECISIONS Q8): a
-// caller whose scope/span/offset/metric combination would read more than
-// this many keys gets 400 "range too large; narrow span or filter"
-// instead of an unbounded pipeline against the shared store.
+// adminMaxKeysPerRequest caps the store keys one stats request reads; more is a
+// 400, so no request builds an unbounded pipeline on the shared store.
 const adminMaxKeysPerRequest = 64000
 
-// adminSeriesMaxScopes bounds GET /admin/api/usage/series' repeated
-// "scope" query parameter (plan §1.3(iv): "1..100").
+// adminSeriesMaxScopes bounds the repeated "scope" parameter.
 const adminSeriesMaxScopes = 100
 
-// parseStatsOffset parses an optional "offset" query parameter shared by
-// GET /admin/api/usage/models (admin.go), .../usage/series, .../usage/
-// totals and .../performance: empty means 0 (the current, most-recent
-// span — every endpoint's own pre-offset behavior), otherwise an integer
-// between 0 and window's historyMaxSpan minus the already-validated span,
-// inclusive — span+offset never exceeds what that window's TTL could ever
-// have kept alive (historyMaxSpan's own doc comment, admin.go). ok is
-// false for anything else.
+// parseStatsOffset parses "offset": empty is 0, else 0..historyMaxSpan-span, so
+// a request never reaches past what the key TTL keeps.
 func parseStatsOffset(raw, window string, span int) (offset int, ok bool) {
 	if raw == "" {
 		return 0, true
@@ -51,18 +37,9 @@ func parseStatsOffset(raw, window string, span int) (offset int, ok bool) {
 	return n, true
 }
 
-// readSpanTotals reads, for every id in ids (all sharing kind), each
-// metric in metrics summed over span buckets ending offset window-steps
-// back from now, keyed by id then metric name. P6/P12 fix (admin
-// dashboard redesign verify round): this used to build its own single
-// unbounded storeGetMulti pipeline for the whole batch; it now delegates
-// to limits.go's spanTotalsMulti — the ONE production span-sum reader
-// admin.go's chunkedModelSpanTotals/chunkedModelSpanTotalsMulti also
-// call — which chunks every read at usageModelsChunkKeys keys per round
-// trip. ok is false on any store read failure or a fail-open outage in
-// progress (configuredStoreDown), exactly like every other admin stats
-// reader in this package — spanTotalsMulti itself already applies that
-// check per chunk.
+// readSpanTotals sums each metric over span buckets ending offset steps back,
+// per id, through spanTotalsMulti, which chunks the reads. ok is false on a
+// read failure or a store outage.
 func (g *Gateway) readSpanTotals(kind string, ids, metrics []string, window string, now time.Time, span, offset int) (map[string]map[string]int64, bool) {
 	out := make(map[string]map[string]int64, len(ids))
 	if len(ids) == 0 || len(metrics) == 0 {
@@ -104,10 +81,8 @@ type adminSeriesResponse struct {
 	Offset  int               `json:"offset"`
 }
 
-// parseSeriesScope parses one GET /admin/api/usage/series "scope" value:
-// "total", "user:{id}", "group:{id}", "model:{canonical}",
-// "provider:{name}" or "provmodel:{canonical}". ok is false for anything
-// else.
+// parseSeriesScope parses "total", "user:{id}", "group:{id}",
+// "model:{canonical}", "provider:{name}" or "provmodel:{canonical}".
 func parseSeriesScope(raw string) (kind, id string, ok bool) {
 	if raw == totalScopeKind {
 		return totalScopeKind, totalScopeID, true
@@ -130,11 +105,7 @@ func parseSeriesScope(raw string) (kind, id string, ok bool) {
 	}
 }
 
-// seriesScopeExists extends scopeExists (admin.go) to also validate a
-// kindProvider or kindProviderModel scope against the live registry —
-// the two additional scope kinds GET /admin/api/usage/series accepts
-// that GET /admin/api/usage/history (scopeExists' only other caller)
-// never did.
+// seriesScopeExists is scopeExists plus provider and provider-model scopes.
 func (g *Gateway) seriesScopeExists(kind, id string) bool {
 	switch kind {
 	case kindProvider:
@@ -151,8 +122,7 @@ func (g *Gateway) seriesScopeExists(kind, id string) bool {
 	}
 }
 
-// seriesValidMetric reports whether metric is a valid reading for
-// scopeKind at window — plan §1.3(iv)'s metric x scope-kind matrix.
+// seriesValidMetric reports whether metric can be read for scopeKind at window.
 func seriesValidMetric(scopeKind, metric, window string) bool {
 	hourOrDay := window == windowHour || window == windowDay
 	switch scopeKind {
@@ -195,14 +165,9 @@ func seriesValidMetric(scopeKind, metric, window string) bool {
 	}
 }
 
-// serveAdminUsageSeries writes GET /admin/api/usage/series: one or more
-// scopes' bucketed history for a single metric/window/span/offset, in one
-// batched store read. Every parameter is validated before the store is
-// touched (400 for anything malformed or out of range); an unknown scope
-// id is skipped and listed in Unknown rather than failing the whole
-// request, mirroring the free-models ranking's own "skip, don't fail"
-// convention for an individual bad element within an otherwise valid
-// request.
+// serveAdminUsageSeries writes bucketed history for one metric over several
+// scopes. Everything is validated before the store is read; unknown scope ids
+// are listed in Unknown, not an error.
 func (g *Gateway) serveAdminUsageSeries(sw *statusTrackingWriter, r *http.Request) {
 	q := r.URL.Query()
 
@@ -276,11 +241,8 @@ func (g *Gateway) serveAdminUsageSeries(sw *statusTrackingWriter, r *http.Reques
 		allKeys = append(allKeys, keys...)
 	}
 
-	// P6 fix (admin dashboard redesign verify round): chunked at
-	// usageModelsChunkKeys keys per round trip (chunkedGetMulti, limits.go)
-	// instead of one unbounded pipeline covering every requested scope's
-	// whole span at once — a 100-scope request at span=48 used to build a
-	// single 4,800-key pipeline in one call.
+	// Chunked reads, so many scopes and a long span do not build one large
+	// pipeline.
 	vals, storeOK := g.limiter.chunkedGetMulti(allKeys, usageModelsChunkKeys)
 	if !storeOK || len(vals) != len(allKeys) {
 		writeOAIError(sw, http.StatusServiceUnavailable, "server_error", "usage store unavailable")
@@ -301,12 +263,8 @@ func (g *Gateway) serveAdminUsageSeries(sw *statusTrackingWriter, r *http.Reques
 	})
 }
 
-// isKnownStatsMetric reports whether metric is one of the admin-redesign
-// counter families' metric names (fover/timeout/r402/chit/cmiss/csave/
-// attempt/fail) — validHistoryMetric (admin.go) only ever knew the four
-// original req/tokin/tokout/cost metrics, so GET /admin/api/usage/series
-// and GET /admin/api/usage/totals — the two endpoints that also read
-// these newer families — check both.
+// isKnownStatsMetric covers the newer counter families, which
+// validHistoryMetric does not know.
 func isKnownStatsMetric(metric string) bool {
 	switch metric {
 	case metricRej, metricProvAttempt, metricProvFail, metricProvTimeout, metricFover,
@@ -363,9 +321,8 @@ func totalsKindMetrics(kind string) []string {
 	}
 }
 
-// totalsValidWindow reports whether window is valid for kind: usermodel/
-// modeluser/targetcaller accept only day/month (plan §1.3(v)); user/group
-// accept any of hour/day/month (validHistoryWindow, admin.go).
+// totalsValidWindow: usermodel, modeluser and targetcaller have only day and
+// month.
 func totalsValidWindow(kind, window string) bool {
 	switch kind {
 	case "usermodel", "modeluser", "targetcaller":
@@ -375,11 +332,8 @@ func totalsValidWindow(kind, window string) bool {
 	}
 }
 
-// parseTotalsMetrics parses GET /admin/api/usage/totals' optional
-// "metrics" query parameter: empty means every metric totalsKindMetrics
-// allows for kind, in that fixed order; otherwise a comma-separated list,
-// each entry one of those allowed metrics, no duplicates. ok is false for
-// an unknown metric, a duplicate, or an empty list.
+// parseTotalsMetrics parses "metrics": empty means all for kind; unknown,
+// duplicate or empty entries fail.
 func parseTotalsMetrics(raw, kind string) (metrics []string, ok bool) {
 	allowed := totalsKindMetrics(kind)
 	if raw == "" {
@@ -446,10 +400,8 @@ type totalsCandidate struct {
 	id     string
 }
 
-// buildTotalsRows drops every candidate whose every requested metric is
-// zero, sorts the rest by metrics[0] descending then id ascending (plan
-// §1.3(v): "Drop all-zero rows; sort by first metric desc then id"), and
-// truncates to limit, reporting whether it did.
+// buildTotalsRows drops all-zero rows, sorts by metrics[0] descending then id,
+// and truncates to limit, reporting whether it did.
 func buildTotalsRows(candidates []totalsCandidate, metrics []string, limit int) ([]adminTotalsRow, bool) {
 	rows := make([]adminTotalsRow, 0, len(candidates))
 	for _, c := range candidates {
@@ -480,10 +432,8 @@ func buildTotalsRows(candidates []totalsCandidate, metrics []string, limit int) 
 	return rows, truncated
 }
 
-// serveAdminUsageTotals writes GET /admin/api/usage/totals: ranked
-// per-entity metric totals for one of five kinds (plan §1.3(v)).
-// usermodel/modeluser additionally 404 when admin.stats.userModel is off
-// (parity with GET /admin/api/usage/models' own detail extras).
+// serveAdminUsageTotals writes ranked totals for one of five kinds; usermodel
+// and modeluser are 404 with admin.stats.userModel off.
 func (g *Gateway) serveAdminUsageTotals(sw *statusTrackingWriter, r *http.Request) {
 	q := r.URL.Query()
 
@@ -543,13 +493,8 @@ func (g *Gateway) serveAdminUsageTotals(sw *statusTrackingWriter, r *http.Reques
 		}
 	}
 
-	// Feature gate checked LAST, after every parameter is already known
-	// valid (plan §1.3's intro paragraph: "validate params first... 404
-	// ...statistics are not enabled" — a malformed request must always
-	// answer 400 for the thing that is actually wrong with it, never a
-	// 404 that reads as "this whole kind doesn't exist" when the real
-	// problem is a missing/invalid parameter the caller can fix on its
-	// own regardless of whether the feature is enabled).
+	// The feature gate is checked after parameter validation, so a bad request
+	// is a 400, not a 404.
 	if (kind == "usermodel" || kind == "modeluser") && !g.buildAdminFeatures().UserModelStats {
 		writeOAIError(sw, http.StatusNotFound, "invalid_request_error", "per-user-model statistics are not enabled (admin.stats.userModel)")
 		return
@@ -598,11 +543,8 @@ func (g *Gateway) serveAdminUsageTotals(sw *statusTrackingWriter, r *http.Reques
 		}
 
 	case "usermodel":
-		// Cheap phase (plan §1.3(v)): narrow the full catalog down to
-		// models with ANY recent usage at all, via a single-metric read
-		// over covering month buckets, before ever touching a per-user
-		// umodel counter — the catalog can run to hundreds of models,
-		// while a real user typically used only a handful of them.
+		// Narrow the catalog to recently used models first, before reading
+		// per-user counters.
 		modelIDs := g.catalogModelScopeIDs()
 		coverSpan := historyMaxSpan(windowMonth)
 		if len(modelIDs)*coverSpan > adminMaxKeysPerRequest {
@@ -699,17 +641,12 @@ func (g *Gateway) serveAdminUsageTotals(sw *statusTrackingWriter, r *http.Reques
 // GET /admin/api/performance
 // ---------------------------------------------------------------------
 
-// adminPerfMaxIDs bounds GET /admin/api/performance's repeated "id" query
-// parameter (plan §1.3(vi): "<=50").
+// adminPerfMaxIDs bounds the repeated "id" parameter.
 const adminPerfMaxIDs = 50
 
-// adminPerfRow is one entity's (provider's or model's) availability and
-// latency summary in GET /admin/api/performance, over the requested span.
-// The five *Ms percentile fields and Count are all latency-derived and
-// stay at their zero value (nil pointers, Count 0) when latency stats are
-// disabled (LatencyEnabled false) or this entity has no latency
-// observations at all in the span; Attempts/Failures[/Timeouts/
-// Failovers] are always populated regardless.
+// adminPerfRow is one provider's or model's availability and latency over the
+// span. The latency fields are empty when latency stats are off or nothing was
+// observed.
 type adminPerfRow struct {
 	P50Ms     *float64 `json:"p50Ms,omitempty"`
 	P95Ms     *float64 `json:"p95Ms,omitempty"`
@@ -720,25 +657,16 @@ type adminPerfRow struct {
 	Count     int64    `json:"count"`
 	Attempts  int64    `json:"attempts"`
 	Failures  int64    `json:"failures"`
-	// Timeouts and Failovers are populated only for kind=provider — a
-	// per-(provider,model) scope tracks neither (plan §1.2's family
-	// table: prov/{name} only) — so they stay 0 (omitted) for kind=model.
+	// Providers only: provider-model scopes have no timeout or failover
+	// counters.
 	Timeouts  int64 `json:"timeouts,omitempty"`
 	Failovers int64 `json:"failovers,omitempty"`
 	Overflow  bool  `json:"overflow,omitempty"`
 }
 
-// adminPerfResponse is the full body of GET /admin/api/performance.
-// Rows is populated for the default (series=0) aggregate mode — one row
-// per entity, summed over the whole span. Buckets/Points are populated
-// only for series=1 (exactly one id) instead: one adminPerfRow per
-// bucket, ID set to that bucket's own label. Rows is ALWAYS present and
-// NEVER nil (an empty array `[]`, never `null`, in series=1 mode or when
-// there are zero rows to report) — every other admin stats endpoint's own
-// array-typed field (adminSeriesResponse.Unknown, adminUsageModelsResponse
-// .Models, ...) already carries this same "never nil" contract, and a
-// client that always does `for (const r of resp.rows)` without a null
-// check must never see this one field be the exception.
+// adminPerfResponse: the default mode fills Rows with one row per entity;
+// series=1 (one id) fills Buckets and Points instead. Rows is never nil:
+// clients iterate it without a null check.
 type adminPerfResponse struct {
 	Kind           string         `json:"kind"`
 	Window         string         `json:"window"`
@@ -750,20 +678,13 @@ type adminPerfResponse struct {
 	LatencyEnabled bool           `json:"latencyEnabled"`
 }
 
-// performanceValidWindow reports whether window is one of GET
-// /admin/api/performance's two accepted values (plan §1.3(vi): "window
-// hour|day" — no month, unlike most other stats endpoints: a monthly
-// latency percentile would smear together far too much variance to be
-// actionable).
+// No month window: a monthly latency percentile is too smeared to use.
 func performanceValidWindow(window string) bool {
 	return window == windowHour || window == windowDay
 }
 
-// latencyMetricNames returns every latencyDurationMetric/
-// latencyTTFBMetric name (limits.go) for the full bucket range: indices
-// 0..len(latencyBucketBounds)-1 for each real bound, plus
-// len(latencyBucketBounds) itself for the overflow bucket — matching
-// latencyBucketIndex's own return range (metrics.go, WP-A).
+// latencyMetricNames returns every latency metric name, the overflow bucket
+// included.
 func latencyMetricNames() []string {
 	n := len(latencyBucketBounds) + 1
 	names := make([]string, 0, 2*n)
@@ -776,17 +697,10 @@ func latencyMetricNames() []string {
 	return names
 }
 
-// histogramQuantile computes the linearly-interpolated q-quantile (0..1)
-// of a dense latency histogram: bounds are latencyBucketBounds' own
-// ascending bucket upper bounds, in SECONDS; counts has len(bounds)+1
-// entries — counts[i] is bounds[i]'s own dense occurrence count for
-// i < len(bounds), and counts[len(bounds)] is the overflow bucket (every
-// observation past the largest bound). Returns ms (the quantile value in
-// MILLISECONDS) and overflow=true when the computed rank falls in the
-// overflow bucket, in which case ms is the largest bound in ms — the best
-// lower bound available, since an overflow observation's true value is
-// unknown past that point (plan §1.3(vi): "overflow bucket -> 600000 +
-// overflow:true"). (0, false) when counts holds no observations at all.
+// histogramQuantile interpolates the q-quantile of a histogram. bounds are in
+// seconds; counts has one more entry for overflow. It returns milliseconds;
+// overflow means the value is at least the largest bound. ok is false with no
+// observations.
 func histogramQuantile(bounds []float64, counts []int64, q float64) (ms float64, overflow bool) {
 	var total int64
 	for _, c := range counts {
@@ -813,14 +727,8 @@ func histogramQuantile(bounds []float64, counts []int64, q float64) (ms float64,
 	return bounds[len(bounds)-1] * 1000, true
 }
 
-// perfScopeKinds resolves the counterStore scope kind for a performance
-// entity's core availability counters (attempt/fail[/timeout/fover]) and
-// its latency buckets, given the endpoint's own "kind" query value
-// ("provider"|"model"): a provider entity reads both families under
-// kindProvider (id = provider name); a model entity reads its core
-// counters under kindProviderModel (attempt/fail only — plan §1.2's
-// family table has no per-model timeout/fover) and its latency buckets
-// under kindModel (id = canonical "provider/model" either way).
+// perfScopeKinds: a provider reads counters and latency under kindProvider; a
+// model reads attempt/fail under kindProviderModel and latency under kindModel.
 func perfScopeKinds(kind string) (coreKind, latencyKind string) {
 	if kind == "model" {
 		return kindProviderModel, kindModel
@@ -881,10 +789,8 @@ func buildPerfRow(id, coreKind string, core, lat map[string]int64, latencyEnable
 	return row
 }
 
-// serveAdminPerformance writes GET /admin/api/performance: provider or
-// model availability + (opt-in) latency percentiles, aggregated over the
-// requested span (series=0, the default) or bucket-by-bucket for exactly
-// one id (series=1).
+// serveAdminPerformance writes availability and optional latency percentiles,
+// summed over the span, or per bucket with series=1 and one id.
 func (g *Gateway) serveAdminPerformance(sw *statusTrackingWriter, r *http.Request) {
 	q := r.URL.Query()
 
@@ -947,14 +853,10 @@ func (g *Gateway) serveAdminPerformance(sw *statusTrackingWriter, r *http.Reques
 			ids = append(ids, s.name)
 		}
 	} else {
-		// Default: top 50 by request count in span (plan §1.3(vi)).
+		// Default: top models by request count.
 		catalog := g.catalogModelScopeIDs()
-		// P7 fix (admin dashboard redesign verify round): this cap used to
-		// check len(catalog) alone, ignoring span entirely — the actual
-		// read below is len(catalog)*span keys (one metricReq bucket per
-		// model per span step), so a wide catalog combined with a large
-		// span could read far more than adminMaxKeysPerRequest ever meant
-		// to allow through before this 400 ever triggered.
+		// The key count is len(catalog)*span, so cap the product, not the
+		// catalog.
 		if len(catalog)*span > adminMaxKeysPerRequest {
 			writeOAIError(sw, http.StatusBadRequest, "invalid_request_error", "range too large; narrow span or filter")
 			return
@@ -988,15 +890,8 @@ func (g *Gateway) serveAdminPerformance(sw *statusTrackingWriter, r *http.Reques
 		}
 	}
 
-	// P1 fix (admin dashboard redesign verify round): the earlier
-	// `len(rawIDs) != 1` check only bounds how many id= parameters the
-	// CALLER sent — it says nothing about how many of them actually
-	// resolved to a real provider/model above. An unknown or renamed id
-	// (`series=1&id=nope`) resolves ids to an EMPTY slice, and ids[0]
-	// below panicked (recovered as a 500 "internal error" by errors.go's
-	// recoverPanic, but still a logged panic on every dashboard click
-	// against a stale id) instead of the 400 this endpoint's own README
-	// section already promised.
+	// Check the resolved ids, not the parameters sent: an unknown id resolves
+	// to none and ids[0] would panic.
 	if series && len(ids) != 1 {
 		writeOAIError(sw, http.StatusBadRequest, "invalid_request_error", "series requires exactly one id")
 		return
@@ -1011,8 +906,7 @@ func (g *Gateway) serveAdminPerformance(sw *statusTrackingWriter, r *http.Reques
 		setAdminJSONHeaders(sw)
 		_ = json.NewEncoder(sw).Encode(adminPerfResponse{
 			Kind: kind, Window: window, Span: span, Offset: offset,
-			// Rows stays non-nil even though series=1 never populates it —
-			// see adminPerfResponse's own "never nil" doc comment.
+			// Rows stays non-nil.
 			Rows: []adminPerfRow{}, Buckets: buckets, Points: points, LatencyEnabled: latencyEnabled,
 		})
 		return
@@ -1057,10 +951,7 @@ func (g *Gateway) serveAdminPerformance(sw *statusTrackingWriter, r *http.Reques
 	})
 }
 
-// perfSeries reads bucket-by-bucket (never summed) core+latency counters
-// for exactly one entity — GET /admin/api/performance's series=1 mode —
-// returning span bucket labels and one adminPerfRow per bucket, ID set to
-// that bucket's own label.
+// perfSeries reads one entity bucket by bucket.
 func (g *Gateway) perfSeries(coreKind, latencyKind, id, window string, now time.Time, span, offset int, latencyEnabled bool) (buckets []string, points []adminPerfRow, ok bool) {
 	coreMetrics := []string{metricProvAttempt, metricProvFail}
 	if coreKind == kindProvider {
@@ -1071,15 +962,8 @@ func (g *Gateway) perfSeries(coreKind, latencyKind, id, window string, now time.
 		latMetrics = latencyMetricNames()
 	}
 
-	// P6 fix (admin dashboard redesign verify round): every metric used to
-	// read via its own separate storeGetMulti round trip — a provider's
-	// series=1 with latency on cost 4 core + 28 latency metrics = 32
-	// sequential round trips. Every metric's keys are built up front into
-	// ONE flat list instead, read through chunkedGetMulti's own bounded
-	// pipelining (limits.go), and sliced back apart per metric below —
-	// buckets come from the first metric's own key build since every
-	// metric shares identical bucket labels for the same kind/id/window/
-	// span/offset.
+	// All metrics are read in one chunked batch, not one round trip each. Every
+	// metric has the same bucket labels.
 	allKeys := make([]string, 0, (len(coreMetrics)+len(latMetrics))*span)
 	for _, m := range coreMetrics {
 		keys, bkts := historyBucketKeysAt(coreKind, id, m, window, now, span, offset)

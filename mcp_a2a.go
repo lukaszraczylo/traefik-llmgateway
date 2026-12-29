@@ -24,22 +24,14 @@ const (
 // listed agent whose AgentConfig.Card is empty.
 const defaultAgentCardPath = "/.well-known/agent-card.json"
 
-// scopeKindAgent is the limitScope.kind (and admin-API scope-kind) string
-// an A2A agent target's per-target request counters use (Feature B,
-// v0.21) — deliberately NOT targetKindAgent ("a2a", this file's own
-// URL-routing convention): "agent" is the vocabulary GET /admin/api/targets
-// (admin.go) and the webui's MCP & Agents panel use. The split matters for
-// collision-safety too: windowKey (limits.go) embeds kind as the counter
-// key's own leading segment, so an MCP server and an A2A agent configured
-// with the identical name — or either one sharing a name with a user or
-// group — can never share a counter regardless of what any of them are
-// called; kind, not id alone, is what makes a scope unique.
+// scopeKindAgent is the accounting and admin-API scope kind of an A2A agent,
+// not targetKindAgent ("a2a"), which is the URL prefix. The kind is part of the
+// counter key, so an MCP server, agent, user or group with the same name cannot
+// share a counter.
 const scopeKindAgent = "agent"
 
-// targetScopeKind maps handleTargetProxy's routing kind (targetKindMCP or
-// targetKindAgent) to the accounting scope kind its per-target request
-// counters use: identical for MCP (targetKindMCP is already "mcp"), but
-// remapped to scopeKindAgent ("agent") for an A2A target.
+// targetScopeKind maps the routing kind to the scope kind: "a2a" becomes
+// "agent".
 func targetScopeKind(kind string) string {
 	if kind == targetKindAgent {
 		return scopeKindAgent
@@ -113,14 +105,8 @@ func (g *Gateway) handleAgents(w http.ResponseWriter, grp *group) {
 	_ = json.NewEncoder(w).Encode(map[string]any{"agents": agents}) // headers already committed; nothing useful to do on encode failure
 }
 
-// targetRoute splits path into a target name and its rest path for the
-// "/{prefix}/{name}/{rest...}" MCP/A2A convention (prefix is
-// targetKindMCP or targetKindAgent), reusing passthroughRoute's own
-// EscapedPath-based, traversal-safe splitting twice: once to peel prefix
-// off path, once more on what is left to peel name off rest. ok is false
-// when path's first segment is not exactly prefix, or when no name
-// segment follows it — a bare "/mcp" or "/mcp/" carries no target name to
-// route to.
+// targetRoute splits "/{prefix}/{name}/{rest...}" on the escaped path,
+// traversal-safe. ok is false for another prefix or a missing name.
 func targetRoute(path, prefix string) (name, rest string, ok bool) {
 	first, remainder, matched := passthroughRoute(path)
 	if !matched || first != prefix {
@@ -152,40 +138,15 @@ func (g *Gateway) resolveTarget(kind, name string, grp *group) (targetURL string
 	}
 }
 
-// handleTargetProxy implements the MCP/A2A target proxy routes:
-// "/mcp/{name}/{rest...}" and "/a2a/{name}/{rest...}" reverse-proxy rest,
-// verbatim, to name's configured target URL (Config.MCPServers[name].URL
-// or Config.Agents[name].URL, per kind). It shares its proxy mechanics
-// with handlePassthrough via proxyUpstream — hop-by-hop header stripping,
-// the client's own gateway credential stripped, SSE-safe incremental
-// flushing, a dead upstream mapped to 502, a canceled client context
-// logged rather than surfaced. Only an MCP server with configured headers
-// gets an injected credential; otherwise targets trust the gateway's network
-// position. The configured target url can still carry
-// a credential in its query or userinfo. Accounting is likewise passthrough-only —
-// a target request is counted by checkAndCount below (the caller's own
-// user/group/total scopes) and, additionally, attributed to name's own
-// per-target scope (limiter.countTargetRequest, Feature B v0.21) — but its
-// response is never teed off for token/cost usage extraction, for any of
-// those scopes.
+// handleTargetProxy reverse-proxies "/mcp/{name}/..." and "/a2a/{name}/..." to
+// the configured target URL through proxyUpstream. Only an MCP server with
+// configured headers gets a credential; other targets trust the gateway's
+// network position, though the URL itself can carry one.
 //
-// Checks run: unknown name (404) before group authorization (403) before
-// capability/path checks (Upgrade→501, traversal→400) before rate limits
-// (429/503) — matching handlePassthrough's own order (403 → 501 → 400 →
-// limit), with the unknown-name check slotted in first since a target
-// proxy request can fail that in a way native passthrough never can. A
-// request rejected on any check before checkAndCount must never burn the
-// caller's or their group's rate-limit quota for a call that was never
-// going to reach the upstream.
-//
-// Once admitted, limiter.countTargetRequest (limits.go) additionally
-// attributes the request to name's own per-target scope (Feature B,
-// v0.21) — requests only, same as the caller's own user/group counters:
-// GET /admin/api/targets (admin.go) reads these back for the webui's MCP &
-// Agents panel. This scope carries no limit of its own (no config surface
-// added this round) and so can never itself cause a 429/503; it is purely
-// additive visibility on top of the user/group/total admission decision
-// checkAndCount already made above.
+// Order: unknown name 404, group 403, capability and path checks (501, 400),
+// then rate limits, so a rejected request costs no quota. An admitted request
+// is counted on the caller's scopes and the target's own scope, which has no
+// limit. No token or cost usage is read from the reply.
 func (g *Gateway) handleTargetProxy(w http.ResponseWriter, r *http.Request, u *user, grp *group, kind, name, rest string) {
 	targetURL, allowed, known := g.resolveTarget(kind, name, grp)
 	if !known {
@@ -247,12 +208,11 @@ func (g *Gateway) handleTargetProxy(w http.ResponseWriter, r *http.Request, u *u
 		return
 	}
 	if violation != nil {
-		g.recordLimitEvent(scopes, kind, violation) // F3 hook 1 (v0.3 dashboard task): kind is already "mcp"/"a2a"
+		g.recordLimitEvent(scopes, kind, violation)
 		writeLimitViolation(w, violation)
 		return
 	}
-	// P9 fix (admin dashboard redesign verify round): last-seen only for
-	// an admitted request — recordLastSeen's own doc comment (limits.go).
+	// Last-seen is recorded for admitted requests only.
 	g.limiter.recordLastSeen(scopes, g.limiter.now())
 	// Target x caller (always-on-with-admin, DECISIONS): u.name identifies
 	// the caller whose own credential authorized this proxy — see
@@ -262,19 +222,12 @@ func (g *Gateway) handleTargetProxy(w http.ResponseWriter, r *http.Request, u *u
 
 	upstreamURL, err := buildUpstreamTargetURL(targetURL, rest, r.URL.RawQuery)
 	if err != nil {
-		// targetURL is operator-configured and already validated at
-		// construction (validateTargetURLs) — unreachable in practice,
-		// kept as an explicit guard rather than trusting that invariant
-		// silently.
+		// Defensive: validateTargetURLs already validated it.
 		writeOAIError(w, http.StatusInternalServerError, "invalid_request_error", "invalid target configuration")
 		return
 	}
 
-	// feat/target-health: passive recording (target_health.go) — latency
-	// measured around the whole proxyUpstream call, matching what an
-	// active probe of the same target measures. See
-	// recordTargetProxyHealth's own doc comment for the exact
-	// success/failure rule.
+	// Passive target health, timed around the whole call.
 	start := time.Now()
 	var inject func(*http.Request)
 	if len(headers) > 0 {
@@ -301,26 +254,12 @@ func (g *Gateway) handleTargetProxy(w http.ResponseWriter, r *http.Request, u *u
 		tagged.finish()
 	}
 	g.recordTargetProxyHealth(kind, name, targetURL, result, ok, time.Since(start))
-	g.recordProxyEvent(scopes, name, kind, result) // F3 hook 3 (v0.3 dashboard task)
+	g.recordProxyEvent(scopes, name, kind, result)
 }
 
-// buildUpstreamTargetURL joins targetURL (an MCP server or A2A agent's own
-// configured base, already validated at construction by
-// validateTargetURL) with rest (handleTargetProxy's own path remainder,
-// already checked for a traversal segment by its caller) using
-// url.URL.JoinPath rather than plain string concatenation (F7, review
-// round 3, 2026-09): the prior "+ \"/\" + rest" produced a doubled slash
-// whenever targetURL's own path already ended in "/" (e.g. configured as
-// "http://x/mcp/"), and, worse, a targetURL carrying its own query string
-// — one of two ways TargetConfig/AgentConfig can pass a credential to an
-// upstream today (the other is userinfo, sent as Basic auth), since neither
-// carries a header field — got that query
-// glued onto the wrong side of "?" + the request's own RawQuery,
-// producing something like "...?token=abc/foo" or two "?" characters and
-// corrupting the token federation was relying on. The target's own query
-// string is preserved (JoinPath never touches RawQuery) and merged with
-// the incoming request's own query (mergeQueryStrings, below) — neither
-// silently overwrites the other.
+// buildUpstreamTargetURL joins targetURL and rest with JoinPath and merges both
+// queries. A configured query or userinfo can carry a credential, so it must
+// survive, and concatenation would corrupt it.
 func buildUpstreamTargetURL(targetURL, rest, requestRawQuery string) (string, error) {
 	base, err := url.Parse(targetURL)
 	if err != nil {
@@ -334,14 +273,9 @@ func buildUpstreamTargetURL(targetURL, rest, requestRawQuery string) (string, er
 	return joined.String(), nil
 }
 
-// mergeQueryStrings combines targetQuery (the configured target URL's own
-// query string, returned verbatim when it stands alone) with
-// requestQuery (the incoming client request's own), so neither silently
-// discards the other (F7). A request query that fails to parse is
-// dropped, not treated as a whole-request failure: the request's own
-// method/body may still be perfectly valid, and the target's own query —
-// a credential, per this file's own TargetConfig/AgentConfig doc
-// comments — is the one half of this that must never be lost silently.
+// mergeQueryStrings joins the configured query and the request's, dropping
+// neither. An unparsable request query is dropped; the configured one, possibly
+// a credential, never is.
 func mergeQueryStrings(targetQuery, requestQuery string) string {
 	if targetQuery == "" {
 		return requestQuery
@@ -367,16 +301,8 @@ func mergeQueryStrings(targetQuery, requestQuery string) string {
 	return merged.Encode()
 }
 
-// validateTargetURLs checks every configured MCP-server and agent entry at
-// construction: the map value must be non-nil, the name must pass
-// validateConfigName (the same character-set, dot-only, and reserved-name
-// rules as a provider name — an MCP server or agent is routed at
-// "/mcp/{name}/*" or "/a2a/{name}/*", so the same shadowing risk and the
-// same "." / ".." directory-traversal-segment risk both apply), and the
-// target URL must parse (url.Parse) and use an http or https scheme. A nil
-// value, invalid name, or malformed/non-HTTP target is rejected once, here,
-// at construction — a constructor error, not a nil-pointer panic or a 502
-// the first time some caller happens to address it.
+// validateTargetURLs rejects at construction a nil entry, a bad name (same
+// rules as providers) or a non-HTTP(S) URL.
 func validateTargetURLs(cfg *Config) error {
 	for name, tc := range cfg.MCPServers {
 		if tc == nil {
@@ -399,14 +325,7 @@ func validateTargetURLs(cfg *Config) error {
 		if err := validateTargetURL(ac.URL); err != nil {
 			return fmt.Errorf("llmgateway: agents %q: %w", name, err)
 		}
-		// F8, review round 3, 2026-09: handleAgents builds the card URL as
-		// "/a2a/" + name + cardPath (its own doc comment) with no
-		// separator of its own — a Card that does not start with "/"
-		// (e.g. "agent.json") concatenates straight onto the agent name
-		// instead of starting a new path segment, producing something
-		// like "/a2a/myagentagent.json": a 404, or a completely different
-		// route, never the card the operator configured. Empty (the
-		// default, defaultAgentCardPath applies) is always valid.
+		// A Card without a leading "/" would be glued onto the agent name.
 		if ac.Card != "" && !strings.HasPrefix(ac.Card, "/") {
 			return fmt.Errorf("llmgateway: agents %q: card %q must start with \"/\"", name, ac.Card)
 		}
