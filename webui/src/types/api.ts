@@ -12,7 +12,7 @@ export interface LimitsConfig {
   pacing?: PacingConfig
 }
 
-/** LimitKey is the numeric LimitsConfig fields — everything except the nested pacing block. */
+/** The numeric LimitsConfig fields. */
 export type LimitKey = Exclude<keyof LimitsConfig, 'pacing'>
 
 /** Mirrors Go's PacingConfig: requests wait up to maxDelay (a Go duration) as minute usage rises from startPct to 100%. */
@@ -59,7 +59,7 @@ export interface AdminProvenanceView {
   tokens: number
 }
 
-/** The three discovery circuit-breaker states AdminProviderView.healthState and AdminCatalogProvider.healthState both carry (see AdminProviderView.healthState's own doc comment). Named so both interfaces reference the same union instead of two copies drifting apart. */
+/** Discovery circuit-breaker state. */
 export type ProviderHealthState = 'closed' | 'open' | 'half-open'
 
 export interface AdminProviderView {
@@ -68,13 +68,13 @@ export interface AdminProviderView {
   baseUrl: string
   lastRefresh: string
   lastErr?: string
-  /** modelBaseUrls upstreams whose discovery failed while the provider stayed healthy (admin.go: adminProviderView.UpstreamErrors). */
+  /** modelBaseUrls upstreams whose discovery failed while the provider stayed healthy. */
   upstreamErrors?: Array<{ upstream: string; error: string }>
-  /** Sorted explicit∪discovered model ids (admin.go: adminProviderView.Models) — always an array, never omitted, even when empty. */
+  /** Sorted explicit∪discovered model ids; always an array, even when empty. */
   models: string[]
-  /** Display labels from the provider's `kinds` config, keyed by model id or endpoint path (admin.go: adminProviderView.Kinds). */
+  /** Display labels from the provider's `kinds` config, keyed by model id or endpoint path. */
   kinds?: Record<string, string>
-  /** pathBaseUrls keys (admin.go: adminProviderView.Endpoints) — display-only rows, not routable models. */
+  /** pathBaseUrls keys: display-only rows, not routable models. */
   endpoints?: string[]
   modelCount: number
   modelMeta: Record<string, AdminModelMetaView>
@@ -91,7 +91,7 @@ export interface AdminProviderView {
   failuresDay: number
   attemptsMinute: number
   failuresMinute: number
-  /** Per-model breakdown of the counters above, keyed by upstream model id — always present (possibly empty), never omitted. */
+  /** Per-model day counters, keyed by upstream model id; always present. */
   modelRates: Record<string, AdminModelRateView>
   /**
    * Per replica and in process, not fleet-wide. For non-streaming, avgTtfbMs is about avgDurationMs,
@@ -192,7 +192,7 @@ export interface AdminRouterStatsView {
   tiers: AdminRouterCountView[]
   reasons: AdminRouterCountView[]
   escalations: AdminRouterEscalationView[]
-  /** Non-zero cells of the live-by-shadow tier matrix; empty without shadowWeights. */
+  /** Non-zero cells of the live-by-shadow tier matrix; empty unless shadowEnabled. */
   shadow: AdminRouterShadowView[]
   /** New asks only, by the tiers of the two scores alone; absent on an older gateway. */
   shadowAsks?: AdminRouterShadowView[]
@@ -234,9 +234,9 @@ export interface AdminRouterView {
   toolsMinTier?: string
   /** True when the router has shadowWeights or shadowClassifier, so the matrix is meaningful even when empty. */
   shadowEnabled: boolean
-  /** Live classifier: "v1" or "v2". */
+  /** Live classifier: "v1", "v2" or "v3". */
   classifier: string
-  /** "v2" when the router scores each request with v2 beside a v1 live classifier; absent otherwise. */
+  /** "v2" or "v3" when that classifier also scores each request without routing it; absent otherwise. */
   shadowClassifier?: string
   /** True when v2 also scores the end of an ask longer than askTextCap. */
   askTextTail: boolean
@@ -251,7 +251,7 @@ export interface AdminRouterView {
   pinIgnoresMargin?: boolean
   /** Highest percent of asks that reach the top tier by score; absent when off. */
   targetTopShare?: number
-  /** v2 risk margin in hundredths of a sigma. */
+  /** Risk margin in hundredths of a sigma. */
   riskZ: number
   /** Go duration after which a slow upstream attempt escalates; absent when unset. */
   firstByteTimeout?: string
@@ -287,8 +287,8 @@ export interface AdminAliasView {
 }
 
 /**
- * Opt-in admin stats features. Gate fetches on these: e.g. with userModelStats off, the usermodel totals
- * answer 404.
+ * Which stats families are on; userModelStats and latencyStats are opt-in. Gate fetches on these: with
+ * userModelStats off, the usermodel totals answer 404.
  */
 export interface AdminFeaturesView {
   userModelStats: boolean
@@ -298,7 +298,7 @@ export interface AdminFeaturesView {
   failover: boolean
 }
 
-/** Model-count breakdown by billing price source across the catalog (admin.go: adminPricingSummaryView) — the Home page's "N unpriced models" warning reads `unpriced` directly. */
+/** Catalog model counts per billing price source. */
 export interface AdminPricingSummary {
   override: number
   builtin: number
@@ -312,7 +312,7 @@ export interface AdminOverviewResponse {
   version: string
   /** The replica that answered. Latency, provenance and discovery health are per replica. */
   replica: string
-  /** instance is the gateway's own configured name (g.name), distinct from replica — the deployment's logical identity vs. which pod happened to answer. */
+  /** The gateway's configured name: the deployment, not the pod that answered. */
   instance: string
   /** Warnings logged while the middleware was built; never nil. */
   warnings: string[]
@@ -331,7 +331,7 @@ export interface AdminOverviewResponse {
 
 export interface AdminUsageEntryView {
   limits?: LimitsConfig
-  /** Users only: each set limits field's origin, "user" or "memberLimits:<group>" (admin.go: adminUsageEntryView.LimitSources). */
+  /** Users only: each set limits field's origin, "user" or "memberLimits:<group>". */
   limitSources?: LimitSources
   /** Groups only: the per-member default each member user inherits. */
   memberLimits?: LimitsConfig
@@ -363,10 +363,7 @@ export interface AdminUsageEntryView {
   /** Limit-exempt requests this month (limitExemptKinds); they count in no limit. */
   exemptRequestsPerMonth?: number
   storeDown?: boolean
-  /**
-   * Unix seconds, updated at most once per 60s per replica. 0 or omitted means never seen or lastSeen
-   * off.
-   */
+  /** Unix seconds, written at most once per 60s per replica; 0 or omitted means never seen. */
   lastSeen?: number
 }
 
@@ -384,13 +381,14 @@ export type HistoryMetric = 'req' | 'tokin' | 'tokout' | 'cost'
 export type HistoryWindow = 'hour' | 'day' | 'month'
 
 
-/**
- * A ranked model: `id` names the provider that served the traffic. The detail fields exist only with
- * `detail=1`. An id with any non-zero total is listed, so `free` tells a free model from one without cost
- * data.
- */
 /** The billing rule that priced a model. A ':free' suffix only changes the display. */
 export type PriceSource = 'override' | 'builtin' | 'litellm' | 'free' | 'unpriced'
+
+/**
+ * A ranked model: `id` names the provider that served the traffic. The detail fields exist only with
+ * `detail=1`, which lists an id with any non-zero total, so `free` tells a free model from one without
+ * cost data.
+ */
 
 export interface AdminUsageModelEntry {
   id: string
@@ -400,16 +398,16 @@ export interface AdminUsageModelEntry {
   tokensOut?: number
   costMicroUsd?: number
   free?: boolean
-  /** Cache hits/savings for this model today — present only when `detail=1` AND AdminFeaturesView.cacheStats is on (admin.go). cacheSavedMicroUsd is micro-USD, same unit as costMicroUsd. */
+  /** Response-cache hits and savings (micro-USD) over the span; only with `detail=1`, cacheStats on and a day or month window. */
   cacheHits?: number
   cacheSavedMicroUsd?: number
-  /** Provider prompt-cache usage — `detail=1` only (admin.go). Read/write are input-token counts; saved is micro-USD vs full input price. */
+  /** Provider prompt-cache usage, `detail=1` only. Read/write are input tokens; saved is micro-USD against the full input price. */
   promptCacheReadTokens?: number
   promptCacheWriteTokens?: number
   promptCacheSavedMicroUsd?: number
-  /** Count of 402 (unpriced-refusal) responses for this model today — `detail=1` only (admin.go). */
+  /** 402 refusals (unpriced model) over the span; `detail=1` only. */
   r402?: number
-  /** This model's billing price source — `detail=1` only (admin.go). */
+  /** Billing price source; `detail=1` only. */
   priceSource?: PriceSource
 }
 
@@ -429,7 +427,7 @@ export interface AdminUsageModelsResponse {
   offset: number
 }
 
-/** One MCP-server or agent target's current-window request counters (admin.go: adminTargetCountersView) — requests only, no tokens or cost. */
+/** A target's current-window request counters; targets have no token or cost counters. */
 export interface AdminTargetCountersView {
   requestsPerMinute: number
   requestsPerDay: number
@@ -455,7 +453,6 @@ export interface AdminTargetView {
   url: string
   access?: string[] | null
   counters: AdminTargetCountersView
-  /** See AdminTargetHealthView's own doc comment (feat/target-health) — always present, unlike access above. */
   health: AdminTargetHealthView
 }
 
@@ -481,7 +478,7 @@ export type AdminEventKind =
 /** One event. message is fixed or sanitized text, never a raw body, header or credential. */
 export interface AdminEventView {
   time: string
-  /** Which replica recorded this event — admin.go's g.replica, same value AdminOverviewResponse.replica carries for this replica's own poll. */
+  /** The replica that recorded the event (same ids as AdminOverviewResponse.replica). */
   replica: string
   instance?: string
   user?: string
@@ -502,7 +499,7 @@ export interface AdminEventsResponse {
   events: AdminEventView[]
   source: 'redis' | 'replica'
   replica: string
-  /** The ring's fixed capacity (events.go: eventRingCap) — lets the view show "showing N of capacity" rather than a bare list length. */
+  /** The ring's fixed capacity (eventRingCap). */
   capacity: number
   degraded?: boolean
 }
@@ -512,13 +509,13 @@ export interface AdminSeriesResponse {
   window: HistoryWindow
   span: number
   offset: number
-  /** Oldest first — the same chronological order formatBucketLabel (lib/format.ts) already expects. */
+  /** Oldest first. */
   buckets: string[]
   series: { scope: string; points: number[] }[]
   unknown: string[]
 }
 
-/** The five aggregation kinds GET /admin/api/usage/totals accepts (admin.go: adminTotalsResponse.Kind). */
+/** The aggregation kinds of GET /admin/api/usage/totals. */
 export type TotalsKind = 'user' | 'group' | 'usermodel' | 'modeluser' | 'targetcaller'
 
 /** Ranked totals. All-zero rows are dropped; `truncated` means `limit` cut non-zero rows. */
@@ -528,12 +525,12 @@ export interface AdminTotalsResponse {
   span: number
   offset: number
   metrics: string[]
-  /** id is a bare user/group/model id for kind 'user'/'group', or a composite id ("targetcaller": "mcp/fetch/alice") for the compound kinds — see admin.go's own id-building for the exact join rule per kind. */
+  /** id: the user or group name; "provider/model" for usermodel; the user name for modeluser; "mcp/fetch/alice" for targetcaller. */
   rows: { id: string; values: Record<string, number> }[]
   truncated?: boolean
 }
 
-/** The two `kind` values GET /admin/api/performance accepts, and the two windows it supports — a strict subset of HistoryWindow (no 'month': performance is a live-operations view, not a monthly rollup). */
+/** GET /admin/api/performance has no month window. */
 export type PerfKind = 'provider' | 'model'
 export type PerfWindow = Extract<HistoryWindow, 'hour' | 'day'>
 
@@ -556,7 +553,7 @@ export interface AdminPerfRow {
   overflow?: boolean
 }
 
-/** `buckets` and `points` come only with series=1 for one id. `rows` is omitted when empty: default to []. */
+/** `buckets` and `points` come only with series=1 for one id; `rows` is then empty. */
 export interface AdminPerfResponse {
   kind: PerfKind
   window: PerfWindow
@@ -579,7 +576,7 @@ export interface AdminCatalogModel {
   inputPerMTokUsd?: number
   outputPerMTokUsd?: number
   priceSource: PriceSource
-  /** True for a ':free' suffix model (routes_unified.go) — display-only relabeling; billing still follows `priceSource` unchanged. */
+  /** An unpriced ':free'-suffix model; display only, billing follows `priceSource`. */
   displayFree?: boolean
   /** Operator label from the provider's `kinds` map (for example 'reranking'); absent for an ordinary model. */
   kind?: string
@@ -623,7 +620,7 @@ export interface AdminConsumerUser {
   admin?: boolean
 }
 
-/** How many of a provider's models a group can reach vs. how many that provider has (admin.go: adminModelAccessCount) — the Access Matrix's per-cell "n/m models" reading. */
+/** Models of a provider that a group can reach, out of all it has. */
 export interface AdminModelAccessCount {
   allowed: number
   total: number
@@ -654,10 +651,7 @@ export interface AdminConsumersResponse {
   usersFile?: string
 }
 
-/**
- * The full config with apiKey and password values redacted and URL credentials stripped; safe to render
- * as is.
- */
+/** The full config with secrets redacted and URL credentials stripped; safe to render as is. */
 export interface AdminConfigResponse {
   config: Record<string, unknown>
   warnings: string[]
