@@ -25,8 +25,6 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// newUnifiedRequest builds a POST request against the unified routes,
-// JSON-encoding body and attaching apiKey as a Bearer token when non-empty.
 func newUnifiedRequest(t *testing.T, method, path, apiKey string, body map[string]any) *http.Request {
 	t.Helper()
 	b, err := json.Marshal(body)
@@ -40,9 +38,8 @@ func newUnifiedRequest(t *testing.T, method, path, apiKey string, body map[strin
 	return req
 }
 
-// recordingWriter is a minimal http.ResponseWriter/http.Flusher that logs
-// the sequence of Write and Flush calls it receives, so a streaming test
-// can assert flushes happen incrementally rather than once at the end.
+// recordingWriter logs the order of Write and Flush calls, so a streaming test can assert incremental
+// flushes.
 type recordingWriter struct {
 	hdr    http.Header
 	events []string
@@ -69,8 +66,7 @@ func (r *recordingWriter) Write(b []byte) (int, error) {
 
 func (r *recordingWriter) Flush() { r.events = append(r.events, "flush") }
 
-// alwaysErrStore is a counterStore stub whose every operation fails, used
-// to drive the limiter's fail-closed (storeDown) path deterministically.
+// alwaysErrStore fails every operation, to drive the limiter's storeDown path.
 type alwaysErrStore struct{}
 
 var errStoreDownStub = errors.New("stub: store down")
@@ -87,10 +83,6 @@ func (alwaysErrStore) incrAndGetMulti([]counterIncr, []string) ([]int64, []int64
 	return nil, nil, errStoreDownStub
 }
 
-// TestHandleChat_HappyPath_NonStreaming_AccountsUsage drives a full
-// chat-completion request through Gateway.ServeHTTP against a fake
-// openai-shaped upstream, and asserts the response is forwarded verbatim
-// and the reported usage lands in the limiter's own counters.
 func TestHandleChat_HappyPath_NonStreaming_AccountsUsage(t *testing.T) {
 	const respBody = `{"id":"chatcmpl-1","object":"chat.completion","model":"gpt-real","choices":[{"index":0,"message":{"role":"assistant","content":"hi"},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":5}}`
 
@@ -144,9 +136,8 @@ func TestHandleChat_HappyPath_NonStreaming_AccountsUsage(t *testing.T) {
 		t.Errorf("user request/min counter = %d (ok=%v), want 1", reqCount, ok)
 	}
 
-	// withTotalScope (routes_unified.go) must have appended the synthetic
-	// total scope to runUnified's own checkAndCount/account calls: its
-	// req/tokin/tokout counters mirror alice's own (v0.2 data-layer task).
+	// withTotalScope adds the total scope to runUnified's checkAndCount and account calls, so its
+	// counters mirror alice's.
 	totalReq, ok := gw.limiter.getCounter(totalScopeKind, totalScopeID, metricReq, windowMin, time.Now())
 	if !ok || totalReq != 1 {
 		t.Errorf("total request/min counter = %d (ok=%v), want 1", totalReq, ok)
@@ -161,9 +152,6 @@ func TestHandleChat_HappyPath_NonStreaming_AccountsUsage(t *testing.T) {
 	}
 }
 
-// TestHandleChat_Streaming_FlushesIncrementally proves a streaming chat
-// completion is forwarded to the client chunk by chunk, flushing after
-// each one, rather than buffered until the response completes.
 func TestHandleChat_Streaming_FlushesIncrementally(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
@@ -224,25 +212,10 @@ func TestHandleChat_Streaming_FlushesIncrementally(t *testing.T) {
 	}
 }
 
-// --- usage provenance (feat: expose token-accounting provenance) ---
-//
-// Token accounting has three provenances (usage.estimated's own doc
-// comment, limits.go): reported (real provider usage), estimated (a
-// non-streaming response with no usage, prompt substituted from body
-// size), and unbilled (a streaming response with no usage, request
-// counted but zero tokens billed). These three tests drive each real
-// HTTP shape through Gateway.ServeHTTP and assert both the provenance
-// classification AND that billing itself is byte-identical to the
-// pre-feature contract — this feature must never change a billed number.
+// --- usage provenance --- reported (provider usage), estimated (non-streaming without usage: prompt
+// from body size), unbilled (streaming without usage: request counted, zero tokens). Provenance is a
+// label only and never changes a billed number.
 
-// TestUsageProvenance_ReportedUsage_ClassifiedReported proves the normal,
-// accurate case (a provider that returns real usage) is classified
-// "reported", not merely "not estimated" by omission.
-//
-// MUTATION VERIFIED: changing routes_unified.go's provenance switch
-// default from `provenance := provenanceReported` to `provenance :=
-// provenanceEstimated` made this test fail — the seen provenance became
-// "estimated" instead of "reported". Reverted before committing.
 func TestUsageProvenance_ReportedUsage_ClassifiedReported(t *testing.T) {
 	t.Parallel()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -291,9 +264,7 @@ func TestUsageProvenance_ReportedUsage_ClassifiedReported(t *testing.T) {
 		t.Errorf("tokens = %d, want 15 (10 prompt + 5 completion, the real reported usage)", s.tokens)
 	}
 
-	// Billing itself must be exactly what TestHandleChat_HappyPath_
-	// NonStreaming_AccountsUsage already proves for this identical
-	// response shape — this feature must never change a billed number.
+	// Billing matches TestHandleChat_HappyPath_NonStreaming_AccountsUsage.
 	tokIn, _ := gw.limiter.getCounter("user", "alice", metricTokIn, windowDay, time.Now())
 	tokOut, _ := gw.limiter.getCounter("user", "alice", metricTokOut, windowDay, time.Now())
 	if tokIn != 10 || tokOut != 5 {
@@ -301,24 +272,13 @@ func TestUsageProvenance_ReportedUsage_ClassifiedReported(t *testing.T) {
 	}
 }
 
-// TestUsageProvenance_NonStreamingZeroUsage_ClassifiedEstimated proves a
-// non-streaming response that carries no usage at all is classified
-// "estimated", with the SAME prompt-estimate/zero-completion billing
-// routes_unified.go already applied before this feature existed —
-// ceil(request body size / 4) prompt, zero completion.
-//
-// MUTATION VERIFIED: changing the recording switch's `case
-// result.estimated:` guard (routes_unified.go) to `case false:` made
-// this test fail — the seen provenance stayed "reported" instead of
-// becoming "estimated". Reverted before committing.
+// A non-streaming response without usage is billed ceil(body size / 4) prompt and zero completion.
 func TestUsageProvenance_NonStreamingZeroUsage_ClassifiedEstimated(t *testing.T) {
 	t.Parallel()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
 		w.WriteHeader(http.StatusOK)
-		// No "usage" field at all — decodes to chatUsagePayload's zero
-		// value (provider_openai.go's forwardJSON), the identical shape a
-		// provider that omits usage from a non-streaming response sends.
+		// No "usage" field, as from a provider that omits it.
 		_, _ = w.Write([]byte(`{"id":"c1","object":"chat.completion","model":"gpt-test","choices":[{"index":0,"message":{"role":"assistant","content":"hi"},"finish_reason":"stop"}]}`))
 	}))
 	defer srv.Close()
@@ -341,11 +301,7 @@ func TestUsageProvenance_NonStreamingZeroUsage_ClassifiedEstimated(t *testing.T)
 	}
 
 	reqBody := map[string]any{"model": "gpt-test", "messages": []any{map[string]any{"role": "user", "content": "hi"}}}
-	// The exact bytes newUnifiedRequest below marshals reqBody into —
-	// routes_unified.go's own estimate is ceil(len(body) / 4) over these
-	// SAME bytes, so this reproduces the source's formula against a
-	// black-box-observable input (the request the test itself sends),
-	// not a re-implementation of internal logic.
+	// The bytes that newUnifiedRequest marshals: the estimate is ceil(len(body) / 4) over them.
 	marshaled, err := json.Marshal(reqBody)
 	if err != nil {
 		t.Fatalf("marshal request body: %v", err)
@@ -370,8 +326,7 @@ func TestUsageProvenance_NonStreamingZeroUsage_ClassifiedEstimated(t *testing.T)
 		t.Errorf("provenance tokens = %d, want %d (ceil(request body size / 4), the estimate)", s.tokens, wantPrompt)
 	}
 
-	// Billing unchanged from the pre-feature contract: prompt substituted
-	// with the estimate, completion billed as zero.
+	// Estimated prompt, zero completion.
 	tokIn, _ := gw.limiter.getCounter("user", "alice", metricTokIn, windowDay, time.Now())
 	tokOut, _ := gw.limiter.getCounter("user", "alice", metricTokOut, windowDay, time.Now())
 	if tokIn != wantPrompt {
@@ -382,21 +337,8 @@ func TestUsageProvenance_NonStreamingZeroUsage_ClassifiedEstimated(t *testing.T)
 	}
 }
 
-// TestUsageProvenance_StreamingZeroUsage_ClassifiedUnbilled_DistinctFromEstimated
-// proves a streaming response that carries no usage at all is classified
-// "unbilled" — DISTINCT from "estimated" (this feature's own
-// correctness requirement: collapsing the two into one "not reported"
-// signal would hide that a provider serving completions entirely free
-// is a materially different failure than an approximated bill) — and
-// that billing stays exactly what routes_unified.go already applied
-// before this feature existed: the request counted, zero tokens billed.
-//
-// MUTATION VERIFIED: changing the recording switch's `case streaming &&
-// result.total() == 0:` guard (routes_unified.go) to `case
-// result.estimated:` (merging unbilled into the estimated branch) made
-// this test fail — the seen provenance became "estimated" instead of
-// "unbilled", and the distinctness assertion below failed too. Reverted
-// before committing.
+// A streaming response without usage is "unbilled", distinct from "estimated": a provider that serves
+// for free is a different fault from an approximated bill.
 func TestUsageProvenance_StreamingZeroUsage_ClassifiedUnbilled_DistinctFromEstimated(t *testing.T) {
 	t.Parallel()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -408,9 +350,7 @@ func TestUsageProvenance_StreamingZeroUsage_ClassifiedUnbilled_DistinctFromEstim
 		}
 		_, _ = w.Write([]byte("data: {\"id\":\"c1\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"delta\":{\"content\":\"hi\"}}]}\n\n"))
 		fl.Flush()
-		// No usage-only chunk — the provider never honored
-		// stream_options.include_usage, the exact shape this feature
-		// exists to surface.
+		// No usage-only chunk: the provider ignores stream_options.include_usage.
 		_, _ = w.Write([]byte("data: [DONE]\n\n"))
 		fl.Flush()
 	}))
@@ -455,8 +395,7 @@ func TestUsageProvenance_StreamingZeroUsage_ClassifiedUnbilled_DistinctFromEstim
 		t.Errorf("provenance tokens = %d, want 0 — unbilled charges nothing at all", s.tokens)
 	}
 
-	// Billing unchanged from the pre-feature contract: the request is
-	// counted (req/min bumped) but zero tokens are billed.
+	// The request counts, with zero tokens billed.
 	tokIn, _ := gw.limiter.getCounter("user", "alice", metricTokIn, windowDay, time.Now())
 	tokOut, _ := gw.limiter.getCounter("user", "alice", metricTokOut, windowDay, time.Now())
 	if tokIn != 0 || tokOut != 0 {
@@ -468,8 +407,6 @@ func TestUsageProvenance_StreamingZeroUsage_ClassifiedUnbilled_DistinctFromEstim
 	}
 }
 
-// TestHandleChat_NoAPIKey_Returns401 asserts the unified routes require
-// authentication before any resolve/limit work happens.
 func TestHandleChat_NoAPIKey_Returns401(t *testing.T) {
 	cfg := CreateConfig()
 	cfg.Providers = map[string]*ProviderConfig{"openai": {Type: "openai", APIKey: "k"}}
@@ -488,8 +425,7 @@ func TestHandleChat_NoAPIKey_Returns401(t *testing.T) {
 	}
 }
 
-// TestHandleChat_DeniedModel_Returns403 covers a model that a configured
-// provider knows, but the caller's group is not authorized to use.
+// A provider knows the model, but the group may not use it.
 func TestHandleChat_DeniedModel_Returns403(t *testing.T) {
 	cfg := CreateConfig()
 	cfg.Providers = map[string]*ProviderConfig{
@@ -513,8 +449,6 @@ func TestHandleChat_DeniedModel_Returns403(t *testing.T) {
 	}
 }
 
-// TestHandleChat_UnknownModel_Returns404 covers a model no configured
-// provider knows at all.
 func TestHandleChat_UnknownModel_Returns404(t *testing.T) {
 	cfg := CreateConfig()
 	cfg.Providers = map[string]*ProviderConfig{"openai": {Type: "openai", APIKey: "k", Models: []string{"gpt-test"}}}
@@ -536,9 +470,6 @@ func TestHandleChat_UnknownModel_Returns404(t *testing.T) {
 	}
 }
 
-// TestHandleChat_RequestLimitExceeded_Returns429WithRetryAfter drives two
-// requests against a user limited to one per minute, and asserts the
-// second is refused with a Retry-After header.
 func TestHandleChat_RequestLimitExceeded_Returns429WithRetryAfter(t *testing.T) {
 	const respBody = `{"id":"c1","choices":[{"message":{"role":"assistant","content":"hi"}}],"usage":{"prompt_tokens":1,"completion_tokens":1}}`
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -581,10 +512,6 @@ func TestHandleChat_RequestLimitExceeded_Returns429WithRetryAfter(t *testing.T) 
 	}
 }
 
-// TestHandleChat_StoreDown_FailClosed_Returns503 wires a counterStore
-// stub whose every operation fails, with failOpen=false, and asserts the
-// request is refused with 503 rather than silently enforcing limits
-// against an unreachable backend.
 func TestHandleChat_StoreDown_FailClosed_Returns503(t *testing.T) {
 	cfg := CreateConfig()
 	cfg.Providers = map[string]*ProviderConfig{"openai": {Type: "openai", APIKey: "k", Models: []string{"gpt-test"}}}
@@ -613,8 +540,6 @@ func TestHandleChat_StoreDown_FailClosed_Returns503(t *testing.T) {
 	}
 }
 
-// TestHandleEmbeddings_HappyPath mirrors the chat-completion happy path
-// against POST /v1/embeddings.
 func TestHandleEmbeddings_HappyPath(t *testing.T) {
 	const respBody = `{"object":"list","data":[{"embedding":[0.1,0.2]}],"model":"text-embedding-3","usage":{"prompt_tokens":5,"total_tokens":5}}`
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -652,13 +577,7 @@ func TestHandleEmbeddings_HappyPath(t *testing.T) {
 	}
 }
 
-// TestHandleChat_OpenAI_AliasKeyStrippedFromUpstreamBody asserts the
-// gatewayAliasKey convention field never reaches a real openai-type
-// provider on POST /v1/chat/completions: unlike anthropic/gemini, this
-// adapter marshals req verbatim as the upstream wire body, so a leftover
-// alias entry would arrive as an unrecognized request field. This test
-// fails if provider_openai.go's chatCompletion ever drops its
-// delete(req, gatewayAliasKey) call.
+// openai-type providers receive req verbatim, so chatCompletion must delete gatewayAliasKey.
 func TestHandleChat_OpenAI_AliasKeyStrippedFromUpstreamBody(t *testing.T) {
 	const respBody = `{"id":"c1","choices":[{"message":{"role":"assistant","content":"hi"}}],"usage":{"prompt_tokens":1,"completion_tokens":1}}`
 
@@ -701,10 +620,7 @@ func TestHandleChat_OpenAI_AliasKeyStrippedFromUpstreamBody(t *testing.T) {
 	}
 }
 
-// TestHandleEmbeddings_OpenAI_AliasKeyStrippedFromUpstreamBody mirrors
-// TestHandleChat_OpenAI_AliasKeyStrippedFromUpstreamBody for POST
-// /v1/embeddings: this test fails if provider_openai.go's embeddings ever
-// drops its delete(req, gatewayAliasKey) call.
+// The same for openaiAdapter.embeddings.
 func TestHandleEmbeddings_OpenAI_AliasKeyStrippedFromUpstreamBody(t *testing.T) {
 	const respBody = `{"object":"list","data":[{"embedding":[0.1]}],"usage":{"prompt_tokens":1,"total_tokens":1}}`
 
@@ -747,11 +663,7 @@ func TestHandleEmbeddings_OpenAI_AliasKeyStrippedFromUpstreamBody(t *testing.T) 
 	}
 }
 
-// TestHandleChat_AnthropicProviderPrefixedModel_EchoesAliasInResponse
-// requests a provider-prefixed model id ("anthropic/claude-x"): the
-// upstream call must use the bare upstream id, but the translated
-// response's "model" field must echo back the exact id the client
-// requested (ruling a, ALIAS ECHO), not the bare upstream form.
+// The upstream gets the bare model id. The translated response echoes the id that the client sent.
 func TestHandleChat_AnthropicProviderPrefixedModel_EchoesAliasInResponse(t *testing.T) {
 	const anthResp = `{"id":"msg_01ABC","type":"message","role":"assistant","content":[{"type":"text","text":"hi there"}],"model":"claude-x","stop_reason":"end_turn","usage":{"input_tokens":10,"output_tokens":4}}`
 
@@ -805,14 +717,8 @@ func TestHandleChat_AnthropicProviderPrefixedModel_EchoesAliasInResponse(t *test
 
 // --- model aliases end-to-end (spec §5, v0.2) ---
 
-// TestHandleChat_ModelAlias_AnthropicTarget_EchoesAliasInResponse mirrors
-// TestHandleChat_AnthropicProviderPrefixedModel_EchoesAliasInResponse
-// above, but through an operator-defined modelAliases entry rather than a
-// bare provider-prefixed id: the upstream call uses the target's own
-// upstream model id, and the translated response's "model" field echoes
-// the client's exact alias string back (ruling a, ALIAS ECHO — aliases
-// inherit the existing __alias machinery for free, per registry.go's
-// resolve doc comment).
+// An alias to an anthropic target: the upstream gets the target's model id, the response echoes the
+// alias.
 func TestHandleChat_ModelAlias_AnthropicTarget_EchoesAliasInResponse(t *testing.T) {
 	const anthResp = `{"id":"msg_01ABC","type":"message","role":"assistant","content":[{"type":"text","text":"hi there"}],"model":"claude-x","stop_reason":"end_turn","usage":{"input_tokens":10,"output_tokens":4}}`
 
@@ -865,13 +771,7 @@ func TestHandleChat_ModelAlias_AnthropicTarget_EchoesAliasInResponse(t *testing.
 	}
 }
 
-// TestHandleChat_ModelAlias_OpenAITarget_UpstreamEchoNotAlias documents the
-// v0.1 passthrough asymmetry (routes_unified.go's gatewayAliasKey doc
-// comment) as it applies to aliases: an openai-type target's response is
-// forwarded verbatim, so its own "model" field carries whatever the mock
-// upstream itself returned — the target's bare upstream id, NOT the
-// alias. The gateway makes no attempt, and is not expected, to rewrite an
-// openai-type body in flight.
+// An openai-type response is forwarded verbatim, so its "model" is the upstream id, not the alias.
 func TestHandleChat_ModelAlias_OpenAITarget_UpstreamEchoNotAlias(t *testing.T) {
 	const respBody = `{"id":"c1","model":"gpt-test","choices":[{"message":{"role":"assistant","content":"hi"}}],"usage":{"prompt_tokens":1,"completion_tokens":1}}`
 
@@ -919,9 +819,6 @@ func TestHandleChat_ModelAlias_OpenAITarget_UpstreamEchoNotAlias(t *testing.T) {
 	}
 }
 
-// TestHandleEmbeddings_ModelAlias_ResolvesToTargetUpstreamModel proves
-// aliasing applies to /v1/embeddings exactly like /v1/chat/completions —
-// the upstream call uses the target's bare upstream model id.
 func TestHandleEmbeddings_ModelAlias_ResolvesToTargetUpstreamModel(t *testing.T) {
 	const respBody = `{"object":"list","data":[{"embedding":[0.1]}],"usage":{"prompt_tokens":1,"total_tokens":1}}`
 
@@ -961,11 +858,7 @@ func TestHandleEmbeddings_ModelAlias_ResolvesToTargetUpstreamModel(t *testing.T)
 	}
 }
 
-// TestHandleChat_ModelAlias_AuthorizedViaAliasNameAlone_EndToEnd proves
-// spec §5's authorization rule end-to-end: a group whose models glob
-// matches only the ALIAS name (not the target, in either form) can still
-// use it through the real ServeHTTP pipeline, not just modelRegistry.resolve
-// in isolation.
+// A group whose models glob matches only the alias name can use the alias.
 func TestHandleChat_ModelAlias_AuthorizedViaAliasNameAlone_EndToEnd(t *testing.T) {
 	const respBody = `{"id":"c1","model":"gpt-test","choices":[{"message":{"role":"assistant","content":"hi"}}],"usage":{"prompt_tokens":1,"completion_tokens":1}}`
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -980,7 +873,7 @@ func TestHandleChat_ModelAlias_AuthorizedViaAliasNameAlone_EndToEnd(t *testing.T
 		"openai": {Type: "openai", BaseURL: srv.URL, APIKey: "k", Models: []string{"gpt-test"}},
 	}
 	cfg.ModelAliases = map[string]string{"aliased/coding": "openai/gpt-test"}
-	// Matches only the alias name, not "openai/gpt-test" nor "gpt-test".
+	// Matches the alias only, not "openai/gpt-test" or "gpt-test".
 	cfg.Groups = map[string]*GroupConfig{"narrow": {Models: []string{"aliased/coding"}}}
 	cfg.Users = &UsersConfig{Inline: []*UserConfig{{Name: "alice", Group: "narrow", APIKey: "sk-alice"}}}
 	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {})
@@ -999,11 +892,7 @@ func TestHandleChat_ModelAlias_AuthorizedViaAliasNameAlone_EndToEnd(t *testing.T
 	}
 }
 
-// TestHandleChat_ModelAlias_UnresolvedTarget_Returns404NamingAliasAndTarget
-// covers spec §5's lazy-resolution 404 end-to-end: an alias whose target
-// names no currently-known model returns 404 with a message naming both
-// the alias and the missing target — not the generic "unknown model" text
-// a plain unresolved bare/prefixed id gets.
+// An alias with an unknown target gets a 404 that names both, not the generic unknown-model text.
 func TestHandleChat_ModelAlias_UnresolvedTarget_Returns404NamingAliasAndTarget(t *testing.T) {
 	cfg := CreateConfig()
 	cfg.Providers = map[string]*ProviderConfig{
@@ -1042,10 +931,7 @@ func TestHandleChat_ModelAlias_UnresolvedTarget_Returns404NamingAliasAndTarget(t
 	}
 }
 
-// TestHandleChat_UpstreamNon2xx_WrapsProviderErrorEnvelope asserts a
-// non-2xx upstream response is passed through with its status code, but
-// wrapped in the gateway's own envelope with the raw upstream body
-// embedded under error.upstream (ruling c).
+// A non-2xx upstream status passes through, with the upstream body under error.upstream.
 func TestHandleChat_UpstreamNon2xx_WrapsProviderErrorEnvelope(t *testing.T) {
 	const upstreamErrBody = `{"error":{"message":"rate limited upstream","type":"rate_limit_error"}}`
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1240,19 +1126,9 @@ func TestMidStreamErrorMessage(t *testing.T) {
 	}
 }
 
-// TestHandleChat_MidStreamDropAfterUsageChunk_AccountsPartialUsage is the
-// regression test for the critical accounting gap: an adapter that
-// captures a usage frame before the connection drops must still have that
-// usage billed, even though the request as a whole fails. The fake
-// upstream sends one content chunk, then the terminal usage-only chunk
-// (openaiAdapter.forwardStream always captures this into its returned
-// usage, whether or not the client asked to see it), then hijacks and
-// closes the connection without a clean chunked terminator — forcing
-// readSSE to return a genuine error after the usage frame was already
-// parsed. Without ruling (the CRITICAL fix), that captured usage would be
-// silently discarded instead of reaching the limiter, letting a client
-// dodge every token/cost budget by aborting right after the usage chunk
-// arrives.
+// Usage captured before a dropped connection must still be billed, or a client dodges its budgets by
+// aborting after the usage chunk. The fake upstream sends content, then usage, then closes without a
+// chunked terminator.
 func TestHandleChat_MidStreamDropAfterUsageChunk_AccountsPartialUsage(t *testing.T) {
 	const contentChunk = "data: {\"id\":\"c1\",\"object\":\"chat.completion.chunk\",\"choices\":[{\"delta\":{\"content\":\"Hi\"}}]}\n\n"
 	const usageChunk = "data: {\"id\":\"c1\",\"object\":\"chat.completion.chunk\",\"choices\":[],\"usage\":{\"prompt_tokens\":7,\"completion_tokens\":3}}\n\n"
@@ -1330,48 +1206,25 @@ func TestHandleChat_MidStreamDropAfterUsageChunk_AccountsPartialUsage(t *testing
 
 // --- response cache, end to end ---
 
-// behavioralRedisServer is a minimal in-memory RESP2 server implementing
-// just enough of the protocol (SELECT/AUTH, GET, SET ... EX, INCRBY,
-// EXPIRE) to drive a real Gateway end to end. Unlike resp_test.go's
-// respStep-scripted fake server — exact command count and order, used for
-// resp.go's own unit tests — this one behaves like a tiny real store: the
-// limiter's counters and the response cache share one respClient
-// (spec §2), so a scripted sequence would have to predict every INCRBY/
-// EXPIRE/GET/SET this test's whole request pipeline issues, in order.
-// Behaving like real Redis instead of asserting on the wire trace is more
-// robust for a multi-request end-to-end test, and no less faithful: the
-// wire-level framing (encodeCommand, RESP replies) is exactly what
-// resp_test.go's scripted tests already pin.
+// behavioralRedisServer is a small in-memory RESP2 store. The limiter and the response cache share one
+// respClient, so a scripted command sequence cannot drive an end-to-end test.
 type behavioralRedisServer struct {
-	data map[string]string
-	// hashes backs HSET/HGETALL for the OIDC user registry.
+	data   map[string]string
 	hashes map[string]map[string]string
 	// hscanReply, when set, answers HSCAN in place of the hash.
 	hscanReply func(args []string) []byte
-	// lastSetEX is the EX seconds argument from the most recent SET...EX
-	// command this server has handled — item B's per-group cache TTL
-	// override needs a way to observe the actual wire value a real
-	// Gateway.ServeHTTP request produced, not just the reply data's
-	// content. Empty until the first such SET arrives.
+	// lastSetEX is the EX argument of the last SET...EX command, empty before the first.
 	lastSetEX string
 	mu        sync.Mutex
 }
 
-// newBehavioralRedisServer starts the server on an OS-assigned port,
-// closed automatically at test cleanup (via newFakeListener), and returns
-// its listener.
 func newBehavioralRedisServer(t *testing.T) net.Listener {
 	t.Helper()
 	ln, _ := newBehavioralRedisServerAndHandle(t)
 	return ln
 }
 
-// newBehavioralRedisServerAndHandle is newBehavioralRedisServer, additionally
-// returning the *behavioralRedisServer itself so a caller can inspect state
-// the wire protocol alone does not expose — namely lastSetEX (see setEX
-// below), used by TestHandleChat_CachePerGroupTTL_EndToEnd_DifferentEXPerGroup
-// to prove effectiveTTL's per-group override (cache.go) actually reaches
-// the SET...EX command a real Gateway.ServeHTTP request issues.
+// newBehavioralRedisServerAndHandle also returns the server, to inspect lastSetEX.
 func newBehavioralRedisServerAndHandle(t *testing.T) (net.Listener, *behavioralRedisServer) {
 	t.Helper()
 	ln := newFakeListener(t)
@@ -1380,9 +1233,6 @@ func newBehavioralRedisServerAndHandle(t *testing.T) (net.Listener, *behavioralR
 	return ln, srv
 }
 
-// setEX returns the EX seconds argument from the most recent SET...EX
-// command this server has handled, and whether any such SET has arrived
-// yet.
 func (s *behavioralRedisServer) setEX() (string, bool) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
@@ -1413,10 +1263,7 @@ func (s *behavioralRedisServer) serve(conn net.Conn) {
 	}
 }
 
-// handle dispatches one command to its RESP2 reply. SELECT and AUTH
-// always succeed (this fake never enforces auth or multiple databases);
-// EXPIRE always succeeds without tracking any real expiry — every test
-// using this server runs well within any TTL it configures.
+// SELECT, AUTH and EXPIRE always succeed. Nothing expires.
 func (s *behavioralRedisServer) handle(args []string) []byte {
 	if len(args) == 0 {
 		return []byte("-ERR empty command\r\n")
@@ -1506,8 +1353,7 @@ func (s *behavioralRedisServer) handle(args []string) []byte {
 	}
 }
 
-// hscan pages HSCAN key cursor COUNT n over the hash in sorted field order;
-// the cursor is the index of the next field.
+// The HSCAN cursor is the index of the next field in sorted order.
 func (s *behavioralRedisServer) hscan(args []string) []byte {
 	if len(args) != 5 || !strings.EqualFold(args[3], "COUNT") {
 		return []byte("-ERR syntax error\r\n")
@@ -1538,14 +1384,8 @@ func (s *behavioralRedisServer) hscan(args []string) []byte {
 	return []byte(b.String())
 }
 
-// newCacheTestGateway builds a *Gateway with cfg.Redis pointed at a
-// behavioralRedisServer and cfg.Cache enabled, an openai provider pointed
-// at srv, group "default" (its Cache override left to groupCache, nil
-// unless the caller sets it), and one user ("alice") with an (empty,
-// unlimited) LimitsConfig — kept for parity with the other unified-route
-// fixtures in this file, though since the v0.21 accounting fix
-// buildLimitScopes always produces alice's own scope regardless of whether
-// Limits is set at all.
+// newCacheTestGateway returns a Gateway with Redis and the cache on, group "default" with the given
+// Cache override, and user "alice" with empty limits.
 func newCacheTestGateway(t *testing.T, srv *httptest.Server, groupCache *bool, maxBodyBytes int) *Gateway {
 	t.Helper()
 	redisLn := newBehavioralRedisServer(t)
@@ -1573,8 +1413,7 @@ func newCacheTestGateway(t *testing.T, srv *httptest.Server, groupCache *bool, m
 	return gw
 }
 
-// TestHandleChat_CacheHitMiss_EndToEnd_CountersAndHeaders: a miss calls the upstream, a hit does not and
-// returns the same body. Both count a request; only the miss counts tokens.
+// A hit counts a request but no tokens and does not call the upstream.
 func TestHandleChat_CacheHitMiss_EndToEnd_CountersAndHeaders(t *testing.T) {
 	const respBody = `{"id":"chatcmpl-1","object":"chat.completion","model":"gpt-test","choices":[{"index":0,"message":{"role":"assistant","content":"hi"},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":5}}`
 	var upstreamCalls int
@@ -1589,7 +1428,6 @@ func TestHandleChat_CacheHitMiss_EndToEnd_CountersAndHeaders(t *testing.T) {
 	gw := newCacheTestGateway(t, srv, nil, defaultCacheMaxBodyBytes)
 	body := map[string]any{"model": "gpt-test", "messages": []any{map[string]any{"role": "user", "content": "hi"}}}
 
-	// First request: miss.
 	req1 := newUnifiedRequest(t, http.MethodPost, "/v1/chat/completions", "sk-alice", body)
 	rec1 := httptest.NewRecorder()
 	gw.ServeHTTP(rec1, req1)
@@ -1617,7 +1455,6 @@ func TestHandleChat_CacheHitMiss_EndToEnd_CountersAndHeaders(t *testing.T) {
 		t.Errorf("tokout:day after first request = %d (ok=%v), want 5", tokOut, ok)
 	}
 
-	// Second, identical request: hit.
 	req2 := newUnifiedRequest(t, http.MethodPost, "/v1/chat/completions", "sk-alice", body)
 	rec2 := httptest.NewRecorder()
 	gw.ServeHTTP(rec2, req2)
@@ -1642,8 +1479,6 @@ func TestHandleChat_CacheHitMiss_EndToEnd_CountersAndHeaders(t *testing.T) {
 	}
 }
 
-// postEmbeddingsTwice sends the same /v1/embeddings request twice through gw
-// and returns both X-Llmgw-Cache headers.
 func postEmbeddingsTwice(t *testing.T, gw *Gateway) (first, second string) {
 	t.Helper()
 	body := map[string]any{"model": "gpt-test", "input": "hello"}
@@ -1659,9 +1494,6 @@ func postEmbeddingsTwice(t *testing.T, gw *Gateway) (first, second string) {
 	return got[0], got[1]
 }
 
-// TestHandleEmbeddings_CacheOffByDefault_NeverCached pins that a gateway with
-// the cache enabled still sends every embeddings request upstream, while chat
-// keeps its cache.
 func TestHandleEmbeddings_CacheOffByDefault_NeverCached(t *testing.T) {
 	const respBody = `{"object":"list","data":[{"embedding":[0.1,0.2]}],"model":"gpt-test","usage":{"prompt_tokens":5,"total_tokens":5}}`
 	var upstreamCalls int
@@ -1683,8 +1515,6 @@ func TestHandleEmbeddings_CacheOffByDefault_NeverCached(t *testing.T) {
 	}
 }
 
-// TestHandleEmbeddings_CacheEmbeddingsEnabled_HitsOnSecondRequest covers the
-// opt-in: with CacheEmbeddings set the second identical request is a hit.
 func TestHandleEmbeddings_CacheEmbeddingsEnabled_HitsOnSecondRequest(t *testing.T) {
 	const respBody = `{"object":"list","data":[{"embedding":[0.1,0.2]}],"model":"gpt-test","usage":{"prompt_tokens":5,"total_tokens":5}}`
 	var upstreamCalls int
@@ -1707,8 +1537,6 @@ func TestHandleEmbeddings_CacheEmbeddingsEnabled_HitsOnSecondRequest(t *testing.
 	}
 }
 
-// TestBuildResponseCache_CacheEmbeddingsFlag_Propagates checks the config
-// field reaches the cache.
 func TestBuildResponseCache_CacheEmbeddingsFlag_Propagates(t *testing.T) {
 	noop := func(string, ...any) {}
 	client := &respClient{}
@@ -1723,10 +1551,8 @@ func TestBuildResponseCache_CacheEmbeddingsFlag_Propagates(t *testing.T) {
 	}
 }
 
-// TestHandleChat_CacheGroupOptOut_NeverServesFromCache is spec §2's
-// per-group override: GroupConfig.Cache=false must opt the group out even
-// though the global cache is enabled — every request goes to the
-// upstream, and no X-Llmgw-Cache header is ever set.
+// GroupConfig.Cache=false opts out: every request reaches the upstream and no X-Llmgw-Cache header is
+// set.
 func TestHandleChat_CacheGroupOptOut_NeverServesFromCache(t *testing.T) {
 	const respBody = `{"id":"c1","object":"chat.completion","model":"gpt-test","choices":[{"index":0,"message":{"role":"assistant","content":"hi"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1}}`
 	var upstreamCalls int
@@ -1758,10 +1584,7 @@ func TestHandleChat_CacheGroupOptOut_NeverServesFromCache(t *testing.T) {
 	}
 }
 
-// TestHandleChat_CacheOversizeBody_SkipsStore_StillServesEveryRequest
-// proves an upstream body larger than cache.maxBodyBytes is served
-// normally but never cached: a second identical request still goes to
-// the upstream, since store() silently skipped the first one.
+// A response larger than cache.maxBodyBytes is served but not stored.
 func TestHandleChat_CacheOversizeBody_SkipsStore_StillServesEveryRequest(t *testing.T) {
 	respBody := `{"id":"c1","object":"chat.completion","model":"gpt-test","choices":[{"index":0,"message":{"role":"assistant","content":"` +
 		strings.Repeat("x", 200) + `"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1}}`
@@ -1793,20 +1616,8 @@ func TestHandleChat_CacheOversizeBody_SkipsStore_StillServesEveryRequest(t *test
 	}
 }
 
-// TestHandleChat_StreamingRequest_NeverCachedOrServedFromCache is the
-// direct regression for runMeteredCall's own `cacheable := !streaming &&
-// ...` guard (routes_unified.go): a streaming chat-completion request
-// must never get an X-Llmgw-Cache header at all (it is never looked up
-// nor stored — the whole cacheable block is skipped), and nothing the
-// streaming call did may have populated the cache under that body's own
-// key.
-//
-// MUTATION PROVEN: changing `cacheable := !streaming && g.cache != nil &&
-// groupCacheEnabled(grp)` to drop the `!streaming` term made this test
-// fail — the streaming response picked up an X-Llmgw-Cache: miss header
-// — confirmed via `go test -run
-// TestHandleChat_StreamingRequest_NeverCachedOrServedFromCache`, then
-// reverted with `git checkout -- routes_unified.go`.
+// A streaming request gets no X-Llmgw-Cache header and stores nothing (runMeteredCall's cacheable
+// guard).
 func TestHandleChat_StreamingRequest_NeverCachedOrServedFromCache(t *testing.T) {
 	var upstreamCalls int
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -1841,26 +1652,15 @@ func TestHandleChat_StreamingRequest_NeverCachedOrServedFromCache(t *testing.T) 
 		t.Fatalf("upstreamCalls = %d, want 1", upstreamCalls)
 	}
 
-	// Nothing the streaming call did may have populated the cache under
-	// the key a non-streaming request with the same provider/model/body
-	// would have used.
+	// The key of the matching non-streaming request must stay empty.
 	key := cacheKey("openai", "gpt-test", "gpt-test", cacheEndpointChat, body)
 	if _, hit := gw.cache.lookup(key); hit {
 		t.Error("cache has an entry for the streaming request's key, want none stored")
 	}
 }
 
-// TestHandleChat_CacheRedisDown_MissesAndServesNormallyWithLog proves
-// spec §2's "redis errors during cache ops → treat as miss ... never fail
-// the request because the cache is down": cfg.Redis points at an address
-// nothing listens on (a respClient dials lazily, so construction still
-// succeeds), so every lookup/store call fails, yet the request is served
-// normally every time, with a "miss" header and a rate-limited error log
-// line. The rate-limit behavior itself (once per storeErrorLogEvery) is
-// already pinned precisely at the responseCache level
-// (TestResponseCache_Lookup_RedisDown_MissWithRateLimitedLog,
-// cache_test.go); this test only proves the failure never surfaces to
-// the client end to end.
+// A Redis failure is a cache miss, never a failed request. Nothing listens on the address, and
+// respClient dials lazily, so construction succeeds.
 func TestHandleChat_CacheRedisDown_MissesAndServesNormallyWithLog(t *testing.T) {
 	deadLn := newFakeListener(t)
 	deadAddr := deadLn.Addr().String()
@@ -1917,11 +1717,7 @@ func TestHandleChat_CacheRedisDown_MissesAndServesNormallyWithLog(t *testing.T) 
 	}
 }
 
-// TestHandleChat_AnthropicTranslatedResponse_CachedAboveAdapter proves
-// the cache sits above the adapter layer: an anthropic-type provider's
-// translated, OpenAI-shaped response is what gets cached, and a second
-// identical request is served that exact translated body from the cache
-// — with the anthropic upstream called only once.
+// The cache stores the translated OpenAI response, above the adapter.
 func TestHandleChat_AnthropicTranslatedResponse_CachedAboveAdapter(t *testing.T) {
 	const anthResp = `{"id":"msg_01ABC","type":"message","role":"assistant","content":[{"type":"text","text":"hi there"}],"model":"claude-x","stop_reason":"end_turn","usage":{"input_tokens":10,"output_tokens":4}}`
 	var upstreamCalls int
@@ -1984,15 +1780,8 @@ func TestHandleChat_AnthropicTranslatedResponse_CachedAboveAdapter(t *testing.T)
 	}
 }
 
-// TestHandleChat_CacheMixedAliasForm_NeverHits_SameFormHits is the
-// review-fix (finding 1, CRITICAL) end-to-end regression: a bare alias
-// ("claude-x") and its provider-prefixed form ("anthropic/claude-x")
-// resolve to the identical provider+upstreamModel, but a translating
-// adapter bakes the client's own requested alias into the cached
-// response body's "model" field — so a request using one form must never
-// be served from an entry cached under the other form, or the client
-// would receive a "model" value it never sent. The same form repeated
-// must still hit.
+// A translating adapter writes the requested model id into the cached body, so "claude-x" and
+// "anthropic/claude-x" must not share an entry. The same form must hit.
 func TestHandleChat_CacheMixedAliasForm_NeverHits_SameFormHits(t *testing.T) {
 	const anthResp = `{"id":"msg_01ABC","type":"message","role":"assistant","content":[{"type":"text","text":"hi there"}],"model":"claude-x","stop_reason":"end_turn","usage":{"input_tokens":10,"output_tokens":4}}`
 	var upstreamCalls int
@@ -2022,7 +1811,6 @@ func TestHandleChat_CacheMixedAliasForm_NeverHits_SameFormHits(t *testing.T) {
 	bareBody := map[string]any{"model": "claude-x", "messages": []any{map[string]any{"role": "user", "content": "hi"}}}
 	prefixedBody := map[string]any{"model": "anthropic/claude-x", "messages": []any{map[string]any{"role": "user", "content": "hi"}}}
 
-	// A: bare alias form. Miss, cached under the bare-alias key.
 	reqA := newUnifiedRequest(t, http.MethodPost, "/v1/chat/completions", "sk-alice", bareBody)
 	recA := httptest.NewRecorder()
 	h.ServeHTTP(recA, reqA)
@@ -2040,8 +1828,7 @@ func TestHandleChat_CacheMixedAliasForm_NeverHits_SameFormHits(t *testing.T) {
 		t.Fatalf("upstreamCalls after A = %d, want 1", upstreamCalls)
 	}
 
-	// B: same upstream model, PREFIXED alias form. Must be a genuine
-	// miss, never served A's cached "claude-x" body.
+	// Prefixed form of the same model: must miss.
 	reqB := newUnifiedRequest(t, http.MethodPost, "/v1/chat/completions", "sk-alice", prefixedBody)
 	recB := httptest.NewRecorder()
 	h.ServeHTTP(recB, reqB)
@@ -2062,7 +1849,7 @@ func TestHandleChat_CacheMixedAliasForm_NeverHits_SameFormHits(t *testing.T) {
 		t.Fatalf("upstreamCalls after B = %d, want 2 (a different alias form is a genuine miss)", upstreamCalls)
 	}
 
-	// C: bare form again, matching A exactly. Must hit A's entry.
+	// Same form as A: must hit.
 	reqC := newUnifiedRequest(t, http.MethodPost, "/v1/chat/completions", "sk-alice", bareBody)
 	recC := httptest.NewRecorder()
 	h.ServeHTTP(recC, reqC)
@@ -2077,13 +1864,7 @@ func TestHandleChat_CacheMixedAliasForm_NeverHits_SameFormHits(t *testing.T) {
 	}
 }
 
-// TestHandleChat_CacheableRequest_UpstreamDown_502HasNoCacheHeader is the
-// review-fix (finding 4, folded) regression: a cacheable request whose
-// upstream is unreachable gets a 502 with NO X-Llmgw-Cache header — the
-// pre-set "miss" header (set before call() runs, so headers precede a
-// successful body) must be cleared once handleAdapterError decides the
-// request actually failed, since nothing was served from or stored to
-// the cache.
+// The "miss" header is set before call() and must be cleared when the request fails.
 func TestHandleChat_CacheableRequest_UpstreamDown_502HasNoCacheHeader(t *testing.T) {
 	deadLn := newFakeListener(t)
 	deadAddr := deadLn.Addr().String()
@@ -2119,21 +1900,10 @@ func TestHandleChat_CacheableRequest_UpstreamDown_502HasNoCacheHeader(t *testing
 	}
 }
 
-// --- per-group cache TTL: end-to-end through a real Gateway (item B) ---
+// --- per-group cache TTL, end to end ---
 
-// TestHandleChat_CachePerGroupTTL_EndToEnd_DifferentEXPerGroup is item B's
-// e2e proof: two groups share one global cache.ttl ("1m" = EX 60), one
-// ("override") overrides it to "30s", the other ("inherit") leaves it
-// unset. A cache-miss request from each group's own user must produce a
-// SET...EX command carrying that group's own resolved TTL — 30 for
-// "override", 60 for "inherit" — proving effectiveTTL's per-group
-// resolution (cache.go) actually reaches the wire through the full
-// ServeHTTP path, not just the unit level
-// (TestResponseCache_Store_EffectiveTTLDiffersPerGroup_SETCarriesGroupTTL,
-// cache_test.go). The two requests carry deliberately different bodies —
-// cacheKey has no group/user component (routes_unified.go), so identical
-// bodies from different groups would collide into one cache entry and the
-// second request would be a hit, never issuing a second SET at all.
+// Each group's resolved TTL must reach SET...EX. The request bodies differ, because cacheKey has no
+// group or user part and equal bodies would hit.
 func TestHandleChat_CachePerGroupTTL_EndToEnd_DifferentEXPerGroup(t *testing.T) {
 	const respBody = `{"id":"c1","object":"chat.completion","model":"gpt-test","choices":[{"index":0,"message":{"role":"assistant","content":"hi"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1}}`
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -2165,7 +1935,6 @@ func TestHandleChat_CachePerGroupTTL_EndToEnd_DifferentEXPerGroup(t *testing.T) 
 		t.Fatalf("New: %v", err)
 	}
 
-	// "override" group's user (bob): expect EX 30.
 	overrideBody := map[string]any{"model": "gpt-test", "messages": []any{map[string]any{"role": "user", "content": "override-group"}}}
 	reqOverride := newUnifiedRequest(t, http.MethodPost, "/v1/chat/completions", "sk-bob", overrideBody)
 	recOverride := httptest.NewRecorder()
@@ -2177,9 +1946,7 @@ func TestHandleChat_CachePerGroupTTL_EndToEnd_DifferentEXPerGroup(t *testing.T) 
 		t.Errorf("override-group SET...EX = %q (ok=%v), want %q", ex, ok, "30")
 	}
 
-	// "inherit" group's user (alice), a genuinely different body so it
-	// misses (and issues its own SET) rather than hitting bob's entry:
-	// expect EX 60 (the global 1m).
+	// A different body, so it misses and issues its own SET.
 	inheritBody := map[string]any{"model": "gpt-test", "messages": []any{map[string]any{"role": "user", "content": "inherit-group"}}}
 	reqInherit := newUnifiedRequest(t, http.MethodPost, "/v1/chat/completions", "sk-alice", inheritBody)
 	recInherit := httptest.NewRecorder()
@@ -2194,11 +1961,7 @@ func TestHandleChat_CachePerGroupTTL_EndToEnd_DifferentEXPerGroup(t *testing.T) 
 
 // --- cacheCaptureWriter: bounded capture ---
 
-// TestCacheCaptureWriter_BoundsBufferAtMaxBodyBytes_StillWritesFullBodyThrough
-// is the review-fix (finding 2, Important) regression: a single Write of
-// a body larger than maxBodyBytes must not buffer the whole thing —
-// capture stops at the cap — while the real client-visible write is
-// never truncated.
+// One write larger than maxBodyBytes must not be buffered whole, and the client still gets all of it.
 func TestCacheCaptureWriter_BoundsBufferAtMaxBodyBytes_StillWritesFullBodyThrough(t *testing.T) {
 	rec := httptest.NewRecorder()
 	sw := &statusTrackingWriter{ResponseWriter: rec}
@@ -2219,8 +1982,6 @@ func TestCacheCaptureWriter_BoundsBufferAtMaxBodyBytes_StillWritesFullBodyThroug
 	if !cw.oversize {
 		t.Error("oversize = false, want true")
 	}
-	// "buffer <= cap + one write": this implementation holds the capture
-	// at exactly the cap, a tighter bound the looser one still accepts.
 	if cw.buf.Len() > maxBody {
 		t.Errorf("captured buffer = %d bytes, want <= maxBodyBytes (%d)", cw.buf.Len(), maxBody)
 	}
@@ -2229,10 +1990,6 @@ func TestCacheCaptureWriter_BoundsBufferAtMaxBodyBytes_StillWritesFullBodyThroug
 	}
 }
 
-// TestCacheCaptureWriter_MultipleWrites_StopsCapturingOnceCapReached
-// covers the multi-write case: capture stops appending once the cap is
-// crossed on a later write, not just a single oversize one, while every
-// write still reaches the real client in full.
 func TestCacheCaptureWriter_MultipleWrites_StopsCapturingOnceCapReached(t *testing.T) {
 	rec := httptest.NewRecorder()
 	sw := &statusTrackingWriter{ResponseWriter: rec}
@@ -2260,10 +2017,7 @@ func TestCacheCaptureWriter_MultipleWrites_StopsCapturingOnceCapReached(t *testi
 	}
 }
 
-// TestCacheCaptureWriter_ImplicitStatus_CapturesContentType is the
-// review-fix (finding 4, folded) regression: the implicit-200 Write path
-// (no explicit WriteHeader call) must still snapshot Content-Type, not
-// just status — mirroring WriteHeader's own capture.
+// A Write without WriteHeader must still capture Content-Type, not only the status.
 func TestCacheCaptureWriter_ImplicitStatus_CapturesContentType(t *testing.T) {
 	rec := httptest.NewRecorder()
 	sw := &statusTrackingWriter{ResponseWriter: rec}
@@ -2282,17 +2036,8 @@ func TestCacheCaptureWriter_ImplicitStatus_CapturesContentType(t *testing.T) {
 	}
 }
 
-// TestUnifiedCostMicros covers ruling (d)'s two-id price lookup order:
-// canonical ("provider/model") first, falling back to bare — the upstream
-// model id alone — only when canonical has no configured price at all, in
-// neither overrides nor the built-in table.
-// TestBuildLimitScopes_AlwaysBuildsBothScopes proves buildLimitScopes
-// builds a user AND a group limitScope unconditionally (v0.21 accounting
-// fix): whether either entity has Limits configured or not, both scopes
-// must always be present — a nil Limits field turns off ENFORCEMENT
-// (checkAndCount's own nil check, limits.go) for that scope, never
-// accounting. Table-driven over every nil/non-nil combination of user and
-// group limits.
+// A nil Limits field turns off enforcement for a scope, never accounting, so both the user and the
+// group scope are always built.
 func TestBuildLimitScopes_AlwaysBuildsBothScopes(t *testing.T) {
 	cases := []struct {
 		userLimits *LimitsConfig
@@ -2323,11 +2068,7 @@ func TestBuildLimitScopes_AlwaysBuildsBothScopes(t *testing.T) {
 	}
 }
 
-// TestBuildLimitScopes_MultiGroup_OneScopePerMemberGroup proves a
-// multi-group principal's own limit scopes are one PER MEMBER GROUP,
-// each under its own name and its own limits — never merged into one
-// combined scope, and never carrying the synthetic principal's own "+"
-// -joined name.
+// A multi-group principal gets one scope per member group, each with that group's name and limits.
 func TestBuildLimitScopes_MultiGroup_OneScopePerMemberGroup(t *testing.T) {
 	a := &group{name: "eng", limits: &LimitsConfig{RequestsPerMinute: 5}}
 	b := &group{name: "ops", limits: &LimitsConfig{RequestsPerMinute: 9}}
@@ -2379,8 +2120,7 @@ func TestUnifiedCostMicros(t *testing.T) {
 			canonical: "unknown-provider/gpt-5",
 			bare:      "gpt-5",
 			overrides: nil,
-			// builtinPricing["gpt-5"] = {InputPerM: 1.25, OutputPerM: 10}:
-			// (1M prompt * $1.25/M) + (1M completion * $10/M), in micros.
+			// (1M * $1.25/M) + (1M * $10/M), in micros.
 			want: 11_250_000,
 		},
 		{
@@ -2391,12 +2131,8 @@ func TestUnifiedCostMicros(t *testing.T) {
 			want:      0,
 		},
 		{
-			// verify-core round-4 regression: gpt-oss-120b is a real bare
-			// id in the generated builtinModelMetaTable (a common self-
-			// hosted model name). An operator declaring it free:true under
-			// a self-hosted canonical id must bill 0, never the table's
-			// real price — priceKnown already treats this model as priced
-			// (modelMetaFree, modelmeta.go); billing must agree.
+			// gpt-oss-120b has a price in the built-in table. A canonical id declared free:true must
+			// still bill 0, as priceKnown treats it (modelMetaFree).
 			name:      "modelMeta free:true bills zero even though bare id has a built-in table price",
 			canonical: "gx10/gpt-oss-120b",
 			bare:      "gpt-oss-120b",
@@ -2412,19 +2148,8 @@ func TestUnifiedCostMicros(t *testing.T) {
 	}
 }
 
-// TestHandleChat_ContextDeadlineExceeded_RecordsProviderFailure is the
-// route-level regression test the review's blocker (v0.22, round 2)
-// specifically demanded: TestIsDeadlineExceeded_YaegiSafeUnwrap's
-// hand-built error shapes (limits_test.go) proved matchesSentinel's own
-// unwrap logic works in isolation, but that alone is exactly what let the
-// real bug ship — every hand-built shape there was single-%w, while the
-// live chain through upstreamBytes' client.Do call is providers.go's
-// own double-%w `fmt.Errorf("%w: %w", errUpstream, err)`, one layer
-// short of what a table test alone would ever exercise. This drives a
-// REAL request whose context deadline expires while a REAL httptest
-// upstream is still sleeping — client.Do, *url.Error, and the wrap chain
-// providers.go actually builds, all for real — and asserts the resulting
-// provider counters directly, not a synthetic error value.
+// A real request deadline against a slow upstream must count a provider failure. providers.go wraps
+// the error with two %w verbs, which hand-built error values in unit tests do not reproduce.
 func TestHandleChat_ContextDeadlineExceeded_RecordsProviderFailure(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		time.Sleep(600 * time.Millisecond) // well past the request's own 60ms deadline below
@@ -2450,7 +2175,7 @@ func TestHandleChat_ContextDeadlineExceeded_RecordsProviderFailure(t *testing.T)
 	if !ok {
 		t.Fatal("handler is not *Gateway")
 	}
-	// Synchronous spawn, so the counter read below is deterministic.
+	// Synchronous spawn makes the counter read deterministic.
 	gw.limiter.spawn = func(f func()) { f() }
 
 	ctx, cancel := context.WithTimeout(context.Background(), 60*time.Millisecond)
@@ -2473,18 +2198,8 @@ func TestHandleChat_ContextDeadlineExceeded_RecordsProviderFailure(t *testing.T)
 	}
 }
 
-// TestHandleChat_UnpricedModelCostBudget_Returns402AndRecordsEvent is the
-// unified route's own analog of routes_passthrough_test.go's
-// TestHandlePassthrough_UnpricedModelCostBudget_Returns402: it drives a
-// REAL request for an unpriced model against a caller with a configured
-// cost budget through the security-audit run-1 finding F-1 gate
-// (routes_unified.go, just before call()), and additionally proves item 5
-// (this round): the refusal now reaches GET /admin/api/events as an
-// eventKindUnpriced/402 entry, not just a logged line — the ONLY route-
-// level coverage this specific 402 gate had before this test was the
-// upstream body never being reached (implicitly, via other tests); this
-// asserts the response, the event, and that the upstream was never
-// called, together.
+// An unpriced model with a cost budget gets 402, records an eventKindUnpriced event and never reaches
+// the upstream.
 func TestHandleChat_UnpricedModelCostBudget_Returns402AndRecordsEvent(t *testing.T) {
 	var upstreamCalled bool
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -2543,7 +2258,6 @@ func TestHandleChat_UnpricedModelCostBudget_Returns402AndRecordsEvent(t *testing
 
 // --- admission before decode, body-admission semaphore, unified body cap ---
 
-// readTrackingBody records whether Read was called.
 type readTrackingBody struct {
 	r      io.Reader
 	called bool
@@ -2556,15 +2270,11 @@ func (b *readTrackingBody) Read(p []byte) (int, error) {
 
 func (b *readTrackingBody) Close() error { return nil }
 
-// TestHandleChat_RequestLimitExceeded_BodyNeverRead is the GATE's own
-// explicit requirement: a 429'd user's body must never be read at all,
-// proving admitRequestForRoute now runs strictly before io.ReadAll in runUnified
-// (finding 1a) rather than merely returning the same status code for a
-// different reason.
+// A rate-limited request's body must never be read: admission runs before io.ReadAll.
 func TestHandleChat_RequestLimitExceeded_BodyNeverRead(t *testing.T) {
 	cfg := CreateConfig()
 	cfg.Providers = map[string]*ProviderConfig{
-		// An unreachable local upstream: the first request must not leave the test process.
+		// Unreachable, so no request leaves the test process.
 		"openai": {Type: "openai", APIKey: "k", BaseURL: "http://127.0.0.1:1", Models: []string{"gpt-test"}},
 	}
 	cfg.Groups = map[string]*GroupConfig{"default": {}}
@@ -2576,21 +2286,16 @@ func TestHandleChat_RequestLimitExceeded_BodyNeverRead(t *testing.T) {
 	if err != nil {
 		t.Fatalf("New: %v", err)
 	}
-	// Both requests must share one minute window; at a minute boundary the second one got a fresh budget.
+	// Pin the clock: across a minute boundary the second request gets a fresh budget.
 	fixed := time.Date(2026, 1, 1, 12, 0, 30, 0, time.UTC)
 	h.(*Gateway).limiter.nowFn = func() time.Time { return fixed }
 
-	// First request consumes the one-per-minute budget; its body is a
-	// real, valid body so the request completes normally end to end
-	// (upstream is unreachable — irrelevant here, only the request
-	// counter matters).
+	// The first request uses the one-per-minute budget.
 	req1 := newUnifiedRequest(t, http.MethodPost, "/v1/chat/completions", "sk-alice", map[string]any{"model": "gpt-test", "messages": []any{}})
 	rec1 := httptest.NewRecorder()
 	h.ServeHTTP(rec1, req1)
 
-	// Second request: now over budget. Its body is wrapped in
-	// readTrackingBody — if runUnified reads it before checking the
-	// limit, called flips to true.
+	// Over budget: reading this body sets called.
 	tracked := &readTrackingBody{r: strings.NewReader(`{"model":"gpt-test","messages":[]}`)}
 	req2 := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", tracked)
 	req2.Header.Set("Authorization", "Bearer sk-alice")
@@ -2605,9 +2310,7 @@ func TestHandleChat_RequestLimitExceeded_BodyNeverRead(t *testing.T) {
 	}
 }
 
-// TestHandleImagesGenerations_RequestLimitExceeded_BodyNeverRead mirrors
-// the unified-route test above for the media JSON routes, which share the
-// identical admission-before-decode ordering (finding 1a).
+// The media JSON routes admit before decode too.
 func TestHandleImagesGenerations_RequestLimitExceeded_BodyNeverRead(t *testing.T) {
 	cfg := newMediaTestConfig("http://127.0.0.1:1", "img-test")
 	cfg.Users = &UsersConfig{Inline: []*UserConfig{
@@ -2633,13 +2336,8 @@ func TestHandleImagesGenerations_RequestLimitExceeded_BodyNeverRead(t *testing.T
 	}
 }
 
-// TestAcquireBodyAdmission_ExhaustionReturns503WithRetryAfter is the
-// GATE's own explicit requirement: on semaphore exhaustion,
-// acquireBodyAdmission must refuse after its bounded wait with 503 and a
-// Retry-After header. gw.bodyAdmission is filled directly
-// (same package — this test manipulates the exact channel newGateway
-// constructed) to make exhaustion deterministic without needing real
-// concurrent goroutines.
+// A full bodyAdmission channel gives 503 with Retry-After after the bounded wait. The test fills the
+// channel directly.
 func TestAcquireBodyAdmission_ExhaustionReturns503WithRetryAfter(t *testing.T) {
 	cfg := CreateConfig()
 	cfg.Providers = map[string]*ProviderConfig{"openai": {Type: "openai", APIKey: "k", Models: []string{"gpt-test"}}}
@@ -2659,7 +2357,7 @@ func TestAcquireBodyAdmission_ExhaustionReturns503WithRetryAfter(t *testing.T) {
 		t.Fatalf("bodyAdmission cap = %d, want 1 (explicit override)", cap(gw.bodyAdmission))
 	}
 
-	// Occupy the only slot directly, simulating another in-flight request.
+	// Occupy the only slot.
 	gw.bodyAdmission <- struct{}{}
 	defer func() { <-gw.bodyAdmission }()
 
@@ -2675,11 +2373,7 @@ func TestAcquireBodyAdmission_ExhaustionReturns503WithRetryAfter(t *testing.T) {
 	}
 }
 
-// TestNewGateway_BodyAdmissionCap_SelfTunesFromGOMAXPROCS_ExplicitOverrideWins
-// pins both halves of the house rule (self-tuning over operator knobs,
-// but an explicit override always wins): a zero-config MaxInFlightBodyRequests
-// self-tunes to defaultBodyAdmissionCap(), and a positive value overrides
-// it exactly, regardless of what GOMAXPROCS would otherwise infer.
+// MaxInFlightBodyRequests 0 means defaultBodyAdmissionCap(), and a positive value wins.
 func TestNewGateway_BodyAdmissionCap_SelfTunesFromGOMAXPROCS_ExplicitOverrideWins(t *testing.T) {
 	baseCfg := func() *Config {
 		cfg := CreateConfig()
@@ -2714,10 +2408,6 @@ func TestNewGateway_BodyAdmissionCap_SelfTunesFromGOMAXPROCS_ExplicitOverrideWin
 	})
 }
 
-// TestDefaultBodyAdmissionCap_ClampedToBounds pins defaultBodyAdmissionCap's
-// own contract directly: its result always lies within
-// [minBodyAdmissionCap, maxBodyAdmissionCap], regardless of the host's own
-// GOMAXPROCS.
 func TestDefaultBodyAdmissionCap_ClampedToBounds(t *testing.T) {
 	got := defaultBodyAdmissionCap()
 	if got < minBodyAdmissionCap || got > maxBodyAdmissionCap {
@@ -2725,9 +2415,8 @@ func TestDefaultBodyAdmissionCap_ClampedToBounds(t *testing.T) {
 	}
 }
 
-// TestHandleChat_ZeroConfig_ConcurrentAboveDefaultCap_NoThrottling_SlotsReleasedBeforeUpstream runs
-// defaultBodyAdmissionCap()+20 concurrent requests against a gated upstream: no admission slot is held while
-// waiting for it, and all answer 200. Sequential requests cannot show this.
+// No admission slot is held while a request waits for the upstream. Sequential requests cannot show
+// this.
 func TestHandleChat_ZeroConfig_ConcurrentAboveDefaultCap_NoThrottling_SlotsReleasedBeforeUpstream(t *testing.T) {
 	const respBody = `{"id":"c1","choices":[{"message":{"role":"assistant","content":"hi"}}],"usage":{"prompt_tokens":1,"completion_tokens":1}}`
 
@@ -2754,8 +2443,7 @@ func TestHandleChat_ZeroConfig_ConcurrentAboveDefaultCap_NoThrottling_SlotsRelea
 	for _, key := range users {
 		cfg.Users.Inline = append(cfg.Users.Inline, &UserConfig{Name: key[3:], Group: "default", APIKey: key})
 	}
-	// Deliberately no MaxInFlightBodyRequests set — every config that
-	// predates this finding.
+	// MaxInFlightBodyRequests stays unset.
 	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {})
 	h, err := New(context.Background(), next, cfg, "llmgw")
 	if err != nil {
@@ -2783,16 +2471,8 @@ func TestHandleChat_ZeroConfig_ConcurrentAboveDefaultCap_NoThrottling_SlotsRelea
 		}(i)
 	}
 
-	// Blocks until every one of the n requests has reached the gated
-	// upstream — which, by this call chain's own synchronous ordering
-	// (runUnified -> readAndDecodeUnifiedBody's deferred release ->
-	// registry.resolve -> the adapter's own client.Do), can only happen
-	// AFTER that request's admission slot has already been released.
-	// Bounded by a timeout, not a bare Wait(): if the regression this
-	// test guards against reappeared, fewer than n requests would ever
-	// reach the upstream at all (the rest would be refused with a
-	// 503 after the bounded wait of acquireBodyAdmission and never call arrived.Done()), which would hang a bare
-	// Wait() forever instead of failing the test.
+	// All n requests reach the gated upstream only if each released its slot first. The timeout stops
+	// a regression from hanging the test.
 	arrivedCh := make(chan struct{})
 	go func() {
 		arrived.Wait()
@@ -2819,8 +2499,7 @@ func TestHandleChat_ZeroConfig_ConcurrentAboveDefaultCap_NoThrottling_SlotsRelea
 	}
 }
 
-// TestHandleChat_OversizedBody_TruncatedByNarrowerUnifiedCap: unified routes cap at maxUnifiedRequestBytes
-// (4MiB, below maxRequestBytes) and answer 413, not "invalid JSON body".
+// Unified routes cap at maxUnifiedRequestBytes and answer 413, not "invalid JSON body".
 func TestHandleChat_OversizedBody_TruncatedByNarrowerUnifiedCap(t *testing.T) {
 	cfg := CreateConfig()
 	cfg.Providers = map[string]*ProviderConfig{"openai": {Type: "openai", APIKey: "k", Models: []string{"gpt-test"}}}
@@ -2832,8 +2511,7 @@ func TestHandleChat_OversizedBody_TruncatedByNarrowerUnifiedCap(t *testing.T) {
 		t.Fatalf("New: %v", err)
 	}
 
-	// A padding field alone bigger than maxUnifiedRequestBytes, so
-	// readCapped's own cap lands before the object closes.
+	// Padding over maxUnifiedRequestBytes, so the cap cuts before the object closes.
 	padding := strings.Repeat("A", maxUnifiedRequestBytes+1024)
 	body := `{"model":"gpt-test","padding":"` + padding + `","messages":[]}`
 	req := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(body))
@@ -2847,14 +2525,7 @@ func TestHandleChat_OversizedBody_TruncatedByNarrowerUnifiedCap(t *testing.T) {
 	}
 }
 
-// TestHandleChat_UnderNewUnifiedCap_InlineBase64Image_StillWorks proves
-// the chosen 4MiB unified cap (finding 1c) preserves the documented
-// single-inline-base64-image use case maxUnifiedRequestBytes' own doc
-// comment names: a chat request carrying a realistic ~1.5MiB base64
-// image_url content part, comfortably under 4MiB, must decode and reach
-// the adapter exactly as before this finding — proving 1MiB (the audit's
-// first suggestion, rejected in the doc comment) would have been too
-// tight for this real feature, while the chosen number is not.
+// One inline base64 image of about 1.5 MiB must pass the unified cap (the default of maxRequestBytes).
 func TestHandleChat_UnderNewUnifiedCap_InlineBase64Image_StillWorks(t *testing.T) {
 	var gotBody []byte
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -2877,10 +2548,7 @@ func TestHandleChat_UnderNewUnifiedCap_InlineBase64Image_StillWorks(t *testing.T
 		t.Fatalf("New: %v", err)
 	}
 
-	// ~1.5MiB of base64 payload — a realistic single inline photo, well
-	// under maxUnifiedRequestBytes (4MiB) and well OVER the audit's
-	// rejected 1MiB suggestion, proving that number would have broken
-	// this exact case.
+	// About 1.5 MiB of base64: a single inline photo, over 1 MiB.
 	imageB64 := strings.Repeat("A", 1_500_000)
 	body := map[string]any{
 		"model": "gpt-test",
@@ -2953,10 +2621,7 @@ func TestHandleChat_Failover_ModelReqCounter_NotChargedToFailedCandidate(t *test
 	}
 }
 
-// TestHandleChat_ZeroUsageStreamingSuccess_StillCountsModelReq proves the
-// step-7 fix's narrow exclusion is exactly callErr!=nil&&total()==0 — a
-// SUCCESSFUL streaming response with zero reported usage (callErr == nil)
-// must still count kindModel's req, since it was genuinely served.
+// A successful stream with zero reported usage still counts the model request.
 func TestHandleChat_ZeroUsageStreamingSuccess_StillCountsModelReq(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
@@ -2998,15 +2663,8 @@ func TestHandleChat_ZeroUsageStreamingSuccess_StillCountsModelReq(t *testing.T) 
 
 // --- cache hit and miss counters ---
 
-// TestHandleChat_CacheHitMiss_RecordsCmissOnMissAndChitCsaveOnHit drives
-// two identical chat-completion requests through a real Gateway with
-// caching AND admin stats enabled (newBehavioralRedisServer, the same
-// fake-but-behaviorally-correct Redis TestHandleChat_CacheHitMiss_
-// EndToEnd_CountersAndHeaders already uses): the first (miss) must record
-// total/model cmiss in the SAME synchronous account batch; the second
-// (hit) must record total/model chit and csave via the async
-// recordCacheHit path — spawn is forced synchronous so both land
-// deterministically before this test reads them back.
+// With cache and admin stats on, a miss records cmiss in the account batch, and a hit records chit and
+// csave through recordCacheHit.
 func TestHandleChat_CacheHitMiss_RecordsCmissOnMissAndChitCsaveOnHit(t *testing.T) {
 	const respBody = `{"id":"chatcmpl-1","object":"chat.completion","model":"gpt-test","choices":[{"index":0,"message":{"role":"assistant","content":"hi"},"finish_reason":"stop"}],"usage":{"prompt_tokens":10,"completion_tokens":5}}`
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -3026,9 +2684,7 @@ func TestHandleChat_CacheHitMiss_RecordsCmissOnMissAndChitCsaveOnHit(t *testing.
 	cfg.Redis = &RedisConfig{Address: redisLn.Addr().String()}
 	cfg.Cache = CacheConfig{Enabled: true, TTL: "1m"}
 	cfg.Admin = &AdminConfig{Enabled: true}
-	// Explicit price override — "gpt-test" is not a real model id, so
-	// leaving this unset would price it 0 (unpriced) and make the csave
-	// assertion below meaningless.
+	// "gpt-test" has no built-in price, so csave needs an override.
 	cfg.Pricing = map[string]*ModelPricing{"gpt-test": {InputPerM: 1, OutputPerM: 2}}
 
 	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {})
@@ -3129,9 +2785,8 @@ func TestHandleChat_CacheMissFailover_CountsExactlyOneCmiss(t *testing.T) {
 	}
 }
 
-// TestCacheHit_BodyParseSkippedWhenStatsAdminOff checks that a cache hit
-// parses the cached body only when admin stats need it: the parse costs about
-// 639µs per MiB of body.
+// A cache hit parses the cached body only when admin stats need it, because the parse cost grows with
+// the body size.
 func TestCacheHit_BodyParseSkippedWhenStatsAdminOff(t *testing.T) {
 	parsesPerHit := func(t *testing.T, adminOn bool) int64 {
 		t.Helper()
@@ -3268,8 +2923,8 @@ func TestNew_MaxRequestBytes_ClampedAndDefaulted(t *testing.T) {
 	}
 }
 
-// halfOpenAlphaGateway has alpha tripped with its cooldown over. Alpha holds every request until release
-// is closed or the client gives up.
+// halfOpenAlphaGateway has alpha tripped with its cooldown over. Alpha holds every request until
+// release closes or the client gives up.
 func halfOpenAlphaGateway(t *testing.T) (gw *Gateway, alphaCalls *atomic.Int64, release chan struct{}) {
 	t.Helper()
 	alphaCalls = &atomic.Int64{}

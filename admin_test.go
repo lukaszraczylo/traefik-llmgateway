@@ -20,11 +20,9 @@ import (
 	"time"
 )
 
-// newAdminTestConfig builds a Config with two providers ("zeta", "alpha" —
-// deliberately out of sorted order, to prove snapshot sorting), two
-// groups ("zgroup", "agroup", same reason), a non-admin user in one group
-// and an admin user in the other, and Admin.Enabled true. Callers may
-// mutate the returned Config before calling New.
+// newAdminTestConfig returns a Config with admin enabled. Providers "zeta" and "alpha" and groups
+// "zgroup" and "agroup" are out of sorted order to test snapshot sorting. It has one non-admin and one
+// admin user.
 func newAdminTestConfig() *Config {
 	cfg := CreateConfig()
 	cfg.Admin = &AdminConfig{Enabled: true}
@@ -43,9 +41,7 @@ func newAdminTestConfig() *Config {
 	return cfg
 }
 
-// newAdminGatewayHandle builds the Gateway from cfg and returns both the
-// http.Handler ServeHTTP uses and the concrete *Gateway for tests that
-// need to reach into its internals (limiter, registry, auth).
+// newAdminGatewayHandle returns the handler and the *Gateway, so tests can reach internals.
 func newAdminGatewayHandle(t *testing.T, cfg *Config) (http.Handler, *Gateway) {
 	t.Helper()
 	next := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusTeapot) })
@@ -57,7 +53,7 @@ func newAdminGatewayHandle(t *testing.T, cfg *Config) (http.Handler, *Gateway) {
 	if !ok {
 		t.Fatal("handler is not *Gateway")
 	}
-	// Run the provider-counter write synchronously (limiter.spawn) so tests can assert on it at once.
+	// Counter writes run synchronously, so tests can assert at once.
 	gw.limiter.spawn = func(f func()) { f() }
 	return h, gw
 }
@@ -70,7 +66,7 @@ func adminRequest(method, path, apiKey string) *http.Request {
 	return req
 }
 
-// --- gate: disabled/unauth/non-admin/admin (spec §4) ---
+// --- gate: disabled/unauth/non-admin/admin ---
 
 func TestAdmin_Disabled_FallsThroughTo404(t *testing.T) {
 	t.Parallel()
@@ -87,8 +83,6 @@ func TestAdmin_Disabled_FallsThroughTo404(t *testing.T) {
 	}
 }
 
-// TestIsAdminPath covers every admin route, including adminEventsPath
-// (F3, v0.3 dashboard task), plus representative non-admin paths.
 func TestIsAdminPath(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
@@ -139,24 +133,14 @@ func TestAdmin_Disabled_HonorsPassthroughUnknown(t *testing.T) {
 
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, adminRequest(http.MethodGet, adminPagePath, ""))
-	// The stub "next" handler (newAdminGatewayHandle) answers 418 — proves
-	// /admin got no special-casing at all when disabled, it fell through
-	// exactly like any other unregistered path.
+	// 418 is the stub next handler: a disabled /admin falls through like any unregistered path.
 	if rec.Code != http.StatusTeapot {
 		t.Fatalf("status = %d, want 418 from next handler (passthroughUnknown)", rec.Code)
 	}
 }
 
-// TestAdminPage_ServedWithoutAuth is the controller-approved amendment to
-// spec §4 (2026-08-20 review): GET /admin serves the HTML shell with no
-// authentication at all, for every caller — a browser navigating
-// straight to the URL has no way to attach a custom Authorization or
-// x-api-key header, so gating the page itself made the dashboard
-// unreachable from a browser. /admin/api/* stay fully gated (see
-// TestAdmin_GateMatrix below); the page carries no data of its own, so
-// serving it unauthenticated leaks nothing — verified here by scanning
-// the body for the same canary-shaped check TestAdmin_SecretRedaction
-// uses, not just trusting the doc comment.
+// GET /admin serves the HTML shell without auth: a browser navigating there cannot send an API key
+// header. The shell carries no data. /admin/api/* stay gated.
 func TestAdminPage_ServedWithoutAuth(t *testing.T) {
 	t.Parallel()
 	cfg := newAdminTestConfig()
@@ -176,9 +160,7 @@ func TestAdminPage_ServedWithoutAuth(t *testing.T) {
 	}
 }
 
-// TestAdmin_GateMatrix covers the /admin/api/* routes only — GET /admin
-// itself is unauthenticated by design (TestAdminPage_ServedWithoutAuth
-// above).
+// GET /admin itself is unauthenticated, so only the /admin/api/* routes are gated here.
 func TestAdmin_GateMatrix(t *testing.T) {
 	cfg := newAdminTestConfig()
 	h, _ := newAdminGatewayHandle(t, cfg)
@@ -211,8 +193,6 @@ func TestAdmin_GateMatrix(t *testing.T) {
 	}
 }
 
-// assertOAIErrorEnvelope checks rec's body decodes as writeOAIError's
-// envelope shape.
 func assertOAIErrorEnvelope(t *testing.T, rec *httptest.ResponseRecorder) {
 	t.Helper()
 	var body struct {
@@ -229,15 +209,13 @@ func assertOAIErrorEnvelope(t *testing.T, rec *httptest.ResponseRecorder) {
 	}
 }
 
-// --- overview: shape, sorting, provider snapshot correctness ---
+// --- overview: shape, sorting, provider snapshot ---
 
 func TestAdminOverview_SortedShapeAndVersion(t *testing.T) {
 	t.Parallel()
 	cfg := newAdminTestConfig()
-	// Two aliases, deliberately out of sorted order, proving both the
-	// overview's aliases table (spec §5, v0.2) is populated AND sorted by
-	// alias — "zaliased/x" is a bare target ("z-model", zeta's own
-	// explicit model), "aaliased/y" is provider-prefixed.
+	// Out of sorted order: the aliases table must be populated and sorted by alias. One target is a
+	// bare model, one is provider-prefixed.
 	cfg.ModelAliases = map[string]string{
 		"zaliased/x": "z-model",
 		"aaliased/y": "alpha/a-model-1",
@@ -255,12 +233,8 @@ func TestAdminOverview_SortedShapeAndVersion(t *testing.T) {
 		t.Fatalf("decode: %v", err)
 	}
 
-	// Assert shape, not identity: comparing against the pluginVersion const
-	// itself is tautological (it would pass even if the overview handler
-	// stopped reading pluginVersion at all, as long as it echoed some other
-	// copy of the same string). The real invariant is what version.go's
-	// stamping contract promises: either the unstamped dev sentinel, or a
-	// release semver a build stamped in.
+	// Assert shape, not equality with pluginVersion, which would be tautological. version.go allows
+	// the unstamped dev sentinel or a release semver.
 	versionShape := regexp.MustCompile(`^(0\.0\.0-dev|\d+\.\d+\.\d+)$`)
 	if got.Version == "" || !versionShape.MatchString(got.Version) {
 		t.Errorf("version = %q, want non-empty and matching %s", got.Version, versionShape)
@@ -278,8 +252,6 @@ func TestAdminOverview_SortedShapeAndVersion(t *testing.T) {
 	if got.Providers[1].ModelCount != 1 {
 		t.Errorf("zeta modelCount = %d, want 1 (z-model)", got.Providers[1].ModelCount)
 	}
-	// models (provider-model-accordion task): the sorted id list backing
-	// modelCount above, not just its length.
 	wantAlphaModels := []string{"a-model-1", "a-model-2"}
 	if !slices.Equal(got.Providers[0].Models, wantAlphaModels) {
 		t.Errorf("alpha models = %v, want sorted %v", got.Providers[0].Models, wantAlphaModels)
@@ -332,11 +304,8 @@ func TestAdminOverview_SortedShapeAndVersion(t *testing.T) {
 	}
 }
 
-// TestAdminOverview_RetryEffectiveValues proves GET /admin/api/overview's
-// retry block reports the EFFECTIVE, defaulted values newRetryPolicy
-// (retry.go) resolves an enabled retry block to, not the raw config —
-// Attempts and Backoff are both left at their zero value here specifically
-// to exercise that defaulting (v0.2 final review wave, 2026-08-20).
+// The retry block reports the effective values that newRetryPolicy resolves, not the raw zero Attempts
+// and Backoff.
 func TestAdminOverview_RetryEffectiveValues(t *testing.T) {
 	t.Parallel()
 	cfg := newAdminTestConfig()
@@ -379,9 +348,7 @@ func TestAdminOverview_ProviderLastErrAfterFailedRefresh(t *testing.T) {
 	cfg.Groups = map[string]*GroupConfig{"g": {}}
 	cfg.Users = &UsersConfig{Inline: []*UserConfig{{Name: "admin1", Group: "g", APIKey: "sk-admin1", Admin: true}}}
 
-	// newGateway's warmFill runs the first discovery fetch synchronously
-	// during New, so the failure is already recorded before ServeHTTP is
-	// ever called.
+	// New runs the first discovery fetch synchronously, so the failure is recorded before any request.
 	h, _ := newAdminGatewayHandle(t, cfg)
 
 	rec := httptest.NewRecorder()
@@ -414,13 +381,10 @@ func TestAdminOverview_ProviderLastErrAfterFailedRefresh(t *testing.T) {
 	}
 }
 
-// --- overview: Feature A (v0.22) per-provider/per-model success-rate accounting ---
+// --- overview: per-provider and per-model success rate ---
 
-// TestAdminOverview_ProviderRates_NoTraffic_AllZeroWithModelRatesPopulated
-// proves a provider with no traffic yet reports every Attempts*/Failures*
-// field at 0 (the webui's "no traffic" state, not a misleadingly perfect
-// 100%), and ModelRates carries one zero-valued entry per configured
-// model — never an empty/omitted map, mirroring Models' own convention.
+// Without traffic every Attempts and Failures field is 0, and ModelRates has a zero entry per
+// configured model, never an omitted map.
 func TestAdminOverview_ProviderRates_NoTraffic_AllZeroWithModelRatesPopulated(t *testing.T) {
 	t.Parallel()
 	cfg := newAdminTestConfig()
@@ -456,11 +420,8 @@ func TestAdminOverview_ProviderRates_NoTraffic_AllZeroWithModelRatesPopulated(t 
 	}
 }
 
-// TestAdminOverview_DiscoveryEnabledFlag proves adminProviderView.
-// DiscoveryEnabled mirrors each provider's own configured Discovery flag —
-// Feature B (v0.22): the webui needs this to tell "discovery is off" apart
-// from "discovery is on but has not refreshed yet", both of which
-// otherwise show the same zero LastRefresh.
+// The webui needs DiscoveryEnabled to tell "discovery off" from "not refreshed yet": both show a zero
+// LastRefresh.
 func TestAdminOverview_DiscoveryEnabledFlag(t *testing.T) {
 	t.Parallel()
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -508,13 +469,8 @@ func TestAdminOverview_DiscoveryEnabledFlag(t *testing.T) {
 	}
 }
 
-// TestAdminOverview_ProviderRates_EndToEndAfterTraffic drives one
-// successful and one provider-fault (500) chat completion through the
-// SAME (provider, model), then asserts GET /admin/api/overview reports
-// exactly 2 attempts and 1 failure at both provider and model scope — end
-// to end from runUnified's attemptRecorder wiring (routes_unified.go)
-// through retryPolicy.do (retry.go) to recordProviderAttempt (limits.go)
-// to buildAdminOverview's own batched read (admin.go).
+// One success and one 500 on the same model must report 2 attempts and 1 failure at provider and model
+// scope.
 func TestAdminOverview_ProviderRates_EndToEndAfterTraffic(t *testing.T) {
 	t.Parallel()
 	var callN int32
@@ -577,30 +533,9 @@ func TestAdminOverview_ProviderRates_EndToEndAfterTraffic(t *testing.T) {
 	}
 }
 
-// TestAdminOverview_LatencySummary_AvgReflectsSeededObservations proves
-// buildAdminLatencyViews' own math (admin.go, feat: instrument upstream
-// latency): plain averages (sum/count), split by stream state, and that
-// the opt-in per-model dimension never leaks into this compact admin
-// surface (the task brief's own "compact... do not bloat" requirement).
-//
-// alpha's observation is seeded directly via gw.latency.record under a
-// MODEL-keyed latencyKey only — bypassing recordLatency's own
-// dual-write (which always also writes the bare provider+stream key,
-// tested separately by metrics_test.go's TestMetrics_ModelLabel_*
-// family) — specifically so no base (model="") entry exists for
-// alpha's "streaming" state at all. That isolates buildAdminLatencyViews'
-// own model-exclusion filter: if it ever stopped skipping model-keyed
-// entries, THIS is the one that would leak through as a phantom row,
-// since there is no correctly-shaped base entry that could coincidentally
-// produce the same numbers instead (unlike a same-provider dual-write,
-// where the base and model entries are byte-identical and an overwrite
-// would go unnoticed).
-//
-// MUTATION VERIFIED: removing the `if s.key.model != "" ... continue`
-// guard from buildAdminLatencyViews (admin.go) made this test fail —
-// alpha.Latency gained a "streaming" entry (Count=1, AvgDurationMs=5000)
-// that must never exist, since alpha never received any base-key
-// observation. Reverted before committing.
+// buildAdminLatencyViews must report plain averages split by stream state and skip model-keyed
+// entries. alpha is seeded under a model key only, with no base entry, so a leaked model entry shows
+// as a phantom row.
 func TestAdminOverview_LatencySummary_AvgReflectsSeededObservations(t *testing.T) {
 	t.Parallel()
 	cfg := newAdminTestConfig()
@@ -611,7 +546,7 @@ func TestAdminOverview_LatencySummary_AvgReflectsSeededObservations(t *testing.T
 	gw.recordLatency("zeta", "", latencySample{duration: 100 * time.Millisecond, ttfb: 100 * time.Millisecond, hasTTFB: true, streaming: false})
 	gw.recordLatency("zeta", "", latencySample{duration: 300 * time.Millisecond, ttfb: 300 * time.Millisecond, hasTTFB: true, streaming: false})
 
-	// alpha, streaming: model-keyed only (see doc comment above).
+	// alpha, streaming: model-keyed only.
 	gw.latency.record(latencyKey{provider: "alpha", streaming: true, model: "a-model-1"},
 		latencySample{duration: 5 * time.Second, ttfb: time.Second, hasTTFB: true, streaming: true})
 
@@ -656,30 +591,18 @@ func TestAdminOverview_LatencySummary_AvgReflectsSeededObservations(t *testing.T
 	}
 }
 
-// TestAdminOverview_ProvenanceSummary_ExcludesReportedIncludesEstimatedAndUnbilled
-// proves buildAdminProvenanceViews' own filtering (admin.go, feat:
-// expose token-accounting provenance): "reported" observations never
-// surface on this compact admin summary (the operator already sees
-// AttemptsDay/FailuresDay for the healthy default), while "estimated"
-// and "unbilled" both do, as DISTINCT keys — never merged.
-//
-// MUTATION VERIFIED: removing the `if s.key.provenance ==
-// provenanceReported { continue }` guard from buildAdminProvenanceViews
-// (admin.go) made this test fail — zeta.Provenance gained a leaked
-// "reported" entry (Requests=1, Tokens=15) that must never appear here.
-// Reverted before committing.
+// The compact provenance summary omits "reported" and keeps "estimated" and "unbilled" as distinct
+// keys.
 func TestAdminOverview_ProvenanceSummary_ExcludesReportedIncludesEstimatedAndUnbilled(t *testing.T) {
 	t.Parallel()
 	cfg := newAdminTestConfig()
 	h, gw := newAdminGatewayHandle(t, cfg)
 
-	// zeta: one reported observation (must never surface below) and one
-	// estimated observation.
+	// zeta: one reported observation, which must not surface, and one estimated.
 	gw.provenance.record("zeta", provenanceReported, 15)
 	gw.provenance.record("zeta", provenanceEstimated, 7)
 
-	// alpha: two unbilled observations, seeded separately to prove
-	// requests accumulates across calls rather than overwriting.
+	// alpha: two unbilled calls, to show that requests accumulate.
 	gw.provenance.record("alpha", provenanceUnbilled, 0)
 	gw.provenance.record("alpha", provenanceUnbilled, 0)
 
@@ -738,9 +661,7 @@ func TestAdminUsage_MathAgainstSeededCounters(t *testing.T) {
 	fixedNow := time.Date(2026, 8, 20, 12, 30, 0, 0, time.UTC)
 	gw.limiter.nowFn = func() time.Time { return fixedNow }
 
-	// Seed alice's (user) and agroup's (group) counters directly, bypassing
-	// checkAndCount/account's own request-shaped call pattern so the
-	// seeded values are exact and independent of admin1's own traffic.
+	// Seed the counters directly, so the values are exact and independent of admin1's traffic.
 	gw.limiter.incrCounter("user", "alice", metricReq, windowMin, fixedNow, 3, minWindowTTL)
 	gw.limiter.incrCounter("user", "alice", metricReq, windowDay, fixedNow, 7, dayWindowTTL)
 	gw.limiter.account([]limitScope{{kind: "user", id: "alice"}}, usage{prompt: 40, completion: 10}, 2_500_000)
@@ -749,9 +670,7 @@ func TestAdminUsage_MathAgainstSeededCounters(t *testing.T) {
 	gw.limiter.incrCounter("group", "agroup", metricReq, windowDay, fixedNow, 9, dayWindowTTL)
 	gw.limiter.account([]limitScope{{kind: "group", id: "agroup"}}, usage{prompt: 100, completion: 50}, 9_000_000)
 
-	// Seed the synthetic total scope directly too (v0.2 data-layer task):
-	// buildAdminUsage always includes it, independent of whether any
-	// route's withTotalScope call ever ran in this test.
+	// buildAdminUsage always includes the total scope.
 	gw.limiter.incrCounter(totalScopeKind, totalScopeID, metricReq, windowDay, fixedNow, 16, dayWindowTTL)
 	gw.limiter.account([]limitScope{{kind: totalScopeKind, id: totalScopeID}}, usage{prompt: 140, completion: 60}, 11_500_000)
 
@@ -799,16 +718,8 @@ func TestAdminUsage_MathAgainstSeededCounters(t *testing.T) {
 		t.Errorf("agroup cost/day = %d, want 9000000", agroup.CostPerDayMicroUSD)
 	}
 
-	// admin1 itself must also be listed (buildAdminUsage lists every
-	// active user/group, not just ones with seeded traffic): this test
-	// never seeds any counter for admin1 (only alice/agroup/total above),
-	// so its row reads genuinely zero — but the row must still be present.
-	// This is unrelated to buildLimitScopes (routes_unified.go): since the
-	// v0.21 accounting fix, that function always builds a scope regardless
-	// of limits, and separately, handleAdminAPI itself never calls
-	// checkAndCount for ANY admin route caller (admin.go's own doc
-	// comment) — admin1's zero here is simply "no traffic was ever
-	// generated for it in this test".
+	// buildAdminUsage lists every user, so admin1 has a row with zeros: nothing seeds it, and admin
+	// routes count no traffic.
 	admin1 := findUsageEntry(t, got.Users, "admin1")
 	if admin1.RequestsPerMinute != 0 {
 		t.Errorf("admin1 requestsPerMinute = %d, want 0 (no traffic was seeded for admin1 in this test)", admin1.RequestsPerMinute)
@@ -817,9 +728,7 @@ func TestAdminUsage_MathAgainstSeededCounters(t *testing.T) {
 		t.Error("admin1.storeDown must be false")
 	}
 
-	// The synthetic total scope row (v0.2 data-layer task): present,
-	// carries no limit (limits.go's totalScopeKind is never evaluated),
-	// and reflects exactly the counters seeded above.
+	// The total row carries no limit.
 	if got.Total.Kind != totalScopeKind || got.Total.ID != totalScopeID {
 		t.Errorf("total kind/id = %q/%q, want %q/%q", got.Total.Kind, got.Total.ID, totalScopeKind, totalScopeID)
 	}
@@ -851,9 +760,8 @@ func findUsageEntry(t *testing.T, entries []adminUsageEntryView, id string) admi
 	return adminUsageEntryView{}
 }
 
-// TestAdminUsage_LimitlessUserAndGroup_AccumulateRealTraffic: users and groups without limits must still get
-// counter scopes, or their usage rows stay zero while the total climbs. Drives the real unified route, not a
-// seeded counter.
+// Users and groups without limits must still get counter scopes, or their rows stay zero while the
+// total climbs.
 func TestAdminUsage_LimitlessUserAndGroup_AccumulateRealTraffic(t *testing.T) {
 	t.Parallel()
 	const respBody = `{"id":"c1","object":"chat.completion","model":"gpt-test","choices":[{"index":0,"message":{"role":"assistant","content":"hi"},"finish_reason":"stop"}],"usage":{"prompt_tokens":7,"completion_tokens":3}}`
@@ -920,21 +828,11 @@ func TestAdminUsage_LimitlessUserAndGroup_AccumulateRealTraffic(t *testing.T) {
 	}
 }
 
-// accessListKeys are adminUsageEntryView's four group-access JSON keys
-// (admin.go) — the set TestAdminUsage_GroupAccessLists checks both at the
-// typed-struct level and, since a nil Go slice and an absent JSON key
-// decode identically into a struct field either way, at the raw-JSON
-// level too (assertRawAccessList below): a struct-only assertion would
-// stay green even if the "omitempty" json tags were removed, since
-// encoding/json would then emit "null" for an unset field and
-// json.Unmarshal reads a JSON null back into a nil []string all the same.
+// The four group-access JSON keys of adminUsageEntryView. A nil slice and an absent key decode the
+// same, so assertRawAccessList checks the raw JSON too.
 var accessListKeys = []string{"providers", "models", "mcpServers", "agents"}
 
-// findRawUsageEntry finds row id's raw JSON object (one element of GET
-// /admin/api/usage's users/groups array, or the total object) among rows —
-// the raw-JSON counterpart to findUsageEntry, used where a typed-struct
-// decode cannot distinguish "key absent" from "key present but null" (see
-// accessListKeys' own doc comment).
+// findRawUsageEntry returns row id's raw JSON object, to tell an absent key from a null one.
 func findRawUsageEntry(t *testing.T, rows []map[string]json.RawMessage, id string) map[string]json.RawMessage {
 	t.Helper()
 	for _, row := range rows {
@@ -950,11 +848,8 @@ func findRawUsageEntry(t *testing.T, rows []map[string]json.RawMessage, id strin
 	return nil
 }
 
-// assertRawAccessList asserts one access-list key's raw JSON presence and
-// value on row: want == nil means the key must be ENTIRELY ABSENT from the
-// JSON object (not present-as-null, not present-as-"[]") — the omitempty
-// contract adminUsageEntryView's doc comment promises; a non-nil want means
-// the key must be present with exactly that value.
+// assertRawAccessList requires key to be absent from row when want is nil (the omitempty contract),
+// else present with that value.
 func assertRawAccessList(t *testing.T, row map[string]json.RawMessage, key string, want []string) {
 	t.Helper()
 	raw, present := row[key]
@@ -977,19 +872,9 @@ func assertRawAccessList(t *testing.T, row map[string]json.RawMessage, key strin
 	}
 }
 
-// TestAdminUsage_GroupAccessLists proves GET /admin/api/usage's per-group
-// rows (group-access-display task) echo GroupConfig's Providers/Models/
-// MCPServers/Agents exactly as configured — no server-side expansion to the
-// full provider/model catalog — and that a group with none of those set
-// carries the keys entirely absent (json:",omitempty") rather than present
-// with a resolved "everything" set, matching group.allowsX's own
-// empty-means-all contract (auth.go). A user row and the synthetic total
-// row must never carry these fields at all — they are group-only, same
-// convention as GroupName's own user-only field. Assertions run at both the
-// typed-struct level (adminUsageResponse) and the raw-JSON level
-// (assertRawAccessList) — the typed level alone cannot prove the field was
-// actually omitted from the wire, only that it decoded to nil, which a
-// present-but-null field would do identically.
+// Group rows echo the configured Providers, Models, MCPServers and Agents without expansion. An unset
+// list is omitted, which means all (group.allowsX). User rows and the total row never carry these
+// keys.
 func TestAdminUsage_GroupAccessLists(t *testing.T) {
 	t.Parallel()
 	cfg := CreateConfig()
@@ -1095,10 +980,7 @@ func TestAdminUsage_GroupAccessLists(t *testing.T) {
 	}
 }
 
-// TestAdminUsage_MultiGroupUser_ListsAllGroupsInJSON proves the admin
-// usage JSON view (adminUsageEntryView.Groups) lists every member group
-// for a multi-group user, not just the first — GroupName (singular)
-// keeps the first group for back-compat.
+// Groups lists every member group. The singular GroupName keeps the first one for compatibility.
 func TestAdminUsage_MultiGroupUser_ListsAllGroupsInJSON(t *testing.T) {
 	t.Parallel()
 	cfg := CreateConfig()
@@ -1131,11 +1013,7 @@ func TestAdminUsage_MultiGroupUser_ListsAllGroupsInJSON(t *testing.T) {
 	}
 }
 
-// TestLimiterCurrentUsage_StoreDown drives limiter.currentUsage's
-// fail-closed path directly: a configured store whose every operation
-// errors, with failOpen false, must report storeDown and zero values
-// rather than a silently wrong reading. alwaysErrStore/errStoreDownStub
-// are defined in routes_unified_test.go.
+// A failing store with failOpen false must report storeDown, not zero counts read as real.
 func TestLimiterCurrentUsage_StoreDown(t *testing.T) {
 	t.Parallel()
 	l := newLimiter(alwaysErrStore{}, false)
@@ -1156,19 +1034,10 @@ func TestLimiterCurrentUsage_StoreDown(t *testing.T) {
 	}
 }
 
-// --- admin routes never rate-limit and never move usage counters (operator directive, 2026-08-21) ---
+// --- admin routes never rate-limit and never move usage counters ---
 
-// TestAdmin_NeverRateLimitedAndCountersUntouched proves the operator
-// directive (progress ledger, 2026-08-21 — "admin requests must NOT touch
-// req/min-req/day statistics"): GET /admin/api/overview, GET
-// /admin/api/usage, and GET /admin/api/targets never call checkAndCount,
-// so an admin key with a requestsPerMinute limit tight enough to 429 on
-// any other authenticated route never 429s here, no matter how many
-// requests it makes — and its own req/min counter stays at exactly 0
-// throughout. This inverts the pre-directive TestAdmin_RateLimitApplies,
-// which asserted the opposite (a 2nd request 429ing); it mirrors
-// TestAdminUsageHistory_DoesNotCountStats, which already proved this for
-// the third admin route from the start.
+// Admin routes never call checkAndCount: a requestsPerMinute limit of 1 never returns 429 here, and
+// admin1's counter stays 0.
 func TestAdmin_NeverRateLimitedAndCountersUntouched(t *testing.T) {
 	t.Parallel()
 	cfg := newAdminTestConfig()
@@ -1194,25 +1063,15 @@ func TestAdmin_NeverRateLimitedAndCountersUntouched(t *testing.T) {
 	}
 }
 
-// --- HTML shell: CSP header, references the built Vue app, no external assets ---
+// --- HTML shell: CSP header, built Vue app, no external assets ---
 
-// TestAdminPage_CSPHeaderAndFetchURLs proves GET /admin serves the built
-// Vue app's generated index.html (admin_assets_gen.go) with the tightened
-// CSP (script-src/style-src 'self', no 'unsafe-inline' — the vanilla-JS
-// page's inline script/style are gone, replaced by an external
-// /admin/assets/*.js and *.css the browser loads itself) and that the
-// shell references those assets rather than embedding any logic inline.
-// This replaces the pre-Vue version of this test, which asserted the
-// opposite (inline script content like "setInterval"/"sessionStorage")
-// and the old CSP string — see also TestAdminAssets_GeneratedFilePresent
-// below for the generated-file sanity checks this test doesn't cover.
+// GET /admin serves the built index.html with script-src and style-src 'self', and references external
+// assets instead of inline logic.
 func TestAdminPage_CSPHeaderAndFetchURLs(t *testing.T) {
 	t.Parallel()
 	cfg := newAdminTestConfig()
 	h, _ := newAdminGatewayHandle(t, cfg)
 
-	// Unauthenticated: GET /admin is served without auth (see
-	// TestAdminPage_ServedWithoutAuth), so no key is presented here.
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, adminRequest(http.MethodGet, adminPagePath, ""))
 	if rec.Code != http.StatusOK {
@@ -1233,13 +1092,8 @@ func TestAdminPage_CSPHeaderAndFetchURLs(t *testing.T) {
 	if !strings.Contains(body, adminAssetsPathPrefix) {
 		t.Errorf("admin page body does not reference any %q asset", adminAssetsPathPrefix)
 	}
-	// script-src/style-src 'self' means every actual asset reference must be
-	// a same-origin path, never an absolute http(s):// URL to another host.
-	// The inlined favicon is the one place "http" legitimately appears at
-	// all: a data: URI SVG whose xmlns attribute names the (never
-	// dereferenced) XML namespace URL http://www.w3.org/2000/svg — not a
-	// resource the browser fetches — so this checks specifically for a
-	// src=/href= attribute pointing off-host, not a blanket substring ban.
+	// Check only src and href attributes: the inline data: URI favicon contains an http XML namespace
+	// URL that the browser does not fetch.
 	for _, attr := range []string{`src="http`, `src='http`, `href="http`, `href='http`} {
 		if strings.Contains(body, attr) {
 			t.Errorf("admin page loads an external asset via %s...", attr)
@@ -1247,13 +1101,8 @@ func TestAdminPage_CSPHeaderAndFetchURLs(t *testing.T) {
 	}
 }
 
-// --- static assets: content type, immutable cache header, 404 on an unknown name ---
+// --- static assets: content type, cache header, 404 ---
 
-// TestAdminAsset_Serving drives GET /admin/assets/{hashedname} against
-// one real entry from admin_assets_gen.go's adminAssets map — proving the
-// route serves the exact declared Content-Type, a long-lived `immutable`
-// Cache-Control, and the exact bytes generate.mjs baked in, byte for
-// byte.
 func TestAdminAsset_Serving(t *testing.T) {
 	t.Parallel()
 	if len(adminAssets) == 0 {
@@ -1268,9 +1117,7 @@ func TestAdminAsset_Serving(t *testing.T) {
 	cfg := newAdminTestConfig()
 	h, _ := newAdminGatewayHandle(t, cfg)
 
-	// Unauthenticated, like GET /admin itself (handleAdmin's doc comment):
-	// the browser must be able to load the page's own script/style before
-	// it can ever attach an x-api-key header.
+	// Unauthenticated: the browser loads the page's script and style before it can send an API key.
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, adminRequest(http.MethodGet, adminAssetsPathPrefix+name, ""))
 	if rec.Code != http.StatusOK {
@@ -1294,10 +1141,7 @@ func TestAdminAsset_Serving(t *testing.T) {
 	}
 }
 
-// TestAdminAsset_UnknownReturns404 proves an unrecognized asset name — a
-// stale bookmark, a probe — is a 404 in the same OAI-shaped error
-// envelope every other unknown route on this gateway returns, not a bare
-// empty body.
+// An unknown asset name is a 404 in the OpenAI-shaped error envelope.
 func TestAdminAsset_UnknownReturns404(t *testing.T) {
 	t.Parallel()
 	cfg := newAdminTestConfig()
@@ -1311,16 +1155,10 @@ func TestAdminAsset_UnknownReturns404(t *testing.T) {
 	assertOAIErrorEnvelope(t, rec)
 }
 
-// --- generated-file sanity: present, non-empty, no leftover template markers ---
+// --- generated-file sanity ---
 
-// TestAdminAssets_GeneratedFilePresent proves admin_assets_gen.go
-// (webui/generate.mjs's output, committed to the repo) actually decoded
-// into real content: a non-empty index.html shell and at least one
-// non-empty static asset, with no stray Go-template placeholder
-// ("{{", "}}") or generator-marker text ("Code generated") leaking into
-// the decoded bytes — the strongest signal the base64 round-trip
-// (generate.mjs's encode, decodeAdminAsset's decode) actually worked,
-// rather than the map merely being non-empty by accident.
+// admin_assets_gen.go must decode to a non-empty shell and asset, without template placeholders or
+// generator markers.
 func TestAdminAssets_GeneratedFilePresent(t *testing.T) {
 	t.Parallel()
 	if len(adminIndexHTML) == 0 {
@@ -1348,24 +1186,15 @@ func TestAdminAssets_GeneratedFilePresent(t *testing.T) {
 	}
 }
 
-// adminInlineScriptRe matches every <script ...> opening tag, capturing its
-// attribute text — hasInlineScript checks each capture against
-// adminSrcAttrRe for a real src= attribute.
+// adminInlineScriptRe captures the attributes of each opening script tag.
 var adminInlineScriptRe = regexp.MustCompile(`(?i)<script\b([^>]*)>`)
 
-// adminSrcAttrRe matches a real src= attribute, anchored to the start of an
-// attribute (start-of-string or preceding whitespace) rather than a bare
-// \b word boundary: \b alone matches inside "data-src=" too (the "-" before
-// "src" is itself a non-word character, so \b sits right before "src"),
-// which would wrongly treat a data-src/nosrc/whatever-src attribute as the
-// real src= that makes a <script> external. Mirrors
-// webui/generate.mjs's assertNoInlineAssets, which guards the identical
-// invariant at build time.
+// adminSrcAttrRe requires start-of-string or whitespace before src: \b would also match "data-src".
+// webui/generate.mjs assertNoInlineAssets guards the same rule at build time.
 var adminSrcAttrRe = regexp.MustCompile(`(?i)(^|\s)src\s*=`)
 
-// hasInlineScript returns every <script> opening tag in html with no real
-// src= attribute — an inline script, forbidden under the admin CSP's
-// script-src 'self' (no 'unsafe-inline').
+// hasInlineScript returns each opening script tag without a real src attribute, which adminCSP
+// forbids.
 func hasInlineScript(html string) []string {
 	var offenders []string
 	for _, m := range adminInlineScriptRe.FindAllStringSubmatch(html, -1) {
@@ -1376,16 +1205,8 @@ func hasInlineScript(html string) []string {
 	return offenders
 }
 
-// TestAdminIndexHTML_NoInlineAssets asserts, server-side, the exact CSP
-// invariant generate.mjs's own assertNoInlineAssets checks at build time
-// (webui/generate.mjs): the decoded adminIndexHTML — what admin.go's
-// serveAdminPage actually serves — contains no inline <script> (a
-// <script> tag with no src= attribute) and no <style> tag anywhere. The
-// admin CSP (adminCSP, above) ships script-src/style-src 'self' with no
-// 'unsafe-inline'; either violation would silently break under that
-// policy. This test exists as a second, independent guard: it catches a
-// regression even if admin_assets_gen.go were regenerated with a
-// modified copy of generate.mjs that dropped or weakened its own check.
+// adminCSP has no 'unsafe-inline', so an inline script or style tag breaks the page. This is
+// independent of the check in webui/generate.mjs.
 func TestAdminIndexHTML_NoInlineAssets(t *testing.T) {
 	t.Parallel()
 	html := string(adminIndexHTML)
@@ -1398,14 +1219,7 @@ func TestAdminIndexHTML_NoInlineAssets(t *testing.T) {
 	}
 }
 
-// TestHasInlineScript_DataSrcIsNotExternal is the negative case
-// hasInlineScript's adminSrcAttrRe anchoring exists for: a <script
-// data-src="..."> tag has no REAL src= attribute — data-src is a
-// distinct, non-standard attribute name, not the src that makes a
-// <script> external — and must still be flagged as inline. A naive
-// strings.Contains(attrs, "src=") or a bare \bsrc\s*=\b regexp would both
-// wrongly treat this tag as external, since "src=" appears as a literal
-// substring of "data-src=".
+// data-src is not src: the tag must count as inline.
 func TestHasInlineScript_DataSrcIsNotExternal(t *testing.T) {
 	t.Parallel()
 	got := hasInlineScript(`<script data-src="x">console.log(1)</script>`)
@@ -1421,13 +1235,8 @@ func truncateForTest(b []byte, n int) string {
 	return string(b[:n]) + "..."
 }
 
-// --- JSON routes: nosniff/no-store/CSP headers (review sweep, 2026-08-20) ---
+// --- JSON routes: nosniff, no-store, CSP headers ---
 
-// TestAdmin_JSONSecurityHeaders proves every /admin/api/* route carries
-// X-Content-Type-Options: nosniff and Cache-Control: no-store alongside
-// the same Content-Security-Policy the HTML page sends
-// (setAdminJSONHeaders, admin.go) — folded review item, 2026-08-20
-// review, moved from a bare doc-comment claim to an assertion here.
 func TestAdmin_JSONSecurityHeaders(t *testing.T) {
 	t.Parallel()
 	cfg := newAdminTestConfig()
@@ -1454,7 +1263,7 @@ func TestAdmin_JSONSecurityHeaders(t *testing.T) {
 	}
 }
 
-// --- redaction: no secret literal, "apiKey", or key digest ever appears ---
+// --- redaction: no secret literal, "apiKey" or key digest appears ---
 
 func TestAdmin_SecretRedaction(t *testing.T) {
 	t.Parallel()
@@ -1479,9 +1288,7 @@ func TestAdmin_SecretRedaction(t *testing.T) {
 
 	h, _ := newAdminGatewayHandle(t, cfg)
 
-	// GET /admin is unauthenticated by design (controller-approved
-	// amendment, 2026-08-20 review): assert it still returns 200 and
-	// still leaks nothing.
+	// The unauthenticated shell must leak nothing.
 	pageRec := httptest.NewRecorder()
 	h.ServeHTTP(pageRec, adminRequest(http.MethodGet, adminPagePath, ""))
 	if pageRec.Code != http.StatusOK {
@@ -1526,18 +1333,12 @@ func TestAdmin_SecretRedaction(t *testing.T) {
 	}
 }
 
-// --- overview: baseUrl strips userinfo and query (folded item 3, 2026-08-20 review) ---
+// --- overview: baseUrl drops userinfo and query ---
 
 func TestAdminOverview_BaseURLStripsCredentials(t *testing.T) {
 	t.Parallel()
 
-	// Built via net/url rather than a literal string constant: a scheme
-	// plus embedded username-colon-password-at-host literal in source
-	// trips generic secret scanners (trufflehog's URI detector) even
-	// though this is a fabricated test fixture, not a real credential.
-	// Assembling it programmatically exercises the identical code path
-	// (sanitizeBaseURL parses and strips it exactly the same either way)
-	// without putting a credential-shaped string literal in the diff.
+	// Built with net/url: a credential-shaped literal would trip secret scanners.
 	credentialBaseURL := (&url.URL{
 		Scheme:   "https",
 		User:     url.UserPassword("embeddeduser", "embeddedpass"),
@@ -1548,8 +1349,7 @@ func TestAdminOverview_BaseURLStripsCredentials(t *testing.T) {
 	cfg := CreateConfig()
 	cfg.Admin = &AdminConfig{Enabled: true}
 	cfg.Providers = map[string]*ProviderConfig{
-		// Discovery is left false: nothing ever dials this URL, it exists
-		// purely to prove sanitizeBaseURL strips it before echoing.
+		// Discovery is off, so nothing dials this URL.
 		"openai": {Type: "openai", BaseURL: credentialBaseURL, APIKey: "sk", Models: []string{"gpt-test"}},
 	}
 	cfg.Groups = map[string]*GroupConfig{"g": {}}
@@ -1583,14 +1383,10 @@ func TestAdminOverview_BaseURLStripsCredentials(t *testing.T) {
 	}
 }
 
-// --- usage: batched reads (important item 2, 2026-08-20 review) ---
+// --- usage: batched reads ---
 
-// countingMultiStore is a counterStore stub whose getMulti serves a fixed
-// value per key and counts how many times it was called — it proves
-// limiter.currentUsage flattens every scope's usageKeysPerScope counter
-// reads into ONE getMulti call total (v0.2 final review wave,
-// 2026-08-20), rather than usageKeysPerScope separate get calls or even
-// one getMulti call per scope.
+// countingMultiStore counts getMulti calls, to show that one request flattens all scope reads into one
+// call.
 type countingMultiStore struct {
 	values        map[string]int64
 	getMultiCalls int
@@ -1656,11 +1452,10 @@ func TestLimiterCurrentUsage_BatchesOneGetMultiCallForAllScopes(t *testing.T) {
 	}
 }
 
-// --- security audit finding 4: admin usage batch chunking ---
+// --- usage batch chunking ---
 
-// TestChunkedCurrentUsage_SplitsIntoMultipleRoundTrips: above adminUsageChunkScopes the usage read must split
-// into several getMulti calls, so one pipeline does not grow with the catalog while holding the shared store
-// connection.
+// Above adminUsageChunkScopes the read splits into several getMulti calls, so one pipeline does not
+// grow with the catalog while it holds the store connection.
 func TestChunkedCurrentUsage_SplitsIntoMultipleRoundTrips(t *testing.T) {
 	t.Parallel()
 	fixedNow := time.Date(2026, 8, 22, 10, 0, 0, 0, time.UTC)
@@ -1686,10 +1481,7 @@ func TestChunkedCurrentUsage_SplitsIntoMultipleRoundTrips(t *testing.T) {
 	if len(got) != n {
 		t.Fatalf("len(got) = %d, want %d", len(got), n)
 	}
-	// Order must be preserved across the chunk boundary — spot-check the
-	// first scope of the SECOND chunk, whose value only exists if the
-	// concatenation kept scopes[adminUsageChunkScopes] aligned with
-	// got[adminUsageChunkScopes].
+	// The first scope of the second chunk checks that order survives concatenation.
 	boundary := got[adminUsageChunkScopes]
 	if boundary.id != fmt.Sprintf("user%d", adminUsageChunkScopes) || boundary.requestsPerMinute != int64(adminUsageChunkScopes) {
 		t.Errorf("scope at the chunk boundary = %+v, want id=%q requestsPerMinute=%d (order preserved across chunks)",
@@ -1697,11 +1489,7 @@ func TestChunkedCurrentUsage_SplitsIntoMultipleRoundTrips(t *testing.T) {
 	}
 }
 
-// TestChunkedCurrentUsage_AtOrBelowChunkSize_MakesExactlyOneCall proves
-// chunking is a no-op difference for any deployment at or under
-// adminUsageChunkScopes — including the live cluster's 5 friends + 4 home
-// users (project brief) — matching currentUsage's own pre-existing
-// single-round-trip behavior exactly.
+// At or below adminUsageChunkScopes there is exactly one round trip.
 func TestChunkedCurrentUsage_AtOrBelowChunkSize_MakesExactlyOneCall(t *testing.T) {
 	t.Parallel()
 	fixedNow := time.Date(2026, 8, 22, 10, 0, 0, 0, time.UTC)
@@ -1725,10 +1513,7 @@ func TestChunkedCurrentUsage_AtOrBelowChunkSize_MakesExactlyOneCall(t *testing.T
 	}
 }
 
-// TestChunkedCurrentUsage_EmptyScopes proves the edge case a real caller
-// never hits directly (buildAdminUsage always appends the synthetic total
-// scope) still behaves like currentUsage's own empty-input contract:
-// no call, no panic, empty result.
+// Empty input: no call, empty result.
 func TestChunkedCurrentUsage_EmptyScopes(t *testing.T) {
 	t.Parallel()
 	store := &countingMultiStore{values: map[string]int64{}}
@@ -1745,7 +1530,7 @@ func TestChunkedCurrentUsage_EmptyScopes(t *testing.T) {
 	}
 }
 
-// --- overview: redis lastErr carries a timestamp (folded item 4, 2026-08-20 review) ---
+// --- overview: redis lastErr carries a timestamp ---
 
 func TestAdminOverview_RedisLastErrAt(t *testing.T) {
 	t.Parallel()
@@ -1754,18 +1539,14 @@ func TestAdminOverview_RedisLastErrAt(t *testing.T) {
 	cfg.Providers = map[string]*ProviderConfig{
 		"openai": {Type: "openai", BaseURL: "http://openai.invalid", APIKey: "sk", Models: []string{"gpt-test"}},
 	}
-	// Nothing listens on 127.0.0.1:1: every operation against it fails
-	// fast (connection refused), driving a real store failure without a
-	// live Redis dependency.
+	// Nothing listens on 127.0.0.1:1, so every store operation fails fast.
 	cfg.Redis = &RedisConfig{Address: "127.0.0.1:1"}
 	cfg.Groups = map[string]*GroupConfig{"g": {}}
 	cfg.Users = &UsersConfig{Inline: []*UserConfig{{Name: "admin1", Group: "g", APIKey: "sk-admin1", Admin: true}}}
 
 	h, _ := newAdminGatewayHandle(t, cfg)
 
-	// buildAdminUsage lists admin1 even with no seeded traffic (spec's
-	// "for every user and group"), so this alone triggers a real
-	// storeGetMulti call against the unreachable store.
+	// admin1 is listed without traffic, so this read reaches the unreachable store.
 	usageRec := httptest.NewRecorder()
 	h.ServeHTTP(usageRec, adminRequest(http.MethodGet, adminUsagePath, "sk-admin1"))
 	if usageRec.Code != http.StatusOK {
@@ -1795,15 +1576,9 @@ func TestAdminOverview_RedisLastErrAt(t *testing.T) {
 	}
 }
 
-// --- file-sourced admin user (folded item 6, 2026-08-20 review) ---
+// --- file-sourced admin user ---
 
-// TestAdmin_FileUserAdminFlag_GrantsAccess proves UserConfig.Admin flows
-// through the file-users hot-reload path (authStore.replaceFileUsers,
-// auth.go) exactly like an inline user's — buildEntry is shared by both,
-// but this had never been exercised end-to-end through /admin/api/*
-// before. File-users granting admin is operator-controlled via the
-// Secret backing Users.File, an accepted trust boundary per
-// UserConfig.Admin's own doc comment (llmgateway.go).
+// The Admin flag of a file user grants access, as for inline users: buildEntry serves both.
 func TestAdmin_FileUserAdminFlag_GrantsAccess(t *testing.T) {
 	t.Parallel()
 	cfg := newAdminTestConfig()
@@ -1823,11 +1598,8 @@ func TestAdmin_FileUserAdminFlag_GrantsAccess(t *testing.T) {
 	}
 }
 
-// --- usage/history: gate, validation, shape, batching, storeDown (v0.2 data-layer task) ---
+// --- usage/history: gate, validation, shape, batching, storeDown ---
 
-// TestAdminUsageHistory_GateMatrix mirrors TestAdmin_GateMatrix for the
-// third /admin/api/* route: unauthenticated → 401, authenticated
-// non-admin → 403, admin → 200.
 func TestAdminUsageHistory_GateMatrix(t *testing.T) {
 	cfg := newAdminTestConfig()
 	h, _ := newAdminGatewayHandle(t, cfg)
@@ -1858,12 +1630,7 @@ func TestAdminUsageHistory_GateMatrix(t *testing.T) {
 	})
 }
 
-// TestAdminUsageHistory_DoesNotCountStats proves GET
-// /admin/api/usage/history skips checkAndCount entirely (unlike
-// overview/usage — handleAdminAPI's own doc comment, admin.go): repeated
-// requests never move admin1's own req/min counter, and the route stays
-// reachable even once admin1 is already pinned at a requestsPerMinute
-// limit tight enough to 429 on the other two admin routes.
+// History requests never move admin1's req/min counter, and stay reachable with a limit of 1.
 func TestAdminUsageHistory_DoesNotCountStats(t *testing.T) {
 	cfg := newAdminTestConfig()
 	cfg.Users.Inline[1].Limits = &LimitsConfig{RequestsPerMinute: 1} // admin1
@@ -1883,11 +1650,8 @@ func TestAdminUsageHistory_DoesNotCountStats(t *testing.T) {
 	}
 }
 
-// TestAdminUsageHistory_ValidationTable drives GET
-// /admin/api/usage/history's query-parameter validation end to end: an
-// unrecognized scope kind/metric/window or an out-of-range span is 400,
-// an unknown user/group id is 404, and every well-formed combination
-// (including span pinned exactly at its window's max) is 200.
+// Unknown kind, metric or window, or a span out of range, is 400. An unknown id is 404. A span at the
+// window's max is 200.
 func TestAdminUsageHistory_ValidationTable(t *testing.T) {
 	cfg := newAdminTestConfig()
 	h, _ := newAdminGatewayHandle(t, cfg)
@@ -1931,8 +1695,6 @@ func TestAdminUsageHistory_ValidationTable(t *testing.T) {
 	}
 }
 
-// TestAdminUsageHistory_DefaultSpanIsMax asserts an omitted span defaults
-// to each window's own historyMaxSpan.
 func TestAdminUsageHistory_DefaultSpanIsMax(t *testing.T) {
 	cfg := newAdminTestConfig()
 	h, _ := newAdminGatewayHandle(t, cfg)
@@ -1963,12 +1725,7 @@ func TestAdminUsageHistory_DefaultSpanIsMax(t *testing.T) {
 	}
 }
 
-// TestAdminUsageHistory_ShapeOldestFirstOneBatchCall drives the route
-// against a limiter whose store is swapped for a counting stub: it must
-// decode to the documented {"scope","metric","window","points":[...]}
-// shape, points must be oldest-first with the current (possibly partial)
-// bucket last, and the whole span must cost exactly ONE getMulti call —
-// never one call per bucket.
+// Points are oldest-first with the current bucket last, and the whole span costs one getMulti call.
 func TestAdminUsageHistory_ShapeOldestFirstOneBatchCall(t *testing.T) {
 	cfg := newAdminTestConfig()
 	h, gw := newAdminGatewayHandle(t, cfg)
@@ -2013,10 +1770,7 @@ func TestAdminUsageHistory_ShapeOldestFirstOneBatchCall(t *testing.T) {
 	}
 }
 
-// TestAdminUsageHistory_StoreDown503 asserts a fail-closed store error
-// answers 503 with the standard OAI-shaped error envelope, never a
-// silently-zero series — data unavailable beats a chart that lies about
-// zero usage.
+// A fail-closed store error answers 503, not a zero series.
 func TestAdminUsageHistory_StoreDown503(t *testing.T) {
 	cfg := newAdminTestConfig()
 	failOpen := false
@@ -2032,11 +1786,7 @@ func TestAdminUsageHistory_StoreDown503(t *testing.T) {
 	assertOAIErrorEnvelope(t, rec)
 }
 
-// TestAdminUsageHistory_MemoryStoreFallbackWorks proves the history API
-// serves real data through the in-process memoryStore fallback too — a
-// deployment with no Redis configured at all still gets charts of
-// whatever the process itself accumulated (spec's "memoryStore works
-// too" requirement).
+// History also works from the in-process memoryStore when Redis is not configured.
 func TestAdminUsageHistory_MemoryStoreFallbackWorks(t *testing.T) {
 	cfg := newAdminTestConfig() // cfg.Redis left nil: limiter.store is nil, every op uses the fallback
 	h, gw := newAdminGatewayHandle(t, cfg)
@@ -2060,13 +1810,9 @@ func TestAdminUsageHistory_MemoryStoreFallbackWorks(t *testing.T) {
 	}
 }
 
-// --- targets: GET /admin/api/targets (Feature B, v0.21) ---
+// --- targets: GET /admin/api/targets ---
 
-// TestAdminTargets_NoneConfigured_EmptyArraysNotNull proves an empty
-// GET /admin/api/targets response marshals mcpServers/agents as "[]", not
-// omitted or "null" — mirroring adminProviderView.Models' own "always an
-// array, never nil" convention (admin.go) — since newAdminTestConfig
-// configures neither.
+// mcpServers and agents marshal as [] when none are configured, never null or omitted.
 func TestAdminTargets_NoneConfigured_EmptyArraysNotNull(t *testing.T) {
 	t.Parallel()
 	cfg := newAdminTestConfig()
@@ -2082,34 +1828,13 @@ func TestAdminTargets_NoneConfigured_EmptyArraysNotNull(t *testing.T) {
 	}
 }
 
-// TestAdminTargets_AccessListsMatchEnforcement_AndCountersReflectTraffic
-// is the shape test for GET /admin/api/targets: two MCP servers and two
-// agents, three groups with deliberately different mcpServers/agents glob
-// restrictions, and pre-seeded per-target counters. It asserts:
-//   - sorted-by-name order (alpha/beta; bot1/bot2)
-//   - URL sanitization (sanitizeBaseURL strips embedded credentials, same
-//     as adminProviderView.BaseURL — TestAdminOverview_BaseURLStripsCredentials
-//     is this test's sibling for the provider view)
-//   - access is computed via the exact SAME matchesGlob call
-//     group.allowsMCP/allowsAgent themselves use (auth.go): a target every
-//     configured group can reach collapses to an omitted/nil access list
-//     ("empty meaning all"), one only some groups can reach lists exactly
-//     those group names, sorted
-//   - counters echo limiter.targetUsage's read of the exact keys
-//     countTargetRequest (limits.go) writes, at min/day/month
-//
-// "restricted" explicitly lists both alpha (mcpServers) and bot1 (agents);
-// "wide" and "admingroup" both leave their own mcpServers/agents fields
-// unset (empty pattern list = allow-all, matchesGlob's own contract) — so
-// alpha and bot1 are reachable by all three configured groups (access
-// collapses to nil), while beta and bot2 are reachable by "wide" and
-// "admingroup" only, never "restricted" (access = ["admingroup","wide"]).
+// access uses the same matchesGlob as group.allowsMCP and allowsAgent. A target that every group
+// reaches has no access list. "restricted" reaches only alpha and bot1, so beta and bot2 list
+// "admingroup" and "wide". Counters are the keys that countTargetRequest writes.
 func TestAdminTargets_AccessListsMatchEnforcement_AndCountersReflectTraffic(t *testing.T) {
 	t.Parallel()
 
-	// Built via net/url, not a literal string, so a generic secret scanner
-	// never flags a credential-shaped literal in this test's own source —
-	// same convention as TestAdminOverview_BaseURLStripsCredentials above.
+	// Built with net/url, so secret scanners do not flag a literal.
 	alphaURL := (&url.URL{Scheme: "http", User: url.UserPassword("mcpuser", "mcppass"), Host: "mcp-alpha.internal"}).String()
 
 	cfg := CreateConfig()
@@ -2189,8 +1914,8 @@ func TestAdminTargets_AccessListsMatchEnforcement_AndCountersReflectTraffic(t *t
 	}
 }
 
-// TestAdminTargets_Access_NoGroupDistinctFromAllGroups: a target that no group can reach must serialize as
-// "access":[], distinct from null (every group). With omitempty an unreachable target looked open to all.
+// A target that no group can reach serializes as "access":[], distinct from an omitted list (every
+// group).
 func TestAdminTargets_Access_NoGroupDistinctFromAllGroups(t *testing.T) {
 	cfg := CreateConfig()
 	cfg.Providers = map[string]*ProviderConfig{"openai": {Type: "openai", APIKey: "k"}}
@@ -2199,8 +1924,7 @@ func TestAdminTargets_Access_NoGroupDistinctFromAllGroups(t *testing.T) {
 		"locked": {URL: "http://mcp-locked.internal"}, // no group's own list ever names it
 		"open":   {URL: "http://mcp-open.internal"},   // every group's own list names it
 	}
-	// Both groups restrict their MCPServers glob to "open" only — neither
-	// ever names "locked", so no configured group can reach it.
+	// No group names "locked".
 	cfg.Groups = map[string]*GroupConfig{
 		"g1":         {MCPServers: []string{"open"}},
 		"g2":         {MCPServers: []string{"open"}},
@@ -2248,12 +1972,11 @@ func TestAdminTargets_Access_NoGroupDistinctFromAllGroups(t *testing.T) {
 	}
 }
 
-// --- default-preserving: the live cluster's real shape (security audit, 2026-08-22) ---
+// --- default-preserving: a live deployment shape ---
 
-// TestDefaultPreserving_LiveClusterShape_LoadsAndServesIdentically models a live shape: 9 users, two groups
-// with an empty MCP allow-list (all servers) and 11 MCP servers. It pins that construction succeeds, that a
-// friends requests-per-minute budget buys exactly that many tools/list calls (no weighting by backend count),
-// and that the usage poll returns one row per user and group in one round trip. A2A agents are not covered.
+// 9 users, two groups with an empty MCP allow-list (all servers) and 11 MCP servers: construction
+// succeeds, a requests-per-minute budget buys exactly that many tools/list calls, and the usage poll
+// returns one row per user and group in one round trip. A2A agents are not covered.
 func TestDefaultPreserving_LiveClusterShape_LoadsAndServesIdentically(t *testing.T) {
 	friendNames := []string{"steve-cw", "kevinsandom", "friend3", "friend4", "friend5"}
 	homeNames := []string{"home1", "home2", "home3", "home4"}
@@ -2318,14 +2041,11 @@ func TestDefaultPreserving_LiveClusterShape_LoadsAndServesIdentically(t *testing
 
 // --- usage/models: the Charts view's model ranking ---
 
-// seedModelCounter seeds one kindModel counter for the ranking tests.
 func seedModelCounter(gw *Gateway, id, metric, window string, now time.Time, n int64) {
 	gw.limiter.incrCounter(kindModel, id, metric, window, now, n, dayWindowTTL)
 }
 
-// TestAdminUsageModels_RanksNonZeroOnly is the operator requirement in one
-// test: a catalog model with no traffic must not appear at all (the real
-// catalog runs to hundreds), and what does appear is ordered by value,
+// A model without traffic must not appear: a real catalog has hundreds. The rest are ordered by value,
 // descending.
 func TestAdminUsageModels_RanksNonZeroOnly(t *testing.T) {
 	t.Parallel()
@@ -2365,8 +2085,7 @@ func TestAdminUsageModels_RanksNonZeroOnly(t *testing.T) {
 	}
 }
 
-// TestAdminUsageModels_TieBreaksOnIDAscending pins the stability rule: two
-// models on the same value must not reshuffle between polls.
+// Equal values must not reshuffle between polls.
 func TestAdminUsageModels_TieBreaksOnIDAscending(t *testing.T) {
 	t.Parallel()
 	cfg := newAdminTestConfig()
@@ -2392,8 +2111,7 @@ func TestAdminUsageModels_TieBreaksOnIDAscending(t *testing.T) {
 	}
 }
 
-// TestAdminUsageModels_Limit checks the limit truncates AFTER ranking, so
-// a limit of 1 returns the single busiest model, not an arbitrary one.
+// The limit truncates after ranking.
 func TestAdminUsageModels_Limit(t *testing.T) {
 	t.Parallel()
 	cfg := newAdminTestConfig()
@@ -2419,7 +2137,6 @@ func TestAdminUsageModels_Limit(t *testing.T) {
 	}
 }
 
-// TestAdminUsageModels_ValidatesParameters covers every 400 path.
 func TestAdminUsageModels_ValidatesParameters(t *testing.T) {
 	t.Parallel()
 	cfg := newAdminTestConfig()
@@ -2434,9 +2151,9 @@ func TestAdminUsageModels_ValidatesParameters(t *testing.T) {
 		{"limit negative", "?metric=cost&window=day&limit=-3"},
 		{"limit over max", "?metric=cost&window=day&limit=101"},
 		{"limit not a number", "?metric=cost&window=day&limit=lots"},
-		// item 6, v0.3 dashboard task round 2: prefix over usageModelsPrefixMaxLen.
+		// prefix over usageModelsPrefixMaxLen
 		{"prefix over max length", "?metric=cost&window=day&prefix=" + strings.Repeat("a", usageModelsPrefixMaxLen+1)},
-		// free-models feature: detail must be "1"/"true"/""/"0"/"false", nothing else.
+		// detail accepts only "1", "true", "", "0" and "false".
 		{"invalid detail", "?metric=cost&window=day&detail=yes"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -2449,10 +2166,6 @@ func TestAdminUsageModels_ValidatesParameters(t *testing.T) {
 	}
 }
 
-// TestAdminUsageModels_PrefixFiltersCatalog proves ?prefix= (item 6, v0.3
-// dashboard task round 2) narrows the ranking to catalog ids that start
-// with it, excluding a non-zero model outside the prefix rather than
-// merely deprioritizing it.
 func TestAdminUsageModels_PrefixFiltersCatalog(t *testing.T) {
 	t.Parallel()
 	cfg := newAdminTestConfig()
@@ -2484,12 +2197,7 @@ func TestAdminUsageModels_PrefixFiltersCatalog(t *testing.T) {
 	}
 }
 
-// TestAdminUsageModels_PrefixAppliesBeforeLimit proves prefix narrows the
-// catalog BEFORE limit caps it — limit truncates the FILTERED ranking's
-// own top-N, not the unfiltered ranking's top-N re-filtered afterward,
-// which would silently return fewer than limit matches (or the wrong
-// ones) whenever a higher-value id outside the prefix would otherwise
-// have consumed the limit's budget.
+// prefix narrows the catalog before limit caps it.
 func TestAdminUsageModels_PrefixAppliesBeforeLimit(t *testing.T) {
 	t.Parallel()
 	cfg := newAdminTestConfig()
@@ -2500,9 +2208,7 @@ func TestAdminUsageModels_PrefixAppliesBeforeLimit(t *testing.T) {
 
 	seedModelCounter(gw, "alpha/a-model-1", metricCost, windowDay, fixedNow, 10)
 	seedModelCounter(gw, "alpha/a-model-2", metricCost, windowDay, fixedNow, 50)
-	// zeta/z-model is the GLOBAL busiest model — with limit=1 and no
-	// prefix it would be the only entry returned (TestAdminUsageModels_
-	// Limit's own case). With prefix=alpha/, it must never appear.
+	// zeta/z-model is the busiest overall and must not appear under prefix=alpha/.
 	seedModelCounter(gw, "zeta/z-model", metricCost, windowDay, fixedNow, 999)
 
 	rec := httptest.NewRecorder()
@@ -2519,9 +2225,6 @@ func TestAdminUsageModels_PrefixAppliesBeforeLimit(t *testing.T) {
 	}
 }
 
-// TestAdminUsageModels_PrefixEmptyMatchesEverything proves an absent (or
-// empty) ?prefix= behaves exactly as before the parameter existed — the
-// pre-item-6 unfiltered ranking, not an empty result.
 func TestAdminUsageModels_PrefixEmptyMatchesEverything(t *testing.T) {
 	t.Parallel()
 	cfg := newAdminTestConfig()
@@ -2547,8 +2250,7 @@ func TestAdminUsageModels_PrefixEmptyMatchesEverything(t *testing.T) {
 	}
 }
 
-// TestAdminUsageModels_StoreDownIs503 pins the rule the whole feature rests
-// on: an unreachable store must never render as "no model was used".
+// An unreachable store must never render as "no model was used".
 func TestAdminUsageModels_StoreDownIs503(t *testing.T) {
 	t.Parallel()
 	cfg := newAdminTestConfig()
@@ -2562,11 +2264,9 @@ func TestAdminUsageModels_StoreDownIs503(t *testing.T) {
 	}
 }
 
-// --- usage/models: span (F2, v0.3 dashboard task) ---
+// --- usage/models: span ---
 
-// TestAdminUsageModels_SpanDefaultIsCurrentBucket proves an absent
-// ?span= behaves exactly as before span existed: only today's own bucket
-// counts, and the response echoes Span=1.
+// Without ?span= only today's bucket counts, and the response echoes Span=1.
 func TestAdminUsageModels_SpanDefaultIsCurrentBucket(t *testing.T) {
 	t.Parallel()
 	cfg := newAdminTestConfig()
@@ -2596,9 +2296,6 @@ func TestAdminUsageModels_SpanDefaultIsCurrentBucket(t *testing.T) {
 	}
 }
 
-// TestAdminUsageModels_SpanSumsPastBuckets proves ?span=N actually sums
-// N buckets ending at now, using the SAME seeded-yesterday traffic
-// TestAdminUsageModels_SpanDefaultIsCurrentBucket proved span=1 excludes.
 func TestAdminUsageModels_SpanSumsPastBuckets(t *testing.T) {
 	t.Parallel()
 	cfg := newAdminTestConfig()
@@ -2627,9 +2324,7 @@ func TestAdminUsageModels_SpanSumsPastBuckets(t *testing.T) {
 	}
 }
 
-// TestAdminUsageModels_SpanBounds covers the validation range: 0 and
-// window's max+1 are both 400, a non-integer is 400, and window's own
-// max (historyMaxSpan) is accepted.
+// 0, the window's max+1 and a non-integer are 400. historyMaxSpan is accepted.
 func TestAdminUsageModels_SpanBounds(t *testing.T) {
 	t.Parallel()
 	cfg := newAdminTestConfig()
@@ -2664,7 +2359,6 @@ func TestAdminUsageModels_SpanBounds(t *testing.T) {
 	}
 }
 
-// TestAdminUsageModels_Offset pins that offset=1 ranks the previous day's bucket and echoes the offset.
 func TestAdminUsageModels_Offset(t *testing.T) {
 	t.Parallel()
 	cfg := newAdminTestConfig()
@@ -2693,8 +2387,7 @@ func TestAdminUsageModels_Offset(t *testing.T) {
 	}
 }
 
-// TestAdminUsageModels_OffsetOutOfRangeIs400 pins the "0..historyMaxSpan-span"
-// bound (parseStatsOffset, stats_read.go).
+// offset is bounded to 0..historyMaxSpan-span (parseStatsOffset).
 func TestAdminUsageModels_OffsetOutOfRangeIs400(t *testing.T) {
 	t.Parallel()
 	cfg := newAdminTestConfig()
@@ -2722,8 +2415,7 @@ func TestAdminUsageModels_OffsetOutOfRangeIs400(t *testing.T) {
 	}
 }
 
-// TestAdminUsageModels_Detail_OffsetAndCacheExtras pins the detail=1 fields; the cache fields appear only
-// when the response cache is configured.
+// The cache fields appear only when the response cache is configured.
 func TestAdminUsageModels_Detail_OffsetAndCacheExtras(t *testing.T) {
 	t.Parallel()
 	cfg := newAdminTestConfig()
@@ -2754,8 +2446,7 @@ func TestAdminUsageModels_Detail_OffsetAndCacheExtras(t *testing.T) {
 	if row.PriceSource == "" {
 		t.Error("PriceSource = \"\", want populated in detail mode")
 	}
-	// Without a cache chit/csave stay nil, but r402 does not depend on the cache and must always be present in
-	// detail mode.
+	// r402 does not depend on the cache.
 	if row.CacheHits != nil || row.CacheSavedMicroUSD != nil {
 		t.Errorf("cache extras = (%v, %v), want both nil (cache not configured)", row.CacheHits, row.CacheSavedMicroUSD)
 	}
@@ -2764,21 +2455,9 @@ func TestAdminUsageModels_Detail_OffsetAndCacheExtras(t *testing.T) {
 	}
 }
 
-// TestAdminUsageModelsDetail_R402AndCacheExtras_WindowAware is P2 (admin
-// dashboard redesign verify round): r402 is read over the SAME window the
-// caller asked for whenever r402 actually has a bucket there (accountWith's
-// own recordUnpriced402 writes a model's r402 at BOTH hour and day,
-// limits.go) — never forced to day regardless of the caller's window, and
-// never gated on cache configuration at all (unrelated feature). chit/
-// csave stay day-bucket-only (recordCacheHit never writes an hour bucket
-// for a model): window=day and window=month (converted to the exact
-// covering day buckets, monthRangeToDayBuckets) both report them; window=
-// hour omits both fields entirely rather than over-counting from whole
-// days outside the requested range.
-//
-// The hour and day r402 buckets are seeded with DIFFERENT values
-// specifically so reading the wrong window is caught immediately, not
-// masked by both windows happening to agree.
+// detail mode reads r402 over the requested window (limits.go writes it at hour and day), with or
+// without a cache. chit and csave have day buckets only, so window=hour omits them. The hour and day
+// r402 seeds differ, to catch a read of the wrong window.
 func TestAdminUsageModelsDetail_R402AndCacheExtras_WindowAware(t *testing.T) {
 	t.Parallel()
 	fixedNow := time.Date(2026, 9, 23, 10, 0, 0, 0, time.UTC)
@@ -2848,9 +2527,7 @@ func TestAdminUsageModelsDetail_R402AndCacheExtras_WindowAware(t *testing.T) {
 	}
 }
 
-// TestAdminUsageModels_SpanStoreDownIs503 is TestAdminUsageModels_StoreDownIs503's
-// own span-path counterpart: an unreachable store must answer 503 through
-// chunkedModelSpanTotals too, not just modelTotals' own span=1 path.
+// The span path must also answer 503 when the store is down.
 func TestAdminUsageModels_SpanStoreDownIs503(t *testing.T) {
 	t.Parallel()
 	cfg := newAdminTestConfig()
@@ -2864,14 +2541,8 @@ func TestAdminUsageModels_SpanStoreDownIs503(t *testing.T) {
 	}
 }
 
-// TestChunkedModelSpanTotals_SplitsIntoMultipleRoundTrips is F2 (v0.3
-// dashboard task): a span-multiplied catalog read stays chunked to at
-// most usageModelsChunkKeys keys per storeGetMulti round trip, mirroring
-// TestChunkedCurrentUsage_SplitsIntoMultipleRoundTrips' own multi-round-
-// trip discipline (above), sized for span instead of the fixed
-// usageKeysPerScope stride. wantCalls is derived from the SAME
-// perChunk/ceil-division formula chunkedModelSpanTotals itself applies,
-// so this asserts the real chunk boundary, not a hand-picked number.
+// A span read is chunked to at most usageModelsChunkKeys keys per getMulti call. wantCalls uses the
+// production chunk formula.
 func TestChunkedModelSpanTotals_SplitsIntoMultipleRoundTrips(t *testing.T) {
 	t.Parallel()
 	fixedNow := time.Date(2026, 9, 23, 10, 0, 0, 0, time.UTC)
@@ -2882,8 +2553,7 @@ func TestChunkedModelSpanTotals_SplitsIntoMultipleRoundTrips(t *testing.T) {
 	ids := make([]string, n)
 	for i := 0; i < n; i++ {
 		ids[i] = fmt.Sprintf("provider/model-%d", i)
-		// Only today's own bucket is seeded, so each id's span sum is
-		// exactly its own index i — a direct probe of ordering.
+		// Seed only today's bucket with index i, so each span sum shows the order.
 		store.values[windowKey(kindModel, ids[i], metricReq, windowDay, fixedNow)] = int64(i)
 	}
 
@@ -2913,14 +2583,7 @@ func TestChunkedModelSpanTotals_SplitsIntoMultipleRoundTrips(t *testing.T) {
 	}
 }
 
-// TestChunkedModelSpanTotalsMulti_SplitsIntoMultipleRoundTrips is
-// TestChunkedModelSpanTotals_SplitsIntoMultipleRoundTrips' own detail=1
-// counterpart (free-models feature): a span- AND metrics-multiplied
-// catalog read still stays chunked to at most usageModelsChunkKeys keys
-// per storeGetMulti round trip. wantCalls is derived from the SAME
-// perChunk/ceil-division formula chunkedModelSpanTotalsMulti itself
-// applies (span*len(metrics) per id instead of span alone), so this
-// asserts the real chunk boundary, not a hand-picked number.
+// As above, for several metrics per id: the chunk stride is span*len(metrics).
 func TestChunkedModelSpanTotalsMulti_SplitsIntoMultipleRoundTrips(t *testing.T) {
 	t.Parallel()
 	fixedNow := time.Date(2026, 9, 23, 10, 0, 0, 0, time.UTC)
@@ -2932,9 +2595,7 @@ func TestChunkedModelSpanTotalsMulti_SplitsIntoMultipleRoundTrips(t *testing.T) 
 	ids := make([]string, n)
 	for i := 0; i < n; i++ {
 		ids[i] = fmt.Sprintf("provider/model-%d", i)
-		// Only the req metric's current bucket is seeded, and only with
-		// this id's own index — a direct probe of per-metric, per-id
-		// positional ordering across the chunk boundary.
+		// Seed only the req metric with the id's index, to check position across the chunk boundary.
 		store.values[windowKey(kindModel, ids[i], metricReq, windowDay, fixedNow)] = int64(i)
 	}
 
@@ -2965,7 +2626,7 @@ func TestChunkedModelSpanTotalsMulti_SplitsIntoMultipleRoundTrips(t *testing.T) 
 	if got[0][n-1] != int64(n-1) {
 		t.Errorf("got[0][%d] = %d, want %d", n-1, got[0][n-1], n-1)
 	}
-	// Every other metric was never seeded, so its span sum must be 0.
+	// Unseeded metrics must sum to 0.
 	for m := 1; m < len(metrics); m++ {
 		if got[m][0] != 0 {
 			t.Errorf("got[%d][0] = %d, want 0 (metric %q was never seeded)", m, got[m][0], metrics[m])
@@ -2973,12 +2634,9 @@ func TestChunkedModelSpanTotalsMulti_SplitsIntoMultipleRoundTrips(t *testing.T) 
 	}
 }
 
-// --- usage/models: detail=1 (free-models feature) ---
+// --- usage/models: detail=1 ---
 
-// TestAdminUsageModels_Detail_OffKeepsLegacyByteShape proves detail=0,
-// detail=false and an absent detail parameter all produce the exact same
-// bytes — the endpoint's contract before this feature existed — and that
-// none of the detail-only JSON keys ever appear in that shape.
+// detail=0, detail=false and no detail parameter give identical bytes, without any detail-only key.
 func TestAdminUsageModels_Detail_OffKeepsLegacyByteShape(t *testing.T) {
 	t.Parallel()
 	cfg := newAdminTestConfig()
@@ -3012,11 +2670,8 @@ func TestAdminUsageModels_Detail_OffKeepsLegacyByteShape(t *testing.T) {
 	}
 }
 
-// TestAdminUsageModels_Detail_FreeModel_ZeroMetricStillIncluded_ViaModelMeta
-// proves the problem this feature exists to fix: a free model with real
-// request traffic but zero cost is invisible to the non-detail path
-// (metric=cost drops any zero total) and visible, at Value=0, with
-// Free=true, once detail=1 is set.
+// A free model with requests and zero cost is dropped without detail, and listed with Value=0 and
+// Free=true with detail=1.
 func TestAdminUsageModels_Detail_FreeModel_ZeroMetricStillIncluded_ViaModelMeta(t *testing.T) {
 	t.Parallel()
 	cfg := newAdminTestConfig()
@@ -3059,10 +2714,7 @@ func TestAdminUsageModels_Detail_FreeModel_ZeroMetricStillIncluded_ViaModelMeta(
 	}
 }
 
-// TestAdminUsageModels_Detail_FreeViaZeroPriceOverride proves Free also
-// follows from a KNOWN price of exactly 0 (a Pricing override, here),
-// with no modelMeta entry involved at all — the plan's second free
-// condition, distinct from modelMetaFree.
+// A known price of exactly 0 also makes a model free, without modelMeta.
 func TestAdminUsageModels_Detail_FreeViaZeroPriceOverride(t *testing.T) {
 	t.Parallel()
 	cfg := newAdminTestConfig()
@@ -3092,11 +2744,7 @@ func TestAdminUsageModels_Detail_FreeViaZeroPriceOverride(t *testing.T) {
 	}
 }
 
-// TestAdminUsageModels_Detail_SortTieBreaksOnRequestsThenID proves the
-// detail=1 sort order: value desc, THEN requests desc, THEN id asc. All
-// three seeded models tie on cost (0); zeta/z-model's higher request
-// count must rank it first despite "z" sorting after "a", and the
-// remaining tie between the two alpha models falls through to id asc.
+// detail=1 sorts by value desc, requests desc, then id asc.
 func TestAdminUsageModels_Detail_SortTieBreaksOnRequestsThenID(t *testing.T) {
 	t.Parallel()
 	cfg := newAdminTestConfig()
@@ -3128,15 +2776,10 @@ func TestAdminUsageModels_Detail_SortTieBreaksOnRequestsThenID(t *testing.T) {
 	}
 }
 
-// --- usage: rejectionsPerDay (F4, v0.3 dashboard task) ---
+// --- usage: rejectionsPerDay ---
 
-// TestAdminUsage_RejectionsPerDayField proves rejectionsPerDay is
-// fleet-wide: a rejection recorded by one replica's own limiter (sharing
-// the same underlying counterStore) is visible through GET
-// /admin/api/usage served by a DIFFERENT limiter/replica reading the
-// identical store — the rej:day key checkAndCount/settleRejection write
-// to depends only on (kind, id), never on which *limiter instance wrote
-// it.
+// rejectionsPerDay is fleet-wide: the key depends only on (kind, id), so a rejection from one
+// replica's limiter is visible to another on the same store.
 func TestAdminUsage_RejectionsPerDayField(t *testing.T) {
 	t.Parallel()
 	fixedNow := time.Date(2026, 9, 23, 9, 0, 0, 0, time.UTC)
@@ -3184,8 +2827,7 @@ func TestAdminUsage_RejectionsPerDayField(t *testing.T) {
 	}
 }
 
-// TestAdminUsage_LastSeen pins that lastSeen is the stored unix seconds, and that 0 (never) is omitted from
-// the JSON.
+// lastSeen is unix seconds, and 0 (never) is omitted.
 func TestAdminUsage_LastSeen(t *testing.T) {
 	t.Parallel()
 	fixedNow := time.Date(2026, 9, 23, 9, 0, 0, 0, time.UTC)
@@ -3224,10 +2866,7 @@ func TestAdminUsage_LastSeen(t *testing.T) {
 	}
 }
 
-// TestAdminUsage_ChunkScopesLoweredForLastSeenKey pins adminUsageChunkScopes
-// == 160 (lowered from 200 when usageKeysPerScope grew to 10 for
-// lastSeen) — a hand-picked constant a future edit could silently drift
-// without a test catching it.
+// Pins adminUsageChunkScopes, so that chunkScopes*usageKeysPerScope stays at most 1600.
 func TestAdminUsage_ChunkScopesLoweredForLastSeenKey(t *testing.T) {
 	t.Parallel()
 	if adminUsageChunkScopes != 123 {
@@ -3238,12 +2877,9 @@ func TestAdminUsage_ChunkScopesLoweredForLastSeenKey(t *testing.T) {
 	}
 }
 
-// --- overview: replica/instance/warnings (F4/F9/F10, v0.3 dashboard task) ---
+// --- overview: replica, instance, warnings ---
 
-// TestAdminOverview_Replica proves the overview response carries a
-// non-empty Replica identical to g.replica, Instance echoing the
-// middleware instance name New(...) was given, and a never-nil Warnings
-// slice.
+// Replica and Instance identify the server, and Warnings is never nil.
 func TestAdminOverview_Replica(t *testing.T) {
 	t.Parallel()
 	cfg := newAdminTestConfig()
@@ -3274,9 +2910,6 @@ func TestAdminOverview_Replica(t *testing.T) {
 
 // --- usage/history: the model scope ---
 
-// TestAdminUsageHistory_ModelScope drives a model through the SAME history
-// endpoint the user/group scopes use, which is the point of keying model
-// usage as an ordinary scope kind.
 func TestAdminUsageHistory_ModelScope(t *testing.T) {
 	t.Parallel()
 	cfg := newAdminTestConfig()
@@ -3301,8 +2934,7 @@ func TestAdminUsageHistory_ModelScope(t *testing.T) {
 	}
 }
 
-// TestAdminUsageHistory_UnknownModelIs404 keeps the model scope honest: an
-// id outside the live catalog is not a silently-empty series.
+// An id outside the live catalog is 404, not an empty series.
 func TestAdminUsageHistory_UnknownModelIs404(t *testing.T) {
 	t.Parallel()
 	cfg := newAdminTestConfig()
@@ -3316,9 +2948,7 @@ func TestAdminUsageHistory_UnknownModelIs404(t *testing.T) {
 	}
 }
 
-// TestParseHistoryScope_ModelIDKeepsLaterSeparators guards the id shapes a
-// real catalog contains: a "/" always, and sometimes a ":" (an upstream
-// ":free" suffix). Only the FIRST colon separates kind from id.
+// Model ids contain "/" and sometimes ":" (":free"), so only the first colon separates kind from id.
 func TestParseHistoryScope_ModelIDKeepsLaterSeparators(t *testing.T) {
 	t.Parallel()
 	kind, id, ok := parseHistoryScope("model:openrouter/some-model:free")
@@ -3327,12 +2957,10 @@ func TestParseHistoryScope_ModelIDKeepsLaterSeparators(t *testing.T) {
 	}
 }
 
-// --- feat/target-health: GET /admin/api/targets "health" field ---
+// --- targets: the "health" field ---
 
-// TestAdminTargets_Health_NeverObserved_UnknownWithOmittedFields proves
-// the exact JSON contract for a target this tracker has never observed:
-// "state":"unknown", consecutiveFailures present as 0, and every other
-// health field (lastCheck/lastError/latencyMs/source) omitted entirely.
+// A never-observed target has state "unknown" and consecutiveFailures 0, and omits the other health
+// fields.
 func TestAdminTargets_Health_NeverObserved_UnknownWithOmittedFields(t *testing.T) {
 	t.Parallel()
 	cfg := newAdminTestConfig()
@@ -3350,13 +2978,8 @@ func TestAdminTargets_Health_NeverObserved_UnknownWithOmittedFields(t *testing.T
 	}
 }
 
-// TestAdminTargets_Health_NeverSucceeded_UnknownWithFieldsPresent proves
-// F4's second "unknown" case: a target that HAS been observed, but never
-// once succeeded, and is still below failureThreshold, reads "unknown" —
-// yet carries every other health field, unlike a target this tracker has
-// never observed at all (the test above). The omit-when-unknown rule
-// applies only to a NEVER-OBSERVED entry, not to "unknown because never
-// succeeded yet".
+// An observed target that never succeeded and is below failureThreshold is "unknown" but has all
+// health fields.
 func TestAdminTargets_Health_NeverSucceeded_UnknownWithFieldsPresent(t *testing.T) {
 	t.Parallel()
 	cfg := newAdminTestConfig()
@@ -3395,9 +3018,6 @@ func TestAdminTargets_Health_NeverSucceeded_UnknownWithFieldsPresent(t *testing.
 	}
 }
 
-// TestAdminTargets_Health_Recorded_AllFieldsPresent proves a target with
-// at least one recorded observation carries every health field, and that
-// state/source/consecutiveFailures reflect the tracker exactly.
 func TestAdminTargets_Health_Recorded_AllFieldsPresent(t *testing.T) {
 	t.Parallel()
 	cfg := newAdminTestConfig()
@@ -3442,8 +3062,6 @@ func TestAdminTargets_Health_Recorded_AllFieldsPresent(t *testing.T) {
 	}
 }
 
-// TestAdminTargets_Health_Unhealthy_LastErrorPresent proves an unhealthy
-// target's lastError is populated and non-empty.
 func TestAdminTargets_Health_Unhealthy_LastErrorPresent(t *testing.T) {
 	t.Parallel()
 	cfg := newAdminTestConfig()
@@ -3474,8 +3092,6 @@ func TestAdminTargets_Health_Unhealthy_LastErrorPresent(t *testing.T) {
 	}
 }
 
-// TestAdminTargets_Health_AgentUsesAgentKind proves an agent row's health
-// is read under targetKindAgent, not the mcp kind.
 func TestAdminTargets_Health_AgentUsesAgentKind(t *testing.T) {
 	t.Parallel()
 	cfg := newAdminTestConfig()
@@ -3498,12 +3114,7 @@ func TestAdminTargets_Health_AgentUsesAgentKind(t *testing.T) {
 	}
 }
 
-// TestAdminTargets_Health_LastError_ScrubsTargetCredentials proves F1 end
-// to end: a target URL configured with an embedded credential never
-// reaches GET /admin/api/targets through lastError, even though the
-// recorded probe error text embeds the exact configured URL — mirroring
-// the credential scrub sanitizeBaseURL already applies to the sibling
-// "url" field.
+// lastError must scrub a credential that the probe error copies from the target URL.
 func TestAdminTargets_Health_LastError_ScrubsTargetCredentials(t *testing.T) {
 	t.Parallel()
 	rawURL := "https://svc.internal/mcp?api-key=SECRETVALUE"
@@ -3532,15 +3143,11 @@ func TestAdminTargets_Health_LastError_ScrubsTargetCredentials(t *testing.T) {
 	}
 }
 
-// TestAdminTargets_Health_LastError_ScrubsPasswordMaskedURL: net/http masks a URL password as "***" in its
-// error, so the raw URL never matches verbatim, yet the password and the api-key query value must still be
-// scrubbed. Uses a real Do error against 127.0.0.1:1, which nothing listens on.
+// net/http masks a URL password as "***", so the raw URL does not match verbatim. The password and the
+// api-key value must still be scrubbed.
 func TestAdminTargets_Health_LastError_ScrubsPasswordMaskedURL(t *testing.T) {
 	t.Parallel()
-	// The parts stay separate in the source deliberately: a whole URL literal
-	// carrying userinfo credentials trips this repository's own pre-commit
-	// secret scan, and this fixture exists to prove exactly such a URL never
-	// reaches lastError. See the same note in target_health_test.go.
+	// The URL is assembled from parts: a literal with userinfo trips the pre-commit secret scan.
 	const secretPart = "sup3rsecret"
 	rawURL := "http://user:" + secretPart + "@127.0.0.1:1/mcp?api-key=SECRETVALUE"
 	cfg := newAdminTestConfig()
