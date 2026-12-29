@@ -316,9 +316,9 @@ type RetryConfig struct {
 	Enabled  bool `json:"enabled,omitempty"`
 }
 
-// CacheConfig configures the Redis response cache for non-streaming chat and
-// embeddings. Without config.Redis it is disabled with a warning, because
-// per-replica caches would diverge.
+// CacheConfig configures the Redis response cache for non-streaming chat,
+// messages, embeddings and rerank requests. Without config.Redis it is disabled
+// with a warning, because per-replica caches would diverge.
 type CacheConfig struct {
 	// TTL is the entry lifetime, default defaultCacheTTL.
 	TTL string `json:"ttl,omitempty"`
