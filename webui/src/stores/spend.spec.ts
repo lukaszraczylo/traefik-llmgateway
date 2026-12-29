@@ -644,7 +644,7 @@ describe('useSpendStore: pricingHealthLoaded / drilldownLoaded', () => {
     expect(spend.pricingHealthLoaded).toBe(true)
 
     // Same range again (a poll tick): must read true DURING the fetch too
-    // — a caller (PricingHealthTable) checking mid-flight must not see a
+    // — UsagePage checking mid-flight must not see a
     // skeleton flash for an unchanged selection.
     let sawLoadedDuringSameRangeRefetch: boolean | undefined
     mockedAdminFetch.mockImplementation((async () => {
