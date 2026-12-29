@@ -44,8 +44,7 @@ func TestHistogramQuantile_InterpolatesWithinBucket(t *testing.T) {
 func TestHistogramQuantile_SpansTwoBuckets(t *testing.T) {
 	t.Parallel()
 	bounds := []float64{1, 2, 3}
-	// 5 observations in (0,1], 5 in (1,2]: the p50 rank (target=5) lands
-	// exactly at the boundary between the two buckets.
+	// The p50 rank is exactly on the boundary of the two buckets.
 	counts := []int64{5, 5, 0, 0}
 	ms, overflow := histogramQuantile(bounds, counts, 0.5)
 	if overflow {
@@ -54,7 +53,7 @@ func TestHistogramQuantile_SpansTwoBuckets(t *testing.T) {
 	if math.Abs(ms-1000) > 1e-9 {
 		t.Errorf("histogramQuantile(boundary) = %v ms, want 1000", ms)
 	}
-	// p90: target=9, cum after bucket0=5, falls in bucket1 (1,2], frac=(9-5)/5=0.8
+	// p90: target 9 falls in (1,2], with fraction (9-5)/5.
 	p90, overflow := histogramQuantile(bounds, counts, 0.9)
 	if overflow {
 		t.Fatal("overflow = true, want false")
@@ -171,11 +170,8 @@ func TestAdminPerformance_TooManyIDsIs400(t *testing.T) {
 	}
 }
 
-// TestAdminPerformance_AttemptsAlwaysLatencyGated seeds provider attempt/
-// fail counters (always-on) and latency buckets (opt-in), then confirms:
-// with stats.latency OFF, Attempts/Failures are populated but every
-// latency field stays zero/nil and LatencyEnabled is false; with it ON,
-// the percentile fields populate too.
+// TestAdminPerformance_AttemptsAlwaysLatencyGated: attempts and failures are always filled, latency fields only
+// with stats.latency.
 func TestAdminPerformance_AttemptsAlwaysLatencyGated(t *testing.T) {
 	t.Parallel()
 	fixedNow := time.Date(2026, 9, 23, 10, 0, 0, 0, time.UTC)
@@ -245,9 +241,7 @@ func TestAdminPerformance_AttemptsAlwaysLatencyGated(t *testing.T) {
 	}
 }
 
-// TestAdminPerformance_ModelKindHasNoTimeoutsFailovers pins that
-// kind=model rows never populate Timeouts/Failovers (plan §1.2: no
-// per-model scope tracks either).
+// TestAdminPerformance_ModelKindHasNoTimeoutsFailovers: no per-model counter tracks either.
 func TestAdminPerformance_ModelKindHasNoTimeoutsFailovers(t *testing.T) {
 	t.Parallel()
 	fixedNow := time.Date(2026, 9, 23, 10, 0, 0, 0, time.UTC)
@@ -279,8 +273,7 @@ func TestAdminPerformance_ModelKindHasNoTimeoutsFailovers(t *testing.T) {
 	}
 }
 
-// TestAdminPerformance_DefaultProviderIDsAreAllConfigured pins the
-// "provider default = all configured" rule (plan §1.3(vi)).
+// TestAdminPerformance_DefaultProviderIDsAreAllConfigured: without ids, all configured providers are reported.
 func TestAdminPerformance_DefaultProviderIDsAreAllConfigured(t *testing.T) {
 	t.Parallel()
 	cfg := newAdminTestConfig()
@@ -300,9 +293,7 @@ func TestAdminPerformance_DefaultProviderIDsAreAllConfigured(t *testing.T) {
 	}
 }
 
-// TestAdminPerformance_SeriesModeBucketPerPoint pins series=1's shape:
-// Points has exactly `span` entries, one per bucket, ID set to the
-// bucket label, Rows left empty.
+// TestAdminPerformance_SeriesModeBucketPerPoint: series=1 gives span points labelled by bucket and no rows.
 func TestAdminPerformance_SeriesModeBucketPerPoint(t *testing.T) {
 	t.Parallel()
 	fixedNow := time.Date(2026, 9, 23, 10, 0, 0, 0, time.UTC)
@@ -338,10 +329,7 @@ func TestAdminPerformance_SeriesModeBucketPerPoint(t *testing.T) {
 		t.Errorf("Points attempts = [%d, %d], want [9, 5] (oldest first)", got.Points[0].Attempts, got.Points[1].Attempts)
 	}
 
-	// "rows" must always be present in the raw JSON, never omitted/null,
-	// even in series=1 mode where it is semantically empty — a client
-	// that always does `for (const r of resp.rows)` without a null check
-	// must never see this one field be the exception.
+	// "rows" must be [] and never null or absent, so that a client can always iterate it.
 	if !strings.Contains(rec.Body.String(), `"rows":[]`) {
 		t.Errorf("series=1 response body does not contain a non-null empty \"rows\":[] field: %s", rec.Body.String())
 	}
@@ -490,9 +478,7 @@ func TestAdminUsageSeries_TooManyScopesIs400(t *testing.T) {
 	}
 }
 
-// TestAdminUsageSeries_UnknownScopeSkippedNotFailed pins the "skip,
-// don't fail the whole request" contract for an unrecognized scope id
-// (parseSeriesScope ok but no matching user/group/model/provider).
+// TestAdminUsageSeries_UnknownScopeSkippedNotFailed: a well-formed scope with no matching entry is skipped.
 func TestAdminUsageSeries_UnknownScopeSkippedNotFailed(t *testing.T) {
 	t.Parallel()
 	cfg := newAdminTestConfig()
@@ -515,10 +501,7 @@ func TestAdminUsageSeries_UnknownScopeSkippedNotFailed(t *testing.T) {
 	}
 }
 
-// TestAdminUsageSeries_BucketAlignmentWithOffset seeds two adjacent day
-// buckets with distinct known values and asserts an offset=1 request
-// reads the OLDER bucket, not the current one — the core offset
-// contract every stats_read.go endpoint shares.
+// TestAdminUsageSeries_BucketAlignmentWithOffset: offset=1 reads the older day bucket.
 func TestAdminUsageSeries_BucketAlignmentWithOffset(t *testing.T) {
 	t.Parallel()
 	fixedNow := time.Date(2026, 9, 23, 10, 0, 0, 0, time.UTC)
@@ -553,8 +536,6 @@ func TestAdminUsageSeries_BucketAlignmentWithOffset(t *testing.T) {
 	}
 }
 
-// TestAdminUsageSeries_StoreDownIs503 pins the 503 contract via a store
-// that always errors (fail-closed path).
 func TestAdminUsageSeries_StoreDownIs503(t *testing.T) {
 	t.Parallel()
 	cfg := newAdminTestConfig()
@@ -568,11 +549,8 @@ func TestAdminUsageSeries_StoreDownIs503(t *testing.T) {
 	}
 }
 
-// TestAdminUsageSeries_LatchedFailOpenIs503 pins the "fail-open serves
-// zeros from the fallback, but configuredStoreDown must still answer 503"
-// rule every admin stats reader in this package shares (currentUsage's
-// own doc comment, limits.go): a store that errors, with failOpen=true,
-// must NOT silently render a fail-open zero-series as real data.
+// TestAdminUsageSeries_LatchedFailOpenIs503: with failOpen true, a store error must still answer 503, not a zero
+// series from the fallback.
 func TestAdminUsageSeries_LatchedFailOpenIs503(t *testing.T) {
 	t.Parallel()
 	cfg := newAdminTestConfig()
@@ -586,9 +564,7 @@ func TestAdminUsageSeries_LatchedFailOpenIs503(t *testing.T) {
 	}
 }
 
-// TestAdminUsageSeries_ProviderAndProvmodelScopes exercises the two scope
-// kinds unique to this endpoint (parseSeriesScope/seriesScopeExists),
-// beyond what GET /admin/api/usage/history ever accepted.
+// TestAdminUsageSeries_ProviderAndProvmodelScopes: the two scope kinds that usage/history does not accept.
 func TestAdminUsageSeries_ProviderAndProvmodelScopes(t *testing.T) {
 	t.Parallel()
 	cfg := newAdminTestConfig()
@@ -748,8 +724,6 @@ func TestAdminUsageTotals_UsermodelTwoPhaseRead(t *testing.T) {
 	fixedNow := time.Date(2026, 9, 23, 10, 0, 0, 0, time.UTC)
 	cfg := newAdminTestConfig()
 	cfg.Admin.Stats = &AdminStatsConfig{UserModel: true}
-	// Single-model catalog per provider keeps the cheap-phase scope small
-	// and the assertion unambiguous.
 	cfg.Providers["alpha"].Models = []string{"a-model-1"}
 	cfg.Providers["zeta"].Models = []string{"z-model"}
 
@@ -792,8 +766,7 @@ func TestAdminUsageTotals_UsermodelTwoPhaseRead(t *testing.T) {
 	}
 }
 
-// TestAdminUsageTotals_DropsAllZeroRows pins "Drop all-zero rows" (plan
-// §1.3(v)) for the user kind.
+// TestAdminUsageTotals_DropsAllZeroRows: for the user kind.
 func TestAdminUsageTotals_DropsAllZeroRows(t *testing.T) {
 	t.Parallel()
 	fixedNow := time.Date(2026, 9, 23, 10, 0, 0, 0, time.UTC)
@@ -823,8 +796,6 @@ func TestAdminUsageTotals_DropsAllZeroRows(t *testing.T) {
 	}
 }
 
-// TestAdminUsageTotals_StoreDownIs503 mirrors the series/models endpoints'
-// own store-failure contract.
 func TestAdminUsageTotals_StoreDownIs503(t *testing.T) {
 	t.Parallel()
 	cfg := newAdminTestConfig()
@@ -838,8 +809,7 @@ func TestAdminUsageTotals_StoreDownIs503(t *testing.T) {
 	}
 }
 
-// TestAdminUsageTotals_TargetCallerRowID pins the targetcaller row id
-// shape ("mcp/{target}/{caller}" — plan's own "mcp/fetch/alice" example).
+// TestAdminUsageTotals_TargetCallerRowID pins the row id shape "mcp/{target}/{caller}".
 func TestAdminUsageTotals_TargetCallerRowID(t *testing.T) {
 	t.Parallel()
 	fixedNow := time.Date(2026, 9, 23, 10, 0, 0, 0, time.UTC)
@@ -902,12 +872,8 @@ func TestReadSpanTotals_ChunksAtUsageModelsChunkKeys(t *testing.T) {
 		t.Fatalf("len(got) = %d, want %d", len(got), n)
 	}
 
-	// wantCalls mirrors spanTotalsMulti's own chunk-by-ID-count math
-	// (limits.go): perChunk = usageModelsChunkKeys / (span*len(metrics)),
-	// truncated, so a chunk can carry fewer than usageModelsChunkKeys keys
-	// when that division does not land evenly — chunking by whole ids,
-	// never splitting one id's own key range across two round trips, so
-	// the per-chunk key count is not always maximally packed.
+	// spanTotalsMulti chunks by whole ids, so perChunk truncates and a chunk can hold fewer than
+	// usageModelsChunkKeys keys.
 	perChunk := usageModelsChunkKeys / (len(metrics) * span)
 	wantCalls := (n + perChunk - 1) / perChunk
 	if store.getMultiCalls != wantCalls {

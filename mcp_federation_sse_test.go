@@ -11,19 +11,8 @@ import (
 
 // --- unit: mcpAcceptsSSE / mcpNegotiateFormat ---
 
-// TestMcpAcceptsSSE covers the tolerant-parsing requirements directly,
-// without spinning up a full Gateway: q-values, surrounding whitespace,
-// other media types sharing the list, case variation, a near-miss type
-// that must NOT match by substring, multiple distinct "Accept:" header
-// lines, and the no-header/empty case.
-//
-// MUTATION VERIFIED: temporarily changing the match to
-// strings.Contains(strings.ToLower(header), "text/event-stream") (a
-// naive whole-header substring check, the exact anti-pattern this
-// function's own doc comment warns against) made the near-miss case
-// below ("application/x-text/event-stream-foo" must NOT match) fail,
-// since that string DOES contain "text/event-stream" as a substring.
-// Reverted before committing.
+// TestMcpAcceptsSSE: Accept parsing handles q-values, lists, case and several header lines, and must not match
+// "text/event-stream" as a substring of another type.
 func TestMcpAcceptsSSE(t *testing.T) {
 	cases := []struct {
 		name    string
@@ -88,23 +77,10 @@ func TestMcpNegotiateFormat_StarStar_YieldsJSON(t *testing.T) {
 	}
 }
 
-// --- baseline: default framing is byte-identical to today's plain JSON ---
+// --- default framing: exact JSON bytes ---
 //
-// These literal bytes were captured by running the CURRENT (pre-SSE-
-// negotiation) handleMCPFederated against these exact requests before
-// this file's own SSE-negotiation source changes existed, then pinned
-// here verbatim ("assert against the actual current bytes", not merely
-// against a re-parsed structural equivalent). Any change to the JSON
-// path's byte output — reordering the envelope's fields, adding or
-// dropping the trailing newline json.NewEncoder writes, a different
-// Content-Type, or accidentally routing the JSON branch through the SSE
-// writer — fails this test.
-//
-// MUTATION VERIFIED: temporarily forcing writeJSONRPCEnvelope's format
-// check to `if true` (always taking the SSE branch, even for a plain
-// mcpResponseJSON request) made every case below fail, since
-// Content-Type became "text/event-stream" and the body gained a
-// "data: " prefix and blank-line terminator. Reverted before committing.
+// The literals pin the envelope field order, the trailing newline of json.Encoder and the Content-Type of the
+// non-SSE path.
 func TestHandleMCPFederated_DefaultFraming_ByteIdenticalToBaseline(t *testing.T) {
 	cases := []struct {
 		name      string
@@ -202,20 +178,11 @@ func TestHandleMCPFederated_DefaultFraming_ByteIdenticalToBaseline(t *testing.T)
 	}
 }
 
-// --- SSE: explicit request gets SSE framing, with a correct terminator ---
+// --- SSE: an explicit request gets SSE framing with its terminator ---
 
-// TestHandleMCPFederated_ProductionRepro_ToolsListAcceptEventStream is
-// the literal reproduction from the incident report: a tools/list call
-// carrying the client's own "Accept: application/json, text/event-stream"
-// header must come back as SSE framing with a parseable "data:" line —
-// not the plain JSON body that made the real client fail with "no data
-// line in SSE response".
-//
-// MUTATION VERIFIED: reverting handleMCPFederated to call
-// writeJSONRPCResult with a hardcoded mcpResponseJSON (ignoring the
-// negotiated format entirely — the bug this whole change fixes) made
-// this test fail: Content-Type stayed "application/json" and the body
-// had no "data:" line. Reverted before committing.
+// TestHandleMCPFederated_ProductionRepro_ToolsListAcceptEventStream: "Accept: application/json,
+// text/event-stream" must get SSE. A plain JSON reply made a real client fail with "no data line in SSE
+// response".
 func TestHandleMCPFederated_ProductionRepro_ToolsListAcceptEventStream(t *testing.T) {
 	alpha := newMockJSONRPCServer(t, []mcpTool{{Name: "lookup", Description: "alpha's tool"}})
 	beta := newMockJSONRPCServer(t, []mcpTool{{Name: "search", Description: "beta's tool"}})
@@ -261,19 +228,8 @@ func TestHandleMCPFederated_ProductionRepro_ToolsListAcceptEventStream(t *testin
 	}
 }
 
-// TestHandleMCPFederated_SSEFraming_TerminatesWithBlankLine isolates the
-// exact defect class this whole change exists to fix — a missing SSE
-// event terminator — as its own assertion, independent of payload
-// content: the body must end with the blank-line terminator ("\n\n"
-// after the data line), and must contain EXACTLY one such terminator
-// (not, say, a terminator buried mid-body with trailing junk after it,
-// which would equally break a client's per-event framing).
-//
-// MUTATION VERIFIED: temporarily changing sseWriter.writeData (sse.go) to
-// append a single '\n' instead of two ("buf = append(buf, '\n')") made
-// this test fail — body no longer ended with "\n\n" — reproducing
-// exactly the missing-terminator bug class the brief warns against.
-// Reverted before committing.
+// TestHandleMCPFederated_SSEFraming_TerminatesWithBlankLine: an SSE reply ends with exactly one "\n\n", or a
+// client's event framing breaks.
 func TestHandleMCPFederated_SSEFraming_TerminatesWithBlankLine(t *testing.T) {
 	cfg := newFederationTestConfig("http://alpha.invalid", "http://beta.invalid", false)
 	h, err := New(context.Background(), http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}), cfg, "llmgw")
@@ -292,25 +248,14 @@ func TestHandleMCPFederated_SSEFraming_TerminatesWithBlankLine(t *testing.T) {
 	if !strings.HasPrefix(body, "data: ") {
 		t.Fatalf("body does not start with the \"data: \" field prefix: %q", body)
 	}
-	// Exactly one event: the terminator ("\n\n") must appear only once,
-	// at the very end — a stray earlier one would split this into two
-	// (or more) malformed events instead of the single one intended.
+	// A second terminator would split the reply into two events.
 	if n := strings.Count(body, "\n\n"); n != 1 {
 		t.Errorf("body contains %d blank-line terminators, want exactly 1: %q", n, body)
 	}
 }
 
-// TestHandleMCPFederated_ErrorResponses_HonourNegotiatedSSEFraming
-// covers the brief's explicit requirement: "A client that asked for SSE
-// must not get a JSON error it cannot parse." Both a locally-produced
-// error (parse error, before any backend is ever contacted) and one
-// produced deeper in tools/call's own resolution logic get the same SSE
-// treatment as a success response.
-//
-// MUTATION VERIFIED: temporarily hardcoding format = mcpResponseJSON at
-// the top of writeJSONRPCErrorResponse (ignoring its own parameter) made
-// both cases below fail — Content-Type stayed "application/json".
-// Reverted before committing.
+// TestHandleMCPFederated_ErrorResponses_HonourNegotiatedSSEFraming: a client that asked for SSE gets errors as
+// SSE too, or it cannot parse them.
 func TestHandleMCPFederated_ErrorResponses_HonourNegotiatedSSEFraming(t *testing.T) {
 	t.Run("parse error", func(t *testing.T) {
 		cfg := newFederationTestConfig("http://alpha.invalid", "http://beta.invalid", false)
@@ -369,17 +314,8 @@ func TestHandleMCPFederated_ErrorResponses_HonourNegotiatedSSEFraming(t *testing
 	})
 }
 
-// TestHandleMCPFederated_Notification_Returns202NoBody_EvenWithAcceptSSE
-// pins the brief's other explicit warning: a notification's 202-with-
-// no-body response must never get wrapped in an SSE frame, even when the
-// caller's Accept header asks for one.
-//
-// MUTATION VERIFIED: temporarily replacing the notifications/* branch's
-// `w.WriteHeader(http.StatusAccepted)` with
-// `writeJSONRPCResult(w, format, nil, map[string]any{})` (wrapping it
-// like every other response) made this test fail on both the status
-// code changing to 200 and the body no longer being empty. Reverted
-// before committing.
+// TestHandleMCPFederated_Notification_Returns202NoBody_EvenWithAcceptSSE: a notification's 202 is never wrapped
+// in an SSE frame.
 func TestHandleMCPFederated_Notification_Returns202NoBody_EvenWithAcceptSSE(t *testing.T) {
 	cfg := newFederationTestConfig("http://alpha.invalid", "http://beta.invalid", false)
 	h, err := New(context.Background(), http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}), cfg, "llmgw")
@@ -402,11 +338,8 @@ func TestHandleMCPFederated_Notification_Returns202NoBody_EvenWithAcceptSSE(t *t
 	}
 }
 
-// extractSingleSSEDataLine finds the (single) "data:" line in an SSE
-// body and returns its payload, reusing sse.go's own lastSSEDataLine so
-// this test exercises the same parsing logic a well-behaved reader
-// would, rather than a hand-rolled second parser that could disagree
-// with it.
+// extractSingleSSEDataLine returns the payload of the "data:" line through lastSSEDataLine, the production
+// parser.
 func extractSingleSSEDataLine(t *testing.T, body string) (string, bool) {
 	t.Helper()
 	data := lastSSEDataLine([]byte(body))

@@ -18,9 +18,7 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// captureBodyHandler wraps fn, first draining and recording the request
-// body (and, if capturedAuth is non-nil, the Authorization header) so a
-// test can assert on what the adapter actually sent upstream.
+// captureBodyHandler records the request body and, if capturedAuth is non-nil, Authorization, then calls fn.
 func captureBodyHandler(capturedBody *[]byte, capturedAuth *string, fn http.HandlerFunc) http.HandlerFunc {
 	return func(w http.ResponseWriter, r *http.Request) {
 		b, _ := io.ReadAll(r.Body)
@@ -34,8 +32,6 @@ func captureBodyHandler(capturedBody *[]byte, capturedAuth *string, fn http.Hand
 	}
 }
 
-// decodeJSONBody unmarshals b into a map for structural assertions,
-// avoiding brittleness from json.Marshal's key ordering.
 func decodeJSONBody(t *testing.T, b []byte) map[string]any {
 	t.Helper()
 	var m map[string]any
@@ -45,10 +41,8 @@ func decodeJSONBody(t *testing.T, b []byte) map[string]any {
 	return m
 }
 
-// TestOpenAIAdapter_ChatCompletion_NonStreaming proves the non-streaming
-// path copies the upstream's Content-Type, status, and body verbatim to
-// the client, extracts prompt/completion usage from the body, and sends no
-// stream_options since the request never asked to stream.
+// TestOpenAIAdapter_ChatCompletion_NonStreaming: status, Content-Type and body pass through, usage is read, and
+// no stream_options are sent.
 func TestOpenAIAdapter_ChatCompletion_NonStreaming(t *testing.T) {
 	const respBody = `{"id":"chatcmpl-1","choices":[{"message":{"role":"assistant","content":"hi"}}],"usage":{"prompt_tokens":10,"completion_tokens":20}}`
 
@@ -95,9 +89,7 @@ func TestOpenAIAdapter_ChatCompletion_NonStreaming(t *testing.T) {
 	}
 }
 
-// TestOpenAIAdapter_Embeddings proves embeddings uses the same
-// verbatim-passthrough forwarding as chatCompletion's non-streaming path,
-// against /v1/embeddings, extracting only prompt_tokens.
+// TestOpenAIAdapter_Embeddings: verbatim forwarding to /v1/embeddings, with prompt_tokens as usage.
 func TestOpenAIAdapter_Embeddings(t *testing.T) {
 	const respBody = `{"data":[{"embedding":[0.1,0.2]}],"usage":{"prompt_tokens":5}}`
 
@@ -126,9 +118,7 @@ func TestOpenAIAdapter_Embeddings(t *testing.T) {
 	}
 }
 
-// streamFrames are the four SSE data payloads a fake streaming upstream
-// emits for the tests below: three content chunks, then a final
-// choices-empty usage chunk.
+// streamFrames are three content chunks and a final usage chunk with empty choices.
 var streamFrames = []string{
 	`{"id":"1","choices":[{"index":0,"delta":{"content":"Hel"}}]}`,
 	`{"id":"1","choices":[{"index":0,"delta":{"content":"lo"}}]}`,
@@ -136,10 +126,7 @@ var streamFrames = []string{
 	`{"id":"1","choices":[],"usage":{"prompt_tokens":7,"completion_tokens":9}}`,
 }
 
-// newStreamingFakeUpstream returns an httptest.Server whose
-// /v1/chat/completions handler records the request body, then emits
-// streamFrames as SSE, flushing and sleeping 50ms between each, and
-// finally "[DONE]".
+// newStreamingFakeUpstream records the request body and streams streamFrames 50ms apart, then "[DONE]".
 func newStreamingFakeUpstream(t *testing.T, capturedBody *[]byte) *httptest.Server {
 	t.Helper()
 	return httptest.NewServer(captureBodyHandler(capturedBody, nil, func(w http.ResponseWriter, r *http.Request) {
@@ -159,12 +146,8 @@ func newStreamingFakeUpstream(t *testing.T, capturedBody *[]byte) *httptest.Serv
 	}))
 }
 
-// TestOpenAIAdapter_ChatCompletion_Streaming_ClientDidNotAskUsage proves
-// that when the client streams without setting stream_options,
-// chatCompletion injects include_usage upstream on its own, forwards only
-// the 3 content chunks plus [DONE] to the client (suppressing the
-// usage-only chunk), still captures the usage it carried, and flushes at
-// least once per forwarded event.
+// TestOpenAIAdapter_ChatCompletion_Streaming_ClientDidNotAskUsage: the gateway asks upstream for usage itself,
+// counts it, and hides the usage-only chunk from the client.
 func TestOpenAIAdapter_ChatCompletion_Streaming_ClientDidNotAskUsage(t *testing.T) {
 	var gotBody []byte
 	srv := newStreamingFakeUpstream(t, &gotBody)
@@ -204,11 +187,8 @@ func TestOpenAIAdapter_ChatCompletion_Streaming_ClientDidNotAskUsage(t *testing.
 	}
 }
 
-// TestOpenAIAdapter_ChatCompletion_Streaming_ClientAskedUsage proves that
-// when the client already set stream_options.include_usage=true itself,
-// chatCompletion preserves that value (forcing true on top of true is a
-// no-op) and forwards the usage-only chunk through to the client instead
-// of suppressing it.
+// TestOpenAIAdapter_ChatCompletion_Streaming_ClientAskedUsage: a client that asked for usage gets the usage-only
+// chunk.
 func TestOpenAIAdapter_ChatCompletion_Streaming_ClientAskedUsage(t *testing.T) {
 	var gotBody []byte
 	srv := newStreamingFakeUpstream(t, &gotBody)
@@ -253,14 +233,9 @@ func TestOpenAIAdapter_ChatCompletion_Streaming_ClientAskedUsage(t *testing.T) {
 	}
 }
 
-// TestOpenAIAdapter_ChatCompletion_Streaming_ClientSuppressesUsage proves
-// the C1 fix: a client sending stream_options.include_usage=false must not
-// be able to suppress upstream usage reporting and escape token/cost
-// budgets. chatCompletion forces include_usage=true upstream regardless,
-// still captures the resulting usage for accounting, but derives
-// clientAskedUsage from the client's own (false) value — so the usage-only
-// chunk is not forwarded to this client. It also proves the merge copies
-// the client's stream_options map instead of mutating it in place.
+// TestOpenAIAdapter_ChatCompletion_Streaming_ClientSuppressesUsage: include_usage=false from a client must not
+// escape token and cost budgets. Upstream still gets true, the client gets no usage chunk, and its
+// stream_options map is not mutated.
 func TestOpenAIAdapter_ChatCompletion_Streaming_ClientSuppressesUsage(t *testing.T) {
 	var gotBody []byte
 	srv := newStreamingFakeUpstream(t, &gotBody)
@@ -306,11 +281,8 @@ func TestOpenAIAdapter_ChatCompletion_Streaming_ClientSuppressesUsage(t *testing
 	}
 }
 
-// TestOpenAIAdapter_ChatCompletion_Streaming_UsageCapturedBeforeAbruptClose
-// proves that when the upstream sends the usage-only chunk and then the
-// connection drops (no [DONE], no clean EOF), chatCompletion still returns
-// the usage it had already captured alongside the error — a dropped
-// connection after usage arrived must not read as zero usage.
+// TestOpenAIAdapter_ChatCompletion_Streaming_UsageCapturedBeforeAbruptClose: usage received before a dropped
+// connection is returned with the error.
 func TestOpenAIAdapter_ChatCompletion_Streaming_UsageCapturedBeforeAbruptClose(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
@@ -380,13 +352,9 @@ func TestOpenAIAdapter_ChatCompletion_ContextCanceledMidStream(t *testing.T) {
 	}
 }
 
-// TestOpenAIAdapter_ChatCompletion_Streaming_UpstreamIgnoresStreamFallsBackToJSON
-// proves that when a streaming request's upstream answers with a plain
-// JSON body instead of SSE (Content-Type not text/event-stream), and sends
-// "Accept: text/event-stream" on the outgoing request, chatCompletion falls
-// back to the non-streaming passthrough — the client gets the JSON body
-// verbatim and usage is still extracted — instead of emitting an empty or
-// broken SSE stream.
+// TestOpenAIAdapter_ChatCompletion_Streaming_UpstreamIgnoresStreamFallsBackToJSON: a JSON answer to a stream
+// request is passed through with usage, not turned into an empty SSE stream. The request sends Accept:
+// text/event-stream.
 func TestOpenAIAdapter_ChatCompletion_Streaming_UpstreamIgnoresStreamFallsBackToJSON(t *testing.T) {
 	const respBody = `{"id":"chatcmpl-1","choices":[{"message":{"role":"assistant","content":"hi"}}],"usage":{"prompt_tokens":3,"completion_tokens":4}}`
 
@@ -454,10 +422,8 @@ func TestOpenAIAdapter_ChatCompletion_Streaming_CaseInsensitiveContentType(t *te
 	}
 }
 
-// TestOpenAIAdapter_ChatCompletion_Upstream429 proves a non-2xx upstream
-// response returns a *providerHTTPError carrying the status and body,
-// with nothing written to the client — the caller decides envelope vs
-// passthrough.
+// TestOpenAIAdapter_ChatCompletion_Upstream429: non-2xx returns *providerHTTPError and writes nothing, so the
+// caller picks the envelope.
 func TestOpenAIAdapter_ChatCompletion_Upstream429(t *testing.T) {
 	const errBody = `{"error":{"message":"rate limited","type":"rate_limit_error"}}`
 
@@ -494,8 +460,6 @@ func TestOpenAIAdapter_ChatCompletion_Upstream429(t *testing.T) {
 	}
 }
 
-// TestOpenAIAdapter_ListModels proves listModels parses the OpenAI
-// /v1/models "data": [{"id": ...}] fixture into a flat slice of ids.
 func TestOpenAIAdapter_ListModels(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/v1/models" {
@@ -521,14 +485,8 @@ func TestOpenAIAdapter_ListModels(t *testing.T) {
 	}
 }
 
-// TestOpenAIAdapter_FetchModelMetadata covers fetchModelMetadata (feature
-// v0.23) against an httptest fixture shaped like LM Studio's real, live
-// "/api/v0/models" response (task brief: llm/vlm models report
-// max_context_length 262144, qwen2.5-0.5b 32768, embeddings 512-8192) —
-// including the loaded_context_length-preferred-over-max_context_length
-// rule, an entry with no loaded_context_length at all, and a
-// metadataPath left unset (the default: a fast no-op, no HTTP call at
-// all).
+// TestOpenAIAdapter_FetchModelMetadata uses LM Studio's /api/v0/models shape: loaded_context_length wins over
+// max_context_length, and no metadataPath means no HTTP call.
 func TestOpenAIAdapter_FetchModelMetadata(t *testing.T) {
 	t.Run("metadataPath unset is a fast no-op", func(t *testing.T) {
 		called := false
@@ -590,9 +548,7 @@ func TestOpenAIAdapter_FetchModelMetadata(t *testing.T) {
 		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			gotPath = r.URL.Path
 			w.Header().Set("Content-Type", "application/json")
-			// Verified against vLLM 0.28 (2026-09): it reports max_model_len and
-			// neither LM Studio field, so before this dialect was read a
-			// vLLM-backed provider needed every context pinned by hand.
+			// vLLM reports max_model_len and neither LM Studio field.
 			_, _ = w.Write([]byte(`{"data":[
 				{"id":"deepseek-v4-flash-vision-exp","object":"model","max_model_len":1048576},
 				{"id":"text-embedding-qwen3-0.6b","object":"model","max_model_len":8192},
@@ -679,9 +635,7 @@ func TestOpenAIAdapter_FetchModelMetadata(t *testing.T) {
 	})
 }
 
-// TestOpenAIAdapter_Keyless proves a resolved-empty API key sends no
-// Authorization header at all, not one with an empty token — the
-// operator's own keyless gateway is a real deployment target.
+// TestOpenAIAdapter_Keyless: an empty API key sends no Authorization header at all.
 func TestOpenAIAdapter_Keyless(t *testing.T) {
 	var gotAuth string
 	sawHeader := false
@@ -708,10 +662,7 @@ func TestOpenAIAdapter_Keyless(t *testing.T) {
 	}
 }
 
-// TestBuildAdapters covers buildAdapters' config-resolution rules: secret
-// resolution and propagation, base URL defaulting and trailing-slash
-// trimming, keyless as valid (not an error), and the unknown/not-yet-
-// implemented type errors.
+// TestBuildAdapters: secrets, base URL default and trailing slash, keyless providers, and unknown types.
 func TestBuildAdapters(t *testing.T) {
 	t.Run("good: openai with literal key defaults base URL", func(t *testing.T) {
 		cfg := &Config{Providers: map[string]*ProviderConfig{
@@ -906,13 +857,8 @@ func TestBuildAdapters(t *testing.T) {
 	})
 }
 
-// TestValidateConfigName covers validateConfigName's character-set,
-// dot-only-name, and reserved-name rules, shared by buildAdapters
-// (provider names) and validateTargetURLs (mcpServers/agents names,
-// mcp_a2a_test.go) — a provider, MCP server, or agent named "v1", "mcp",
-// or "a2a" would shadow one of the gateway's own fixed top-level routes,
-// and one named "." or ".." reads as a directory-traversal segment once
-// embedded as a path segment in the gateway's own routes.
+// TestValidateConfigName: provider, MCP server and agent names must not shadow a gateway route ("v1", "mcp",
+// "a2a") or read as traversal (".", "..").
 func TestValidateConfigName(t *testing.T) {
 	tests := []struct {
 		kind    string
@@ -947,9 +893,7 @@ func TestValidateConfigName(t *testing.T) {
 	}
 }
 
-// TestBuildAdapters_RejectsReservedOrInvalidProviderName covers buildAdapters'
-// own call to validateConfigName, end to end through the map key rather than
-// validateConfigName in isolation.
+// TestBuildAdapters_RejectsReservedOrInvalidProviderName: buildAdapters validates the provider map key.
 func TestBuildAdapters_RejectsReservedOrInvalidProviderName(t *testing.T) {
 	tests := []struct {
 		name string

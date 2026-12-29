@@ -11,9 +11,7 @@ import (
 	"testing"
 )
 
-// recordingResponseWriter is a minimal http.ResponseWriter that also
-// implements http.Flusher, recording every write and flush so tests can
-// pin sseWriter's exact wire output and its one-flush-per-event contract.
+// recordingResponseWriter records every write and flush.
 type recordingResponseWriter struct {
 	header  http.Header
 	body    bytes.Buffer
@@ -29,8 +27,7 @@ func (w *recordingResponseWriter) Write(b []byte) (int, error) { return w.body.W
 func (w *recordingResponseWriter) WriteHeader(int)             {}
 func (w *recordingResponseWriter) Flush()                      { w.flushed++ }
 
-// noFlushResponseWriter is an http.ResponseWriter that deliberately does
-// NOT implement http.Flusher, proving sseWriter tolerates its absence.
+// noFlushResponseWriter deliberately has no Flush.
 type noFlushResponseWriter struct {
 	header http.Header
 	body   bytes.Buffer
@@ -44,15 +41,11 @@ func (w *noFlushResponseWriter) Header() http.Header         { return w.header }
 func (w *noFlushResponseWriter) Write(b []byte) (int, error) { return w.body.Write(b) }
 func (w *noFlushResponseWriter) WriteHeader(int)             {}
 
-// recordingFlusher counts flushes.
 type recordingFlusher struct{ flushed int }
 
 func (f *recordingFlusher) Flush() { f.flushed++ }
 
-// TestReadSSE_Fixture parses a fixture mixing a comment line, CRLF and LF
-// line endings, and a multi-line data field, and pins the exact two events
-// it must produce: multi-line data joins with "\n", and the field order in
-// the stream does not matter to the result.
+// TestReadSSE_Fixture: a comment line, mixed CRLF and LF, and multi-line data joined with "\n".
 func TestReadSSE_Fixture(t *testing.T) {
 	raw := ": keep-alive\r\n" +
 		"event: message\r\n" +
@@ -80,9 +73,6 @@ func TestReadSSE_Fixture(t *testing.T) {
 	}
 }
 
-// TestReadSSE_IDAndRetryIgnored proves "id:" and "retry:" fields are
-// recognized and dropped: they neither leak into the dispatched event nor
-// trigger a dispatch of their own.
 func TestReadSSE_IDAndRetryIgnored(t *testing.T) {
 	raw := "id: 42\n" +
 		"retry: 3000\n" +
@@ -104,8 +94,6 @@ func TestReadSSE_IDAndRetryIgnored(t *testing.T) {
 	}
 }
 
-// TestReadSSE_FinalEventFlushedAtEOF proves an event with no trailing
-// blank line before EOF still gets dispatched once, not silently dropped.
 func TestReadSSE_FinalEventFlushedAtEOF(t *testing.T) {
 	raw := "event: partial\ndata: leftover"
 
@@ -124,9 +112,6 @@ func TestReadSSE_FinalEventFlushedAtEOF(t *testing.T) {
 	}
 }
 
-// TestReadSSE_StopsOnFnError proves readSSE returns fn's error verbatim
-// (checkable with errors.Is) and stops after the first event instead of
-// continuing to parse and dispatch the rest of the stream.
 func TestReadSSE_StopsOnFnError(t *testing.T) {
 	raw := "data: first\n\ndata: second\n\n"
 	sentinel := errors.New("boom")
@@ -145,9 +130,6 @@ func TestReadSSE_StopsOnFnError(t *testing.T) {
 	}
 }
 
-// TestReadSSE_LineTooLong proves a single field line beyond
-// sseScannerMaxLineSize surfaces the scanner's own error instead of
-// growing the buffer without bound.
 func TestReadSSE_LineTooLong(t *testing.T) {
 	huge := strings.Repeat("a", sseScannerMaxLineSize+10)
 	raw := "data: " + huge + "\n\n"
@@ -158,9 +140,6 @@ func TestReadSSE_LineTooLong(t *testing.T) {
 	}
 }
 
-// TestReadSSE_BlankLinesWithoutFieldsDoNotDispatch proves blank lines and
-// comment-only content, with no "event:"/"data:" field accumulated,
-// produce zero dispatched events rather than empty ones.
 func TestReadSSE_BlankLinesWithoutFieldsDoNotDispatch(t *testing.T) {
 	raw := "\n\n: just a comment\n\n"
 
@@ -177,10 +156,8 @@ func TestReadSSE_BlankLinesWithoutFieldsDoNotDispatch(t *testing.T) {
 	}
 }
 
-// TestReadSSE_EventFieldAloneDoesNotDispatch proves an "event:" field with
-// no "data:" line does not produce a data-less event on the blank line
-// that follows it — matching the EventSource spec, which discards an
-// event whose data buffer is empty even when the event type was set.
+// TestReadSSE_EventFieldAloneDoesNotDispatch: the EventSource spec discards an event with an empty data buffer,
+// even when "event:" was set.
 func TestReadSSE_EventFieldAloneDoesNotDispatch(t *testing.T) {
 	raw := "event: ping\n\ndata: real\n\n"
 
@@ -199,10 +176,7 @@ func TestReadSSE_EventFieldAloneDoesNotDispatch(t *testing.T) {
 	}
 }
 
-// TestReadSSE_EmptyDataFieldDoesNotDispatch proves a "data:" line with no
-// value produces no event: the joined data buffer is empty, and the
-// specification discards a dispatch in that case. "data: {}" still
-// dispatches, since "{}" is a non-empty payload.
+// TestReadSSE_EmptyDataFieldDoesNotDispatch: an empty "data:" gives no event, while "data: {}" does.
 func TestReadSSE_EmptyDataFieldDoesNotDispatch(t *testing.T) {
 	cases := []struct {
 		name string
@@ -229,9 +203,7 @@ func TestReadSSE_EmptyDataFieldDoesNotDispatch(t *testing.T) {
 	}
 }
 
-// TestReadSSE_StripsLeadingBOM proves a UTF-8 byte-order mark on the
-// stream's first line does not attach to the first field name and drop
-// the first event.
+// TestReadSSE_StripsLeadingBOM: a BOM must not attach to the first field name and lose the event.
 func TestReadSSE_StripsLeadingBOM(t *testing.T) {
 	raw := string(rune(0xFEFF)) + "data: first\n\ndata: second\n\n"
 
@@ -253,7 +225,6 @@ func TestReadSSE_StripsLeadingBOM(t *testing.T) {
 	}
 }
 
-// TestReadSSE_LoneCRLineEndings: a lone "\r" ends a line.
 func TestReadSSE_LoneCRLineEndings(t *testing.T) {
 	raw := "event: message\rdata: first\r\rdata: second\r\r"
 
@@ -275,9 +246,6 @@ func TestReadSSE_LoneCRLineEndings(t *testing.T) {
 	}
 }
 
-// TestReadSSE_MixedLineTerminators proves CRLF, a lone LF, and a lone CR
-// are all recognized as terminators within the SAME stream, matching the
-// WHATWG EventSource specification's three-way definition.
 func TestReadSSE_MixedLineTerminators(t *testing.T) {
 	raw := "data: crlf\r\ndata: lf\ndata: cr\r\n\n"
 
@@ -296,11 +264,7 @@ func TestReadSSE_MixedLineTerminators(t *testing.T) {
 	}
 }
 
-// oneByteReader returns exactly one byte per Read call, forcing
-// bufio.Scanner to invoke scanSSELines with a buffer that can end
-// mid-terminator — the shape TestReadSSE_CRLFSplitAcrossReads needs to
-// prove a CRLF pair split across two underlying Read calls is never
-// misread as a lone CR followed by a spurious empty line.
+// oneByteReader returns one byte per Read, so a buffer can end in the middle of a line terminator.
 type oneByteReader struct{ s string }
 
 func (r *oneByteReader) Read(p []byte) (int, error) {
@@ -312,12 +276,8 @@ func (r *oneByteReader) Read(p []byte) (int, error) {
 	return 1, nil
 }
 
-// TestReadSSE_CRLFSplitAcrossReads proves scanSSELines' own "wait for
-// more data before deciding" branch: when a CRLF pair straddles two
-// separate underlying Read calls (the "\r" arrives alone, with the "\n"
-// only available on the NEXT Read), it must still be recognized as one
-// CRLF terminator, not a lone CR followed by an extra, spurious empty
-// data line.
+// TestReadSSE_CRLFSplitAcrossReads: scanSSELines must wait for more data after "\r", or a split CRLF becomes a
+// lone CR plus a spurious empty line.
 func TestReadSSE_CRLFSplitAcrossReads(t *testing.T) {
 	raw := "data: first\r\ndata: second\r\n\r\n"
 
@@ -356,9 +316,7 @@ func TestSSEWriter_WriteData_EncodesLoneCR(t *testing.T) {
 	}
 }
 
-// TestSSEWriter_WriteData_CRLFCollapsesToOneTerminator proves a CRLF pair
-// inside a payload produces exactly one "data:" line, not two (with a
-// spurious empty line between them) — CRLF is one terminator, never two.
+// TestSSEWriter_WriteData_CRLFCollapsesToOneTerminator: CRLF in a payload gives one "data:" line, not two.
 func TestSSEWriter_WriteData_CRLFCollapsesToOneTerminator(t *testing.T) {
 	w := newRecordingResponseWriter()
 	s := newSSEWriter(w)
@@ -396,8 +354,6 @@ func TestReadSSE_WriteData_Roundtrip_NoRawCRInjectionSurvives(t *testing.T) {
 	}
 }
 
-// TestNewSSEWriter_SetsHeaders proves newSSEWriter sets the three SSE
-// response headers on construction, before any body write.
 func TestNewSSEWriter_SetsHeaders(t *testing.T) {
 	w := newRecordingResponseWriter()
 	newSSEWriter(w)
@@ -417,8 +373,6 @@ func TestNewSSEWriter_SetsHeaders(t *testing.T) {
 	}
 }
 
-// TestSSEWriter_WriteData pins the exact wire bytes writeData produces —
-// "data: " + payload + "\n\n" — and proves it flushes once per call.
 func TestSSEWriter_WriteData(t *testing.T) {
 	w := newRecordingResponseWriter()
 	s := newSSEWriter(w)
@@ -439,8 +393,6 @@ func TestSSEWriter_WriteData(t *testing.T) {
 	}
 }
 
-// TestSSEWriter_WriteDone pins the "[DONE]" sentinel's exact wire bytes and
-// proves it flushes.
 func TestSSEWriter_WriteDone(t *testing.T) {
 	w := newRecordingResponseWriter()
 	s := newSSEWriter(w)
@@ -456,9 +408,6 @@ func TestSSEWriter_WriteDone(t *testing.T) {
 	}
 }
 
-// TestSSEWriter_ToleratesMissingFlusher proves writeData/writeDone still
-// write the correct bytes, without panicking, when the underlying
-// http.ResponseWriter does not implement http.Flusher.
 func TestSSEWriter_ToleratesMissingFlusher(t *testing.T) {
 	w := newNoFlushResponseWriter()
 	s := newSSEWriter(w)
@@ -474,8 +423,6 @@ func TestSSEWriter_ToleratesMissingFlusher(t *testing.T) {
 	}
 }
 
-// TestFlushWriter_WritesAndFlushes proves Write delegates to the wrapped
-// io.Writer and calls Flush once per Write when f is non-nil.
 func TestFlushWriter_WritesAndFlushes(t *testing.T) {
 	var buf bytes.Buffer
 	fl := &recordingFlusher{}
@@ -501,8 +448,6 @@ func TestFlushWriter_WritesAndFlushes(t *testing.T) {
 	}
 }
 
-// TestFlushWriter_NilFlusher proves Write still delegates correctly, and
-// does not panic, when f is nil.
 func TestFlushWriter_NilFlusher(t *testing.T) {
 	var buf bytes.Buffer
 	fw := &flushWriter{w: &buf}
@@ -519,10 +464,6 @@ func TestFlushWriter_NilFlusher(t *testing.T) {
 	}
 }
 
-// TestNewFlushWriter_AssertsFlusherOnce proves newFlushWriter captures
-// the http.Flusher assertion at construction: a wrapped writer that
-// implements http.Flusher gets flushed on every Write, and one that does
-// not still writes correctly, with no panic.
 func TestNewFlushWriter_AssertsFlusherOnce(t *testing.T) {
 	t.Run("flusher present", func(t *testing.T) {
 		w := newRecordingResponseWriter()
@@ -553,9 +494,8 @@ func TestNewFlushWriter_AssertsFlusherOnce(t *testing.T) {
 	})
 }
 
-// TestReadSSE_EmptyDataLinesCountTheirRetainedCost pins that an event of
-// many empty "data:" lines hits the size cap on retained cost, not just
-// payload bytes.
+// TestReadSSE_EmptyDataLinesCountTheirRetainedCost: many empty "data:" lines hit the size cap although they
+// carry no payload bytes.
 func TestReadSSE_EmptyDataLinesCountTheirRetainedCost(t *testing.T) {
 	t.Parallel()
 	maxLines := sseMaxEventBytes / sseDataLineOverhead
