@@ -10,10 +10,8 @@ import (
 	"strings"
 )
 
-// workersAIDialect is the value both ProviderConfig.EmbeddingsDialect and
-// ProviderConfig.RerankDialect take to address Cloudflare Workers AI's
-// native run endpoint, POST {baseUrl}/run/{model}. The two config keys stay
-// separate fields, so each keeps its own named constant for the same value.
+// workersAIDialect is the embeddingsDialect and rerankDialect value for
+// Cloudflare Workers AI's run endpoint, POST {baseUrl}/run/{model}.
 const workersAIDialect = "workers-ai"
 
 // embeddingsDialectWorkersAI is the ProviderConfig.EmbeddingsDialect value
@@ -120,12 +118,8 @@ type workersAIRerankResponse struct {
 	Response []workersAIRerankResult `json:"response"`
 }
 
-// rerankDocumentTexts flattens a client "documents" array — strings, or
-// objects carrying a "text" field, per the llama.cpp/vLLM/Jina/Cohere
-// convention — into the plain texts Workers AI's "contexts" array takes. A
-// document that is neither, or an object without a string "text", is a
-// client error, so it is reported as a *translateError (HTTP 400) rather
-// than reaching the upstream.
+// rerankDocumentTexts turns "documents" (strings or objects with "text") into
+// Workers AI "contexts". Anything else is a *translateError (400).
 func rerankDocumentTexts(docs []any) ([]string, error) {
 	out := make([]string, len(docs))
 	for i, d := range docs {
@@ -167,13 +161,9 @@ func rerankTopN(v any) (int, bool, error) {
 	return int(n), true, nil
 }
 
-// workersAIRerank serves rerank from POST {base}/run/{model}. The model goes
-// in the path, the query and documents become Workers AI's own "query"/
-// "contexts" body, and the scored "result.response" array is rebuilt into
-// OpenAI's rerank envelope. alias is the client's own requested model id
-// (gatewayAliasKey), echoed in the answer when set; model is the resolved
-// upstream id the run path takes. Scores pass through as the upstream sent
-// them: the gateway applies no sigmoid or other rescaling.
+// workersAIRerank serves rerank from /run/{model} and rebuilds the OpenAI
+// rerank reply. alias, when set, is echoed as the model. Scores pass through
+// unscaled.
 func (a *openaiAdapter) workersAIRerank(ctx context.Context, w http.ResponseWriter, req map[string]any, alias string) (usage, error) {
 	model, _ := req["model"].(string)
 	path, err := workersAIRunPath(model)
@@ -254,19 +244,16 @@ func (a *openaiAdapter) workersAIRerank(ctx context.Context, w http.ResponseWrit
 	return usage{}, nil
 }
 
-// rankRerankResults sorts the upstream's scored documents by score
-// descending, cuts them to top_n when the client asked for one, and returns
-// them in the OpenAI rerank result shape. An id outside the request's own
-// document range is an upstream error: it names a document the client never
-// sent, so there is no text to attach and no way to report it meaningfully.
+// rankRerankResults sorts by score descending, cuts to top_n when asked, and
+// builds OpenAI results. An id outside the request's documents is an upstream
+// error.
 func rankRerankResults(results []workersAIRerankResult, texts []string, topN int, hasTopN, returnDocuments bool) ([]map[string]any, error) {
 	for _, r := range results {
 		if r.ID < 0 || r.ID >= len(texts) {
 			return nil, fmt.Errorf("%w: workers-ai rerank scored document id %d, out of range for %d documents", errUpstream, r.ID, len(texts))
 		}
 	}
-	// A stable sort keeps the upstream's own order for equal scores, so a
-	// client sees a deterministic answer rather than a shuffled one.
+	// Stable, so equal scores keep the upstream order.
 	sorted := make([]workersAIRerankResult, len(results))
 	copy(sorted, results)
 	sort.SliceStable(sorted, func(i, j int) bool { return sorted[i].Score > sorted[j].Score })
