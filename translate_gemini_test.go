@@ -17,20 +17,12 @@ import (
 // geminiGoldenTestdataDir is where every fixture this file walks lives.
 const geminiGoldenTestdataDir = "testdata/gemini"
 
-// geminiGoldenGatewayModel and geminiGoldenCreated are the fixed model/
-// created values every response- and stream-translation golden fixture's
-// "_want.json" bakes in — openAIResponseFromGemini and
-// newGeminiStreamState both take these as caller-supplied parameters
-// (Gemini's own wire formats carry neither), so the golden tests must
-// supply the same fixed values the "_want.json" files were written
-// against.
+// The "_want.json" fixtures bake in this model and created time, which Gemini's wire formats do not carry.
 const (
 	geminiGoldenGatewayModel = "gw-gemini-model"
 	geminiGoldenCreated      = int64(1734000000)
 )
 
-// geminiReadGoldenJSON reads and json.Unmarshals name (relative to
-// testdata/gemini) into a fresh map[string]any.
 func geminiReadGoldenJSON(t *testing.T, name string) map[string]any {
 	t.Helper()
 	b, err := os.ReadFile(filepath.Join(geminiGoldenTestdataDir, name))
@@ -62,11 +54,8 @@ func geminiAssertTranslateError(t *testing.T, err error, want wantErrFixture) {
 	}
 }
 
-// TestGeminiRequestGolden walks every "chat_*_in.json" fixture under
-// testdata/gemini, translating it via geminiRequestFromOpenAI, and asserts
-// the result against the sibling "_want.json" fixture (a successful
-// translation) or "_wanterr.json" fixture (a *translateError), whichever is
-// present — exactly one of the two exists per fixture.
+// TestGeminiRequestGolden: each "chat_*_in.json" has exactly one of "_want.json" or "_wanterr.json" (a
+// *translateError).
 func TestGeminiRequestGolden(t *testing.T) {
 	entries, err := os.ReadDir(geminiGoldenTestdataDir)
 	if err != nil {
@@ -119,10 +108,6 @@ func TestGeminiRequestGolden(t *testing.T) {
 	}
 }
 
-// TestGeminiResponseGolden walks every "resp_*_in.json" fixture,
-// translating it via openAIResponseFromGemini with the fixed
-// geminiGoldenGatewayModel/geminiGoldenCreated, and asserts the result
-// against the sibling "_want.json" fixture.
 func TestGeminiResponseGolden(t *testing.T) {
 	entries, err := os.ReadDir(geminiGoldenTestdataDir)
 	if err != nil {
@@ -167,10 +152,8 @@ func TestGeminiResponseGolden(t *testing.T) {
 // synthesizedCallTag is the random part of a synthesized call id, removed for golden comparison.
 var synthesizedCallTag = regexp.MustCompile(`call_[0-9a-z]+_([0-9]+)`)
 
-// geminiRunStreamGolden translates every event in
-// testdata/gemini/{name}.sse through a fresh geminiStreamState, in order,
-// and asserts the flattened list of emitted chunks against
-// "{name}_want.json" and the final usage() against "{name}_usage.json".
+// geminiRunStreamGolden translates testdata/gemini/{name}.sse and compares all chunks with "{name}_want.json"
+// and usage() with "{name}_usage.json".
 func geminiRunStreamGolden(t *testing.T, name string) {
 	t.Helper()
 
@@ -226,19 +209,13 @@ func geminiRunStreamGolden(t *testing.T, name string) {
 	}
 }
 
-// TestGeminiStreamGolden_Text covers a text-only stream: a role chunk, two
-// content deltas across two chunks, and a finish chunk on a third,
-// parts-less chunk that also carries the final usageMetadata.
+// TestGeminiStreamGolden_Text: role chunk, two content deltas, and a parts-less finish chunk with usageMetadata.
 func TestGeminiStreamGolden_Text(t *testing.T) {
 	geminiRunStreamGolden(t, "stream_text")
 }
 
-// TestGeminiStreamGolden_TextThenFuncall covers a text delta, then a
-// functionCall part with no upstream "id" (proving the ordinal-synthesized
-// "call_0" id, per lesson (a)), then a finish chunk on its own later,
-// parts-less chunk — proving st.sawFunctionCall correctly latches across
-// chunks so the finish_reason still maps to "tool_calls" rather than
-// "stop" even though the finish chunk itself carries no functionCall part.
+// TestGeminiStreamGolden_TextThenFuncall: a functionCall without an "id" gets the synthesized "call_0", and
+// finish_reason stays "tool_calls" although the later finish chunk has no functionCall (sawFunctionCall).
 func TestGeminiStreamGolden_TextThenFuncall(t *testing.T) {
 	geminiRunStreamGolden(t, "stream_text_then_funcall")
 }
@@ -249,9 +226,7 @@ func TestGeminiStreamGolden_PromptBlocked(t *testing.T) {
 	geminiRunStreamGolden(t, "stream_prompt_blocked")
 }
 
-// TestGeminiStreamState_MalformedEventReturnsError proves a malformed
-// (invalid-JSON) SSE data payload returns an error wrapping errUpstream,
-// rather than being swallowed as (nil, nil) — lesson (c).
+// TestGeminiStreamState_MalformedEventReturnsError: invalid JSON returns errUpstream, not (nil, nil).
 func TestGeminiStreamState_MalformedEventReturnsError(t *testing.T) {
 	st := newGeminiStreamState(geminiGoldenGatewayModel, geminiGoldenCreated)
 	chunks, err := st.translate(sseEvent{data: []byte(`{"candidates":[`)})
@@ -263,10 +238,8 @@ func TestGeminiStreamState_MalformedEventReturnsError(t *testing.T) {
 	}
 }
 
-// TestGeminiStreamState_UsageMetadataOnlyOverwritesWhenPresent proves "last
-// usageMetadata wins" only among chunks that actually carry the field — a
-// later chunk with no usageMetadata at all must not reset a usage total an
-// earlier chunk already captured.
+// TestGeminiStreamState_UsageMetadataOnlyOverwritesWhenPresent: a chunk without usageMetadata keeps the earlier
+// total.
 func TestGeminiStreamState_UsageMetadataOnlyOverwritesWhenPresent(t *testing.T) {
 	st := newGeminiStreamState(geminiGoldenGatewayModel, geminiGoldenCreated)
 
@@ -300,8 +273,7 @@ func TestGeminiStreamState_IDLockedOnFirstChunk(t *testing.T) {
 		assertGeminiChunkID(t, c, wantID)
 	}
 
-	// A later chunk carries a real responseId — it must NOT override the
-	// fallback already locked in on the first chunk.
+	// A later responseId does not replace the locked id.
 	chunks, err = st.translate(sseEvent{data: []byte(`{"responseId":"resp_LATE","candidates":[{"content":{"role":"model","parts":[{"text":" there"}]},"finishReason":"STOP"}]}`)})
 	if err != nil {
 		t.Fatalf("translate: %v", err)
@@ -314,10 +286,7 @@ func TestGeminiStreamState_IDLockedOnFirstChunk(t *testing.T) {
 	}
 }
 
-// TestGeminiStreamState_IDAdoptsFirstChunkResponseID proves the opposite
-// side of the same rule: when the very first chunk DOES carry a
-// responseId, that id — not the construction-time fallback — is what
-// locks in for the rest of the stream.
+// TestGeminiStreamState_IDAdoptsFirstChunkResponseID: a responseId on the first chunk wins over the fallback id.
 func TestGeminiStreamState_IDAdoptsFirstChunkResponseID(t *testing.T) {
 	st := newGeminiStreamState(geminiGoldenGatewayModel, geminiGoldenCreated)
 	chunks, err := st.translate(sseEvent{data: []byte(`{"responseId":"resp_FIRST","candidates":[{"content":{"role":"model","parts":[{"text":"hi"}]}}]}`)})
@@ -329,7 +298,6 @@ func TestGeminiStreamState_IDAdoptsFirstChunkResponseID(t *testing.T) {
 	}
 }
 
-// assertGeminiChunkID decodes chunk and asserts its "id" field equals want.
 func assertGeminiChunkID(t *testing.T, chunk []byte, want string) {
 	t.Helper()
 	var v map[string]any
@@ -341,10 +309,7 @@ func assertGeminiChunkID(t *testing.T, chunk []byte, want string) {
 	}
 }
 
-// TestGeminiRequestFromOpenAI_MaxCompletionTokensPrecedence proves
-// max_completion_tokens takes precedence over max_tokens when an OpenAI
-// request sends both — the newer field wins, mirroring the anthropic
-// translator's rule.
+// TestGeminiRequestFromOpenAI_MaxCompletionTokensPrecedence: max_completion_tokens wins over max_tokens.
 func TestGeminiRequestFromOpenAI_MaxCompletionTokensPrecedence(t *testing.T) {
 	req := map[string]any{
 		"model":                 "gemini-2.5-pro",
@@ -365,9 +330,7 @@ func TestGeminiRequestFromOpenAI_MaxCompletionTokensPrecedence(t *testing.T) {
 	}
 }
 
-// TestGeminiRequestFromOpenAI_LogitBiasEmptyMapAllowed proves a
-// present-but-empty logit_bias does not 400 — lesson (i): reject only when
-// truthy/non-empty.
+// TestGeminiRequestFromOpenAI_LogitBiasEmptyMapAllowed: only a non-empty logit_bias is rejected.
 func TestGeminiRequestFromOpenAI_LogitBiasEmptyMapAllowed(t *testing.T) {
 	req := map[string]any{
 		"model":      "gemini-2.5-pro",
@@ -379,12 +342,8 @@ func TestGeminiRequestFromOpenAI_LogitBiasEmptyMapAllowed(t *testing.T) {
 	}
 }
 
-// TestGeminiRequestFromOpenAI_UnknownToolCallIDErrors proves a role:"tool"
-// message whose tool_call_id was never seen on a preceding assistant
-// message's tool_calls[] is a *translateError, per the request mapping
-// table's role:tool row — Gemini's functionResponse needs the name that
-// map resolves, and an unresolvable id must not silently produce an empty
-// name.
+// TestGeminiRequestFromOpenAI_UnknownToolCallIDErrors: Gemini's functionResponse needs the function name, so an
+// unknown tool_call_id is an error.
 func TestGeminiRequestFromOpenAI_UnknownToolCallIDErrors(t *testing.T) {
 	req := map[string]any{
 		"model": "gemini-2.5-pro",
@@ -403,11 +362,8 @@ func TestGeminiRequestFromOpenAI_UnknownToolCallIDErrors(t *testing.T) {
 	}
 }
 
-// TestGeminiEmbeddings_Single proves a single-string OpenAI embeddings
-// input builds Gemini's :embedContent request body and translates its
-// response back to an OpenAI embeddings list response, with usage
-// estimated (ceil(chars/4)) and marked estimated — per the embeddings
-// mapping table.
+// TestGeminiEmbeddings_Single: embedContent has no usage, so it is estimated as ceil(chars/4) and marked
+// estimated.
 func TestGeminiEmbeddings_Single(t *testing.T) {
 	in := geminiReadGoldenJSON(t, "embed_single_in.json")
 
@@ -452,10 +408,7 @@ func TestGeminiEmbeddings_Single(t *testing.T) {
 	}
 }
 
-// TestGeminiEmbeddings_Batch mirrors TestGeminiEmbeddings_Single for an
-// array-of-strings OpenAI embeddings input, which selects Gemini's
-// :batchEmbedContents endpoint and restores the "models/" prefix on each
-// request entry's own "model" field, per the embeddings mapping table.
+// TestGeminiEmbeddings_Batch: array input uses batchEmbedContents, with "models/" on each entry's "model".
 func TestGeminiEmbeddings_Batch(t *testing.T) {
 	in := geminiReadGoldenJSON(t, "embed_batch_in.json")
 	rawModel, _ := in["model"].(string)
@@ -500,8 +453,6 @@ func TestGeminiEmbeddings_Batch(t *testing.T) {
 	}
 }
 
-// TestGeminiEmbeddingInputTexts_RejectsNonStringArrayEntry proves an
-// input[] array with a non-string entry is a *translateError.
 func TestGeminiEmbeddingInputTexts_RejectsNonStringArrayEntry(t *testing.T) {
 	_, _, err := geminiEmbeddingInputTexts([]any{"ok", float64(5)})
 	var terr *translateError
@@ -510,11 +461,7 @@ func TestGeminiEmbeddingInputTexts_RejectsNonStringArrayEntry(t *testing.T) {
 	}
 }
 
-// TestGeminiToolConfigFromOpenAI covers every tool_choice shape the request
-// mapping table lists: the three recognized string modes, a function-name
-// object, and the two "no mapping" cases (an unrecognized string, and an
-// object without a valid function.name) that must return nil so the caller
-// omits toolConfig entirely rather than sending a malformed one.
+// TestGeminiToolConfigFromOpenAI: unmapped tool_choice values return nil, so that toolConfig is omitted.
 func TestGeminiToolConfigFromOpenAI(t *testing.T) {
 	cases := []struct {
 		tc   any

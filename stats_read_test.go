@@ -11,9 +11,7 @@ import (
 // This file counts counterStore round trips per request. One redisStore call pipelines its whole batch, so
 // calls equal round trips.
 
-// roundTripCountingStore wraps a real counterStore (a fresh memoryStore,
-// so behavior is otherwise identical to a Redis-less deployment) and
-// counts every call to its three methods.
+// roundTripCountingStore counts every call to the wrapped counterStore.
 type roundTripCountingStore struct {
 	delegate counterStore
 	mu       sync.Mutex
@@ -47,14 +45,8 @@ func (s *roundTripCountingStore) total() int {
 	return s.calls
 }
 
-// buildRoundTripTestGateway constructs a real Gateway for a single-group,
-// single-user, single-provider chat deployment — cfgFn, when non-nil, may
-// layer on admin/stats/cache/metrics config before construction — then
-// swaps the limiter's store for a call-counting wrapper and forces spawn
-// synchronous, so an async write (recordProviderAttempt, recordCacheHit)
-// lands deterministically before the test inspects the count. The swap
-// happens strictly AFTER New() returns: construction itself never calls a
-// counterStore method, so it is never counted either way.
+// buildRoundTripTestGateway builds a one-provider Gateway, then swaps in a counting store and a synchronous
+// spawn so async writes are counted deterministically.
 func buildRoundTripTestGateway(t *testing.T, srv *httptest.Server, cfgFn func(*Config)) (*Gateway, *roundTripCountingStore) {
 	t.Helper()
 	cfg := CreateConfig()
@@ -81,7 +73,7 @@ func buildRoundTripTestGateway(t *testing.T, srv *httptest.Server, cfgFn func(*C
 
 	counting := &roundTripCountingStore{delegate: newMemoryStore()}
 	gw.limiter.store = counting
-	gw.limiter.spawn = func(f func()) { f() } // land every async write synchronously before this test inspects counts
+	gw.limiter.spawn = func(f func()) { f() } // synchronous, so async writes are counted
 	return gw, counting
 }
 
@@ -104,15 +96,8 @@ func roundTripChatRequest(t *testing.T) *http.Request {
 	return newUnifiedRequest(t, http.MethodPost, "/v1/chat/completions", "sk-alice", body)
 }
 
-// TestRoundTrips_SingleGroupChat_Defaults_TwoSyncOneAsync is the
-// command-table baseline: a single-group chat request with every admin
-// stat off pays exactly 2 SYNCHRONOUS counterStore round trips
-// (checkAndCount's storeIncrAndGetMulti, account's storeIncrMulti) plus 1
-// ASYNCHRONOUS one (recordProviderAttempt's spawned storeIncrMulti,
-// forced synchronous here for a deterministic count) — 3 counterStore
-// calls total. This is BEFORE, in the same sense the task's own
-// instructions ask for: the number every "all stats on" comparison below
-// must not exceed.
+// TestRoundTrips_SingleGroupChat_Defaults_TwoSyncOneAsync: with stats off a chat request costs 2 synchronous
+// calls (admission, account) and 1 async one (recordProviderAttempt).
 func TestRoundTrips_SingleGroupChat_Defaults_TwoSyncOneAsync(t *testing.T) {
 	srv := roundTripTestUpstream(t)
 	gw, counting := buildRoundTripTestGateway(t, srv, nil)
@@ -174,16 +159,8 @@ func TestRoundTrips_SingleGroupChat_AdminEnabledStatsOff_FourRoundTripsWhenLastS
 	}
 }
 
-// TestRoundTrips_SingleGroupChat_CacheHit_AddsExactlyOneAsyncRoundTrip is
-// the command table's one documented exception ("cache hit +1 async RT"):
-// a response-cache HIT costs checkAndCount's own admission round trip
-// (every metered route enforces request-rate limits before it even knows
-// whether the response will be a hit) PLUS recordCacheHit's own async
-// write — 2 counterStore calls, never account()'s or
-// recordProviderAttempt's own (the hit branch returns before ever
-// reaching either, since no upstream call was made). This is +1 over
-// this feature's own pre-task baseline of "a hit costs only
-// checkAndCount, 1 call" — cache stats did not exist before this task.
+// TestRoundTrips_SingleGroupChat_CacheHit_AddsExactlyOneAsyncRoundTrip: a cache hit costs admission plus
+// recordCacheHit, with no account or provider accounting.
 func TestRoundTrips_SingleGroupChat_CacheHit_AddsExactlyOneAsyncRoundTrip(t *testing.T) {
 	srv := roundTripTestUpstream(t)
 	redisLn := newBehavioralRedisServer(t)
@@ -192,12 +169,7 @@ func TestRoundTrips_SingleGroupChat_CacheHit_AddsExactlyOneAsyncRoundTrip(t *tes
 		cfg.Cache = CacheConfig{Enabled: true, TTL: "1m"}
 		cfg.Admin = &AdminConfig{Enabled: true}
 	})
-	// buildRoundTripTestGateway already swapped gw.limiter.store for a
-	// counting wrapper over a fresh memoryStore — the response CACHE
-	// itself is a *responseCache (cache.go), not a counterStore: its own
-	// Redis calls (via cfg.Redis's real behavioral fake) are never
-	// counted here, matching the command table's own "counterStore round
-	// trips" scope exactly.
+	// The response cache's own Redis calls are not counterStore calls and are not counted.
 
 	req1 := roundTripChatRequest(t)
 	rec1 := httptest.NewRecorder()

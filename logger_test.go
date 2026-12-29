@@ -13,10 +13,7 @@ import (
 	"time"
 )
 
-// newTestGatewayForLogger builds a minimal *Gateway via the real New()
-// constructor (the only supported construction path — see this package's
-// other test files, none of which build a bare &Gateway{} literal) for
-// logAuthEvent's own tests below.
+// newTestGatewayForLogger builds a minimal Gateway through New.
 func newTestGatewayForLogger(t *testing.T) *Gateway {
 	t.Helper()
 	cfg := CreateConfig()
@@ -32,10 +29,7 @@ func newTestGatewayForLogger(t *testing.T) *Gateway {
 	return gw
 }
 
-// captureStderr redirects os.Stderr for the duration of fn (the same
-// os.Pipe-based idiom this package's other test files already use for
-// logf/errorf, e.g. TestGateway_Logf_WritesInfoPrefix, llmgateway_test.go)
-// and returns everything written to it.
+// captureStderr returns what fn writes to os.Stderr.
 func captureStderr(t *testing.T, fn func()) string {
 	t.Helper()
 	origStderr := os.Stderr
@@ -54,12 +48,8 @@ func captureStderr(t *testing.T, fn func()) string {
 	return buf.String()
 }
 
-// TestLogAuthEvent_Failure_RateLimited is the regression for the missing
-// rate limit on logAuthEvent's failure line (security audit finding 3,
-// 2026-08-22): an attacker driving many failed-auth attempts in quick
-// succession must produce ONE log line per authFailureLogEvery, not one
-// per attempt — otherwise the synchronous os.Stderr write itself becomes
-// an amplification vector on the shared Traefik ingress.
+// TestLogAuthEvent_Failure_RateLimited: one line per authFailureLogEvery, or a flood of bad keys amplifies into
+// synchronous stderr writes on the shared ingress.
 func TestLogAuthEvent_Failure_RateLimited(t *testing.T) {
 	gw := newTestGatewayForLogger(t)
 	clock := &fakeClock{now: time.Unix(1_700_000_000, 0)}
@@ -79,9 +69,6 @@ func TestLogAuthEvent_Failure_RateLimited(t *testing.T) {
 	}
 }
 
-// TestLogAuthEvent_Failure_LogsAgainAfterIntervalElapses proves the rate
-// limit is a cadence, not a one-shot silence: once authFailureLogEvery has
-// actually elapsed, the next failure is logged again.
 func TestLogAuthEvent_Failure_LogsAgainAfterIntervalElapses(t *testing.T) {
 	gw := newTestGatewayForLogger(t)
 	clock := &fakeClock{now: time.Unix(1_700_000_000, 0)}
@@ -101,11 +88,8 @@ func TestLogAuthEvent_Failure_LogsAgainAfterIntervalElapses(t *testing.T) {
 	}
 }
 
-// TestLogAuthEvent_Success_NeverRateLimited proves successful-auth logging
-// is deliberately left unbounded (shouldLogAuthFailure's own doc comment,
-// auth.go, justifies why): it takes an already-valid key to reach, so its
-// volume is bounded by legitimate traffic elsewhere, not by an
-// unauthenticated caller's attempt rate.
+// TestLogAuthEvent_Success_NeverRateLimited: success needs a valid key, so its volume is bounded by real
+// traffic.
 func TestLogAuthEvent_Success_NeverRateLimited(t *testing.T) {
 	gw := newTestGatewayForLogger(t)
 	clock := &fakeClock{now: time.Unix(1_700_000_000, 0)}
@@ -175,8 +159,6 @@ func TestLogAuthEvent_Failure_SuppressedCountReported(t *testing.T) {
 	}
 }
 
-// TestWarnf_WritesWarnPrefix pins warnf's own severity token, so the
-// level cannot drift back without a test noticing.
 func TestWarnf_WritesWarnPrefix(t *testing.T) {
 	gw := newTestGatewayForLogger(t)
 
@@ -192,12 +174,8 @@ func TestWarnf_WritesWarnPrefix(t *testing.T) {
 	}
 }
 
-// TestWarnCollisionOnce_LogsAtWarnNotError is the regression for the
-// model-id collision line's severity (2026-08-22). A model id served by
-// two configured providers is resolved deterministically by the registry
-// and affects no request, so it must not be an ERROR: on a cluster with
-// overlapping catalogs it put 144 ERROR lines in a healthy pod's boot
-// log, which is exactly the noise that hides a real failure.
+// TestWarnCollisionOnce_LogsAtWarnNotError: a model id served by two providers resolves deterministically, so it
+// is not an error. Overlapping catalogs would fill the boot log with ERROR lines.
 func TestWarnCollisionOnce_LogsAtWarnNotError(t *testing.T) {
 	gw := newTestGatewayForLogger(t)
 	reg, err := newModelRegistry(map[string]providerAdapter{}, CreateConfig(), gw.errorf)
@@ -226,10 +204,7 @@ func TestWarnCollisionOnce_LogsAtWarnNotError(t *testing.T) {
 	}
 }
 
-// TestRegistryWarnf_FallsBackToLogWhenWarnNil covers the nil-warn path:
-// a registry built without an injected warn (every test call site, and
-// any future caller that forgets) must still emit the line through log
-// rather than panicking or dropping it silently.
+// TestRegistryWarnf_FallsBackToLogWhenWarnNil: without an injected warn the line still goes to log.
 func TestRegistryWarnf_FallsBackToLogWhenWarnNil(t *testing.T) {
 	var got []string
 	reg, err := newModelRegistry(map[string]providerAdapter{}, CreateConfig(), func(format string, args ...any) {

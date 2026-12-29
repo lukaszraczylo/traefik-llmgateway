@@ -6,13 +6,7 @@ import (
 	"time"
 )
 
-// fakeMetaAdapter wraps fakeAdapter, additionally implementing
-// modelMetadataFetcher (feature v0.23) — a test double for an
-// openai-type adapter configured with metadataPath, exercising
-// warmFill/refreshProvider's captureModelMetadata wiring without a real
-// HTTP fetch. Every other fakeAdapter-consuming test is unaffected: only
-// tests that explicitly construct a fakeMetaAdapter get this extra
-// capability.
+// fakeMetaAdapter is a fakeAdapter that also implements modelMetadataFetcher.
 type fakeMetaAdapter struct {
 	*fakeAdapter
 	fetchModelMetadataFn func(context.Context) (map[string]int, error)
@@ -29,11 +23,6 @@ func (f *fakeMetaAdapter) fetchModelMetadata(ctx context.Context) (map[string]in
 	return f.fetchModelMetadataFn(ctx)
 }
 
-// TestModelRegistry_WarmFill_CapturesModelMetadata proves warmFill's
-// captureModelMetadata wiring: a discovery-enabled provider whose
-// adapter implements modelMetadataFetcher has its returned per-model
-// context lengths recorded on providerState, reachable through
-// resolveMetaFor.
 func TestModelRegistry_WarmFill_CapturesModelMetadata(t *testing.T) {
 	t.Parallel()
 	fa := newFakeMetaAdapter("lmstudio")
@@ -63,11 +52,8 @@ func TestModelRegistry_WarmFill_CapturesModelMetadata(t *testing.T) {
 	}
 }
 
-// TestModelRegistry_WarmFill_MetadataFetchErrorNonFatal proves a failed
-// metadata capture is non-fatal to discovery itself (feature v0.23's own
-// "absent/failed = no metadata captured" ruling): listModels still
-// succeeds and populates the provider's known model set, one log line
-// records the metadata failure, and contextFor simply reports unknown.
+// TestModelRegistry_WarmFill_MetadataFetchErrorNonFatal: discovery succeeds, one line is logged and the context
+// stays unknown.
 func TestModelRegistry_WarmFill_MetadataFetchErrorNonFatal(t *testing.T) {
 	t.Parallel()
 	fa := newFakeMetaAdapter("lmstudio")
@@ -98,9 +84,7 @@ func TestModelRegistry_WarmFill_MetadataFetchErrorNonFatal(t *testing.T) {
 	}
 }
 
-// TestModelRegistry_MaybeRefresh_CapturesModelMetadata proves the SAME
-// wiring runs on the background refresh path (refreshProvider), not just
-// the synchronous warmFill — captureModelMetadata is shared between both.
+// TestModelRegistry_MaybeRefresh_CapturesModelMetadata: the background refresh captures metadata too.
 func TestModelRegistry_MaybeRefresh_CapturesModelMetadata(t *testing.T) {
 	t.Parallel()
 	fa := newFakeMetaAdapter("lmstudio")
@@ -128,10 +112,8 @@ func TestModelRegistry_MaybeRefresh_CapturesModelMetadata(t *testing.T) {
 	}
 }
 
-// TestModelRegistry_ListFor_ExposesContextAndPricingFields proves
-// listFor's modelObject output carries "context_window" and "pricing"
-// when resolveMetaFor knows them (via a modelMeta config override here),
-// and omits both entirely for a model nothing knows anything about.
+// TestModelRegistry_ListFor_ExposesContextAndPricingFields: "context_window" and "pricing" are omitted for
+// unknown models.
 func TestModelRegistry_ListFor_ExposesContextAndPricingFields(t *testing.T) {
 	t.Parallel()
 	adapters := map[string]providerAdapter{"openai": newFakeAdapter("openai")}
@@ -180,10 +162,7 @@ func TestModelRegistry_ListFor_ExposesContextAndPricingFields(t *testing.T) {
 	}
 }
 
-// TestModelRegistry_ListFor_Alias_InheritsTargetMetadata proves an
-// alias's listFor entry carries its target's resolved metadata
-// (modelObject via resolveMetaForAlias), and that an alias-level
-// modelMeta entry overrides it.
+// TestModelRegistry_ListFor_Alias_InheritsTargetMetadata: an alias-level modelMeta entry overrides the target's.
 func TestModelRegistry_ListFor_Alias_InheritsTargetMetadata(t *testing.T) {
 	t.Parallel()
 	adapters := map[string]providerAdapter{"openai": newFakeAdapter("openai")}
@@ -248,10 +227,7 @@ func TestModelRegistry_ListFor_Alias_InheritsTargetMetadata(t *testing.T) {
 	})
 }
 
-// TestModelRegistry_ResolveMetaForAliasName covers the admin dashboard's
-// unrestricted alias-metadata resolution directly: an unconfigured
-// alias, one whose target has not resolved yet, and a real, resolvable
-// one.
+// TestModelRegistry_ResolveMetaForAliasName: unconfigured, unresolved and resolvable aliases.
 func TestModelRegistry_ResolveMetaForAliasName(t *testing.T) {
 	t.Parallel()
 
@@ -321,12 +297,8 @@ func TestModelRegistry_WarmFill_MetadataGetsFreshTimeoutBudget(t *testing.T) {
 		t.Fatal("fetchModelMetadataFn never ran, or its context carried no deadline")
 	}
 
-	// Old (buggy) behavior would reuse listModels' own context, whose
-	// warmFillTimeout budget started BEFORE the simulated delay — its
-	// deadline would land ~800ms EARLIER than a freshly computed one.
-	// The fixed behavior computes a new deadline AFTER listModels
-	// returns, so it lands close to (start-of-warmFill + delay +
-	// warmFillTimeout), not (start-of-warmFill + warmFillTimeout).
+	// Reusing listModels' context would put the deadline about 800ms earlier, so require a budget computed after
+	// listModels returned.
 	wantEarliest := before.Add(warmFillTimeout - slack)
 	if metadataCtxDeadline.Before(wantEarliest) {
 		t.Errorf("metadata fetch context deadline = %v, want at or after %v — it must get a fresh warmFillTimeout budget, not listModels' spent one", metadataCtxDeadline, wantEarliest)
@@ -367,21 +339,8 @@ func TestModelRegistry_RefreshProvider_MetadataPanicDoesNotFailDiscovery(t *test
 	}
 }
 
-// TestModelObject_ContextDialectMirrors proves every model object carries its
-// context window under all three dialect keys OpenAI-compatible clients
-// actually read — "context_window", "context_length" and "max_model_len" —
-// always the identical integer, and that all three vanish together when the
-// window is unknown.
-//
-// Client-side reason this exists (2026-09-10): omp's openai-models-list
-// discovery reads `max_model_len ?? context_length ?? <bundled catalog> ??
-// 128000` and never looks at context_window, so a 1M-context local model was
-// advertised to it as the 128000 default. Other clients read the OpenRouter
-// spelling (context_length). One resolved value, three spellings, no
-// per-client configuration.
-//
-// Mutation that must make this test fail: drop either mirror key from
-// modelObject, or let one carry a different value from context_window.
+// TestModelObject_ContextDialectMirrors: "context_window", "context_length" (OpenRouter) and "max_model_len"
+// carry the same value or are all absent. omp reads only the last two and otherwise assumes 128000.
 func TestModelObject_ContextDialectMirrors(t *testing.T) {
 	t.Parallel()
 

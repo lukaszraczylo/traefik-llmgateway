@@ -15,17 +15,12 @@ import (
 	"github.com/stretchr/testify/require"
 )
 
-// TestNewGeminiAdapter_KeylessIsAConstructorError proves an empty resolved
-// API key is a constructor error for gemini-type providers, mirroring
-// ruling (c) and anthropic's equivalent test.
 func TestNewGeminiAdapter_KeylessIsAConstructorError(t *testing.T) {
 	if _, err := newGeminiAdapter("p1", "https://generativelanguage.googleapis.com", ""); err == nil {
 		t.Fatalf("newGeminiAdapter: want error for empty API key, got nil")
 	}
 }
 
-// TestGeminiAdapter_InjectAuth proves injectAuth sets the x-goog-api-key
-// header unconditionally.
 func TestGeminiAdapter_InjectAuth(t *testing.T) {
 	a, err := newGeminiAdapter("p1", "https://generativelanguage.googleapis.com", "AIza-test")
 	if err != nil {
@@ -39,12 +34,8 @@ func TestGeminiAdapter_InjectAuth(t *testing.T) {
 	}
 }
 
-// TestGeminiAdapter_ChatCompletion_NonStreaming proves the adapter builds
-// the {base}/v1beta/models/{model}:generateContent URL from req["model"],
-// sends the x-goog-api-key header, translates the OpenAI request to
-// Gemini's wire format, and translates the Gemini response back to an
-// OpenAI-shaped chat.completion body on the wire, with usage extracted
-// from usageMetadata.
+// TestGeminiAdapter_ChatCompletion_NonStreaming: URL, x-goog-api-key, request and response translation, and
+// usage.
 func TestGeminiAdapter_ChatCompletion_NonStreaming(t *testing.T) {
 	const geminiResp = `{"candidates":[{"content":{"role":"model","parts":[{"text":"hi there"}]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":10,"candidatesTokenCount":4},"responseId":"resp_01ABC"}`
 
@@ -125,9 +116,7 @@ func TestGeminiAdapter_ChatCompletion_NonStreaming(t *testing.T) {
 	}
 }
 
-// TestGeminiAdapter_ChatCompletion_ModelsPrefixStripped proves a
-// req["model"] that already carries a "models/" prefix is not doubled into
-// the URL.
+// TestGeminiAdapter_ChatCompletion_ModelsPrefixStripped: a "models/" prefix is not doubled in the URL.
 func TestGeminiAdapter_ChatCompletion_ModelsPrefixStripped(t *testing.T) {
 	var gotPath string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -192,8 +181,6 @@ func TestGeminiAdapter_ChatCompletion_ModelEscaped(t *testing.T) {
 	}
 }
 
-// TestGeminiAdapter_Embeddings_ModelEscaped mirrors the chatCompletion
-// escaping test for the embeddings :embedContent URL.
 func TestGeminiAdapter_Embeddings_ModelEscaped(t *testing.T) {
 	var gotEscapedPath string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -224,21 +211,15 @@ func TestGeminiAdapter_Embeddings_ModelEscaped(t *testing.T) {
 	}
 }
 
-// geminiStreamFrames are the raw SSE "data:" lines a fake streaming
-// upstream emits for the tests below: a role/text chunk, a text-only
-// continuation, then a finish chunk carrying usageMetadata. Gemini's SSE
-// stream has no "event:" field to set, unlike Anthropic's.
+// geminiStreamFrames are role/text, text and a finish chunk with usageMetadata. Gemini SSE has no "event:"
+// field.
 var geminiStreamFrames = []string{
 	`{"candidates":[{"content":{"role":"model","parts":[{"text":"Hi!"}]}}],"responseId":"resp_STREAM"}`,
 	`{"candidates":[{"content":{"role":"model","parts":[]},"finishReason":"STOP"}],"usageMetadata":{"promptTokenCount":6,"candidatesTokenCount":3}}`,
 }
 
-// TestGeminiAdapter_ChatCompletion_Streaming proves the adapter requests
-// the :streamGenerateContent?alt=sse URL, forwards a streaming Gemini
-// response as OpenAI-shaped SSE chunks on the wire, flushing per event, and
-// terminates with "[DONE]" once the upstream stream ends — mirroring
-// ruling (b): there is no distinct terminal event of Gemini's own to key
-// off of.
+// TestGeminiAdapter_ChatCompletion_Streaming: Gemini sends no terminal event, so the adapter writes "[DONE]"
+// when the stream ends.
 func TestGeminiAdapter_ChatCompletion_Streaming(t *testing.T) {
 	var gotPath, gotQuery, gotAccept string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -304,23 +285,15 @@ func TestGeminiAdapter_ChatCompletion_Streaming(t *testing.T) {
 			t.Errorf("streamed body missing %q; got:\n%s", want, body)
 		}
 	}
-	// 3 chunks (role, content delta, finish) plus one more flush for the
-	// terminal [DONE]: 4 flushes, proving the adapter flushes per event
-	// rather than buffering the whole stream.
+	// Role, content, finish and [DONE]: one flush each.
 	const wantFlushes = 4
 	if rec.flushed < wantFlushes {
 		t.Errorf("flushed = %d, want >= %d", rec.flushed, wantFlushes)
 	}
 }
 
-// TestGeminiAdapter_ChatCompletion_Streaming_IncludeUsage_EmitsFinalUsageChunk
-// is the M1 regression test: a client that sets
-// stream_options.include_usage on a request routed to a gemini-type
-// provider must still get a final usage-only chunk on the wire, the same
-// way an OpenAI-type provider's own forwardStream relays it from a real
-// upstream usage chunk (provider_openai.go) — Gemini's own stream has no
-// such chunk, so the adapter must synthesize one from the
-// last-usageMetadata-wins total it already accumulated.
+// TestGeminiAdapter_ChatCompletion_Streaming_IncludeUsage_EmitsFinalUsageChunk: Gemini sends no usage-only
+// chunk, so the adapter must build one for include_usage.
 func TestGeminiAdapter_ChatCompletion_Streaming_IncludeUsage_EmitsFinalUsageChunk(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
@@ -386,10 +359,8 @@ func TestGeminiAdapter_ChatCompletion_Streaming_IncludeUsage_EmitsFinalUsageChun
 	}
 }
 
-// TestGeminiAdapter_ChatCompletion_Streaming_NoIncludeUsage_NoFinalUsageChunk
-// proves the M1 fix is opt-in: a client that never sets
-// stream_options.include_usage gets the stream unchanged from before the
-// fix — no extra usage-only chunk on the wire.
+// TestGeminiAdapter_ChatCompletion_Streaming_NoIncludeUsage_NoFinalUsageChunk: without include_usage there is no
+// usage chunk.
 func TestGeminiAdapter_ChatCompletion_Streaming_NoIncludeUsage_NoFinalUsageChunk(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
@@ -427,10 +398,6 @@ func TestGeminiAdapter_ChatCompletion_Streaming_NoIncludeUsage_NoFinalUsageChunk
 	}
 }
 
-// TestGeminiAdapter_ChatCompletion_Streaming_CaseInsensitiveContentType
-// proves the streaming-vs-JSON-fallback gate matches an upstream's
-// Content-Type case-insensitively, per lesson (g) — tested with
-// "Text/Event-Stream; charset=utf-8".
 func TestGeminiAdapter_ChatCompletion_Streaming_CaseInsensitiveContentType(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "Text/Event-Stream; charset=utf-8")
@@ -470,9 +437,6 @@ func TestGeminiAdapter_ChatCompletion_Streaming_CaseInsensitiveContentType(t *te
 	}
 }
 
-// TestGeminiAdapter_ChatCompletion_Upstream429 proves a non-2xx upstream
-// response returns a *providerHTTPError with nothing written to the
-// client.
 func TestGeminiAdapter_ChatCompletion_Upstream429(t *testing.T) {
 	const errBody = `{"error":{"code":429,"message":"rate limited","status":"RESOURCE_EXHAUSTED"}}`
 
@@ -508,9 +472,8 @@ func TestGeminiAdapter_ChatCompletion_Upstream429(t *testing.T) {
 	}
 }
 
-// TestGeminiAdapter_ChatCompletion_TranslateErrorSkipsUpstream proves a
-// request field geminiRequestFromOpenAI rejects (n>1, here) never reaches
-// the upstream at all.
+// TestGeminiAdapter_ChatCompletion_TranslateErrorSkipsUpstream: a rejected field (n>1) never reaches the
+// upstream.
 func TestGeminiAdapter_ChatCompletion_TranslateErrorSkipsUpstream(t *testing.T) {
 	called := false
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -539,9 +502,6 @@ func TestGeminiAdapter_ChatCompletion_TranslateErrorSkipsUpstream(t *testing.T) 
 	}
 }
 
-// TestGeminiAdapter_Embeddings_Single proves embeddings builds the
-// :embedContent URL and translates the response to an OpenAI embeddings
-// list body for a single-string "input".
 func TestGeminiAdapter_Embeddings_Single(t *testing.T) {
 	var gotPath string
 	var gotBody []byte
@@ -591,9 +551,6 @@ func TestGeminiAdapter_Embeddings_Single(t *testing.T) {
 	}
 }
 
-// TestGeminiAdapter_Embeddings_Batch proves an array "input" selects
-// Gemini's :batchEmbedContents endpoint and translates its response to an
-// OpenAI embeddings list body with one entry per input string.
 func TestGeminiAdapter_Embeddings_Batch(t *testing.T) {
 	var gotPath string
 	var gotBody []byte
@@ -642,9 +599,6 @@ func TestGeminiAdapter_Embeddings_Batch(t *testing.T) {
 	}
 }
 
-// TestGeminiAdapter_ListModels proves listModels parses Gemini's
-// "models": [{"name": "models/..."}] Models API response into a flat
-// slice of bare ids, stripping the "models/" prefix.
 func TestGeminiAdapter_ListModels(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/v1beta/models" {
@@ -679,9 +633,7 @@ func TestGeminiAdapter_ListModels(t *testing.T) {
 	}
 }
 
-// TestGeminiAdapter_ListModels_FollowsPagination is the M7 regression
-// test: a non-empty nextPageToken must make listModels fetch a second
-// page via ?pageToken=<token> and return the union of both pages.
+// TestGeminiAdapter_ListModels_FollowsPagination: nextPageToken fetches the next page.
 func TestGeminiAdapter_ListModels_FollowsPagination(t *testing.T) {
 	var gotPageTokens, gotPageSizes []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -717,8 +669,7 @@ func TestGeminiAdapter_ListModels_FollowsPagination(t *testing.T) {
 	if len(gotPageTokens) != 2 || gotPageTokens[0] != "" || gotPageTokens[1] != "page2" {
 		t.Errorf("pageToken sequence = %#v, want [\"\", \"page2\"] (first page unqualified, second page's pageToken = first page's nextPageToken)", gotPageTokens)
 	}
-	// Gemini requires identical parameters on every page of one listing,
-	// so pageSize must ride along with the pageToken too.
+	// Gemini requires identical parameters on every page, so pageSize goes with pageToken.
 	for i, s := range gotPageSizes {
 		if s != "1000" {
 			t.Errorf("page %d pageSize = %q, want \"1000\"", i, s)
@@ -726,11 +677,8 @@ func TestGeminiAdapter_ListModels_FollowsPagination(t *testing.T) {
 	}
 }
 
-// TestGeminiAdapter_ListModels_PageCapStopsRunawayPagination proves the
-// M7 fix's other half: an upstream that always returns a nextPageToken
-// does not page forever — listModels stops after
-// geminiListModelsPageCap requests and returns successfully with
-// whatever it accumulated.
+// TestGeminiAdapter_ListModels_PageCapStopsRunawayPagination: an endless nextPageToken stops at
+// geminiListModelsPageCap and returns what it has.
 func TestGeminiAdapter_ListModels_PageCapStopsRunawayPagination(t *testing.T) {
 	var requests int
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -757,9 +705,6 @@ func TestGeminiAdapter_ListModels_PageCapStopsRunawayPagination(t *testing.T) {
 	}
 }
 
-// TestGeminiAdapter_HTTPClient proves httpClient returns the adapter's own
-// *http.Client — the one newGeminiAdapter constructed via
-// newAdapterHTTPClient — not a fresh or nil client.
 func TestGeminiAdapter_HTTPClient(t *testing.T) {
 	a, err := newGeminiAdapter("p1", "https://generativelanguage.googleapis.com", "AIza-test")
 	require.NoError(t, err)

@@ -168,8 +168,7 @@ func TestBuildAdapters_EmbeddingsDialect(t *testing.T) {
 
 const rerankTestModel = "@cf/baai/bge-reranker-base"
 
-// newWorkersAIRerankAdapter is newWorkersAIAdapter with the rerank dialect
-// set, so a test can call the adapter's rerank directly.
+// newWorkersAIRerankAdapter is newWorkersAIAdapter with the rerank dialect set.
 func newWorkersAIRerankAdapter(base string) *openaiAdapter {
 	a := newWorkersAIAdapter(base)
 	a.rerankDialect = rerankDialectWorkersAI
@@ -181,9 +180,7 @@ func workersAIRerankEnvelope(result string, success bool) string {
 	return `{"result":` + result + `,"success":` + map[bool]string{true: "true", false: "false"}[success] + `}`
 }
 
-// TestWorkersAIRerank_TranslatesRequestAndAnswer covers the run path, the
-// query/contexts body translation for both document forms, top_n mapping and
-// cutting, and the return_documents echo.
+// TestWorkersAIRerank_TranslatesRequestAndAnswer: run path, both document forms, top_n and return_documents.
 func TestWorkersAIRerank_TranslatesRequestAndAnswer(t *testing.T) {
 	const scored = `{"response":[{"id":2,"score":0.9},{"id":0,"score":0.5},{"id":1,"score":0.1}]}`
 	for _, tt := range []struct {
@@ -307,8 +304,7 @@ func TestWorkersAIRerank_TranslatesRequestAndAnswer(t *testing.T) {
 	}
 }
 
-// TestWorkersAIRerank_UpstreamFailuresAreUpstreamErrors covers a refused
-// envelope, an out-of-range scored id, and a non-2xx status: each must write
+// TestWorkersAIRerank_UpstreamFailuresAreUpstreamErrors: a refused envelope, a bad id and a non-2xx write
 // nothing to the client.
 func TestWorkersAIRerank_UpstreamFailuresAreUpstreamErrors(t *testing.T) {
 	for _, tt := range []struct {
@@ -348,8 +344,8 @@ func TestWorkersAIRerank_UpstreamFailuresAreUpstreamErrors(t *testing.T) {
 	}
 }
 
-// TestWorkersAIRerank_ClientErrorsAreTranslateErrors covers the adapter's own
-// client-shape checks (the route repeats them before any upstream call).
+// TestWorkersAIRerank_ClientErrorsAreTranslateErrors: the adapter's own client checks, which the route repeats
+// before any upstream call.
 func TestWorkersAIRerank_ClientErrorsAreTranslateErrors(t *testing.T) {
 	for _, tt := range []struct {
 		req        map[string]any
@@ -385,9 +381,8 @@ func TestWorkersAIRerank_ClientErrorsAreTranslateErrors(t *testing.T) {
 	}
 }
 
-// TestWorkersAIRerank_RejectsModelThatCannotBeAPath reuses the shared run-path
-// helper, so a Workers AI model id that would address another path never
-// reaches the upstream.
+// TestWorkersAIRerank_RejectsModelThatCannotBeAPath: a model id that would address another path never reaches
+// the upstream.
 func TestWorkersAIRerank_RejectsModelThatCannotBeAPath(t *testing.T) {
 	var calls atomic.Int64
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
@@ -407,9 +402,7 @@ func TestWorkersAIRerank_RejectsModelThatCannotBeAPath(t *testing.T) {
 	assert.Zero(t, calls.Load(), "upstream calls = 0")
 }
 
-// TestBuildAdapters_RerankDialect covers config validation of the new key:
-// accepted on an openai-type provider, rejected for an unknown value and on a
-// non-openai provider.
+// TestBuildAdapters_RerankDialect: valid only on openai providers, with a known value.
 func TestBuildAdapters_RerankDialect(t *testing.T) {
 	build := func(pc *ProviderConfig) (map[string]providerAdapter, error) {
 		return buildAdapters(&Config{Providers: map[string]*ProviderConfig{"p": pc}})
@@ -423,7 +416,7 @@ func TestBuildAdapters_RerankDialect(t *testing.T) {
 	require.NoError(t, err)
 	assert.Empty(t, adapters["p"].(*openaiAdapter).rerankDialect, "empty by default")
 
-	// Both dialect fields can be set together; they are independent.
+	// The two dialect fields are independent.
 	adapters, err = build(&ProviderConfig{Type: providerTypeOpenAI, BaseURL: "http://upstream",
 		EmbeddingsDialect: embeddingsDialectWorkersAI, RerankDialect: rerankDialectWorkersAI})
 	require.NoError(t, err)
@@ -441,19 +434,15 @@ func TestBuildAdapters_RerankDialect(t *testing.T) {
 	}
 }
 
-// TestEndpointKind_RerankIsReranking pins the limit-exemption classification:
-// /v1/rerank requests must be kindReranking so a limitExemptKinds entry for
-// "reranking" exempts them exactly as "embedding" exempts /v1/embeddings.
+// TestEndpointKind_RerankIsReranking: /v1/rerank is kindReranking, so limitExemptKinds can exempt it.
 func TestEndpointKind_RerankIsReranking(t *testing.T) {
 	assert.Equal(t, kindReranking, endpointKind(cacheEndpointRerank))
 	assert.Equal(t, kindEmbedding, endpointKind(cacheEndpointEmbeddings))
 	assert.Empty(t, endpointKind(cacheEndpointChat))
 }
 
-// TestRerankRoute_OpenAIPassthrough proves POST /v1/rerank on an openai-type
-// provider with no rerank dialect forwards the body (minus the gateway's own
-// alias key, and with the model rewritten to the upstream id) to
-// {base}/v1/rerank and passes the answer through verbatim.
+// TestRerankRoute_OpenAIPassthrough: without a dialect the body goes to {base}/v1/rerank with only the alias key
+// removed and the model rewritten.
 func TestRerankRoute_OpenAIPassthrough(t *testing.T) {
 	const respBody = `{"id":"r1","object":"list","model":"bge-reranker","results":[{"index":0,"relevance_score":0.75}]}`
 	var gotPath string
@@ -482,9 +471,7 @@ func TestRerankRoute_OpenAIPassthrough(t *testing.T) {
 	assert.Equal(t, true, sent["return_documents"])
 }
 
-// TestRerankRoute_WorkersAITranslation proves the route end to end through a
-// workers-ai-dialect provider: the run endpoint, the translated answer, and
-// the client's own model id echoed back.
+// TestRerankRoute_WorkersAITranslation: the answer echoes the client's model id.
 func TestRerankRoute_WorkersAITranslation(t *testing.T) {
 	var gotPath string
 	var gotBody []byte
@@ -513,8 +500,6 @@ func TestRerankRoute_WorkersAITranslation(t *testing.T) {
 	assert.JSONEq(t, `{"object":"list","model":"openai/@cf/baai/bge-reranker-base","results":[{"index":1,"relevance_score":0.8}]}`, rec.Body.String())
 }
 
-// TestRerankRoute_ClientValidationIs400BeforeUpstream covers every client
-// shape error the route rejects itself.
 func TestRerankRoute_ClientValidationIs400BeforeUpstream(t *testing.T) {
 	for _, tt := range []struct {
 		body       map[string]any
@@ -552,8 +537,6 @@ func TestRerankRoute_ClientValidationIs400BeforeUpstream(t *testing.T) {
 	}
 }
 
-// TestRerankRoute_AnthropicIs501 proves an adapter with no rerank API answers
-// the same not-supported status its embeddings route does.
 func TestRerankRoute_AnthropicIs501(t *testing.T) {
 	h := newRerankGateway(t, &ProviderConfig{Type: providerTypeAnthropic, BaseURL: "http://127.0.0.1:1", APIKey: "k", Models: []string{"claude-test"}}, nil)
 	rec := httptest.NewRecorder()
@@ -565,8 +548,7 @@ func TestRerankRoute_AnthropicIs501(t *testing.T) {
 	assert.Contains(t, rec.Body.String(), "rerank not supported")
 }
 
-// newRerankGateway builds a gateway whose single provider is named "openai",
-// so a test can address a model either bare or provider-prefixed.
+// newRerankGateway names its only provider "openai", so models work bare or prefixed.
 func newRerankGateway(t *testing.T, pc *ProviderConfig, mutate func(*Config)) http.Handler {
 	t.Helper()
 	cfg := CreateConfig()
@@ -581,8 +563,7 @@ func newRerankGateway(t *testing.T, pc *ProviderConfig, mutate func(*Config)) ht
 	return h
 }
 
-// rerankBackend is a fake upstream answering every call with body and
-// counting the calls it served.
+// rerankBackend answers every call with body and counts the calls.
 func rerankBackend(t *testing.T, body string) (*httptest.Server, *atomic.Int64) {
 	t.Helper()
 	var calls atomic.Int64
@@ -595,9 +576,7 @@ func rerankBackend(t *testing.T, body string) (*httptest.Server, *atomic.Int64) 
 	return srv, &calls
 }
 
-// TestRerankRoute_ModelsRouterBalances proves a smart router declared with
-// models serves /v1/rerank, balancing across its own model list exactly as it
-// does for embeddings.
+// TestRerankRoute_ModelsRouterBalances: a smart router with models balances /v1/rerank as it does embeddings.
 func TestRerankRoute_ModelsRouterBalances(t *testing.T) {
 	const rerankRespBody = `{"object":"list","results":[{"index":0,"relevance_score":0.5}]}`
 	alpha, alphaCalls := rerankBackend(t, rerankRespBody)
@@ -620,8 +599,7 @@ func TestRerankRoute_ModelsRouterBalances(t *testing.T) {
 	assert.EqualValues(t, 2, betaCalls.Load())
 }
 
-// TestRerankRoute_TieredRouterIs400 proves a tiered router (no models) refuses
-// /v1/rerank, the same 400 it answers for embeddings.
+// TestRerankRoute_TieredRouterIs400: a router without models refuses /v1/rerank, as for embeddings.
 func TestRerankRoute_TieredRouterIs400(t *testing.T) {
 	srv, calls := rerankBackend(t, `{"object":"list","results":[]}`)
 	h := newRerankGateway(t, &ProviderConfig{Type: providerTypeOpenAI, BaseURL: srv.URL, APIKey: "k", Models: []string{"a1"}}, func(c *Config) {
@@ -637,9 +615,7 @@ func TestRerankRoute_TieredRouterIs400(t *testing.T) {
 	assert.Zero(t, calls.Load())
 }
 
-// TestRerankRoute_LimitExemptReranking proves /v1/rerank is classified as
-// kind "reranking": a limitExemptKinds entry for it exempts the route, while
-// the same caller's chat request stays limited.
+// TestRerankRoute_LimitExemptReranking: exempting "reranking" leaves chat limited.
 func TestRerankRoute_LimitExemptReranking(t *testing.T) {
 	srv, _ := rerankBackend(t, `{"object":"list","results":[]}`)
 	h := newRerankGateway(t, &ProviderConfig{Type: providerTypeOpenAI, BaseURL: srv.URL, APIKey: "k", Models: []string{"a1"}}, func(c *Config) {

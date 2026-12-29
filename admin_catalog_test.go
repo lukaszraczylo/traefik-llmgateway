@@ -104,11 +104,7 @@ func TestAdminCatalog_PriceSourceAndDisplayFree(t *testing.T) {
 	}
 }
 
-// ptrFloat64/derefFloat64/ptrFloat64Equal are small nil-safe *float64
-// helpers for TestAdminCatalog_PriceSourceAndDisplayFree's own table —
-// adminCatalogModel's price fields are `*float64` (nil = "no billed
-// rate", never a fabricated 0), so the table needs to express and
-// compare that nil-ness directly rather than comparing bare float64s.
+// ptrFloat64, derefFloat64 and ptrFloat64Equal compare *float64 price fields, where nil means no billed rate.
 func ptrFloat64(v float64) *float64 { return &v }
 
 func derefFloat64(p *float64) float64 {
@@ -125,8 +121,6 @@ func ptrFloat64Equal(a, b *float64) bool {
 	return *a == *b
 }
 
-// TestAdminCatalog_AliasesGroupedByTarget pins each model's Aliases field
-// to exactly the configured aliases whose Target names it, sorted.
 func TestAdminCatalog_AliasesGroupedByTarget(t *testing.T) {
 	t.Parallel()
 	cfg := newAdminTestConfig()
@@ -162,10 +156,8 @@ func TestAdminCatalog_AliasesGroupedByTarget(t *testing.T) {
 	}
 }
 
-// TestAdminCatalog_AliasTargetForms pins that a bare target, a
-// provider-prefixed target and an unresolvable target behave as the
-// registry's own resolution does: the first two attach to the canonical
-// model, the last attaches nowhere but still lists in catalog.aliases.
+// TestAdminCatalog_AliasTargetForms: bare and prefixed targets attach to the canonical model; an unresolvable
+// one only appears in catalog.aliases.
 func TestAdminCatalog_AliasTargetForms(t *testing.T) {
 	t.Parallel()
 	cfg := newAdminTestConfig()
@@ -287,9 +279,6 @@ func TestAdminConsumers_UserSourceAndPersonalGrant(t *testing.T) {
 	}
 }
 
-// TestAdminConsumers_ModelAccessCounts pins adminConsumerGroup's
-// ModelAccess/AllowedProviders against the live catalog for a group with
-// an explicit provider+model restriction.
 func TestAdminConsumers_ModelAccessCounts(t *testing.T) {
 	t.Parallel()
 	cfg := newAdminTestConfig()
@@ -332,7 +321,7 @@ func TestAdminConsumers_ModelAccessCounts(t *testing.T) {
 		t.Errorf("ModelAccess[zeta] = %+v, want {Allowed:0 Total:1}", zeta)
 	}
 
-	// zgroup has no restriction: unrestricted access to every provider.
+	// zgroup is unrestricted.
 	var zgroup *adminConsumerGroup
 	for i := range got.Groups {
 		if got.Groups[i].Name == "zgroup" {
@@ -383,10 +372,7 @@ func TestAdminConsumers_ModelAccessPrefixedGlobs(t *testing.T) {
 	}
 }
 
-// TestAdminConsumers_UsersFilePathOnly pins the "usersFile path shown,
-// contents never" risk note (plan §6): only the configured path appears,
-// never any per-user data beyond what userSummary/groupSummary already
-// carry.
+// TestAdminConsumers_UsersFilePathOnly: the response shows the usersFile path, never its contents.
 func TestAdminConsumers_UsersFilePathOnly(t *testing.T) {
 	t.Parallel()
 	fp := filepath.Join(t.TempDir(), "users.json")
