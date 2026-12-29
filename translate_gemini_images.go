@@ -5,11 +5,8 @@ import (
 	"fmt"
 )
 
-// geminiImageAspectRatioBySize maps OpenAI's images.generations "size"
-// values to the Imagen aspectRatio parameter this translator understands,
-// per spec §3's mapping table. A size string absent from this map is one
-// Imagen has no known aspect ratio for — geminiImageAspectRatio rejects it
-// as a *translateError rather than guessing.
+// geminiImageAspectRatioBySize maps OpenAI "size" to Imagen aspectRatio. Other
+// sizes are refused.
 var geminiImageAspectRatioBySize = map[string]string{
 	"1024x1024": "1:1",
 	"1792x1024": "16:9",
@@ -17,13 +14,8 @@ var geminiImageAspectRatioBySize = map[string]string{
 	"512x512":   "1:1",
 }
 
-// geminiImageAspectRatio resolves req's OpenAI "size" field to an Imagen
-// aspectRatio parameter: an absent or empty size defaults to "1:1" (spec
-// §3), and any other value must be one of geminiImageAspectRatioBySize's
-// keys. An unrecognized size is a *translateError, not a silent fallback
-// — the client asked for a specific size the gateway cannot honor, so
-// letting Imagen apply its own default instead would silently ignore the
-// request rather than fail loudly.
+// geminiImageAspectRatio maps "size", default "1:1". An unknown size is a
+// *translateError rather than silently ignored.
 func geminiImageAspectRatio(size string) (string, error) {
 	if size == "" {
 		return "1:1", nil
@@ -35,22 +27,10 @@ func geminiImageAspectRatio(size string) (string, error) {
 	return ratio, nil
 }
 
-// geminiImagesRequestFromOpenAI maps an OpenAI images.generations request
-// body ({"model","prompt","n","size","response_format",...}) to Imagen's
-// :predict request body ({"instances":[{"prompt"}],"parameters":
-// {"sampleCount","aspectRatio"}}), per spec §3. response_format:"url" is
-// rejected outright — the gateway stores nothing, so it cannot honor a
-// client asking for a hosted URL back; the response this translator
-// always produces is b64_json (translate_gemini_images.go's
-// openAIImagesResponseFromGemini). A truthy "quality" or "style" field is
-// rejected the same way chat's translators reject an unsupported field
-// (isTruthy, translate_anthropic.go): Imagen has no equivalent for
-// either. n defaults to 1 when absent or non-positive, matching OpenAI's
-// own default, and above maxImagesPerRequest is refused. The request's "model" field is deliberately never read
-// here — the adapter reads it separately to build the :predict URL, the
-// same convention chatCompletion/embeddings already follow.
-// maxImagesPerRequest bounds the n a client can ask for, so one call cannot
-// request an unbounded Imagen sampleCount.
+// geminiImagesRequestFromOpenAI maps an images.generations request to Imagen
+// :predict. response_format "url" is refused (the gateway stores nothing;
+// replies are b64_json), as are truthy "quality" and "style". n defaults to 1;
+// above maxImagesPerRequest is refused. "model" goes in the URL.
 const maxImagesPerRequest = 10
 
 func geminiImagesRequestFromOpenAI(req map[string]any) (map[string]any, error) {
@@ -103,13 +83,9 @@ type geminiImagePredictResponse struct {
 	Predictions []geminiImagePrediction `json:"predictions"`
 }
 
-// openAIImagesResponseFromGemini maps an Imagen :predict response body to
-// an OpenAI images.generations response ({"created","data":[{"b64_json"}]}),
-// per spec §3's response mapping. created is the caller-supplied response
-// timestamp — Imagen's response carries none. An empty predictions array
-// decodes to an empty (non-nil) data array, not an error: Imagen
-// answering with zero images is a valid, if unusual, response to forward
-// as-is.
+// openAIImagesResponseFromGemini maps a :predict reply to
+// {"created","data":[{"b64_json"}]}. Zero predictions give an empty, non-nil
+// data array.
 func openAIImagesResponseFromGemini(body []byte, created int64) (map[string]any, error) {
 	var resp geminiImagePredictResponse
 	if err := json.Unmarshal(body, &resp); err != nil {
