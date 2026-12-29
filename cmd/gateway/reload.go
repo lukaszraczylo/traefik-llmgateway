@@ -217,10 +217,11 @@ func (r *reloader) context(parent context.Context) context.Context {
 	return traefikllmgateway.WithReloadStatus(parent, r.failed)
 }
 
-// check rebuilds when two reads in a row agree on content that differs from the serving config, or always when force is set.
-// A forced check makes both reads itself; a polled one compares with the previous poll.
-// A gateway built after ctx ended is closed, never swapped in. A rejected config keeps the old gateway serving. It is retried on every check, because the cause can be outside
-// the file (a secret file not mounted yet); each distinct error is logged once.
+// check rebuilds when two reads agree on content that differs from the serving
+// config, or always when force is set (a forced check reads twice itself). A
+// rejected config keeps the old gateway and is retried every check, because the
+// cause can be outside the file; each distinct error is logged once. A gateway
+// built after ctx ended is closed, not swapped in.
 func (r *reloader) check(ctx context.Context, force bool) {
 	read := func() ([]byte, error) { return os.ReadFile(r.path) } // #nosec G703 -- operator-supplied config path
 	var raw []byte
