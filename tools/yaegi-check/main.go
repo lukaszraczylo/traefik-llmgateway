@@ -1495,12 +1495,7 @@ func exerciseAnonymousAccess(handler http.Handler) error {
 	return nil
 }
 
-// exerciseAttemptAccounting sends one request that succeeds and one that misses
-// its deadline against the slow provider, then expects the second to count as a
-// failure. This runs the errors.Is chain (matchesSentinel) and the spawned
-// counter write interpreted.
-//
-// exerciseStampedVersion then requires overview to report stampedCheckVersion:
+// exerciseStampedVersion requires overview to report stampedCheckVersion:
 // that proves the stamp landed, so New reached the telemetry call into the
 // vendored package.
 func exerciseStampedVersion(handler http.Handler) error {
@@ -2215,6 +2210,10 @@ func exerciseRequestTimeoutMidBodyStall(handler http.Handler) error {
 	return nil
 }
 
+// exerciseAttemptAccounting sends one request that succeeds and one that misses
+// its deadline against the slow provider, then expects the second to count as a
+// failure. This runs the errors.Is chain (matchesSentinel) and the spawned
+// counter write interpreted.
 func exerciseAttemptAccounting(handler http.Handler) error {
 	chatReq := httptest.NewRequest(http.MethodPost, "/v1/chat/completions", strings.NewReader(
 		`{"model":"`+testDataWantModel+`","messages":[{"role":"user","content":"hi"}]}`,

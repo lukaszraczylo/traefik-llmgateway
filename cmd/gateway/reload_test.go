@@ -139,8 +139,7 @@ func TestSwapHandlerKeepsLongRequestOnOldGeneration(t *testing.T) {
 
 // TestSwapHandlerNeverServesOnClosedGeneration races requests against
 // swaps under -race. Each handler fails the test if its own gateway is
-// already closed when it runs: that is the invariant formal/Gateway/Reload.lean
-// proves for the packed state word.
+// already closed when it runs.
 func TestSwapHandlerNeverServesOnClosedGeneration(t *testing.T) {
 	sw := &swapHandler{}
 	var bad atomic.Int32

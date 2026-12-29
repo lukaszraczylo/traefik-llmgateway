@@ -14,7 +14,7 @@ import (
 )
 
 // genRetired is the retired flag in a generation's state word. The bits below it count the requests running on it.
-// The flag and the count share one atomic so that leave sees both in one operation (formal/Gateway/Reload.lean).
+// The flag and the count share one atomic so that leave sees both in one operation.
 const genRetired int64 = 1 << 62
 
 // generation is one constructed gateway and the requests running on it.

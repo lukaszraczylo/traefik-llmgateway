@@ -27,12 +27,13 @@ func geminiImageAspectRatio(size string) (string, error) {
 	return ratio, nil
 }
 
+// maxImagesPerRequest bounds the Imagen sampleCount of one call.
+const maxImagesPerRequest = 10
+
 // geminiImagesRequestFromOpenAI maps an images.generations request to Imagen
 // :predict. response_format "url" is refused (the gateway stores nothing;
 // replies are b64_json), as are truthy "quality" and "style". n defaults to 1;
 // above maxImagesPerRequest is refused. "model" goes in the URL.
-const maxImagesPerRequest = 10
-
 func geminiImagesRequestFromOpenAI(req map[string]any) (map[string]any, error) {
 	if rf, ok := req["response_format"].(string); ok && rf == "url" {
 		return nil, &translateError{msg: `response_format "url" is not supported for gemini image generation (the gateway stores nothing to host a URL from)`}
