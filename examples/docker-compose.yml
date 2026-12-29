@@ -60,7 +60,7 @@ configs:
                     - name: demo
                       group: default
                       apiKey: "${LLMGW_DEMO_KEY:-sk-demo-local}"
-                # See ../README.md#retry, #caching and #admin.
+                # v0.2 features — see ../README.md#retry, #caching, #admin.
                 retry:
                   enabled: true
                   attempts: 1
