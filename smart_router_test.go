@@ -312,7 +312,7 @@ func TestValidateSmartRouters_ExplicitOverridesWin(t *testing.T) {
 const downgradeAsk = "write a function in python that reverses a linked list and explain the complexity"
 
 // downgradeGateway builds three tiers (t0 a1/alpha, t1 b1/beta, t2 c1/gamma) at minScore 0/100/400
-// with the downgrade on and every provider limited to one request.
+// with downgrade on and each provider limited to one request.
 func downgradeGateway(t *testing.T, mut func(*Config)) (*Gateway, *smartRouter) {
 	t.Helper()
 	gw, rt := planTestGateway(t, func(c *Config) {

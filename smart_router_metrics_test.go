@@ -349,7 +349,8 @@ func TestRouterV2DefaultsUnchanged(t *testing.T) {
 			for _, l := range evalLayouts {
 				want := golden[fx.ID][l.name]
 				require.NotNil(t, want, "%s %s missing from golden", fx.ID, l.name)
-				// shadowClassifier "off" is the old value; the default adds a shadow and changes nothing else.
+				// The default shadowClassifier adds a shadow and changes nothing else, compared with
+				// "off".
 				off := evalRouter(t, l.mins, smartClassifierV2)
 				off.shadowV3 = false
 				c := classifySmart(off, fx.Request, fx.endpoint())
@@ -369,7 +370,7 @@ func TestRouterV2DefaultsUnchanged(t *testing.T) {
 		}
 	}
 	assert.Positive(t, seen)
-	// A go vet message two results back, which the old words missed, is now a failure.
+	// A go vet message two results back counts as a failure.
 	assert.Equal(t, []string{"h2-tl12 deployed: t0 score 0 to t1 score 250", "h2-tl12 wide: t0 score 0 to t1 score 300"}, changed)
 }
 
