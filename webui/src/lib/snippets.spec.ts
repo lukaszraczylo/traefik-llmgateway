@@ -36,12 +36,8 @@ describe('parseList', () => {
   })
 })
 
-// Golden strings below are checked against the REAL production shapes in
-// home-cluster/kubernetes/namespaces/traefik/base/llmgateway/middleware.yaml
-// and users-configmap.yaml (read this session) — structure and field order
-// only. Every value used here is fabricated/public (model ids, provider
-// names, group names are not secrets); no api key or password literal from
-// either production file appears anywhere in this file.
+// Golden strings follow the shape of a real deployment's middleware.yaml and users ConfigMap. Every value is
+// fabricated; no real key or password appears.
 
 describe('groupLimitsSnippet: golden YAML, spec.plugin.llmgateway.groups.<name>.limits', () => {
   it('renders one configured field', () => {
@@ -131,7 +127,7 @@ describe('modelMetaSnippet: golden YAML flow map, matches middleware.yaml modelM
     expect(snippet.split('\n').at(-1)).toBe('        "gx10/current": { free: true }')
   })
 
-  // modelMeta keys are always quoted; `pricing` keys are not (examples/kubernetes.yaml).
+  // modelMeta keys are always quoted; `pricing` keys are not.
   it('a bare model id with no "/" or ":" is still quoted — modelMeta always quotes, unlike pricing', () => {
     const snippet = modelMetaSnippet('ornith-397b', { contextTokens: 262144, free: true })
     expect(snippet.split('\n').at(-1)).toBe('        "ornith-397b": { contextTokens: 262144, free: true }')
@@ -289,7 +285,7 @@ describe('isValidNonNegativeInt', () => {
   })
 })
 
-// auth.go only requires a non-empty user name.
+// A user name has no character rule.
 describe('isValidUserName', () => {
   it.each([
     ['alice', true],

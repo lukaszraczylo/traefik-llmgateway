@@ -1,7 +1,4 @@
-// models.spec.ts covers useModelsStore.fetch's catalog-store integration
-// (useCatalogStore.ensureLoaded, then join via lib/model-table-columns.ts's
-// buildModelCatalogRows) — same mocked-adminFetch, Pinia-under-vitest
-// harness as dashboard.spec.ts/reliability.spec.ts.
+// Covers useModelsStore.fetch: the catalog store join (buildModelCatalogRows), with adminFetch mocked.
 
 import { createPinia, setActivePinia } from 'pinia'
 import { beforeEach, describe, expect, it, vi } from 'vitest'

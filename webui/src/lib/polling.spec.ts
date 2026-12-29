@@ -149,10 +149,7 @@ describe('createVisibilityPoller', () => {
     expect(tick).toHaveBeenCalledTimes(3) // immediate + 2 interval ticks — never throws for lack of `document`
     poller.stop()
   })
-  // P13: a poller started while the document is already hidden (e.g. this
-  // admin panel loaded in a background tab) must not tick until the reader
-  // actually looks at it — the pre-fix version ticked immediately and
-  // scheduled a background interval regardless of visibility.
+  // A poller started in a hidden document must not tick until the tab is visible.
   it('does not schedule a background interval while started hidden', () => {
     const tick = vi.fn()
     const fake = createFakeDoc()

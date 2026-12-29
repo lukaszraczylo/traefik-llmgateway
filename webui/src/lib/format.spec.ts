@@ -47,7 +47,7 @@ describe('refreshDetailLabel', () => {
 describe('formatContextWindow', () => {
   it.each([
     // Genuine binary sizes (exact powers of two) — binary-K/M.
-    { tokens: 262144, want: '256k' }, // 2^18 — LM Studio's own worked example
+    { tokens: 262144, want: '256k' }, // 2^18
     { tokens: 131072, want: '128k' }, // 2^17
     { tokens: 32768, want: '32k' }, // 2^15
     { tokens: 8192, want: '8k' }, // 2^13
@@ -56,12 +56,12 @@ describe('formatContextWindow', () => {
     // Decimal, marketing-style round counts — NOT powers of two, even
     // when they happen to be exact multiples of 1024 (128000 = 125 ×
     // 1024) — decimal-K/M.
-    { tokens: 128_000, want: '128k' }, // review regression: was "125k"
+    { tokens: 128_000, want: '128k' }, // decimal, not base 1024
     { tokens: 1_500, want: '1.5k' },
     { tokens: 9_950, want: '10k' },
     { tokens: 1_500_000, want: '1.5M' },
-    { tokens: 1_000_000, want: '1M' }, // review regression: was "977k"
-    { tokens: 2_000_000, want: '2M' }, // review regression: was "1953k"
+    { tokens: 1_000_000, want: '1M' }, // decimal, not base 1024
+    { tokens: 2_000_000, want: '2M' }, // decimal, not base 1024
     // Plain digits under 1024, either path.
     { tokens: 512, want: '512' },
     { tokens: 0, want: '0' },
@@ -84,10 +84,7 @@ describe('formatModelCostHover', () => {
   })
 })
 
-// Discovery circuit breaker (feat/provider-health, round 3): openUntil's
-// future-time counterpart to formatAgo's past-time "(Ns ago)". Only
-// caller today is ProviderHealthPanel.vue's healthBadgeLabel, rendering
-// the breaker's live "open (in Ns)" countdown.
+// openUntil countdown: the future-time counterpart of formatAgo.
 describe('formatUntil', () => {
   it('renders "" for the unset zero-time sentinel', () => {
     expect(formatUntil(ZERO_TIME)).toBe('')
@@ -108,10 +105,7 @@ describe('formatUntil', () => {
   })
 })
 
-// Usage-count compact display (v0.23 addendum): SI-style, 3 significant
-// figures, floor-not-round (the same honesty rule formatRatePercent
-// already applies to the success-rate badge — a count must never appear
-// to have crossed a boundary it has not actually reached).
+// SI style, 3 significant digits, floored: a count never shows a boundary it has not reached.
 describe('formatCompactCount', () => {
   it.each([
     // Below 10,000: exact integer with thousands separators.
@@ -147,12 +141,7 @@ describe('formatCompactCount', () => {
   })
 })
 
-// Latency panel (feat: instrument upstream latency, webui surface):
-// avgTtfbMs/avgDurationMs arrive from admin.go as plain millisecond
-// floats. formatLatencyMs is deliberately a plain rounding, not a
-// floor-not-round boundary rule like formatCompactCount above — these are
-// averages with no discrete threshold a reader could misinterpret as
-// crossed.
+// Latency averages are rounded, not floored: there is no threshold to seem crossed.
 describe('formatPercentValue', () => {
   it.each([
     { n: 0, want: '0%' },
@@ -184,11 +173,7 @@ describe('formatBucketLabel', () => {
   })
 
   it('labels a day bucket as a calendar date, no timezone suffix needed', () => {
-    // toLocaleDateString(undefined, ...) follows the RUNNER's own default
-    // locale (e.g. "Aug 21" under en-US, "21 Aug" under en-GB) — the
-    // expectation is computed the identical way, not hardcoded, so this
-    // stays locale-independent rather than pinning one CI environment's
-    // ordering.
+    // The label follows the runner's locale, so the expected value is computed the same way.
     const want = new Date(2026, 7, 21).toLocaleDateString(undefined, { month: 'short', day: 'numeric' })
     expect(formatBucketLabel('20260821', 'day')).toBe(want)
   })
@@ -199,12 +184,7 @@ describe('formatBucketLabel', () => {
   })
 })
 
-// Target health (feat/target-health): formatElapsedAgo is formatAgo's bare
-// "Ns ago" counterpart — no parentheses — so a caller can compose it into
-// either "unhealthy (Ns ago)" or "Ns ago via probe" without stripping
-// punctuation back out. The explicit `now` parameter keeps every case
-// below exact instead of racing Date.now() between computing the fixture
-// and asserting on it.
+// formatAgo without parentheses; `now` is explicit so the cases are exact.
 describe('formatElapsedAgo', () => {
   const now = new Date('2026-09-03T12:00:00Z').getTime()
 

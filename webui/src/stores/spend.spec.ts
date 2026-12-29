@@ -42,7 +42,7 @@ function truncatedRanking(): AdminUsageModelsResponse {
   return rankingWith(Array.from({ length: 100 }, (_, i) => `a/m${i}`))
 }
 
-/** mockRoutes wires adminFetch's mock by matching the route prefix — the four concerns this store fetches (models ranking, series, totals, and again totals for drilldown) all hit different admin.go routes. */
+/** Answers adminFetch by route prefix; `totals` serves both totals calls, drilldown included. */
 function mockRoutes(handlers: { series?: (url: string) => AdminSeriesResponse; totals?: (url: string) => AdminTotalsResponse; models?: (url: string) => AdminUsageModelsResponse }): void {
   mockedAdminFetch.mockImplementation((async (path: string) => {
     if (path.startsWith('/admin/api/usage/models')) return handlers.models ? handlers.models(path) : rankingWith([])

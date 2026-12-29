@@ -20,10 +20,7 @@ function testEntry(overrides: Partial<AdminUsageEntryView> = {}): AdminUsageEntr
   }
 }
 
-// Fixed at exactly the midpoint of a UTC 30-day month (April 2026) so
-// elapsedFraction is a clean 0.5 — projectMonthEnd(mtd, 0.5) == mtd*2 —
-// matching usage-columns.spec.ts's own identical fixture for the on-screen
-// costMonthProj column, since usageCsv is meant to mirror it exactly.
+// Exactly half of a 30-day UTC month, so projectMonthEnd(mtd, 0.5) is mtd * 2.
 const NOW = new Date(Date.UTC(2026, 3, 16, 0, 0, 0))
 
 describe('usageCsv', () => {

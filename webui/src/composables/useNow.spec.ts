@@ -26,11 +26,7 @@ describe('useNow', () => {
     const { now, start, stop } = useNow(60_000)
 
     start()
-    // advanceTimersByTime both advances the fake clock AND fires whatever
-    // interval callback falls due within that span — a separate
-    // vi.setSystemTime call here would ADD its own jump on top of this
-    // one (they compound; sinon's fake Date offset is not superseded by
-    // a later setSystemTime call), double-advancing `now`.
+    // advanceTimersByTime moves the fake clock and fires due ticks; an extra setSystemTime would add a second jump.
     vi.advanceTimersByTime(60_000)
 
     expect(now.value.toISOString()).toBe('2026-04-16T00:01:00.000Z')
@@ -55,29 +51,16 @@ describe('useNow', () => {
 
     start()
     start()
-    // See the previous test's own comment: advanceTimersByTime alone both
-    // advances the clock and fires the one due tick — an extra
-    // setSystemTime call here would compound into a double-advance.
     vi.advanceTimersByTime(1000)
 
-    // A double-scheduled poller would still land on the same value here
-    // (both intervals would tick at the same wall-clock instant), so this
-    // alone doesn't fully pin idempotency — the real guard is
-    // createVisibilityPoller's own start()-is-idempotent behavior
-    // (lib/polling.spec.ts), reused here unmodified.
+    // This cannot prove idempotency: two intervals tick at the same instant. lib/polling.spec.ts covers it.
     expect(now.value.toISOString()).toBe('2026-04-16T00:00:01.000Z')
     stop()
   })
 
-  // P1: the concrete symptom this composable fixes — a long-open tab's cost
-  // projection (lib/forecast.ts) must change once the shared clock ticks to
-  // a later point in the month, not stay frozen at whatever `now` was true
-  // when something first read it.
+  // A long-open tab must get a fresh cost projection (lib/forecast.ts) when the shared clock ticks.
   it('feeding the shared clock into monthProgress/projectMonthEnd yields a fresh projection once the clock advances', () => {
-    // Just past the start of April (UTC): elapsedFraction is below
-    // MIN_PROJECTION_FRACTION, so projectMonthEnd reads "not enough data
-    // yet" (null) — exactly the P1 bug scenario ("every projection shows
-    // 'not enough data yet' until the tab remounts").
+    // Just after the start of April (UTC): below MIN_PROJECTION_FRACTION, so there is no projection.
     vi.setSystemTime(new Date(Date.UTC(2026, 3, 1, 1, 0, 0)))
     const { now, start, stop } = useNow(60_000)
     start()
@@ -85,14 +68,8 @@ describe('useNow', () => {
     const firstProjection = projectMonthEnd(mtdMicros, monthProgress(now.value))
     expect(firstProjection).toBeNull()
 
-    // Mid-month (exactly half of April's 30 days elapsed, UTC). A
-    // stop()/setSystemTime()/start() restart — rather than a further
-    // setSystemTime+advanceTimersByTime pair, which would compound with
-    // the jump above (see the sibling "advances now on each subsequent
-    // tick" test's own comment) — forces exactly one fresh, synchronous
-    // tick at precisely this instant: start()'s own immediate tick, not
-    // an interval fire, is what this test actually needs to prove (a
-    // later READ of `now.value` reflects the advanced clock).
+    // Exactly half of April (UTC). Restart the poller so start()'s immediate tick reads this time; another
+    // setSystemTime plus advanceTimersByTime would compound the jump.
     stop()
     vi.setSystemTime(new Date(Date.UTC(2026, 3, 16, 0, 0, 0)))
     start()

@@ -141,9 +141,7 @@ describe('matrixColumnsState', () => {
     expect(matrixColumnsState(false, 0, 'overview: fetch failed')).toBe('error')
   })
 
-  // Bug this helper fixes: a not-yet-loaded source maps to 0 columns via
-  // `?? []`, indistinguishable from a genuinely empty, loaded source by
-  // column count alone — so columnCount must never override sourceLoaded.
+  // A not-yet-loaded source also has 0 columns, so columnCount must never override sourceLoaded.
   it('is "empty" when the source has loaded with zero columns', () => {
     expect(matrixColumnsState(true, 0, '')).toBe('empty')
   })

@@ -2,10 +2,7 @@ import { fileURLToPath, URL } from 'node:url'
 
 import tailwindcss from '@tailwindcss/vite'
 import vue from '@vitejs/plugin-vue'
-// vitest/config's defineConfig is vite's own, augmented with the `test`
-// field's types — importing from here (not 'vite') is what lets the
-// `test` block below type-check under vue-tsc -b without a separate
-// vitest.config.ts or a triple-slash type reference.
+// defineConfig from vitest/config (not 'vite') types the `test` block below.
 import { defineConfig } from 'vitest/config'
 
 import { mockAdminApi } from './mock/server.ts'
@@ -20,10 +17,7 @@ const ADMIN_CSP =
 
 // https://vite.dev/config/
 export default defineConfig({
-  // admin.go serves this build's index.html at GET /admin and every hashed
-  // asset at GET /admin/assets/{hashedname} — the base must match so the
-  // emitted index.html's own <script>/<link> references resolve correctly
-  // regardless of what path the browser first loaded the page from.
+  // admin.go serves this build under /admin, so index.html's asset URLs need this base.
   base: '/admin/',
   plugins: [vue(), tailwindcss(), themeBoot(), ...(useMock ? [mockAdminApi()] : [])],
   resolve: {
@@ -32,28 +26,13 @@ export default defineConfig({
     },
   },
   build: {
-    // No inline bootstrap script in the emitted index.html (admin.go's CSP
-    // ships script-src 'self' with no 'unsafe-inline' — see the Go-side
-    // asset-serving comment for the full rationale): Vite's module-preload
-    // polyfill is otherwise inlined as a <script> tag, which that CSP would
-    // block. Disabling it leaves only <link rel="modulepreload"> hints,
-    // which need no script-src allowance at all. The admin panel only ever
-    // targets current evergreen browsers (native ES module support), so the
-    // polyfill has nothing to do here anyway.
+    // admin.go's CSP (script-src 'self') blocks the inline module-preload polyfill that Vite adds otherwise.
     modulePreload: { polyfill: false },
   },
   preview: { headers: { 'Content-Security-Policy': ADMIN_CSP } },
   server: {
-    // `npm run dev` serves this app at :5173 (or whatever Vite picks), but
-    // every fetch('/admin/api/...') (lib/api.ts) is a same-origin, relative
-    // path — without a proxy it hits Vite itself, which has no such route
-    // and answers with a 404 or the index.html SPA fallback, so the dev
-    // build can never actually load data. Proxying just the API path (not
-    // '/admin' itself) leaves Vite serving this project's own index.html/
-    // HMR client at '/admin/' as usual. The target is env-configurable
-    // (ADMIN_API_PROXY_TARGET) rather than hardcoded, since which gateway
-    // instance a developer is pointed at varies by machine; the fallback
-    // matches this repo's own `run-local`/integration default port.
+    // Dev server only: proxy just the API ('/admin' stays with Vite) to a running gateway. Set
+    // ADMIN_API_PROXY_TARGET; the default is run-local's port.
     proxy: useMock
       ? undefined
       : {

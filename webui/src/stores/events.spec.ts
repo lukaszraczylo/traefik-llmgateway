@@ -1,7 +1,4 @@
-// events.spec.ts covers useEventsStore's refresh action and its polling
-// wiring — same harness as dashboard.spec.ts/history.spec.ts: a Pinia
-// store is plain reactive state in the 'node' environment, adminFetch
-// fully mocked, so no real network or sessionStorage access happens.
+// Covers useEventsStore refresh and polling, with adminFetch mocked.
 
 import { createPinia, setActivePinia } from 'pinia'
 import { beforeEach, describe, expect, it, vi } from 'vitest'

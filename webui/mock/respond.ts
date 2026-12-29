@@ -28,7 +28,7 @@ const SERIES_SCOPE = /^(model|provider|provmodel|group|user):.+$|^total$/
 const WINDOWS = ['hour', 'day', 'month']
 const JITTER = 0.15
 const RANGE_TOO_LARGE = 'range too large; narrow span or filter'
-/** Spans at which the live API rejects usage/models?detail=1. */
+/** Spans from which this mock rejects usage/models?detail=1; the live cap depends on catalog size. */
 const DETAIL_MAX_SPAN: Record<string, number> = { hour: 48, day: 30 }
 
 const notFound = (message: string) => ({ status: 404, body: errorEnvelope(404, 'invalid_request_error', message) })

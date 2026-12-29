@@ -1,6 +1,4 @@
-// consumers.spec.ts mirrors dashboard.spec.ts's own mocking convention
-// (that file's own doc comment): adminFetch (lib/api.ts) is mocked
-// entirely, no real network or sessionStorage access.
+// adminFetch (lib/api.ts) is mocked: no network, no sessionStorage.
 
 import { createPinia, setActivePinia } from 'pinia'
 import { beforeEach, describe, expect, it, vi } from 'vitest'

@@ -1,9 +1,5 @@
-// api.spec.ts covers adminFetch's own error handling (lib/api.ts) — unlike
-// history.spec.ts/dashboard.spec.ts, which mock this module entirely to test
-// their OWN callers, this file mocks the global `fetch` instead so
-// adminFetch's real body runs. Same 'node' vitest environment as those
-// files; useAuthStore's sessionStorage access degrades harmlessly (see
-// key-storage.ts's own try/catch doc comment) with no DOM present.
+// Covers adminFetch (lib/api.ts) with a mocked global `fetch`. The auth store runs without sessionStorage:
+// key-storage.ts ignores that.
 
 import { createPinia, setActivePinia } from 'pinia'
 import { beforeEach, describe, expect, it, vi } from 'vitest'

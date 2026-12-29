@@ -156,7 +156,7 @@ describe('emitYamlFlowMap', () => {
     expect(emitYamlFlowMap([])).toBe('{}')
   })
 
-  // Golden strings: middleware.yaml's own modelMeta entries, verbatim.
+  // Golden flow-style modelMeta entries.
   it('matches "{ free: true }" (middleware.yaml modelMeta, e.g. gx10/current)', () => {
     expect(emitYamlFlowMap([['free', true]])).toBe('{ free: true }')
   })
@@ -202,9 +202,7 @@ describe('emitYamlDocument', () => {
     expect(doc).toBe(['home:', '  providers: []', '  models: []', '  mcpServers: []', '  agents: []'].join('\n'))
   })
 
-  // Defensive-only path: this schema never actually produces an array of
-  // objects, but a generic render of an unforeseen server shape must not
-  // throw.
+  // An object inside an array is a block "-" item with inline JSON; smart router tiers take this path.
   it('falls back to block "-" items with JSON.stringify per element for an array containing a non-primitive (defensive, never hit by this schema)', () => {
     const doc = emitYamlDocument({ weird: [{ a: 1 }] })
     expect(doc).toBe('weird:\n  - {"a":1}')

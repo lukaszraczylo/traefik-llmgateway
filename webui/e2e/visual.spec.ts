@@ -322,7 +322,7 @@ for (const theme of THEMES) {
   })
 }
 
-// Usage ranges whose model detail the API refuses (400 range too large): the page falls back to the plain ranking.
+// 48h has no model detail: the page shows the plain ranking.
 for (const scenario of ['live', 'empty'] as const) {
   for (const [vp, size] of Object.entries(VIEWPORTS)) {
     for (const theme of THEMES) {

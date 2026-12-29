@@ -48,10 +48,7 @@ describe('toCsv', () => {
   })
 })
 
-// P4 (security): OWASP CSV Injection — a cell whose text begins with a
-// formula-trigger character must be neutralized with a leading single
-// quote before any other quoting, so a malicious/upstream-controlled id
-// never executes as a formula when the export is opened in a spreadsheet.
+// Security: a cell that starts like a formula gets a leading quote, so an id cannot run in a spreadsheet.
 describe('toCsv: formula injection (P4)', () => {
   it.each([
     ['=cmd', `id\r\n'=cmd\r\n`],

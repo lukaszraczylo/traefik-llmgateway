@@ -227,10 +227,8 @@ const PANEL_SCROLL = '[data-panel-scroll]'
 const MAX_EXPANDED_VIEWPORT_PX = 8000
 
 /**
- * Grows the viewport by the panel's hidden scroll height so the whole panel is on screen.
- * A fullPage screenshot misses the Sheet's inner scroll, and axe and the geometry checks skip
- * content clipped by a scroller, so every panel check runs after this. Returns the remaining
- * hidden height (0 when the whole panel fits), or null when no panel is open.
+ * Grows the viewport until the whole panel is on screen: a fullPage screenshot, axe and the geometry checks
+ * all miss content that the Sheet's inner scroller clips. Returns the height still hidden, or null with no panel.
  */
 export async function expandPanelViewport(page: Page): Promise<number | null> {
   const box = page.locator(PANEL_SCROLL)

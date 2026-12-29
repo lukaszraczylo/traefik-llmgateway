@@ -1,24 +1,9 @@
 #!/usr/bin/env node
-// generate.mjs reads webui/dist/ (the output of `vite build`) and writes
-// ../admin_assets_gen.go — the baked-in static assets GET /admin and
-// GET /admin/assets/{hashedname} serve (admin.go's serveAdminPage /
-// serveAdminAsset). Run via `make admin-ui`, never by hand against a stale
-// dist/.
+// Writes ../admin_assets_gen.go from webui/dist/: the assets that GET /admin and /admin/assets/{hashedname}
+// serve (admin.go). Run it with `make admin-ui`, never by hand against a stale dist/.
 //
-// Encoding choice (documented once, here, rather than re-argued at every
-// call site): every asset body is emitted as a base64 string literal,
-// decoded once via base64.StdEncoding at package-var initialization
-// (encoding/base64 — stdlib, Yaegi-safe). This was picked over emitting
-// each asset as a Go raw-string (backtick) literal because a Vite
-// production build's minified JS routinely CONTAINS backtick characters
-// (template literals) and other bytes (control characters in source maps,
-// non-ASCII in string/comment content) that would need per-byte escaping
-// to embed safely as Go source text. Base64's alphabet is a fixed,
-// printable 65-character set — every input byte round-trips through it
-// with no escaping logic to get wrong, at the well-known cost of ~33%
-// size inflation. At this bundle's size (a few hundred KB), that
-// inflation is a non-issue; see the Makefile's admin-ui target for the
-// measured before/after byte count this trades against.
+// Asset bodies are base64 literals (decodeAdminAsset, stdlib and Yaegi-safe): minified output holds backticks
+// and other bytes that a Go raw string cannot carry. The cost is about 33% more size.
 
 import { createHash } from 'node:crypto'
 import { readFileSync, readdirSync, statSync, writeFileSync } from 'node:fs'
@@ -62,19 +47,8 @@ function walk(dir, base = dir) {
 }
 
 /**
- * assertNoInlineAssets fails the build if html contains an inline
- * `<script>` (any `<script>` tag with no `src=` attribute) or any
- * `<style>` tag. The admin CSP (admin.go's adminCSP) ships `script-src
- * 'self'` and `style-src 'self'` with no `'unsafe-inline'` — that is only
- * safe because `vite build`'s own output never needs it (an external
- * `<script type="module" src="...">` plus an external `<link
- * rel="stylesheet">`, nothing inline). This check is generate.mjs's own
- * guard against that invariant silently breaking under a future Vite/
- * plugin config change; admin_test.go's TestAdminIndexHTML_NoInlineAssets
- * re-asserts the identical invariant server-side, against the DECODED
- * adminIndexHTML admin.go actually serves — so a corrupted or
- * hand-patched admin_assets_gen.go is still caught even if someone
- * regenerates with a modified copy of this script.
+ * Fails the build on an inline <script> or any <style> tag: the admin CSP (adminCSP, admin.go) allows neither.
+ * TestAdminIndexHTML_NoInlineAssets (admin_test.go) re-checks the decoded index.html.
  */
 function assertNoInlineAssets(html, sourceLabel) {
   const scriptTagRe = /<script\b([^>]*)>/gi
@@ -104,7 +78,7 @@ function assertNoInlineAssets(html, sourceLabel) {
   return true
 }
 
-/** goStringLiteral renders a Go double-quoted string literal for s, escaping the handful of characters that require it. base64 output never needs this (its alphabet is a strict subset of what a Go string literal permits unescaped), but this stays generic rather than assuming that forever. */
+/** A Go double-quoted literal for s; base64 needs no escaping, other input can. */
 function goStringLiteral(s) {
   return `"${s.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`
 }
