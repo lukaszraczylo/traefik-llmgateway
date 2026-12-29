@@ -1803,12 +1803,7 @@ func (g *Gateway) handlePassthrough(w http.ResponseWriter, r *http.Request, u *u
 		respUsage = usage{prompt: estimatePromptTokens(result.requestBytes), estimated: true}
 		g.logf("passthrough: usage for provider %q logged as estimated (prompt tokens estimated from the request size, the client left before the reply)", providerName)
 	case result.isJSON && !result.tee.truncated:
-		// respModel: the RESPONSE body's own reported model id
-		// (extractPassthroughUsage reads it, when present, from the
-		// upstream's reply) — never named "model" here, so it can never
-		// be confused with (or shadow) the REQUEST body's "model" field
-		// the enforcement block above already consumed via
-		// peekPassthroughModel (review fix, 2026-08-22, round 2).
+		// respModel is the reply's model id, not the request's "model".
 		var unmarshalErr error
 		respUsage, respModel, unmarshalErr = extractPassthroughUsage(adapter.typeName(), providerName, result.tee.buf.Bytes())
 		if unmarshalErr != nil {

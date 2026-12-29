@@ -954,8 +954,7 @@ func (g *Gateway) mcpFederatedToolsCall(w http.ResponseWriter, format mcpRespons
 	// The larger tools/call cap applies. Target health: a call error is a
 	// failure, a JSON-RPC error is not.
 	probeStart := time.Now()
-	// Meta: params.Meta (F11) — the client's own "_meta" (progressToken
-	// included, when set) forwarded verbatim to the resolved backend.
+	// The client's "_meta" (with any progressToken) goes to the backend as sent.
 	resp, err := g.mcpBackendCall(ctx, targetURL, "tools/call", mcpToolCallParams{Name: toolName, Arguments: params.Arguments, Meta: params.Meta}, mcpBackendCallResponseMaxBytes)
 	// A client cancel records nothing; a deadline is a real failure.
 	if err == nil || !errors.Is(err, context.Canceled) {
