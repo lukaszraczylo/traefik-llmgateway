@@ -12,23 +12,14 @@ import (
 	"time"
 )
 
-// storeErrorLogEvery bounds how often the limiter logs a configured
-// store's operation error: once per this interval, regardless of how many
-// operations fail in between. A backend outage under load must not flood
-// the log with one line per request.
+// storeErrorLogEvery limits store error logs, so that an outage does not log
+// one line per request.
 const storeErrorLogEvery = 30 * time.Second
 
-// storeDownLatchFor bounds how long the limiter avoids a configured store
-// after any operation against it fails: for this long after the failure,
-// every store operation short-circuits straight to the fail-open/
-// fail-closed policy without attempting the network call at all. Each
-// respClient call is already bounded to ~respCallTimeout on its own
-// (resp.go), but one request can still touch several counters (its own
-// and its group's, request/token/cost, day/month) — without this latch,
-// every one of those pays a fresh bounded wait against a store that just
-// told the previous op it was unreachable. After the window, the next
-// operation probes the real store again: a natural half-open retry, no
-// separate recovery state needed.
+// storeDownLatchFor: after a store failure, all store operations skip the
+// network and apply the fail policy for this long. Else each of the many
+// counters of a request waits for its own timeout. The next call after it
+// probes the store.
 const storeDownLatchFor = 5 * time.Second
 
 // A store answer later than defaultStoreSlowAfter is slow. storeSlowStreak slow answers one after another,
@@ -39,12 +30,7 @@ const (
 	storeSlowStreak       = 3
 )
 
-// Window identifiers used throughout windowKey, counter metrics, and
-// retry-after calculation. windowHour is stats-only (v0.2 data-layer
-// task, see hourWindowTTL): checkAndCount/account both write it, but no
-// LimitsConfig field ever names it, so checkAndCount has nothing to
-// evaluate it against — GET /admin/api/usage/history (admin.go) is its
-// only reader.
+// Window ids for counter keys. windowHour is stats only: no limit names it.
 const (
 	windowHour  = "hour"
 	windowMin   = "min"
@@ -52,45 +38,25 @@ const (
 	windowMonth = "month"
 )
 
-// Counter metric names embedded in windowKey. metricTokIn/metricTokOut
-// replace a single combined "tok" metric (v0.2 data-layer task, folding
-// the operator's tokens-in/tokens-out split directive): account records
-// usage.prompt under metricTokIn and usage.completion under metricTokOut
-// separately, so the admin usage/history APIs can chart each direction on
-// its own. A TokensPerDay/TokensPerMonth limit still enforces a TOTAL
-// budget across both — see checkAndCount's own probe loop and
-// buildBudgetProbes' tokens field, below.
+// Counter metric names. Token usage is stored per direction; a token limit
+// applies to the sum.
 const (
 	metricReq    = "req"
 	metricTokIn  = "tokin"
 	metricTokOut = "tokout"
 	metricCost   = "cost"
-	// metricRej is the fleet-wide rejection counter F4 (v0.3 dashboard
-	// task) adds: a day-bucketed count of every checkAndCount rejection,
-	// per scope, folded into the SAME storeIncrMulti round trip
-	// settleRejection already pays to compensate other scopes' counters
-	// (below) — never a second round trip. Read back as
-	// scopeUsage.rejectionsPerDay / adminUsageEntryView.RejectionsPerDay.
+	// metricRej counts rejections per scope. It is written in the same batch
+	// that compensates a rejection.
 	metricRej = "rej"
 	// metricExempt counts a user's limit-exempt requests, month-bucketed. No
 	// limit reads it.
 	metricExempt = "xreq"
 )
 
-// New counter-family metric names (admin-redesign WP-A): landed together,
-// early, so WP-B's read-side endpoints (admin.go, stats_read.go) can code
-// against the agreed names while WP-A finishes wiring their writers.
-// metricProvTimeout is the provider-level "did not answer within budget"
-// counter (recordProviderAttempt, below) — distinct from metricProvFail
-// (isTransient's broader classification): every timeout is a fail, but not
-// every fail is a timeout. metricFover is the failover counter
-// (accountWith's accountExtras.failoverFrom): +1 against the FROM
-// provider every time a request moves to its next candidate. metricR402
-// is the "refused: unpriced model under a cost budget" counter
-// (recordUnpriced402). metricChit/metricCsave/metricCmiss are the response
-// cache's hit/avoided-cost/miss counters (recordCacheHit, accountWith's
-// accountExtras.cacheMiss) — csave is micro-USD, the same unit metricCost
-// already uses, not a request count.
+// Stats counter names. metricProvTimeout counts gateway deadline misses, a
+// subset of metricProvFail. metricFover counts failovers away from a provider.
+// metricR402 counts refusals of an unpriced model. metricCsave is micro-USD,
+// not a count.
 const (
 	metricProvTimeout = "timeout"
 	metricFover       = "fover"
@@ -100,49 +66,28 @@ const (
 	metricCmiss       = "cmiss"
 )
 
-// kindUserModel and kindTargetCaller are two more limitScope.kind (and
-// admin-API scope-kind) strings this task adds, alongside kindProvider/
-// kindProviderModel/kindModel above: kindUserModel is the opt-in per-
-// (user, model) breakdown (userModelScopeID, below; admin.stats.userModel);
-// kindTargetCaller is the per-(target, caller) breakdown countTargetRequestsBy
-// writes (targetCallerScopeID, below). Both embed kind as their counter
-// key's own leading segment, the same collision-safety every other kind
-// constant in this file already relies on.
+// kindUserModel is the opt-in per (user, model) scope; kindTargetCaller is per
+// (target, caller).
 const (
 	kindUserModel    = "umodel"
 	kindTargetCaller = "tcaller"
 )
 
-// userModelScopeID builds kindUserModel's id for (user, canonical): the
-// user name's own byte length (decimal ASCII), ":", then the user name
-// immediately followed by canonical with NO separator between them. The
-// length prefix is what makes this unambiguous to split back apart later
-// (WP-B's usage/totals?kind=usermodel reader): a user name may itself
-// contain any character a configured username allows, including one that
-// could otherwise collide with a plain fixed separator, but canonical
-// always starts exactly len(user) bytes after the first ":".
+// userModelScopeID joins user and canonical as "<len(user)>:<user><canonical>".
+// The length prefix allows an unambiguous split, whatever characters the user
+// name has.
 func userModelScopeID(user, canonical string) string {
 	return strconv.Itoa(len(user)) + ":" + user + canonical
 }
 
-// targetCallerScopeID builds kindTargetCaller's id for (targetKind,
-// target, caller): "{mcp|agent}/{target}/{caller}" — targetKind is
-// targetScopeKind's own output ("mcp" or "agent", mcp_a2a.go), so this
-// reuses the identical vocabulary GET /admin/api/targets already exposes
-// rather than minting a third one.
+// targetCallerScopeID returns "{mcp|agent}/{target}/{caller}".
 func targetCallerScopeID(targetKind, target, caller string) string {
 	return targetKind + "/" + target + "/" + caller
 }
 
-// latencyDurationMetric and latencyTTFBMetric name the per-bucket latency
-// counters accountWith writes (opt-in, admin.stats.latency): idx is
-// latencyBucketIndex's own return value (metrics.go) — 0..len(
-// latencyBucketBounds)-1 for a real bucket, len(latencyBucketBounds) itself
-// for the overflow bucket — so "ld00".."ld13"/"lt00".."lt13" for the 13
-// configured bounds plus one overflow bucket each, matching plan §1.2's
-// "ld00..ld13"/"lt00..lt13" vocabulary exactly. %02d, not a bare int, so
-// every bucket's metric name sorts and reads consistently regardless of
-// how many bounds latencyBucketBounds ever grows to hold (up to 100).
+// latencyDurationMetric and latencyTTFBMetric name the latency bucket counters:
+// "ldNN" and "ltNN". idx comes from latencyBucketIndex;
+// len(latencyBucketBounds) is the overflow bucket.
 func latencyDurationMetric(idx int) string {
 	return fmt.Sprintf("ld%02d", idx)
 }
@@ -151,33 +96,9 @@ func latencyTTFBMetric(idx int) string {
 	return fmt.Sprintf("lt%02d", idx)
 }
 
-// TTLs applied to counter keys. They exceed their window's natural length
-// so a key stays readable for the whole window it belongs to; the bucket
-// embedded in the key (see windowKey) already makes a rolled-over window
-// use a different key, so these TTLs only bound how long a stale key
-// lingers before an opportunistic sweep (memoryStore) or Redis itself
-// reclaims it. dayWindowTTL/monthWindowTTL were bumped from their
-// original 25h/32d (v0.2 data-layer task): the admin usage-history API's
-// day/month charts need a bucket to stay readable for the whole
-// retention span a chart can request (historyMaxSpan, admin.go — 35
-// daily, 13 monthly buckets), not just long enough to survive its own
-// single rollover. The TTL > window-length invariant this comment
-// already documented still holds for these consts exactly as applied to
-// Redis (35d > 1d, 400d > ~31d, 48h > 1h, 2m > 1m).
-//
-// That invariant does NOT automatically extend to what memoryStore
-// actually applies, though: its own ceiling (memoryStoreMaxTTL, 48h,
-// applied only to bound the in-process fallback's live-key count) is
-// shorter than a day or month window's natural length on its own. A
-// round-1 fix (perf review, 2026-08-21) clamped every fallback TTL to
-// that ceiling unconditionally, which broke the invariant for month —
-// silently turning TokensPerMonth/CostPerMonthUSD into a rolling ~48h
-// budget under the fallback. Round 2 restores it: memoryStore's clampTTL
-// never cuts a TTL below enforceTTLFor's window-specific floor, so the
-// EFFECTIVE TTL memoryStore ever applies still exceeds its window's
-// natural length, exactly like these consts do for Redis — see
-// clampTTL/enforceTTLFor/memoryStoreMaxTTL's own doc comments for the
-// mechanism.
+// Counter key TTLs. Each exceeds its window length. Day and month are long,
+// because the history charts read old buckets (historyMaxSpan). The memory
+// fallback shortens them, see clampTTL.
 const (
 	minWindowTTL   = 2 * time.Minute
 	hourWindowTTL  = 48 * time.Hour
@@ -185,11 +106,7 @@ const (
 	monthWindowTTL = 400 * 24 * time.Hour
 )
 
-// enforceTTLMinWindow/HourWindow/DayWindow/MonthWindow are enforceTTLFor's
-// four return values, factored out as named constants so enforceTTLFor and
-// enforceTTLsFor (computing all four windows' floors at once instead of one
-// enforceTTLFor call per counterIncr) share a single source of truth
-// instead of two switches that could silently drift apart.
+// Minimum TTL per window for enforcement; memoryStore never goes below it.
 const (
 	enforceTTLMinWindow   = minWindowTTL
 	enforceTTLHourWindow  = 2 * time.Hour
@@ -197,29 +114,17 @@ const (
 	enforceTTLMonthWindow = 32 * 24 * time.Hour
 )
 
-// usdToMicroFactor scales a USD amount to micro-USD (1e6 micro-USD per
-// USD), matching the integer accounting unit used by account and the
-// counterStore.
+// usdToMicroFactor converts USD to micro-USD, the unit of the cost counters.
 const usdToMicroFactor = 1_000_000
 
-// usdToMicros converts a USD amount to micro-USD, rounded to the nearest
-// micro-USD. A bare int64(usd*usdToMicroFactor) truncates rather than
-// rounds — float64 can represent a value like 8.2 as very slightly under
-// its true value, so a truncating cast turns an intended $8.20 limit into
-// 8_199_999 micro-USD instead of 8_200_000, one micro-USD too strict.
+// usdToMicros rounds, it does not truncate: int64(8.2*1e6) can give 8199999.
 func usdToMicros(usd float64) int64 {
 	return int64(math.Round(usd * usdToMicroFactor))
 }
 
-// validate reports an error if lc holds a negative int64 count limit, or a
-// cost limit that is negative, NaN, or ±Inf. A nil lc (no limits
-// configured) is valid. Without this check, a negative int64 limit would
-// silently behave as unlimited — every enforcement path below treats
-// limit<=0 as "no limit" — and a NaN/Inf cost limit would propagate
-// through usdToMicros into meaningless comparisons instead of failing
-// loudly at construction time. Called by newAuthStore for every group's
-// and every user's LimitsConfig, so a malformed limit is a constructor
-// error rather than a silent misconfiguration.
+// validate rejects negative limits and NaN or infinite cost limits. A negative
+// limit would mean unlimited, because every check treats limit <= 0 so. A nil
+// lc is valid.
 func (lc *LimitsConfig) validate() error {
 	if lc == nil {
 		return nil
@@ -265,97 +170,33 @@ func (lc *LimitsConfig) validate() error {
 	return nil
 }
 
-// counterIncr is one entry in an incrMulti batch: increment key by delta,
-// creating it with an expiry of ttl from now if it does not exist or has
-// expired.
+// counterIncr is one batch entry: add delta to key, and create it with ttl if
+// absent.
 type counterIncr struct {
 	key   string
 	delta int64
 	ttl   time.Duration
-	// enforceTTL is the minimum TTL window's own enforcement correctness
-	// requires (enforceTTLFor) — the floor memoryStore's clampTTL never
-	// cuts below, even when memoryStoreMaxTTL's history-retention ceiling
-	// is lower (review round 2, 2026-08-21, fixing a bug in round 1's
-	// single-floor clamp: unconditionally capping every TTL at 48h turned
-	// TokensPerMonth/CostPerMonthUSD into a rolling ~48h budget under the
-	// fallback, since a month counter's own key would expire and reset
-	// roughly every two days instead of once a month). redisStore ignores
-	// this field entirely — ttl is applied in full there; the ceiling and
-	// this floor only ever matter for the in-process fallback.
+	// enforceTTL is the TTL floor of the window. Only memoryStore uses it:
+	// without it, the 48h cap would make a monthly budget a 48h budget.
+	// redisStore applies ttl in full.
 	enforceTTL time.Duration
-	// absolute marks this entry as a plain SET, not an INCRBY: delta is
-	// the exact value to write (e.g. a unix-second timestamp), not an
-	// amount to add. Added for the last-seen counter family (Q6,
-	// DECISIONS): a last-seen value is "when did we last see this scope",
-	// which an increment can never express. redisStore.incrMulti/
-	// incrAndGetMulti build a single "SET key delta EX secs" command for
-	// an absolute entry instead of INCRBY(+EXPIRE) — see their own doc
-	// comments — and memoryStore.applySet mirrors that: unconditionally
-	// overwrite, never add. false (the zero value) is every existing
-	// entry's own behavior, unchanged.
+	// absolute writes delta as the value (SET), not an increment, for last-seen
+	// timestamps.
 	absolute bool
 }
 
-// counterStore is the storage backend the limiter uses for atomic windowed
-// counters. memoryStore (below) is the in-process fallback; a distributed
-// (e.g. Redis-backed) implementation is wired in a later task.
-//
-// counterStore had single-key incrBy/get methods until the 2026-09 deadcode
-// audit: checkAndCount/account moved onto the batched incrMulti/getMulti/
-// incrAndGetMulti below in the 2026-08-21/22 perf reviews, which left
-// incrBy/get with no production caller of any kind — every remaining call
-// site was a test exercising a store implementation directly. They were
-// removed from the interface and from memoryStore/redisStore; the tests
-// that needed a single-key call now build a one-entry incrMulti batch or a
-// one-key getMulti read instead (see helpers_test.go and
-// redis_store_test.go's incrOne/getOne).
+// counterStore is the backend for windowed counters: redisStore, or memoryStore
+// as fallback.
 type counterStore interface {
-	// getMulti reads every key in keys in one round trip where the
-	// backend supports it (redisStore pipelines via respClient.getBatch;
-	// memoryStore's in-process map needs no such optimization but
-	// implements the same contract for interface conformance), returning
-	// one value per key in the same order — 0 for a key that does not
-	// exist or has expired, matching get's contract. An error fails the
-	// whole batch (mirrored by the limiter's storeGetMulti as a single
-	// fail-open/fail-closed decision), never a partial result.
+	// getMulti returns one value per key, in order, 0 for a missing key. An
+	// error fails the whole batch.
 	getMulti(keys []string) ([]int64, error)
-	// incrMulti applies counterIncr's per-entry contract to every entry in
-	// entries in one round trip where the backend supports it (redisStore
-	// pipelines one INCRBY+EXPIRE pair per entry into a single pipeline
-	// call; memoryStore's in-process map needs no such optimization but
-	// implements the same contract for interface conformance), returning
-	// each entry's new counter value in the same order (perf review,
-	// 2026-08-21: account previously paid one round trip per counter — up
-	// to 27 for a 3-scope request with all three metrics nonzero — this
-	// collapses it down to one; checkAndCount's own increments moved on to
-	// incrAndGetMulti below, perf review round 3, 2026-08-22). An error
-	// fails the whole batch, never a partial result, mirrored by the
-	// limiter's storeIncrMulti as a single fail-open/fail-closed decision,
-	// the same shape storeGetMulti already applies to a batch read.
+	// incrMulti applies all entries in one round trip where possible and
+	// returns the new values in order. An error fails the whole batch.
 	incrMulti(entries []counterIncr) ([]int64, error)
-	// incrAndGetMulti applies incrMulti's own per-entry contract to every
-	// entry in entries AND reads every key in reads, in ONE round trip
-	// where the backend supports it (redisStore pipelines every entry's
-	// INCRBY+EXPIRE pair together with every read key's GET into a single
-	// pipeline call; memoryStore's in-process map needs no such
-	// optimization but implements the same contract for interface
-	// conformance) — fusing checkAndCount's request-counter increments
-	// with its own token/cost budget reads into the single round trip
-	// that used to cost up to 9 separate ones for a 2-scope request, both
-	// fully limited (perf review round 3, 2026-08-22: reads carries the
-	// tokin/tokout/cost keys checkAndCount's own evaluateScope helper used
-	// to read via its own separate storeGetMulti calls — see
-	// buildBudgetProbes, below). This is safe because every read key is
-	// DISJOINT from every entry's key (req:* vs tokin:*/tokout:*/cost:*),
-	// and tokens/cost are only ever WRITTEN by account() after the
-	// upstream response completes — never by this call — so there is no
-	// read-after-write ordering hazard in reading them alongside the
-	// increments. Returns incrMulti's own per-entry post-increment values
-	// and getMulti's own per-key values (0 for a missing/expired key),
-	// each in entries'/reads' own order. An error fails the whole batch,
-	// mirrored by the limiter's storeIncrAndGetMulti as one
-	// fail-open/fail-closed decision, the same shape storeIncrMulti/
-	// storeGetMulti already apply to their own separate batches.
+	// incrAndGetMulti is incrMulti plus getMulti of reads in one round trip. It
+	// is used for admission, where reads and entries are disjoint keys (req vs
+	// tokin, tokout, cost), so there is no ordering hazard.
 	incrAndGetMulti(entries []counterIncr, reads []string) (incrVals, readVals []int64, err error)
 }
 
@@ -365,51 +206,20 @@ type memoryEntry struct {
 	value  int64
 }
 
-// sweepEvery is the minimum real time between memoryStore's opportunistic
-// expired-entry sweeps, regardless of how many keys memoryStore holds. A
-// size-gated sweep (only above N keys) was measured to scan the whole map
-// on every increment once live keys exceeded that threshold, since a sweep
-// that frees nothing (all keys still live) never brings the count back
-// down — a 167x increment cliff. Gating on elapsed time instead bounds sweep
-// frequency independent of key count: worst case is one full-map scan
-// every 30s.
+// sweepEvery is the minimum time between expired-entry sweeps. A size threshold
+// would scan the whole map on each write when all keys are live.
 const sweepEvery = 30 * time.Second
 
 // sweepSlice is how many entries one write examines, so a sweep never holds the lock for the whole map.
 const sweepSlice = 1024
 
-// memoryStoreMaxTTL caps how long memoryStore keeps a counter alive
-// purely for HISTORY-chart purposes, when that is safe to shorten.
-// Ruling (perf review round 1, 2026-08-21): the in-process fallback's
-// long-tail retention is continuity for charting, not enforcement itself
-// — applying the real hourWindowTTL/dayWindowTTL/monthWindowTTL values
-// (48h/35d/400d) to the fallback map was measured to grow its live key
-// count roughly 30x over the original three-window (min/day/month)
-// shape, and sweepEvery's own doc comment above already records that a
-// full-map sweep which frees nothing is a "167x incrBy cliff" once live
-// keys cross a threshold — growing the map ~30x bigger multiplies that
-// same cliff's cost by roughly the same factor.
-//
-// This ceiling must never win over a window's own enforcement floor,
-// though (round 2, 2026-08-21 — corrects a round-1 bug): clampTTL applies
-// this ceiling AND enforceTTLFor's floor together, and the floor always
-// wins where the two would conflict. Concretely: min/hour/day windows sit
-// entirely under 48h already, so they are unaffected; month's own floor
-// (enforceTTLFor's 32*24h) sits above this ceiling, so a month counter on
-// the fallback keeps its full ~32-day life (1-2 live keys per scope/
-// metric — negligible next to the day-key savings that motivated this
-// ceiling in the first place) instead of expiring every 48h. Only the
-// CHARTING tail — a fallback-only deployment's usage-history buckets
-// beyond 48h — is what this ceiling actually shortens; see README's
-// "fallback retention" note.
+// memoryStoreMaxTTL shortens the history retention of the fallback, which keeps
+// the map small. The enforceTTL floor always wins over it, so a month counter
+// keeps about 32 days.
 const memoryStoreMaxTTL = 48 * time.Hour
 
-// clampTTL bounds ttl to at most memoryStoreMaxTTL, but never below
-// enforceTTL — see both consts'/enforceTTLFor's own doc comments for why
-// the floor must always win a conflict with the ceiling. enforceTTL=0
-// (incrBy's own single-key path, which has no window to derive a floor
-// from) means "ceiling only, no floor" — identical to memoryStore's
-// pre-round-2 behavior for that path.
+// clampTTL caps ttl at memoryStoreMaxTTL, but never below enforceTTL. 0 means
+// no floor.
 func clampTTL(ttl, enforceTTL time.Duration) time.Duration {
 	if ttl > memoryStoreMaxTTL {
 		ttl = memoryStoreMaxTTL
@@ -420,12 +230,9 @@ func clampTTL(ttl, enforceTTL time.Duration) time.Duration {
 	return ttl
 }
 
-// memoryStore is an in-process counterStore: a mutex-guarded map with
-// per-key expiry. It has no background goroutine — a Yaegi middleware
-// instance is rebuilt on every config reload, and any ticker or goroutine
-// started here would leak on rebuild instead of being collected with the
-// rest of the old instance. Expired entries are instead swept
-// opportunistically on writes, at most once every sweepEvery.
+// memoryStore is the in-process counterStore. It has no goroutine: a config
+// reload rebuilds the middleware, and a ticker would leak. Writes sweep expired
+// entries.
 type memoryStore struct {
 	data      map[string]*memoryEntry
 	nowFn     func() time.Time // injected for tests; defaults to time.Now
@@ -447,19 +254,8 @@ func (m *memoryStore) now() time.Time {
 	return m.nowFn()
 }
 
-// applyIncr increments key by n — creating it fresh, expiring at
-// now+ttl, if absent or already expired — and returns its new value. ttl
-// must already be clamped by the caller: incrMulti clamps per entry with
-// that entry's own enforceTTL floor (see clampTTL); the test-only incrBy
-// helper (helpers_test.go, restoring the single-key API removed
-// from production in the 2026-09 deadcode audit — checkAndCount/account
-// moved onto the batched incrMulti below in the 2026-08-21 perf review,
-// leaving incrBy with no production caller) clamps with no enforcement
-// floor, since a bare key carries no (kind, id, metric, window) tuple to
-// derive one from. Sharing this one map-mutation-plus-opportunistic-sweep
-// implementation between both callers means the
-// sweep logic, and the "already expired counts as absent" rule, exist
-// exactly once.
+// applyIncr adds n to key and creates it with ttl when absent or expired. The
+// caller clamps ttl.
 func (m *memoryStore) applyIncr(key string, n int64, ttl time.Duration) int64 {
 	now := m.now()
 	m.mu.Lock()
@@ -479,12 +275,7 @@ func (m *memoryStore) applyIncr(key string, n int64, ttl time.Duration) int64 {
 	return e.value
 }
 
-// applySet sets key's value to v and its expiry to now+ttl, unconditionally
-// — creating the entry if absent, overwriting it if present — memoryStore's
-// counterpart to Redis's SET key v EX secs (an absolute counterIncr entry's
-// own command, redisStore.incrMulti). Unlike applyIncr, this never adds to
-// an existing value and never treats "already expired" specially: every
-// call simply replaces whatever was there, exactly like a real SET does.
+// applySet overwrites key and its expiry, like SET with EX.
 func (m *memoryStore) applySet(key string, v int64, ttl time.Duration) int64 {
 	now := m.now()
 	m.mu.Lock()
@@ -512,11 +303,7 @@ func (m *memoryStore) get(key string) (int64, error) {
 	return e.value, nil
 }
 
-// getMulti implements counterStore by looping over get: memoryStore's
-// in-process map access is already effectively free per key, so there is
-// no round-trip cost to batch away — this exists purely so memoryStore
-// satisfies counterStore's getMulti contract for the limiter's nil-store
-// fallback path (storeGetMulti).
+// getMulti loops over get.
 func (m *memoryStore) getMulti(keys []string) ([]int64, error) {
 	out := make([]int64, len(keys))
 	for i, k := range keys {
@@ -560,13 +347,7 @@ func (m *memoryStore) incrMulti(entries []counterIncr) ([]int64, error) {
 	return out, nil
 }
 
-// incrAndGetMulti implements counterStore by composing incrMulti and
-// getMulti: memoryStore's in-process map access is already effectively
-// free per key, so there is no round-trip cost to fuse away here — this
-// exists purely so memoryStore satisfies counterStore's incrAndGetMulti
-// contract (perf review round 3, 2026-08-22) for the limiter's nil-store
-// fallback path and its own failOpen fallback, mirroring incrMulti/
-// getMulti's own "implements the contract, buys nothing locally" role.
+// incrAndGetMulti combines incrMulti and getMulti.
 func (m *memoryStore) incrAndGetMulti(entries []counterIncr, reads []string) ([]int64, []int64, error) {
 	incrVals, _ := m.incrMulti(entries) // memoryStore.incrMulti never errors
 	readVals, _ := m.getMulti(reads)    // memoryStore.getMulti never errors
@@ -603,12 +384,8 @@ func (m *memoryStore) sweepLocked(now time.Time) {
 // arrived).
 type usage struct {
 	prompt, completion int64
-	// estimated is true when prompt/completion were derived from a
-	// tokenizer estimate (request body size ÷ 4) rather than the
-	// provider's own reported usage. routes_unified.go's runUnified reads
-	// this to log the estimate explicitly, so a caller reading logs can
-	// tell an estimated cost from a provider-reported one, per the spec's
-	// "logged as estimated" requirement.
+	// estimated marks token counts estimated from the request size, not
+	// reported by the provider; the log states it.
 	estimated bool
 	// finishLength and emptyOutput describe the answer, not its cost: the
 	// upstream cut it at the output cap, or returned neither text nor a tool
@@ -665,11 +442,8 @@ func (u usage) minutePrompt() int64 {
 	return u.prompt - u.cached
 }
 
-// limitScope is one entity (a user, their group, or the synthetic total
-// scope — see totalScopeKind) whose limits apply to a request.
-// checkAndCount and account evaluate every scope in the slice they are
-// given, so a request is counted and checked against both its user's and
-// its group's limits in one call.
+// limitScope is one entity whose limits apply to a request: user, group or
+// total. Each scope is checked and counted.
 type limitScope struct {
 	limits *LimitsConfig
 	// resv is the tokensPerMinute pre-charge made at admission. It is nil
@@ -729,7 +503,7 @@ func (h storeHold) inStore() (bool, *storeCall) {
 	}
 }
 
-// reservationRefund takes back what admission added: a token reservation or a request count.
+// reservationRefund takes back what admission added.
 type reservationRefund struct {
 	hold  storeHold
 	entry counterIncr
@@ -816,7 +590,8 @@ func (l *limiter) storeSettle(entries []counterIncr, refunds []reservationRefund
 		fallbackRefunds = withRefunds(entries, fallbackRefunds)
 	}
 	_, _ = l.fallback.incrMulti(fallbackRefunds)
-	// A call that was sent and failed can have been applied, so only an unsent refund is sent again.
+	// A sent call that failed can have been applied, so only an unsent refund
+	// is sent again.
 	if !sent && len(storeRefunds) > 0 {
 		l.refundStoreLater(storeRefunds, nil)
 	}
@@ -840,8 +615,7 @@ func (l *limiter) refundStoreLater(entries []counterIncr, after *storeCall) {
 	})
 }
 
-// releaseReservations gives back every reservation in scopes that nothing has
-// settled yet (a request that never reached accounting).
+// releaseReservations returns every unsettled reservation in scopes.
 func (l *limiter) releaseReservations(scopes []limitScope) {
 	var refunds []reservationRefund
 	et := enforceTTLsFor()
@@ -855,15 +629,8 @@ func (l *limiter) releaseReservations(scopes []limitScope) {
 	}
 }
 
-// totalScopeKind and totalScopeID name the synthetic "all LLM traffic"
-// scope withTotalScope (routes_unified.go) appends to every metered
-// route's scopes slice (v0.2 data-layer task): {kind: totalScopeKind, id:
-// totalScopeID}, limits always nil. checkAndCount's own nil-limits check
-// (below) skips it during evaluation, but still counts it
-// like any other scope — its req/tokin/tokout/cost counters accumulate
-// every LLM request across all users and groups combined, the admin
-// usage-history "total" series — but no configuration can ever throttle
-// traffic in its name.
+// The synthetic "total" scope counts all LLM requests of all users. It has no
+// limits.
 const (
 	totalScopeKind = "total"
 	totalScopeID   = "all"
@@ -874,72 +641,31 @@ type limitViolation struct {
 	message string
 	// limit names the breached limit ("requests-per-minute", ...).
 	limit string
-	// kind is one of the eventKindRateLimit/eventKindBudget/
-	// eventKindStoreDown vocabulary (events.go, F3 v0.3 dashboard task) —
-	// set once, at construction (storeDownViolation, requestLimitViolation,
-	// checkAndCount's own budget-probe branch), so recordLimitEvent can
-	// classify GET /admin/api/events' Kind field straight from it instead
-	// of re-deriving the same distinction from v.message/v.storeDown a
-	// second time.
+	// kind is an eventKindRateLimit, eventKindBudget or eventKindStoreDown
+	// value, for the event log.
 	kind string
-	// retryAfter is the number of seconds until the violated window ends
-	// — until the client can plausibly succeed again. Left at its zero
-	// value for a storeDown violation, which carries no meaningful window.
+	// retryAfter is the seconds until the violated window ends; 0 for
+	// storeDown.
 	retryAfter int
-	// storeDown reports whether the violation was manufactured because the
-	// configured counterStore was unreachable and failOpen is false,
-	// rather than an actual limit breach. Callers map this to an HTTP 503
-	// instead of 429 (Task 12).
+	// storeDown means the store is unreachable and failOpen is false; it maps
+	// to 503, not 429.
 	storeDown bool
 }
 
-// lastSeenGateThrottle is the minimum real time between two last-seen SET
-// writes THIS replica issues for the identical (kind, id) scope (Q6,
-// DECISIONS: "last-seen via absolute SET entries in the admission
-// pipeline, throttled 60s/replica/scope"). An absolute SET is idempotent
-// and safe to send on every admitted request, but doing so would add a
-// synchronous store round-trip cost proportional to request volume for a
-// value nothing needs updated more often than this.
+// lastSeenGateThrottle is the minimum time between two last-seen writes of one
+// replica for one scope, to save store writes.
 const lastSeenGateThrottle = 60 * time.Second
 
-// lastSeenGateMapCapBase is lastSeenGate.capacity's starting value, and
-// the floor it never shrinks below — the same generation-rotation shape
-// rejectionCounter/authFailureTracker already use, and for the identical
-// reason (rejectionCounterMapCap's own doc comment): a hot-reloaded
-// user/group set can churn names over a long process lifetime, and
-// nothing here should grow this map without bound for a renamed or
-// deleted scope. A scope displaced by rotation simply writes its next
-// last-seen SET a little early — never a correctness bug, only an extra
-// write, the same trade-off rejectionCounter's own doc comment already
-// accepts.
+// lastSeenGateMapCapBase is the start and floor of the rotation capacity.
+// Rotation bounds memory, because user names can churn; a rotated-out scope
+// only writes a little early.
 const lastSeenGateMapCapBase = 4096
 
-// lastSeenGateMapCapMax is the hard ceiling lastSeenGate.capacity's own
-// adaptive growth (below) never exceeds — bounding this replica's total
-// last-seen throttle memory at, worst case, two generations of
-// lastSeenGateMapCapMax entries (current + previous) regardless of how
-// many distinct scopes this process ever admits. N5 (verify-redesign-
-// final.md): a fixed 4,096 cap throttled correctly up to ~2x itself
-// (~8,192 live scopes, current+previous both full), but a live scope
-// count ABOVE that rotated current before lastSeenGateThrottle could
-// ever elapse for most of it, discarding still-fresh writes on every
-// rotation and degrading to one write per admission — the throttle it
-// exists to provide. Past this ceiling the gate degrades gracefully back
-// to the same fixed-size rotate/discard behaviour a below-ceiling gate
-// always had, rather than growing without bound.
+// lastSeenGateMapCapMax is the ceiling of the capacity growth.
 const lastSeenGateMapCapMax = 65536
 
-// lastSeenGate throttles checkAndCount's own last-seen SET writes
-// (lastSeenEntries, below) per (kind, id) scope, per replica: due reports
-// true (and records now) only when this replica has never written one for
-// that scope, or its last write was more than lastSeenGateThrottle ago.
-// Guarded by mu since checkAndCount runs on every request's own goroutine
-// concurrently.
-//
-// capacity is the CURRENT rotation threshold (starts at
-// lastSeenGateMapCapBase, only ever grows, up to lastSeenGateMapCapMax —
-// see due's own doc comment for when and why it grows) rather than the
-// fixed lastSeenGateMapCap constant an earlier version used.
+// lastSeenGate throttles last-seen writes per (kind, id) and replica. It is
+// concurrency-safe (mu).
 type lastSeenGate struct {
 	current    map[string]int64 // kind+"\x00"+id -> unix seconds of this replica's last write
 	previous   map[string]int64
@@ -948,26 +674,10 @@ type lastSeenGate struct {
 	mu         sync.Mutex
 }
 
-// due reports whether this replica should write a fresh last-seen SET for
-// (kind, id) at now, recording now as that scope's new last-write time
-// when it does.
-//
-// Adaptive capacity (N5 fix, verify-redesign-final.md): when current
-// fills past g.capacity, due does not always rotate. It rotates (moving
-// current to previous, starting a fresh current) only on that scope's
-// FIRST overflow, or once at least lastSeenGateThrottle has passed since
-// the previous rotation — the same signal a healthy, below-capacity gate
-// already relies on (a population that fits comfortably takes at least
-// that long to refill current). When current instead refills WITHIN one
-// throttle window of the last rotation, that is direct evidence the live
-// scope population exceeds 2x the current capacity: rotating now would
-// immediately discard `previous`'s still-fresh writes and start evicting
-// the very entries that just proved the map too small. Growing capacity
-// instead (doubled, capped at lastSeenGateMapCapMax) lets current keep
-// accumulating past the old threshold without losing anything already
-// recorded, so a population that stabilizes below the ceiling ends up
-// fully covered by current+previous, and the throttle holds for it the
-// same way it always did below ~2x lastSeenGateMapCapBase.
+// due reports whether to write last-seen for (kind, id), and records now if so.
+// A full current map rotates to previous. If it refills within one throttle
+// window, the capacity doubles instead (up to the maximum), else rotation would
+// drop fresh entries and defeat the throttle.
 func (g *lastSeenGate) due(kind, id string, now time.Time) bool {
 	key := kind + "\x00" + id
 	nowUnix := now.Unix()
@@ -982,18 +692,8 @@ func (g *lastSeenGate) due(kind, id string, now time.Time) bool {
 			return false
 		}
 	} else if last, ok := g.previous[key]; ok {
-		// P8 fix (admin dashboard redesign verify round): a scope
-		// written before the last rotation must still throttle against
-		// ITS OWN last write instead of being treated as brand new just
-		// because current rotated out from under it — previous existed
-		// for exactly this lookup, but nothing ever consulted it before
-		// this fix, so every scope's throttle silently reset on its
-		// first request after any rotation (i.e. constantly, once the
-		// map holds more than g.capacity active scopes). Copy the found
-		// timestamp forward into current so the NEXT lookup for this key
-		// hits the fast path above; previous is left otherwise untouched
-		// (it keeps answering for every other not-yet-migrated key until
-		// the next rotation replaces it).
+		// Look in previous too, else each rotation resets the throttle of every
+		// scope. Copy the entry to current.
 		if nowUnix-last < int64(lastSeenGateThrottle/time.Second) {
 			g.current[key] = last
 			return false
@@ -1014,13 +714,7 @@ func (g *lastSeenGate) due(kind, id string, now time.Time) bool {
 	return true
 }
 
-// lastSeenKey builds the counterStore key an absolute last-seen SET entry
-// writes to for (kind, id): "llmgw:seen:{kind}:{id}" — a fixed key with no
-// window-bucket component (unlike windowKey/windowKeyForBucket): a
-// last-seen timestamp has no natural rollover, so there is exactly one key
-// per scope, never one per bucket. Exposed for WP-B's own GET
-// /admin/api/usage reader (usageWindowKeys, below, already appends this
-// alongside every other per-scope key) to build the identical key.
+// lastSeenKey is "llmgw:seen:{kind}:{id}". It has no window bucket.
 func lastSeenKey(kind, id string) string {
 	return "llmgw:seen:" + kind + ":" + id
 }
@@ -1029,105 +723,39 @@ func lastSeenKey(kind, id string) string {
 // using fixed windows keyed by windowKey.
 type limiter struct {
 	modelCosts modelCostCounter
-	// fieldalignment (govet): pointer-shaped fields first, grouped ahead
-	// of the two time.Time fields and every scalar below — same convention
-	// providerState/adminProviderView already document (registry.go/
-	// admin.go).
+	// Pointer fields come first (fieldalignment).
 	lastStoreFailure time.Time    // guarded by logMu; zero means the store-down latch is not open (see storeLatched)
 	lastLogAt        time.Time    // guarded by logMu; last time a store error was logged
 	lastSlowAt       time.Time    // guarded by logMu; real time of the last counted slow answer
 	store            counterStore // configured backend; nil means always use fallback (see newLimiter)
-	// lastSeen throttles checkAndCount's own last-seen SET writes (Q6,
-	// DECISIONS) — always constructed by newLimiter (never nil), so every
-	// limiter built either directly or via newConfiguredLimiter can call
-	// lastSeenEntries safely regardless of whether admin stats end up
-	// enabled.
+	// lastSeen is never nil (newLimiter).
 	lastSeen *lastSeenGate
 	// pacedSlots bounds each user's concurrent paced requests.
 	pacedSlots *pacedSlotGate
 	fallback   *memoryStore     // in-process counter store, always available
 	nowFn      func() time.Time // injected for tests; defaults to time.Now
-	// logf is a bound method value (g.errorf), injectable for tests; defaults
-	// to a no-op. Its own call site (logStoreError) passes exactly one
-	// variadic argument — never extend that to two or more without first
-	// reading modelRegistry.log's doc comment in registry.go: a struct
-	// field of variadic func type crashes Yaegi v0.16.1's CFG builder past
-	// one variadic argument, even though the identical call through a
-	// method or interface method does not.
+	// logf is g.errorf. Yaegi: a struct field of variadic func type panics the
+	// compiler with 2 or more variadic arguments, so pass exactly one.
 	logf func(format string, args ...any)
-	// spawn runs f, by default in its own goroutine — the SHOULD-5 ruling
-	// (v0.22 review round): recordProviderAttempt's store write is
-	// telemetry-only, and must never sit on a streaming response's
-	// time-to-first-byte path (a synchronous storeIncrMulti round trip
-	// there would delay every first chunk by however long that write
-	// takes). newLimiter always wires a production limiter's spawn to a
-	// BOUNDED goroutine — see spawnTokens below (FOLDED-1, v0.22 review
-	// round, round 2): unbounded `go f()` could pile up an unlimited
-	// number of in-flight writes against a slow-but-alive Redis, since
-	// nothing here backpressures request volume. A test that needs
-	// recordProviderAttempt's write to have already landed by the time it
-	// reads a counter back overrides spawn to run f synchronously
-	// instead, bypassing spawnTokens entirely — the same dependency-
-	// injection idiom nowFn already uses on this struct, and waitFn uses
-	// on retryPolicy (retry.go). A goroutine spawned this way outlives
-	// the request that triggered it by design: a write still in flight at
-	// process shutdown is lost. Accepted — this is telemetry, nothing in
-	// the request path gates on it, and the fixed-window counters it
-	// writes to are inherently approximate already (a counter reset at a
-	// bucket boundary loses whatever was in the previous bucket too).
+	// spawn runs telemetry writes off the request path, so they do not delay
+	// the first byte of a stream. In production it is a bounded goroutine
+	// (spawnTokens); tests run it synchronously. A write in flight at shutdown
+	// is lost.
 	spawn func(func())
-	// spawnTokens is the buffered-channel semaphore the production spawn
-	// closure (newLimiter) acquires from non-blockingly before starting a
-	// goroutine, and releases when that goroutine finishes — FOLDED-1
-	// (v0.22 review round, round 2): capped at providerAttemptSpawnCap
-	// in-flight writes per limiter. Acquiring a token that is not
-	// immediately available means the write is DROPPED, never queued or
-	// blocked — bounded AND lossy-under-pressure, by design: this is a
-	// telemetry counter family (recordProviderAttempt), not enforcement
-	// (checkAndCount/account never go through spawn at all), so losing an
-	// occasional attempt/failure increment under sustained store pressure
-	// is an accepted trade-off against the alternative, an unbounded
-	// goroutine pile-up that could itself become the outage. Per-limiter,
-	// not a package-level channel: this codebase's own test suite
-	// constructs many independent *limiter values in one process
-	// (including in parallel, via t.Parallel()), and a shared global
-	// semaphore would let one test's write volume starve an unrelated
-	// test's — see newLimiter's own construction of it.
+	// spawnTokens bounds the concurrent spawned writes. With no free token the
+	// write is dropped, never queued, so a slow store cannot pile up
+	// goroutines. Each limiter has its own, so that tests do not starve each
+	// other.
 	spawnTokens chan struct{}
-	// rejections tracks rate/budget-limit-violation counts per scope
-	// (metrics.go's llmgateway_rate_limit_rejections_total). It is a
-	// plain in-process, per-process-lifetime counter guarded by its own
-	// mutex, deliberately NOT a counterStore key: checkAndCount already
-	// pays a Redis round trip on every admission decision, and every
-	// number metrics.go otherwise exposes is read back OUT of that
-	// existing accounting rather than written fresh — but "how many
-	// requests were rejected" has no existing counter to read at all
-	// (req:min/req:day count every admission attempt, accepted or not,
-	// by design — see checkAndCount's own doc comment). Adding it here
-	// as a bare map increment costs one uncontended lock per rejection,
-	// never a second network round trip, and never re-derives a number
-	// the store already tracks.
-	//
-	// CORRECTION (adversarial verification, 2026-08-23): an earlier
-	// version of this comment called the increment "the rare, not-hot-
-	// path outcome of checkAndCount" — true for an ordinary single-scope
-	// limit breach, but false for the storeDownViolation branch
-	// (checkAndCount's own body, below): with a configured store down
-	// and failOpen false, EVERY request takes that branch, so the
-	// increment runs on every request for as long as the outage lasts,
-	// not rarely. The honest claim is narrower: it is still cheaper than
-	// the network round trip that already failed to produce this
-	// violation in the first place, never an ADDITIONAL one.
+	// rejections counts limit rejections per scope for /metrics, in process
+	// memory: no store counter holds this number. With a store down and
+	// failOpen false, every request increments it.
 	rejections rejectionCounter
-	// lastErrMsg is the message of the most recent store operation
-	// failure, guarded by logMu alongside lastStoreFailure. It is never
-	// cleared on a later success — "last store error" for the admin
-	// dashboard (spec §4, v0.2) means exactly that, a persisting fact,
-	// not "is the store currently failing" (storeLatched already answers
-	// that question for the enforcement path).
+	// lastErrMsg is the last store error, guarded by logMu. It is never
+	// cleared: the dashboard shows it with its time.
 	lastErrMsg string
-	// slowAfter bounds the wait for one limit store call when failOpen is true; 0 waits for the client's own
-	// deadline and never counts a slow answer.
+	// slowAfter bounds the wait for one store call when failOpen is true; 0
+	// waits for the client deadline and counts no slow answer.
 	slowAfter time.Duration
 	// slowStreak is guarded by logMu.
 	slowStreak int
@@ -1135,23 +763,9 @@ type limiter struct {
 	failures storeFailureCounts
 	logMu    sync.Mutex
 	failOpen bool // store-error policy: true falls back to fallback, false refuses the request
-	// statsAdmin, statsUserModel, statsLatency gate the admin-redesign
-	// counter families this task adds (DECISIONS: "Always-on-with-admin"
-	// vs the two opt-in sub-flags) — set once, by newConfiguredLimiter,
-	// from Config.Admin/Config.Admin.Stats; a limiter built directly via
-	// newLimiter (most tests) defaults every one of these to false, so
-	// existing tests observe byte-identical behavior to before this task
-	// unless they opt in explicitly.
-	//
-	//   - statsAdmin: adminEnabled(cfg) — gates every "always-on-with-
-	//     admin" family (last-seen, hourly provider attempt/fail/timeout,
-	//     failover, rej/hour, r402, target x caller, cache counters).
-	//   - statsUserModel: statsAdmin && Config.Admin.Stats.UserModel
-	//     (default off) — gates the opt-in per-(user, model) breakdown.
-	//   - statsLatency: statsAdmin && Config.Admin.Stats.Latency (default
-	//     off) — gates the opt-in per-bucket latency counters. Already
-	//     ANDed with statsAdmin at construction, so a call site need only
-	//     check this one field, never both.
+	// These gate the stats counters. statsAdmin is adminEnabled. statsUserModel
+	// and statsLatency are opt-in and already include statsAdmin. A limiter
+	// from newLimiter has all false.
 	statsAdmin     bool
 	statsUserModel bool
 	statsLatency   bool
@@ -1159,67 +773,28 @@ type limiter struct {
 	slowProbing bool
 }
 
-// rejectionScope is the (kind, id) key rejectionCounter accumulates
-// under — a scope's own kind/id pair, exactly as limitScope carries them,
-// but held separately so rejectionCounter's map key never aliases a
-// limitScope's own `limits` pointer (which plays no part in identity
-// here: two limitScope values for the same user with different `limits`
-// pointers must still land in the identical bucket).
+// rejectionScope is the (kind, id) key of rejectionCounter, without the limits
+// pointer.
 type rejectionScope struct {
 	kind string
 	id   string
 }
 
-// rejectionCounterMapCap bounds how many distinct (kind, id) scopes
-// rejectionCounter.current tracks before rotating (review fix,
-// adversarial verification 2026-08-23): replaceFileUsers (auth.go) can
-// hot-reload the configured user/group set at any time, and nothing
-// here ever removed a scope's entry when the user or group behind it
-// was renamed or deleted — over a long-running process's lifetime, a
-// deployment that renames or churns users keeps exporting a series FOR
-// EVERY NAME EVER SEEN, not just currently configured ones, growing
-// this map (and the resulting Prometheus series count) without bound.
-// 2000 comfortably exceeds the 1,000-user scale this codebase already
-// treats as a real deployment size elsewhere (adminUsageChunkScopes'
-// own doc comment, admin.go) with headroom left for renamed-user churn
-// and the synthetic store_down entry, while still bounding the worst
-// case.
+// rejectionCounterMapCap bounds the scopes per generation: hot reload can churn
+// user names, and each one is a Prometheus series.
 const rejectionCounterMapCap = 2000
 
-// rejectionCounter accumulates rate/budget-limit-violation counts per
-// scope for the lifetime of the process — limiter.rejections' own
-// backing store; see its doc comment for why this exists as a bare
-// in-process map rather than a counterStore key.
-//
-// current/previous generation-rotation (review fix, adversarial
-// verification 2026-08-23) mirrors authFailureTracker's own shape
-// (auth.go) for the identical reason: bound total memory without ever
-// scanning. Rotation is a two-pointer swap (O(1)), triggered on
-// inserting a brand-new scope once current is already at
-// rejectionCounterMapCap; total memory is bounded to at most
-// 2×rejectionCounterMapCap entries. Unlike authFailureTracker, there is
-// no TTL — a Prometheus counter must only ever grow for as long as its
-// series is being reported, so a scope's count is never read back out
-// of previous once superseded (see snapshot, below): a scope displaced
-// by rotation, if it is ever rejected again, starts a fresh count at 1
-// rather than resuming its old total. That is a real, visible counter
-// reset for that one series — accepted, the same trade-off
-// authFailureTracker's own doc comment already accepts for a different
-// bounded resource, and one Prometheus's own counter-reset handling in
-// rate()/increase() already tolerates (the identical mechanism that
-// already tolerates a process restart).
+// rejectionCounter counts rejections per scope for the life of the process.
+// current and previous rotate to bound memory. A rotated-out scope restarts at
+// 1, a counter reset that Prometheus tolerates.
 type rejectionCounter struct {
 	current  map[rejectionScope]int64
 	previous map[rejectionScope]int64
 	mu       sync.Mutex
 }
 
-// increment records one rejection for (kind, id), initializing current
-// on first use — rejectionCounter's zero value (as embedded, unexported,
-// in limiter) is ready to use without a constructor. Rotates current ->
-// previous before inserting a brand-new (kind, id) once current is
-// already at rejectionCounterMapCap, mirroring authFailureTracker.
-// increment's identical shape (auth.go).
+// increment records one rejection. The zero value of rejectionCounter is ready
+// to use.
 func (c *rejectionCounter) increment(kind, id string) {
 	key := rejectionScope{kind: kind, id: id}
 	c.mu.Lock()
@@ -1242,11 +817,7 @@ type rejectionSnapshot struct {
 	count int64
 }
 
-// snapshot returns every scope in current with at least one recorded
-// rejection, in no particular order (metrics.go sorts its own copy
-// before rendering). previous is deliberately NOT merged in: a scope
-// there was displaced by rotation, and re-reporting its stale, no-
-// longer-growing count would misrepresent it as still current.
+// snapshot returns the scopes of current only; previous is stale.
 func (c *rejectionCounter) snapshot() []rejectionSnapshot {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -1257,13 +828,8 @@ func (c *rejectionCounter) snapshot() []rejectionSnapshot {
 	return out
 }
 
-// pruneUserScopes deletes every "user"-kind entry from both current and
-// previous whose id is not in keep — limiter.pruneRejections' own
-// backing implementation; see that method's doc comment for when and
-// why this runs. Walking and deleting from a live map mid-range is safe
-// in Go (deleting the current key during a range is explicitly
-// permitted); previous is included so a recently-rotated, still-stale
-// entry for a deleted user does not linger there either.
+// pruneUserScopes deletes the "user" entries whose id is not in keep, from both
+// generations.
 func (c *rejectionCounter) pruneUserScopes(keep map[string]bool) {
 	c.mu.Lock()
 	defer c.mu.Unlock()
@@ -1279,13 +845,8 @@ func (c *rejectionCounter) pruneUserScopes(keep map[string]bool) {
 	}
 }
 
-// rejectionScopeStoreDown is the synthetic scope id checkAndCount
-// records a rejection under when it refuses a request because the
-// configured store is unreachable and failOpen is false
-// (storeDownViolation) — there is no real limitScope in play at that
-// point (the failure happens before any scope is evaluated), so this
-// names the event on its own rather than attributing it to whichever
-// scope happened to be first in the slice.
+// rejectionScopeStoreDown is the scope id of a rejection caused by an
+// unreachable store.
 const rejectionScopeStoreDown = "store_down"
 
 // rejectionSnapshot (method) reads l.rejections — metrics.go's own entry
@@ -1296,56 +857,22 @@ func (l *limiter) rejectionSnapshot() []rejectionSnapshot {
 	return l.rejections.snapshot()
 }
 
-// pruneRejections removes every "user"-kind rejection scope whose id is
-// not in keep (review fix, adversarial verification 2026-08-23): a user
-// removed from a hot-reloaded users file (auth.go's replaceFileUsers)
-// must not keep exporting llmgateway_rate_limit_rejections_total
-// forever. Called only from ServeHTTP, and only when authStore.
-// maybeReload just reported a REAL reload — see that method's own doc
-// comment (users_file.go) for why this must never run on every request.
-// Scope kinds other than "user" (group, the synthetic total and
-// store_down entries) are left untouched: groups and the total scope
-// are never hot-reloaded (Config.Groups is fixed at construction), and
-// store_down names no real scope at all.
+// pruneRejections drops the rejection series of removed users. Call it only
+// after a real users-file reload. Other scope kinds are never hot-reloaded.
 func (l *limiter) pruneRejections(keep map[string]bool) {
 	l.rejections.pruneUserScopes(keep)
 }
 
-// providerAttemptSpawnCap bounds how many concurrent recordProviderAttempt
-// store writes one limiter's production spawn implementation will run at
-// once (FOLDED-1, v0.22 review round, round 2) — see limiter.spawnTokens'
-// own doc comment for the full rationale. 64 is generous headroom for
-// this telemetry path specifically (every real deployment's traffic
-// volume is expected to sit well under it in steady state) while still
-// bounding the worst case against a store that has gone slow but not
-// down.
+// providerAttemptSpawnCap is the maximum of concurrent spawned telemetry writes
+// per limiter.
 const providerAttemptSpawnCap = 64
 
-// newLimiter returns a limiter. A nil store means every operation uses the
-// limiter's own in-process fallback memoryStore — the plugin still
-// enforces limits with no distributed backend configured, just without
-// sharing counters across Traefik instances. failOpen governs what happens
-// when a non-nil store errors: true silently falls back to the in-process
-// memoryStore for that operation, false refuses the request (see
-// storeIncrMulti / storeGetMulti).
+// newLimiter returns a limiter. A nil store uses the in-process fallback.
+// failOpen true falls back to it on a store error, false refuses the request.
 //
-// Known limitation, documented rather than fixed (verify-core review,
-// round 4, finding 8 — accepted as a cost too high for the benefit): with
-// failOpen=true, EVERY Traefik instance running this plugin falls back to
-// its OWN private, unshared memoryStore for the whole duration of a
-// configured store outage (storeLatched's 5s latch, re-opened on each new
-// failure). Two instances behind the same load balancer therefore each
-// enforce limits against a DIFFERENT count for the same scope during that
-// window — user/group/total totals visibly drift apart across backends —
-// and neither fallback's counts are reconciled back into the shared store
-// once it recovers; each instance's fallback simply stops being read
-// again. This under-enforces (each instance only sees its own share of
-// traffic against the full limit) rather than over-enforces, and is
-// bounded to the outage window itself, so it is accepted as a fail-open
-// trade-off rather than fixed — a cross-instance reconciliation pass
-// would need either a persistent pending-delta queue replayed into the
-// store on recovery, or a broadcast mechanism between instances, either
-// of which is a materially larger change than this review's scope.
+// Known limit: during a store outage each instance enforces against its own
+// fallback, so limits are under-enforced until the store recovers. The counts
+// are not merged back.
 func newLimiter(store counterStore, failOpen bool) *limiter {
 	l := &limiter{
 		store:       store,
@@ -1362,13 +889,8 @@ func newLimiter(store counterStore, failOpen bool) *limiter {
 		select {
 		case l.spawnTokens <- struct{}{}:
 			go func() {
-				// The deferred recover is required for the same reason
-				// modelRegistry.refreshProvider documents (registry.go):
-				// this runs off any request's goroutine, so an unrecovered
-				// panic has no ServeHTTP caller to unwind into and would
-				// crash the whole Traefik process — every router, not just
-				// this middleware. A panicking telemetry write must cost
-				// exactly one dropped write.
+				// The recover is needed: a panic on this goroutine would crash
+				// Traefik.
 				defer func() {
 					if rec := recover(); rec != nil {
 						l.logf("limit telemetry write panicked: %v", rec)
@@ -1378,11 +900,8 @@ func newLimiter(store counterStore, failOpen bool) *limiter {
 				f()
 			}()
 		default:
-			// Dropped: spawnTokens is full — bounded, lossy-under-pressure
-			// by design (FOLDED-1, its own doc comment above). The drop is
-			// logged (rate-limited) so a stressed store under-reporting
-			// provider health is distinguishable from a healthy provider —
-			// silence here would make the two identical.
+			// spawnTokens is full. Log the drop, so that a stressed store
+			// differs from a healthy provider.
 			l.logSpawnDrop()
 		}
 	}
@@ -1394,10 +913,7 @@ func (l *limiter) now() time.Time {
 	return l.nowFn()
 }
 
-// logSpawnDrop logs a dropped telemetry write, rate-limited on the same
-// clock and interval as logStoreError (sharing lastLogAt deliberately:
-// drops and store errors are the same "the store is struggling" story,
-// and one line per storeErrorLogEvery is enough to tell it).
+// logSpawnDrop logs a dropped write, rate-limited together with store errors.
 func (l *limiter) logSpawnDrop() {
 	now := l.now()
 	l.logMu.Lock()
@@ -1427,46 +943,22 @@ func (l *limiter) logStoreError(err error) {
 	}
 }
 
-// storeLatched reports whether l is within storeDownLatchFor of its last
-// recorded store failure. When true, storeIncrMulti/storeGetMulti/
-// storeIncrAndGetMulti must skip the network call entirely and go straight
-// to the fail-open/fail-closed
-// policy — the same outcome a fresh call would reach anyway, just without
-// paying respCallTimeout again to find out. Guarded by logMu, the same
-// mutex lastLogAt already uses for this kind of small timestamp state.
+// storeLatched reports whether the last store failure is within
+// storeDownLatchFor.
 func (l *limiter) storeLatched() bool {
 	l.logMu.Lock()
 	defer l.logMu.Unlock()
 	return !l.lastStoreFailure.IsZero() && l.now().Sub(l.lastStoreFailure) < storeDownLatchFor
 }
 
-// configuredStoreDown reports whether l has a configured store that is
-// currently within its failure latch (storeLatched) — meaning any read
-// made right now is served from the in-process fallback, never the
-// real, shared store, REGARDLESS of what storeGetMulti's own ok return
-// says. l.store == nil (no store configured at all — a fallback-only
-// deployment) always reports false: there, the fallback IS the source
-// of truth by design, nothing has degraded.
-//
-// This exists because storeGetMulti's ok=true does not distinguish "the
-// store answered for real" from "the store is down, failOpen fell back
-// to the empty in-process fallback, which answered with zeros" — and
-// failOpen defaults to true (newConfiguredLimiter, llmgateway.go). A
-// caller that only checks ok, as currentUsage/providerUsage's callers
-// used to, reports a fail-OPEN store outage as confirmed real usage:
-// exactly the fabricated-counter-reset bug metrics.go's storeDown skip
-// was built to prevent, except on the DEFAULT config, where it was
-// never actually reachable (review fix, adversarial verification
-// 2026-08-23) — see currentUsage/providerUsage's own doc comments for
-// where this is now checked.
+// configuredStoreDown reports whether a configured store is latched. A read
+// then comes from the empty fallback although storeGetMulti returns ok=true
+// (failOpen is the default), so check this before showing values as real.
 func (l *limiter) configuredStoreDown() bool {
 	return l.store != nil && l.storeLatched()
 }
 
-// recordStoreFailure logs err (rate-limited, see logStoreError) and opens
-// the store-down latch: every storeIncrMulti/storeGetMulti/
-// storeIncrAndGetMulti call for the next storeDownLatchFor skips the
-// network call and applies the fail-open/fail-closed policy directly.
+// recordStoreFailure logs err and opens the store-down latch.
 func (l *limiter) recordStoreFailure(err error) {
 	l.logStoreError(err)
 	l.logMu.Lock()
@@ -1513,27 +1005,16 @@ func (l *limiter) countFailOpen() {
 	l.failures.failOpen++
 }
 
-// redisStatus reports whether l has a configured (non-fallback-only)
-// store, that store's most recent operation failure message, and when
-// that failure happened — the admin dashboard's redis status line (spec
-// §4, v0.2). lastErr is "" and lastErrAt is the zero time when no store
-// operation has ever failed. Returning the timestamp alongside the
-// message (controller-approved amendment, 2026-08-20 review) lets the
-// dashboard render "last error (12s ago): ..." instead of a bare message
-// that reads as "currently broken" even long after a single transient
-// blip. Guarded by logMu, the same mutex lastStoreFailure/lastErrMsg
-// already use.
+// redisStatus returns whether a store is configured, its last error and the
+// error time.
 func (l *limiter) redisStatus() (configured bool, lastErr string, lastErrAt time.Time) {
 	l.logMu.Lock()
 	defer l.logMu.Unlock()
 	return l.store != nil, l.lastErrMsg, l.lastStoreFailure
 }
 
-// storeGetMulti applies the limiter's fail-open/fail-closed/latched
-// policy to a batch read: one round trip against the configured store (or
-// the in-process fallback) for the whole slice of keys. ok is false only
-// in the fail-closed case — a caller must not read the returned slice as
-// real values when ok is false.
+// storeGetMulti reads a batch under the fail-open, fail-closed and latch
+// policy. When ok is false (fail closed), do not use the values.
 func (l *limiter) storeGetMulti(keys []string) (v []int64, ok bool) {
 	if l.store == nil {
 		v, _ = l.fallback.getMulti(keys) // fallback never errors
@@ -1551,11 +1032,7 @@ func (l *limiter) storeGetMulti(keys []string) (v []int64, ok bool) {
 	return l.failPolicyGetMulti(keys)
 }
 
-// failPolicyGetMulti applies the limiter's fail-open/fail-closed policy
-// for a batch read the caller has decided not to attempt against the
-// configured store (it just failed, or the store-down latch is open):
-// failOpen=true reads through to the fallback instead; failOpen=false
-// reports the operation as failed.
+// failPolicyGetMulti applies the policy without a store call.
 func (l *limiter) failPolicyGetMulti(keys []string) ([]int64, bool) {
 	if !l.failOpen {
 		return nil, false
@@ -1564,15 +1041,8 @@ func (l *limiter) failPolicyGetMulti(keys []string) ([]int64, bool) {
 	return v, true
 }
 
-// storeIncrMulti mirrors storeGetMulti for a batch of increments: one round
-// trip against the configured store (or the in-process fallback) for the
-// whole slice, applying the identical fail-open/fail-closed/latched
-// policy storeGetMulti applies per batch. ok is false only in the fail-closed
-// case — a caller must drop the sample (account) or skip the write
-// (countTargetRequests, recordProviderAttempt) for that, rather than
-// treating a nil/short slice as real counter readings. checkAndCount's own
-// increments moved to storeIncrAndGetMulti (perf review round 3,
-// 2026-08-22), so it is no longer a caller of this method.
+// storeIncrMulti writes a batch under the same policy. When ok is false, drop
+// the sample.
 func (l *limiter) storeIncrMulti(entries []counterIncr) (v []int64, ok bool) {
 	if l.store == nil {
 		v, _ = l.fallback.incrMulti(entries) // fallback never errors
@@ -1713,15 +1183,9 @@ func (l *limiter) failPolicyIncrMulti(entries []counterIncr) ([]int64, bool) {
 	return v, true
 }
 
-// storeIncrAndGetMulti mirrors storeIncrMulti for checkAndCount's fused
-// admission round trip (perf review round 3, 2026-08-22): one call against
-// the configured store (or the in-process fallback) for BOTH entries' own
-// increments and reads' own current values, applying the identical
-// fail-open/fail-closed/latched policy storeIncrMulti/storeGetMulti already
-// apply to their own separate batches. ok is false only in the fail-closed
-// case — checkAndCount must refuse the request for that, rather than
-// treating a nil/short slice as real counter readings. degraded is true when
-// the fallback answered in place of the configured store. held says which places took entries.
+// storeIncrAndGetMulti is the admission round trip under the same policy. When
+// ok is false the caller must refuse the request. degraded means the fallback
+// answered; held says which places took entries.
 func (l *limiter) storeIncrAndGetMulti(entries []counterIncr, reads []string) (incrVals, readVals []int64, ok, degraded bool, held storeHold) {
 	if l.store == nil {
 		incrVals, readVals, _ = l.fallback.incrAndGetMulti(entries, reads) // fallback never errors
@@ -1752,13 +1216,7 @@ func (l *limiter) failPolicyIncrAndGetMulti(entries []counterIncr, reads []strin
 	return incrVals, readVals, true
 }
 
-// countAsync spawns entries as one fire-and-forget storeIncrMulti batch,
-// off the request's hot path (l.spawn) — the shared primitive behind every
-// async-only counter family this task adds: a cache HIT's chit/csave
-// (recordCacheHit) and a refused-unpriced-model's r402 (recordUnpriced402),
-// mirroring recordProviderAttempt's own long-established "build entries,
-// then spawn the write" shape, factored out here so it is written once. A
-// nil/empty entries slice spawns nothing at all.
+// countAsync writes entries through spawn, off the request path.
 func (l *limiter) countAsync(entries []counterIncr) {
 	if len(entries) == 0 {
 		return
@@ -1768,19 +1226,14 @@ func (l *limiter) countAsync(entries []counterIncr) {
 	})
 }
 
-// storeDownViolation is the violation checkAndCount returns when the
-// configured store is unreachable and failOpen is false: the
-// request is refused instead of silently enforcing limits against a
-// non-shared fallback, so a backend outage cannot let every configured
-// limit go unenforced across a fleet of gateway instances.
+// storeDownViolation refuses a request when the store is down and failOpen is
+// false, so that a fleet does not run unenforced.
 func storeDownViolation() *limitViolation {
 	return &limitViolation{message: "limit store unavailable", storeDown: true, kind: eventKindStoreDown}
 }
 
-// bucketFor formats t (in UTC) to window's bucket granularity: the string
-// windowKey embeds as a key's final component, and the same string GET
-// /admin/api/usage/history echoes as each point's "bucket" field
-// (historyBucketKeys, below).
+// bucketFor formats t (UTC) at the granularity of window. It is the last key
+// component and the "bucket" of history points.
 func bucketFor(t time.Time, window string) string {
 	u := t.UTC()
 	switch window {
@@ -1793,21 +1246,14 @@ func bucketFor(t time.Time, window string) string {
 	case windowMonth:
 		return u.Format("200601")
 	default:
-		// window is always one of the four constants above, set by this
-		// file's own callers, never by request input — an unknown value
-		// here is a programming error. ServeHTTP's recoverPanic turns
-		// this into a logged 500 instead of crashing the process.
+		// window comes from constants only, so an unknown value is a
+		// programming error.
 		panic(fmt.Sprintf("llmgateway: bucketFor: unknown window %q", window))
 	}
 }
 
-// windowBuckets holds all four windows' bucketFor strings for one instant,
-// as bucketsFor (below) computes them: checkAndCount/account/
-// countTargetRequests/recordProviderAttempt each need several of these
-// together (never just one) and call bucketsFor(now) exactly once per
-// call, computing every bucket it needs once — instead of once per
-// counterIncr, as windowKey/bucketFor did directly before this type
-// existed.
+// windowBuckets holds the four bucket strings of one instant, computed once per
+// call.
 type windowBuckets struct {
 	min, hour, day, month string
 }
@@ -1823,46 +1269,27 @@ func bucketsFor(t time.Time) windowBuckets {
 	}
 }
 
-// enforceTTLSet holds all four windows' enforceTTLFor floors together, the
-// TTL-side counterpart to windowBuckets — built fresh by enforceTTLsFor on
-// every call (unlike windowBuckets, these four values are the same
-// compile-time constants regardless of t, so there is nothing to cache).
+// enforceTTLSet holds the TTL floor of each window.
 type enforceTTLSet struct {
 	min, hour, day, month time.Duration
 }
 
-// enforceTTLsFor returns enforceTTLFor's four window floors at once, so
-// checkAndCount/account/countTargetRequests/recordProviderAttempt can
-// build every counterIncr in the call from one shared value instead of
-// calling enforceTTLFor per entry.
+// enforceTTLsFor returns the TTL floors of all four windows.
 func enforceTTLsFor() enforceTTLSet {
 	return enforceTTLSet{min: enforceTTLMinWindow, hour: enforceTTLHourWindow, day: enforceTTLDayWindow, month: enforceTTLMonthWindow}
 }
 
-// windowKeyForBucket builds the counterStore key for one (kind, id,
-// metric, window) counter given an already-computed bucket string:
-// llmgw:{kind}:{id}:{metric}:{window}:{bucket}. windowKey (below) is the
-// bucketFor(t, window)-deriving convenience wrapper every existing caller
-// still uses; checkAndCount/account/countTargetRequests/
-// recordProviderAttempt call this directly with a bucket from their own
-// bucketsFor(now) call instead, skipping a redundant bucketFor call per
-// counterIncr when several entries in the same call already share the
-// same window's bucket.
+// windowKeyForBucket builds llmgw:{kind}:{id}:{metric}:{window}:{bucket}.
 func windowKeyForBucket(kind, id, metric, window, bucket string) string {
 	return strings.Join([]string{"llmgw", kind, id, metric, window, bucket}, ":")
 }
 
-// windowKey builds the counterStore key for one (kind, id, metric, window)
-// counter at time t: llmgw:{kind}:{id}:{metric}:{window}:{bucket}. bucket
-// is t.UTC() formatted to the window's granularity (bucketFor), so a
-// counter's key changes automatically when its window rolls over.
+// windowKey is windowKeyForBucket for the bucket of t.
 func windowKey(kind, id, metric, window string, t time.Time) string {
 	return windowKeyForBucket(kind, id, metric, window, bucketFor(t, window))
 }
 
-// windowEnd returns the UTC instant at which window's bucket containing t
-// ends: the next hour or minute boundary, the next UTC midnight, or the
-// first of next month UTC.
+// windowEnd returns the UTC end of the window bucket that contains t.
 func windowEnd(t time.Time, window string) time.Time {
 	u := t.UTC()
 	switch window {
@@ -1879,26 +1306,17 @@ func windowEnd(t time.Time, window string) time.Time {
 	}
 }
 
-// retryAfterSeconds returns the whole number of seconds from t until
-// window's bucket ends, rounded up so a client never retries a moment too
-// early.
+// retryAfterSeconds rounds up, so that a client does not retry too early.
 func retryAfterSeconds(t time.Time, window string) int {
 	return int(math.Ceil(windowEnd(t, window).Sub(t.UTC()).Seconds()))
 }
 
-// checkAndCountKeysPerScope is the number of counterIncr entries
-// checkAndCount builds per scope (req:min, req:day, req:hour), and the
-// stride storeIncrAndGetMulti's flat incrVals result is sliced back into
-// per-scope counts by.
+// checkAndCountKeysPerScope is the number of increments per scope (req min,
+// day, hour), and the stride of incrVals.
 const checkAndCountKeysPerScope = 3
 
-// budgetProbe names one token/cost budget checkAndCount's fused admission
-// round trip must evaluate — the same values the pre-fusion implementation
-// checked via its own evaluateScope/budgetViolation/tokenBudgetViolation
-// helpers (removed by perf review round 3, 2026-08-22), now inlined into
-// checkAndCount itself so their GET reads can ride the same round trip as
-// checkAndCount's own request-counter increments (see incrAndGetMulti,
-// counterStore's own doc comment above, for why that fusion is safe).
+// budgetProbe is one token or cost budget to evaluate from the reads of the
+// admission round trip.
 type budgetProbe struct {
 	name     string // e.g. "tokens-per-day" — echoed into the violation message verbatim
 	window   string // windowDay or windowMonth; retryAfterSeconds is computed against this
@@ -1908,18 +1326,10 @@ type budgetProbe struct {
 	tokens   bool   // true: keyStart/keyStart+1 are tokin/tokout, summed; false: keyStart alone is cost
 }
 
-// buildBudgetProbes returns, for every scope in scopes that has a
-// TokensPerDay/TokensPerMonth/CostPerDayUSD/CostPerMonthUSD limit set
-// (limit<=0 means unlimited and needs no read at all — the same
-// "limit<=0 returns immediately, before touching the store" short-circuit
-// the pre-fusion budgetViolation/tokenBudgetViolation applied), the probe
-// describing that budget and the flat list of counterStore keys
-// checkAndCount's fused round trip must read to evaluate it. Probes are
-// appended in the SAME order the pre-fusion evaluateScope checked them,
-// scope by scope: tokens-per-day, tokens-per-month, cost-per-day,
-// cost-per-month within each scope, scopes themselves in their own given
-// order — so a caller that walks probes in order after the round trip
-// completes reproduces the identical violation precedence.
+// buildBudgetProbes returns a probe for every set token or cost limit, and the
+// keys to read. A limit <= 0 is unlimited and reads nothing. The probe order
+// sets the violation precedence: per scope tokens day, tokens month, cost day,
+// cost month.
 func buildBudgetProbes(scopes []limitScope, now time.Time) ([]budgetProbe, []string) {
 	var probes []budgetProbe
 	var reads []string
@@ -1952,71 +1362,26 @@ func buildBudgetProbes(scopes []limitScope, now time.Time) ([]budgetProbe, []str
 	return probes, reads
 }
 
-// checkAndCount increments every scope's req:min, req:day, and req:hour
-// counters — unconditionally, before any evaluation — then evaluates each
-// scope's set limits, in order, and returns the first violation found, or
-// nil if the request may proceed. If the round trip fails closed (a
-// configured store errored and failOpen is false), it returns a
-// storeDownViolation immediately — the request is refused rather than
-// evaluated against partial or fallback-only counters.
+// checkAndCount counts the request in every scope, then returns the first
+// violated limit, or nil. It uses one round trip.
 //
-// On a violation, settleRejection (finding F1, 2026-09 review; extended by
-// F4, v0.3 dashboard task, to also record the fleet-wide rejection —
-// see its own doc comment) compensates the increments made above for
-// every scope OTHER than the one that actually violated: the violating
-// scope's own counter still reflects a real admission attempt against
-// ITS OWN limit — unchanged, intentional — but WITHOUT the rollback,
-// every OTHER scope (a user's group, the synthetic total scope) would
-// also count that same rejected request toward ITS rate tracking, even
-// though it never had anything to do with the rejection. Left unrolled-
-// back, a single user hammering past their own requests-per-minute limit
-// drives their group's identical counter up on every one of those 429s
-// too, and can lock out every OTHER member of the group once the group's
-// own limit is reached from traffic that was never actually admitted.
+// Precedence: scopes in the given order; per scope requests per minute,
+// requests per day, then the budgets. A fail-closed store gives
+// storeDownViolation.
 //
-// Every scope's three increments AND every scope's token/cost budget reads
-// ride ONE storeIncrAndGetMulti round trip (perf review round 3,
-// 2026-08-22, fusing on top of round 1's own "one round trip for the
-// increments" fix): a 2-scope request (user, group — buildLimitScopes,
-// routes_unified.go) with both scopes fully limited previously paid that
-// one round trip for the increments, PLUS up to 4 more SEPARATE, SERIAL
-// round trips per scope for its token/cost budgets (evaluateScope calling
-// tokenBudgetViolation twice and budgetViolation twice) — 9 total before
-// this fix. incrAndGetMulti's own reply already carries each entry's
-// post-increment value AND each budget key's current value, in order, so
-// evaluation below needs no further store call at all. This is safe
-// because every budget key (tokin/tokout/cost:*) is disjoint from every
-// increment's key (req:*), and tokens/cost are only ever written by
-// account() AFTER the upstream response completes — never by this call —
-// so reading them alongside the increments carries no read-after-write
-// hazard; see incrAndGetMulti's own doc comment (counterStore, above) for
-// the full argument.
+// Request limits include this request. Token and cost limits read what
+// accountWith recorded before, so one request can pass a budget by its own
+// usage: usage is known only after the upstream answers.
 //
-// Violation precedence is unchanged from the pre-fusion implementation:
-// scopes are evaluated in their own given order (buildLimitScopes puts a
-// user before their group; withTotalScope appends the synthetic total
-// scope last), and within one scope: requests-per-minute, requests-per-day,
-// tokens-per-day, tokens-per-month, cost-per-day, cost-per-month — the
-// first violation found anywhere in that walk is returned immediately, and
-// evaluation of any later scope never runs. evaluateScope/budgetViolation/
-// tokenBudgetViolation (the pre-fusion, separate-round-trip
-// implementation) are removed by this change — buildBudgetProbes plus the
-// loop below inline their exact logic instead, which is what lets their
-// store reads ride this one round trip.
-//
-// Requests limits compare against the value just incremented in this call.
-// Token and cost limits compare against the value already accumulated by
-// account (via this call's own reads): a request that would start over
-// budget is refused, but because usage is only known after the upstream
-// call completes, one request may still push a scope over its budget — an
-// accepted trade-off, unchanged from before this round.
+// On a violation, settleRejection takes the counts back from the other scopes,
+// else one user over their limit would lock out the whole group.
 func (l *limiter) checkAndCount(scopes []limitScope) *limitViolation {
 	v, _ := l.checkAndCountInfo(scopes, 0)
 	return v
 }
 
-// requestCountEntries returns the req:min, req:day and req:hour increments
-// for every scope, in the order checkAndCountKeysPerScope describes.
+// requestCountEntries returns the request increments of all scopes, in the
+// order of checkAndCountKeysPerScope.
 func requestCountEntries(scopes []limitScope, wb windowBuckets, et enforceTTLSet) []counterIncr {
 	entries := make([]counterIncr, 0, len(scopes)*checkAndCountKeysPerScope)
 	for _, sc := range scopes {
@@ -2043,29 +1408,23 @@ func (l *limiter) countExempt(scopes []limitScope) {
 	}
 }
 
-// checkAndCountInfo is checkAndCount plus the user scope's minute-window
-// view, built from the same round trip's counters (no extra store call).
+// checkAndCountInfo is checkAndCount plus the minute-window view of the user
+// scope.
 //
-// A positive reserve adds that many prompt tokens to every scope's
-// tokensPerMinute window in the same round trip, and the limit compares
-// against the value before the addition, so concurrent requests cannot all
-// pass on the same stale reading. The reservation is stored in scopes[i].resv
-// (the caller's slice is updated in place); accountWith, a rejection or
-// releaseReservations takes it back out. A scope without tokensPerMinute
-// makes no reservation and costs no extra store work.
+// A positive reserve adds that many prompt tokens to each tokensPerMinute
+// window in the same round trip. The limit compares the value before the
+// addition, so concurrent requests cannot all pass on one stale reading. The
+// reservation goes into scopes[i].resv of the caller's slice; accountWith, a
+// rejection or releaseReservations takes it back. A scope without
+// tokensPerMinute reserves nothing.
 func (l *limiter) checkAndCountInfo(scopes []limitScope, reserve int64) (*limitViolation, *rateInfo) {
 	now := l.now()
 	wb := bucketsFor(now)
 	et := enforceTTLsFor()
 
 	entries := requestCountEntries(scopes, wb, et)
-	// Last-seen (Q6, DECISIONS) no longer rides this batch (P9 fix, admin
-	// dashboard redesign verify round): it used to be appended here,
-	// unconditionally, which meant a REJECTED request still moved that
-	// scope's last-seen timestamp forward before checkAndCount even knew
-	// whether it was about to refuse the request. recordLastSeen, below,
-	// is now called by every admission call site's own "violation == nil"
-	// branch instead — see its own doc comment.
+	// Last-seen is not in this batch, so that a rejected request does not move
+	// it (recordLastSeen).
 	probes, reads := buildBudgetProbes(scopes, now)
 
 	var resvIdx []int
@@ -2155,8 +1514,7 @@ func (l *limiter) checkAndCountInfo(scopes []limitScope, reserve int64) (*limitV
 		}
 		minCount := incrVals[i*checkAndCountKeysPerScope]
 		dayCount := incrVals[i*checkAndCountKeysPerScope+1]
-		// incrVals[i*checkAndCountKeysPerScope+2] is the req:hour count —
-		// stats-only, deliberately never read here.
+		// The third value, req:hour, is stats only.
 		if v := requestLimitViolation(sc, "requests-per-minute", sc.limits.RequestsPerMinute, minCount, windowMin, now); v != nil {
 			l.rejections.increment(sc.kind, sc.id)
 			l.settleRejection(entries, held, i, scopes, wb, et)
@@ -2195,30 +1553,15 @@ func (l *limiter) checkAndCountInfo(scopes []limitScope, reserve int64) (*limitV
 	return nil, infoFor(nil, -1)
 }
 
-// recordLastSeen writes the absolute last-seen SET entries lastSeenEntries
-// (below) builds for scopes, fire-and-forget (countAsync/l.spawn) — P9 fix
-// (admin dashboard redesign verify round): every admitRequestForRoute-
-// shaped call site calls this ONLY from its own "violation == nil" branch,
-// after checkAndCount has already reported admission, so a request
-// checkAndCount refuses never touches last-seen at all. Moving it off
-// checkAndCount's own synchronous batch adds no new round trip to the
-// admitted path either — countAsync already spawns off the request's own
-// goroutine, the same shape recordCacheHit/recordUnpriced402 use.
+// recordLastSeen writes last-seen asynchronously. Call it only for an admitted
+// request.
 func (l *limiter) recordLastSeen(scopes []limitScope, now time.Time) {
 	l.countAsync(l.lastSeenEntries(scopes, now))
 }
 
-// lastSeenEntries returns the absolute last-seen SET entries recordLastSeen
-// (above) spawns — one per "user" or "group" scope in scopes (never the
-// synthetic total scope: a fleet-wide "when was anyone last seen" has no
-// meaning), skipped entirely when admin stats are off (l.statsAdmin) or
-// this replica already wrote one for that scope within lastSeenGateThrottle
-// (l.lastSeen.due). TTL is monthWindowTTL
-// (400d, matching plan §1.2's last-seen retention) with no enforceTTL
-// floor (0): unlike a windowed counter, a last-seen value has no
-// correctness-driven minimum lifetime — memoryStoreMaxTTL's own ceiling is
-// free to shorten the in-process fallback's copy, since it is refreshed on
-// every admitted request that scope makes anyway.
+// lastSeenEntries returns the last-seen writes of the user and group scopes,
+// throttled per replica; nil when admin stats are off. It has no TTL floor: the
+// fallback may expire it early.
 func (l *limiter) lastSeenEntries(scopes []limitScope, now time.Time) []counterIncr {
 	if !l.statsAdmin {
 		return nil
@@ -2236,20 +1579,10 @@ func (l *limiter) lastSeenEntries(scopes []limitScope, now time.Time) []counterI
 	return out
 }
 
-// settleRejection compensates the req:min/req:day/req:hour increments
-// checkAndCount already made for every scope OTHER than violatedIdx —
-// exactly what rollbackOtherScopeCounts (its pre-F4 name) did — AND, in
-// the SAME batched store call, records the fleet-wide rejection: +1 to
-// the violated scope's own rej:day counter, and +1 to the synthetic total
-// scope's rej:day counter when one is present in scopes (F4, v0.3
-// dashboard task — GET /admin/api/usage's rejectionsPerDay field, Q6:
-// "attribute rejections to total/all too"). Folding this into the
-// compensating batch, rather than a separate storeIncrMulti call, means a
-// rejection still pays exactly the one further round trip it already did
-// before F4 existed — see checkAndCount's own doc comment for the round-
-// trip accounting this preserves. Each rolled-back count goes only to the
-// places that held names, so a late or latched store can get it in a
-// later write (storeSettle).
+// settleRejection takes back the request increments of every scope except
+// violatedIdx, returns token reservations, and counts the rejection for the
+// violated scope and total, all in one write. A refund goes only to the places
+// that hold the amount.
 func (l *limiter) settleRejection(entries []counterIncr, held storeHold, violatedIdx int, scopes []limitScope, wb windowBuckets, et enforceTTLSet) {
 	refunds := make([]reservationRefund, 0, len(scopes)*(checkAndCountKeysPerScope+1))
 	totalPresent := false
@@ -2265,8 +1598,8 @@ func (l *limiter) settleRejection(entries []counterIncr, held storeHold, violate
 			totalPresent = true
 		}
 	}
-	// A refused request gives back its tokensPerMinute reservations on every
-	// scope, the violated one included.
+	// A refused request returns its reservations on every scope, also the
+	// violated one.
 	for _, sc := range scopes {
 		if sc.resv != nil && sc.resv.claim() {
 			refunds = append(refunds, sc.resv.refund(sc, et))
@@ -2281,9 +1614,7 @@ func (l *limiter) settleRejection(entries []counterIncr, held storeHold, violate
 	if l.store != nil {
 		comp = append(comp, rejectionCounterIncr(violated.kind, violated.id, windowMonth, wb.month, et.month))
 	}
-	// rej/hour (always-on-with-admin, DECISIONS): rides this SAME
-	// compensation batch, never a second round trip, alongside the
-	// existing always-on rej/day entries above.
+	// Hourly rejections go in the same batch.
 	if l.statsAdmin {
 		comp = append(comp, rejectionCounterIncr(violated.kind, violated.id, windowHour, wb.hour, et.hour))
 		if totalPresent {
@@ -2295,11 +1626,8 @@ func (l *limiter) settleRejection(entries []counterIncr, held storeHold, violate
 	}
 }
 
-// rejectionCounterIncr builds the single rej counterIncr entry
-// settleRejection adds per scope it attributes a rejection to, for window
-// (windowDay, always-on; windowHour, admin-gated; windowMonth, store-only,
-// read by /metrics) — delta 1, ttl the window's own matching constant,
-// enforceTTL the caller's own et value.
+// rejectionCounterIncr builds one rej increment for window: day always, hour
+// with admin stats, month only with a store (read by /metrics).
 func rejectionCounterIncr(kind, id, window, bucket string, enforceTTL time.Duration) counterIncr {
 	ttl := dayWindowTTL
 	switch window {
@@ -2325,41 +1653,13 @@ func requestLimitViolation(sc limitScope, name string, limit, count int64, windo
 	}
 }
 
-// account records u's prompt/completion tokens — split into metricTokIn/
-// metricTokOut (v0.2 data-layer task) — and costMicros against every
-// scope's hour, day, and month counters. Each metric/direction is skipped
-// independently when its own value is 0 — no store write for a direction
-// this call has nothing to report, so a streaming response cut off before
-// any completion tokens arrived still writes tokin alone.
-//
-// Every scope's writes are collected into ONE storeIncrMulti call (perf
-// review, 2026-08-21): a 3-scope request (user, group, total) with all
-// three metrics nonzero previously paid up to 9 round trips per scope —
-// 27 total — one single-key store write each. account's return-value discipline
-// is unchanged by the batching: it has no error return, and a sample that
-// hits a fail-closed batch (see storeIncrMulti) is dropped in full,
-// silently, rather than counting it in the fallback — dropping avoids
-// double-counting once the store recovers, the same reasoning that
-// applied per-key before this call became one batch.
-// accountExtras carries the per-call, non-scope facts accountWith's own
-// extra counter families need — never a limitScope, since none of these
-// are things a request is admitted or budgeted against, only recorded
-// alongside its usage. account (helpers_test.go, admin-redesign
-// WP-G cleanup: every production call site now calls accountWith
-// directly, so account itself is test-only) is accountWith with a
-// zero-value accountExtras, so every pre-existing caller's behavior is
-// byte-for-byte unchanged.
+// accountExtras holds the facts of one call that are not scopes: what
+// accountWith records beside the usage. Nothing is admitted or budgeted against
+// them.
 type accountExtras struct {
-	// provider is the serving candidate's own provider name — accountWith
-	// writes its opt-in latency buckets (statsLatency) under this, and its
-	// failover-from entry (below) is keyed by the PREVIOUS candidate's
-	// provider name, not this one.
+	// provider is the serving provider, for latency buckets.
 	provider string
-	// failoverFrom is the previous candidate's provider name, set only
-	// when this account call is for a candidate reached after an earlier
-	// one failed (i > 0 in runMeteredCall's own loop) — accountWith
-	// increments prov/{failoverFrom}:fover when non-empty and admin stats
-	// are on.
+	// failoverFrom is the provider that failed before this candidate.
 	failoverFrom string
 	// cachedModel is the canonical id of a replay, which has no model scope.
 	cachedModel string
@@ -2372,72 +1672,33 @@ type accountExtras struct {
 	// promptCacheSaved is the micro-USD the provider prompt cache saved this call.
 	promptCacheSaved int64
 	provenanceTokens int64
-	// lat/hasLat carry one completed upstream watchdogBody's latency
-	// sample (metrics.go), when withLatencyRecorder was wired for this
-	// call and it actually fired — hasLat false means no sample arrived
-	// (metrics disabled and stats.latency off, or the watchdog never
-	// closed).
+	// lat and hasLat hold the latency sample of the upstream body; hasLat false
+	// means none.
 	lat    latencySample
 	hasLat bool
-	// cacheMiss reports whether THIS candidate's own cacheable response-
-	// cache lookup (routes_unified.go) was attempted and missed — always
-	// false for a request the cache was never consulted for. A HIT never
-	// reaches accountWith at all (routes_unified.go returns before ever
-	// calling it); recordCacheHit, below, is that path's own async
-	// counterpart.
+	// cacheMiss means a cache lookup for this candidate missed. A hit uses
+	// recordCacheHit.
 	cacheMiss bool
 	// responseCacheHit marks a gateway-cache replay: no provider prompt cache was involved.
 	responseCacheHit bool
-	// noModelHistograms suppresses accountWith's own model-scope latency
-	// AND user x model (umodel) writes even when scopes DOES carry a
-	// kindModel scope (P13 fix, admin dashboard redesign verify round:
-	// plan §2(c) says passthrough gets "provider histograms only", but
-	// routes_passthrough.go always passed the served model's scope, so
-	// latency (28 metrics x hour/day) and umodel entries were ALSO
-	// written keyed by an upstream-echoed model id — bounded only by
-	// length/control-char, never by a configured catalog, and never read
-	// back anywhere: usage/models and usermodel totals both rank off the
-	// CONFIGURED catalog, not whatever a passthrough response happened to
-	// name). The base req/tokin/tokout/cost model-scope counters (the
-	// per-scope loop above, driven purely by which scopes the caller
-	// passed in) are unaffected — only the two opt-in, per-model-keyed
-	// families this flag names.
+	// noModelHistograms skips the latency and user x model counters.
+	// Passthrough sets it: its model id comes from the upstream reply, not from
+	// a configured catalogue, and nothing reads those keys.
 	noModelHistograms bool
 }
 
-// accountWith is account generalized with accountExtras (admin-redesign
-// WP-A): every scope's own req/tokin/tokout/cost entries below are
-// byte-for-byte what account always built; x's own fields each add AT
-// MOST a few more counterIncr entries to the SAME batch, never a second
-// storeIncrMulti round trip — see accountExtras' own field docs and this
-// function's per-block comments below for exactly what each one writes
-// and when.
+// accountWith adds the usage and cost to every scope in one batch, and the
+// extra counters of x. Zero values are not written. A fail-closed store drops
+// the whole sample, so that it is not counted twice after recovery.
 func (l *limiter) accountWith(scopes []limitScope, u usage, costMicros int64, x accountExtras) {
 	now := l.now()
 	wb := bucketsFor(now)
 	et := enforceTTLsFor()
 
-	// Security audit run-1: every figure reaching here is read verbatim
-	// out of an UPSTREAM response body (provider_openai.go's forwardJSON,
-	// the translate_*.go stream states, extractPassthroughUsage) into an
-	// int64, and is written below as an INCRBY DELTA. A negative value
-	// therefore DECREMENTS this principal's counters — and because
-	// checkAndCount admits while `used < limit`, a counter driven below
-	// zero stops every token and cost budget binding for the rest of that
-	// window. costMicros can also arrive negative from an int64 overflow
-	// in costMicros' own unguarded multiply (pricing.go) on an absurd
-	// reported token count.
-	//
-	// These counters are increment-only by contract, so a negative delta
-	// is never legitimate: drop it and say so, loudly enough that a
-	// misbehaving or hostile upstream is visible rather than silently
-	// rewriting a budget. Clamped per-component, so one bad field does not
-	// discard the other two, which may be perfectly valid.
-	// The positive direction needs a ceiling too: one absurd figure from an
-	// upstream (or a saturated cost) would otherwise put a counter past
-	// every budget until its window, up to 400 days on Redis, expires. No
-	// real request reports figures anywhere near these bounds, so an
-	// out-of-range figure is dropped like a negative one.
+	// Security: usage comes verbatim from the upstream body and is written as
+	// an increment. A negative value would lower a counter and disable the
+	// budgets. An absurd value would block them until the window expires (400
+	// days). Drop each out-of-range figure separately, and log it.
 	if u.prompt > maxUsageTokensPerRequest || u.completion > maxUsageTokensPerRequest || costMicros > maxCostMicrosPerRequest {
 		l.logf("%s", fmt.Sprintf("limits: dropping implausible usage reported by an upstream (prompt=%d completion=%d costMicros=%d)", u.prompt, u.completion, costMicros))
 		if u.prompt > maxUsageTokensPerRequest {
@@ -2491,15 +1752,9 @@ func (l *limiter) accountWith(scopes []limitScope, u usage, costMicros int64, x 
 		if sc.noCount {
 			continue
 		}
-		// A kindModel scope is the one scope kind checkAndCount never
-		// sees: it is resolved post-response, because only then is the
-		// SERVING model known (failover can move a request to another
-		// provider after admission). So its request counter is written
-		// here rather than at admission, in this same batch — no extra
-		// round trip, and no double count, since admission never wrote
-		// one for this kind. Unconditional, unlike the three metrics
-		// below: a served request counts even when the upstream reports
-		// no usage at all.
+		// The model scope is resolved after the response (failover can change
+		// the server), so its request count is written here, also with zero
+		// usage. Admission never writes it.
 		if sc.kind == kindModel {
 			entries = append(entries,
 				counterIncr{key: windowKeyForBucket(sc.kind, sc.id, metricReq, windowHour, wb.hour), delta: 1, ttl: hourWindowTTL, enforceTTL: et.hour},
@@ -2548,15 +1803,8 @@ func (l *limiter) accountWith(scopes []limitScope, u usage, costMicros int64, x 
 		}
 	}
 
-	// (a) user x model (opt-in, admin.stats.userModel): only when exactly
-	// ONE user scope is present (a multi-group principal's several group
-	// scopes never trigger this — there is still only one user) and a
-	// served model is known. <=8 more entries: req always (a served
-	// request counts even with zero usage, mirroring kindModel's own
-	// unconditional req write above), tokin/tokout/cost only when nonzero
-	// — day and month only, no hour (plan §1.2's own umodel row). Media's
-	// account(withModelScope(nil, ...), usage{}, 0) call has no user scope
-	// at all (scopes is nil there) and so never reaches this block.
+	// User x model (opt-in): only with exactly one user scope and a known
+	// model. Day and month only; req is written also with zero usage.
 	if l.statsUserModel && userScopeCount == 1 && hasModelScope && !x.noModelHistograms {
 		id := userModelScopeID(userScopeID, modelCanonical)
 		entries = append(entries,
@@ -2583,9 +1831,7 @@ func (l *limiter) accountWith(scopes []limitScope, u usage, costMicros int64, x 
 		}
 	}
 
-	// (c) failover (always-on-with-admin): +1 to the PREVIOUS candidate's
-	// own prov/{from}:fover hour+day counters, every time runMeteredCall's
-	// own loop moves to a next candidate after an earlier one failed.
+	// Count the failover against the previous provider.
 	if x.failoverFrom != "" && l.statsAdmin {
 		entries = append(entries,
 			counterIncr{key: windowKeyForBucket(kindProvider, x.failoverFrom, metricFover, windowHour, wb.hour), delta: 1, ttl: hourWindowTTL, enforceTTL: et.hour},
@@ -2593,11 +1839,8 @@ func (l *limiter) accountWith(scopes []limitScope, u usage, costMicros int64, x 
 		)
 	}
 
-	// (c) latency (opt-in, admin.stats.latency): the serving provider's
-	// own bucket, plus the served model's own bucket when one is known —
-	// each hour+day, duration always, TTFB only when the sample carries
-	// one (a body that never delivered a successful byte has nothing
-	// meaningful to report there).
+	// Latency (opt-in): buckets of the provider and of the model; TTFB only
+	// when the sample has it.
 	if x.provenance != "" && l.store != nil {
 		entries = append(entries, provenanceEntries(x.provider, x.provenance, x.provenanceTokens, wb.month)...)
 	}
@@ -2615,12 +1858,7 @@ func (l *limiter) accountWith(scopes []limitScope, u usage, costMicros int64, x 
 		}
 	}
 
-	// (d) cache miss (always-on-with-admin, cache already required to be
-	// enabled for cacheMiss to ever be true at all — routes_unified.go
-	// only sets it inside its own cacheable branch): total cmiss hour+day,
-	// plus the served model's own cmiss at day only (matching every other
-	// model-scope cache metric's day-only granularity — recordCacheHit's
-	// identical rule for chit/csave).
+	// Cache miss: total by hour and day, model by day.
 	if x.cacheMiss && l.statsAdmin {
 		entries = append(entries,
 			counterIncr{key: windowKeyForBucket(totalScopeKind, totalScopeID, metricCmiss, windowHour, wb.hour), delta: 1, ttl: hourWindowTTL, enforceTTL: et.hour},
@@ -2634,16 +1872,12 @@ func (l *limiter) accountWith(scopes []limitScope, u usage, costMicros int64, x 
 	if len(entries) == 0 && len(refunds) == 0 {
 		return // every metric was zero for every scope, and no extra was set — nothing to write
 	}
-	l.storeSettle(entries, refunds) // no error return by contract (doc comment above); ok is intentionally discarded
+	l.storeSettle(entries, refunds) // accountWith has no error return
 }
 
-// latencyCounterEntries returns the hour+day duration-bucket entries for
-// (kind, id) — plus the matching TTFB-bucket entries when lat.hasTTFB —
-// accountWith's own opt-in latency block (above) appends for the serving
-// provider and, separately, for the served model. latencyBucketIndex
-// (metrics.go) already folds "past every configured bound" into its own
-// returned index (len(latencyBucketBounds)), so no separate overflow
-// branch is needed here. fleet adds the shared-store sum counters, which only a configured store reads.
+// latencyCounterEntries returns the hour and day latency bucket increments of
+// (kind, id), with TTFB when present. fleet adds the sum counters, which only a
+// shared store reads.
 func latencyCounterEntries(kind, id string, lat latencySample, wb windowBuckets, et enforceTTLSet, fleet bool) []counterIncr {
 	durIdx, _ := latencyBucketIndex(lat.duration)
 	durMetric := latencyDurationMetric(durIdx)
@@ -2665,15 +1899,8 @@ func latencyCounterEntries(kind, id string, lat latencySample, wb windowBuckets,
 	return append(out, fleetLatencyEntries(kind, id, lat, wb, et)...)
 }
 
-// recordCacheHit accounts one response-cache HIT (Q7, DECISIONS:
-// "cache-hit body parse only when cache stats on: accept") — total
-// chit/csave at hour and day, plus the served model's own chit/csave at
-// day only (matching accountWith's own cmiss day-only rule for a model
-// scope). Fire-and-forget (countAsync/l.spawn): a HIT has already written
-// its full response to the client before routes_unified.go's own call
-// site reaches this, so nothing here can ever delay it. csave entries are
-// skipped when savedMicros is 0 (an unpriced or free model), mirroring
-// account's own "skip a zero direction" rule.
+// recordCacheHit counts a cache hit and the cost it saved: total by hour and
+// day, model by day. It runs asynchronously, after the response.
 func (l *limiter) recordCacheHit(canonical string, savedMicros int64) {
 	if !l.statsAdmin {
 		return
@@ -2700,14 +1927,8 @@ func (l *limiter) recordCacheHit(canonical string, savedMicros int64) {
 	l.countAsync(entries)
 }
 
-// recordUnpriced402 accounts one "refused: unpriced model under a cost
-// budget" event (Feature F-1, security audit run-1; events.go's
-// recordUnpricedRefusalEvent calls this alongside its own gatewayEvent
-// record, the one chokepoint both routes_unified.go's and routes_
-// passthrough.go's identical 402 guard already share) — total r402
-// hour+day, plus the refused model's own r402 hour+day when canonical is
-// known. Fire-and-forget (countAsync/l.spawn): the request has already
-// been refused with a clean 402 envelope by the time this runs.
+// recordUnpriced402 counts a refusal of an unpriced model under a cost budget,
+// total and per model, asynchronously.
 func (l *limiter) recordUnpriced402(canonical string) {
 	if !l.statsAdmin {
 		return
@@ -2728,53 +1949,12 @@ func (l *limiter) recordUnpriced402(canonical string) {
 	l.countAsync(entries)
 }
 
-// countTargetRequestsBy increments MULTIPLE target scopes' per-target
-// request counters (Feature B, v0.21) — each at min, hour, day, AND
-// month, the only scope kind this package tracks a month window of
-// REQUESTS for — in ONE storeIncrMulti call. kind is targetScopeKind's
-// own output ("mcp" or scopeKindAgent — mcp_a2a.go), id is the
-// configured target name; both come embedded in windowKey's own key
-// string, so a target scope can never collide with a user/group/total
-// scope of the same id even by coincidence — kind is part of the key,
-// not just a struct field. A scope's own `limits` field is ignored
-// entirely (never read); callers pass plain {kind, id} pairs.
-//
-// This is deliberately NOT folded into checkAndCount: a target scope
-// carries no limits by design (this round adds no config surface for
-// MCP/agent limits), so there is nothing for checkAndCount to evaluate
-// and no violation this call could ever produce — it is pure accounting, exactly
-// like accountWith() itself, hence the identical "no error return, ok
-// discarded" contract. Month exists here, uniquely, because the admin
-// dashboard's targets endpoint (admin.go's adminTargetCountersView)
-// surfaces a requestsPerMonth figure no user/group admin view does;
-// growing checkAndCount's own req:min/day/hour batch to a month window for
-// EVERY scope kind, just to serve this one endpoint's response shape, was
-// rejected as scope creep touching user/group accounting nothing else in
-// this round asked to change.
-//
-// Batching (review round 2, 2026-08-21): the federated /mcp endpoint's own
-// tools/list fan-out can attempt several backend servers for ONE incoming
-// client request — the earlier per-server countTargetRequest call inside
-// each fan-out goroutine paid one round trip per server; this collects
-// every scope from the whole fan-out into a single call after the fan-out's
-// own wg.Wait(), the same "one request in, one round trip out" discipline
-// checkAndCount/accountWith already apply per scope-slice.
-//
-// caller identity (target x caller, DECISIONS' "always-on-with-admin"
-// family): when caller is non-empty and admin stats are on, ALSO appends
-// kindTargetCaller req entries at day+month for every scope, in the SAME
-// batch below already builds — never a second round trip. caller == ""
-// (countTargetRequests/countTargetRequest, helpers_test.go's
-// test-only wrappers — every production call site now names a caller)
-// skips this addition entirely.
-//
-// Callers: handleTargetProxy (mcp_a2a.go, a 1-element slice, once per
-// proxied request, after its own user/group/total admission check passes)
-// and the federated /mcp endpoint (mcp_federation.go: a 1-element slice for
-// tools/call's single resolved target, or one element per server ATTEMPTED
-// — not necessarily reached or succeeded — for tools/list's fan-out; see
-// mcpFederatedToolsList's own doc comment for why "attempted" is the
-// correct word here).
+// countTargetRequestsBy counts one request on each MCP or agent target scope
+// (min, hour, day, month) in one batch. kind is in the key, so a target never
+// shares a counter with a user. Targets have no limits, so this is accounting
+// only, after admission. With admin stats on and a caller, it also counts
+// target x caller (day, month). The federated tools/list counts every server it
+// attempts.
 func (l *limiter) countTargetRequestsBy(caller string, scopes []limitScope) {
 	if len(scopes) == 0 {
 		return
@@ -2801,25 +1981,17 @@ func (l *limiter) countTargetRequestsBy(caller string, scopes []limitScope) {
 	l.storeIncrMulti(entries)
 }
 
-// countTargetRequestBy is countTargetRequest (helpers_test.go's
-// test-only wrapper) with a caller identity attached —
-// countTargetRequestsBy's own single-target shape.
+// countTargetRequestBy is countTargetRequestsBy for one target.
 func (l *limiter) countTargetRequestBy(caller, kind, id string) {
 	l.countTargetRequestsBy(caller, []limitScope{{kind: kind, id: id}})
 }
 
-// targetCounterKeysPerScope is the number of windowKey strings
-// targetUsageKeys builds per target scope, and the stride targetUsage's
-// flat storeGetMulti result is sliced back into per-target chunks by.
+// targetCounterKeysPerScope is the number of keys per target, and the stride of
+// targetUsage.
 const targetCounterKeysPerScope = 3
 
-// targetUsageKeys returns the targetCounterKeysPerScope windowKey strings
-// targetUsage reads for one (kind, id) target scope at time now — req at
-// min, day, and month granularity, matching adminTargetCountersView's own
-// field order (admin.go) exactly, so targetUsage can map storeGetMulti's
-// result slice back by plain index. Hour is deliberately not read here:
-// it is stats-only everywhere else in this package (windowHour's own doc
-// comment) and no admin view — targets included — ever surfaces it.
+// targetUsageKeys returns the minute, day and month request keys, in the field
+// order of targetCounters.
 func targetUsageKeys(kind, id string, now time.Time) []string {
 	return []string{
 		windowKey(kind, id, metricReq, windowMin, now),
@@ -2828,39 +2000,16 @@ func targetUsageKeys(kind, id string, now time.Time) []string {
 	}
 }
 
-// targetCounters is one MCP-server's or agent's current-window request
-// counters (Feature B, v0.21) — requests only, mirroring handleTargetProxy's
-// own passthrough-only accounting (mcp_a2a.go): a target scope never
-// accumulates tokens or cost, so there is nothing else to report.
+// targetCounters are the request counts of one MCP server or agent.
 type targetCounters struct {
 	requestsPerMinute int64
 	requestsPerDay    int64
 	requestsPerMonth  int64
 }
 
-// targetUsage reads every scope's current req:min/day/month counters in
-// ONE storeGetMulti round trip, mirroring currentUsage's own single-batch
-// discipline for the same reason: GET /admin/api/targets (admin.go) must
-// not pay one round trip per configured MCP server and agent. Order is
-// preserved: targetUsage(scopes)[i] corresponds to scopes[i]. Unlike
-// scopeUsage, there is no per-entry storeDown flag — a fail-closed read
-// (storeGetMulti's own contract) reports every target's counters as zero
-// rather than partial/stale values, which is acceptable here specifically
-// because a target scope carries no limit: nothing downstream ever treats
-// this zero as "confirmed no traffic" the way scopeUsage.storeDown guards
-// against for a limited scope.
-//
-// configuredStoreDown is checked in addition to storeGetMulti's own ok
-// (finding F5, 2026-09 review, applying currentUsage/providerUsage's own
-// fix here too): with the default failOpen=true, storeGetMulti's ok stays
-// true during a store outage — it silently reads the in-process fallback
-// instead, which never saw this target's real traffic — so ok alone
-// cannot tell a real reading apart from a fail-open one served from an
-// empty fallback. The output is identical either way (the same
-// zero-value targetCounters this doc comment already describes for the
-// fail-closed case), so this only changes what happens during a fail-open
-// outage, matching the sibling reads' own behavior instead of silently
-// serving fabricated zeros as though they were confirmed current usage.
+// targetUsage reads all targets in one round trip, in order. A fail-closed or
+// latched store gives zeros, which is acceptable because targets have no
+// limits.
 func (l *limiter) targetUsage(scopes []limitScope) []targetCounters {
 	out := make([]targetCounters, len(scopes))
 	if len(scopes) == 0 {
@@ -2885,87 +2034,41 @@ func (l *limiter) targetUsage(scopes []limitScope) []targetCounters {
 	return out
 }
 
-// kindProvider and kindProviderModel are the limitScope.kind (and
-// admin-API scope-kind) strings a provider's and a (provider, upstream
-// model) pair's outcome counters use (Feature A, v0.22 — provider/model
-// success-rate accounting) — collision-safety via kind embedding, mirroring
-// scopeKindAgent's own rationale (mcp_a2a.go): windowKey embeds kind as the
-// counter key's own leading segment, so a provider named identically to a
-// user, group, or MCP/A2A target can never share a counter with it, and a
-// provider-level scope can never collide with one of its own
-// (provider, model) scopes either, even when a model happens to be named
-// after its provider.
+// kindProvider and kindProviderModel are the scope kinds of the upstream
+// outcome counters. The kind is in the key, so a provider never shares a
+// counter with a user or target of the same name.
 const (
 	kindProvider      = "prov"
 	kindProviderModel = "provmodel"
 )
 
-// kindModel is the limitScope.kind (and admin-API scope-kind) string a
-// SERVED model's usage counters use — requests, tokens and cost, the same
-// four metrics a user or group scope accumulates, so the Charts view can
-// render a model with the very same history endpoint and chart component.
-//
-// Distinct from kindProviderModel above, and deliberately so: that kind
-// counts upstream ATTEMPTS and FAILURES (an availability signal, day
-// window only), whereas this one counts delivered usage. A request that
-// fails over from one provider to another increments attempt counters on
-// both and usage counters only on the one that actually served it.
-//
-// Its id is the canonical "provider/model" (providerModelScopeID's own
-// convention), never the bare model id: two providers can serve the same
-// bare id at different prices, and the operator question this feature
-// answers ("which model is costing me, and on whose backend") needs the
-// serving provider kept in the key. windowKey embeds kind, so a model
-// scope can never collide with a user, group, provider or target scope.
+// kindModel is the usage scope of the serving model, with id "provider/model",
+// because two providers can serve one id at different prices. kindProviderModel
+// counts attempts; kindModel counts delivered usage.
 const kindModel = "model"
 
-// maxUsageTokensPerRequest and maxCostMicrosPerRequest bound what one
-// upstream response may add to a token or cost counter. 2^30 tokens is
-// far above any model context window, and 2^40 micro-USD is about
-// 1.1 million USD.
+// Maximum that one upstream reply may add to a token or cost counter: 2^30
+// tokens, 2^40 micro-USD (about 1.1 million USD).
 const (
 	maxUsageTokensPerRequest = 1 << 30
 	maxCostMicrosPerRequest  = 1 << 40
 )
 
-// maxModelScopeIDLen bounds the "provider/model" id withModelScope will
-// accept as a counter-scope id. Generous next to any real model id —
-// the longest in the built-in table is well under 40 bytes — and far
-// below the 4MiB an upstream response body could otherwise put there
-// (maxAccountingTeeBytes, routes_passthrough.go). Security audit run-1.
+// maxModelScopeIDLen bounds the id that withModelScope accepts. Security: the
+// upstream body can put up to 4MiB there.
 const maxModelScopeIDLen = 256
 
-// withModelScope returns scopes plus a kindModel scope for canonical, the
-// "provider/model" id that actually SERVED the request. It copies rather
-// than appending in place: the caller's slice is the same one
-// admitRequestForRoute already passed to checkAndCount, and growing it through a
-// shared backing array would be a data race waiting to happen.
-//
-// canonical is returned unchanged (no model scope added) when it names no
-// model — empty, or a bare "provider/" with nothing after the separator.
-// That is the passthrough path's real case: extractPassthroughUsage can
-// only report a model id when the upstream's own response body carries
-// one, and attributing usage to a "provider/" bucket would invent a model
-// that does not exist rather than admit the gap.
+// withModelScope returns a copy of scopes plus the model scope of canonical
+// ("provider/model"). It copies, because the caller's slice is shared. An empty
+// id or "provider/" adds nothing.
 func withModelScope(scopes []limitScope, canonical string) []limitScope {
 	if canonical == "" || canonical[len(canonical)-1] == '/' {
 		return scopes
 	}
-	// Security audit run-1: on the passthrough route the model half of
-	// canonical is read VERBATIM out of the upstream's own response body
-	// (extractPassthroughUsage, routes_passthrough.go) with no length or
-	// character-set check, and every distinct id it yields mints its own
-	// set of counter keys — up to twelve, four of them retained for
-	// monthWindowTTL (400 days). An upstream (or, where a group sets no
-	// Models restriction, a caller whose requested id an OpenAI-compatible
-	// relay echoes back) could therefore grow the counter keyspace without
-	// bound. Bounding the id here is the one chokepoint every model-scope
-	// write passes through.
-	//
-	// An id that fails these checks drops the MODEL scope only: the
-	// request still accounts to user, group and total exactly as before,
-	// which is the same "attribute what we can, invent nothing" rule the
-	// empty/trailing-slash case above already follows.
+	// Security: on passthrough the model id is read verbatim from the upstream
+	// body, and each distinct id creates counter keys, some kept 400 days.
+	// Bound its length and characters here, the one path of all model scopes. A
+	// bad id drops the model scope only.
 	if len(canonical) > maxModelScopeIDLen {
 		return scopes
 	}
@@ -2979,19 +2082,9 @@ func withModelScope(scopes []limitScope, canonical string) []limitScope {
 	return append(out, limitScope{kind: kindModel, id: canonical})
 }
 
-// scopesHaveCostBudget reports whether ANY scope in scopes configures a
-// money budget — costPerDayUSD or costPerMonthUSD. A scope with nil
-// limits (the synthetic total scope, and any user/group that configured
-// none) cannot carry one.
-//
-// Security audit run-1, finding F-1 (high): this is the predicate that
-// decides whether serving a model with NO known price would silently
-// defeat a control the operator actually configured. It deliberately
-// ignores token and request limits — those accrue correctly for an
-// unpriced model and keep working; only the cost budget is the one that
-// can never fire, because its counter is never written. Matching
-// buildBudgetProbes' own `limit <= 0` rule, a zero or negative budget
-// means unlimited and so does not count as configured.
+// scopesHaveCostBudget reports whether any scope has a cost limit. Security: an
+// unpriced model never writes cost, so such a budget would never fire. Token
+// and request limits still work.
 func scopesHaveCostBudget(scopes []limitScope) bool {
 	for _, sc := range scopes {
 		if sc.limits == nil {
@@ -3004,161 +2097,47 @@ func scopesHaveCostBudget(scopes []limitScope) bool {
 	return false
 }
 
-// metricProvAttempt and metricProvFail are the counter metric names
-// recordProviderAttempt writes (Feature A, v0.22): every upstream attempt
-// increments metricProvAttempt; only a provider-fault outcome
-// (isTransient's own classification, retry.go — reused, not forked, per
-// spec ruling) additionally increments metricProvFail.
+// Upstream attempt counters; fail counts provider faults only.
 const (
 	metricProvAttempt = "attempt"
 	metricProvFail    = "fail"
 )
 
-// providerModelScopeID joins provider and model into kindProviderModel's
-// id convention: "provider/model" — the same canonical id shape
-// pricing.go's unifiedCostMicros and the admin API already use elsewhere
-// for a (provider, model) pair, so a reader who already knows that
-// convention needs no new one here.
-//
-// The "/" join is unambiguous even though model itself may legitimately
-// contain "/" (a discovered id like "uni/deepseek-v4-flash-0731" —
-// routableModelId's own doc comment, webui/src/lib/format.ts, documents
-// the identical case for the webui's copy of this convention): provider
-// is always validated against configNamePattern (providers.go) before it
-// can reach here, and that pattern's character class excludes "/"
-// entirely. Two distinct (provider, model) pairs can therefore never
-// produce the identical joined string — a provider name can never itself
-// contain the separator a model id might.
+// providerModelScopeID returns "provider/model". It is unambiguous although
+// model can contain "/": a provider name cannot.
 func providerModelScopeID(provider, model string) string {
 	return provider + "/" + model
 }
 
-// matchesSentinel reports whether err IS, or wraps (through any
-// combination of single-%w and multi-%w Unwrap chains), sentinel —
-// implemented with a real errors.Is call, NOT a hand-rolled Unwrap walk.
+// matchesSentinel reports whether err is or wraps sentinel, with errors.Is.
 //
-// This function used to hand-roll that walk instead, via two locally
-// declared interfaces (single-error Unwrap() error, multi-error
-// Unwrap() []error) matched with bare comma-ok type assertions — the
-// documented-safe pattern providerHTTPError's own doc comment
-// (providers.go) already established for a DIFFERENT direction: checking
-// whether an INTERPRETED plugin-defined type (like providerHTTPError
-// itself) satisfies the standard error interface, which is exactly what
-// makes errors.As panic under Yaegi (it needs to synthesize interpreted
-// type info for that check). That hand-rolled version was WRONG for
-// THIS direction, and the SHOULD-A yaegi-check harness (v0.22 review
-// round, round 2 — tools/yaegi-check/main.go's exerciseAttemptAccounting)
-// caught it empirically: under the interpreter, `err.(multiUnwrapper)`
-// — an INTERPRETED interface type (multiUnwrapper, declared in this
-// file) asserted against a value whose concrete type is COMPILED
-// (*fmt.wrapErrors, from a real fmt.Errorf call with more than one %w) —
-// silently returned ok=false even though %T correctly reported
-// *fmt.wrapErrors and that type genuinely implements Unwrap() []error in
-// real, compiled Go. The instrumented follow-up (v0.22 final review)
-// proved the rule is BROADER than the multi-%w shape: a comma-ok
-// assertion of ANY compiled concrete value against ANY
-// interpreter-declared interface type returns ok=false under Yaegi —
-// a bare *url.Error asserted against a single-method
-// interface{ Unwrap() error } declared in this file failed identically.
-// Method count is irrelevant, the failure is silent (never a panic), and
-// only the yaegi-check harness can catch it; compiled tests pass the
-// broken code. This is the reverse direction of the already-documented
-// errors.As trap, not previously known to this codebase.
+// Yaegi: do not walk the chain with locally declared Unwrap interfaces. A
+// comma-ok assertion of a compiled value (*fmt.wrapErrors, *url.Error) to an
+// interpreted interface silently returns false. Compiled tests do not see it.
 //
-// errors.Is does not have this problem here: sentinel (context.
-// DeadlineExceeded, context.Canceled — isDeadlineExceeded's only
-// callers) and every err this function is ever called with (the network/
-// context error chain client.Do and fmt.Errorf produce) are BOTH always
-// compiled-origin values — never an interpreted plugin type. errors.Is's
-// own internal Unwrap-chain walk (including its Go 1.20+ multi-error
-// support) therefore runs entirely within compiled code on compiled
-// types, the same safe shape retry.go's isTransient already relies on
-// for these identical two sentinels, proven correct under Yaegi across
-// every prior review round. The risk this file's earlier version was
-// trying to avoid — errors.As panicking on an INTERPRETED type — simply
-// does not arise for a plain sentinel comparison against a compiled
-// value. Verified directly: this replacement is what made SHOULD-A's
-// timeout-driving harness pass under the real interpreter (round 2's
-// hand-rolled fix, though it passed every compiled `go test`, did not).
-//
-// TRIP-WIRE, load-bearing and unenforced: the safety above depends on
-// every error reaching this function being compiled-origin. If anyone
-// ever wraps an upstream error in a PLUGIN-DECLARED error type before it
-// gets here, errors.Is would have to call Unwrap() on a yaegi-proxied
-// value from compiled code — the same reverse-direction dispatch that
-// broke the hand-rolled walk — and would silently return false. Keep
-// upstream error chains built exclusively from stdlib error types
-// (fmt.Errorf, net/url, context), and keep yaegi-check's timeout probe
-// in the gate: it is the only test that can see this class of failure.
+// errors.Is is safe only while every err here is compiled: never wrap an
+// upstream error in a plugin-declared type before it gets here. The timeout
+// probe in tools/yaegi-check is the only test that sees this failure.
 func matchesSentinel(err, sentinel error) bool {
 	return errors.Is(err, sentinel)
 }
 
-// isDeadlineExceeded reports whether err IS, or wraps, context.
-// DeadlineExceeded — SHOULD-1 ruling (v0.22 review round): retry.go's
-// isTransient deliberately excludes context.DeadlineExceeded from what it
-// retries (retrying after the gateway's own deadline already lapsed is
-// pointless), and recordProviderAttempt's fail determination below reuses
-// isTransient unforked for every other classification — but a deadline
-// the GATEWAY set and the upstream never answered inside is very much a
-// provider-health signal, arguably the clearest one isTransient's
-// retry-specific exclusion was never meant to hide from accounting. A
-// context.Canceled error (the client walked away) is deliberately NOT
-// matched here — that is not the provider's fault, and stays an
-// attempt-only outcome, exactly like isTransient already treats it.
+// isDeadlineExceeded reports whether err is or wraps context.DeadlineExceeded.
+// isTransient does not retry it, but it is a provider fault for health
+// accounting. context.Canceled is the client leaving and does not match.
 func isDeadlineExceeded(err error) bool {
 	return matchesSentinel(err, context.DeadlineExceeded)
 }
 
-// recordProviderAttempt accounts ONE upstream HTTP attempt against
-// provider (Feature A, v0.22), and against the (provider, model) pair too
-// when model is non-empty — a caller that cannot cheaply know the upstream
-// model before the attempt resolves (native passthrough, routes_
-// passthrough.go's handlePassthrough: the model lives in the response
-// body, read only after the attempt already happened) passes "" and gets
-// provider-level accounting only.
+// recordProviderAttempt counts one upstream HTTP attempt for provider, and for
+// (provider, model) when model is not empty; passthrough passes "". Each retry
+// is one attempt.
 //
-// Every attempt increments an "attempts" counter; a provider-fault
-// outcome additionally increments a "failures" counter. That outcome is
-// exactly isTransient(resp, err)'s own classification (retry.go: a
-// transport/connection error, HTTP 429, or a 5xx status) — reused, not
-// forked, per spec ruling — WITH ONE NARROW ADDITION (SHOULD-1, v0.22
-// review round): isDeadlineExceeded(err) also counts as a failure, even
-// though isTransient itself returns false for it (see isDeadlineExceeded's
-// own doc comment for why the two functions correctly disagree here). A
-// context.Canceled error still counts as an attempt only, from both
-// functions alike — the client walked away, not the provider's fault. A
-// 4xx-but-not-429 response means the provider answered correctly to a
-// request it did not like, which is not a provider-health signal, exactly
-// the line isTransient already draws for "worth retrying".
+// A failure is isTransient (connection error, 429, 5xx) or a gateway deadline.
+// Other 4xx and a client cancel count as attempts only.
 //
-// attempt-accounting: this is invoked once per upstream attempt, not once
-// per logical request — attemptRecorderFromContext (providers.go) is
-// looked up fresh inside retryPolicy.do's own retry loop and proxyUpstream's
-// single client.Do call, so a chat completion retried twice before
-// succeeding counts as two attempts here (one failure, one success), the
-// same "count what was actually attempted" discipline
-// countTargetRequests/-Request already apply to target scopes (mcp_a2a.go
-// callers), consistent with those counters' own attempt/request semantics.
-//
-// The PROVIDER scope's counters are written at minute AND day
-// granularity; the (provider, model) scope is written at DAY granularity
-// only (finding, dead-code sweep, 2026-09 review: this file used to also
-// write provmodel:*:attempt|fail:min every attempt, but providerCounterKeys
-// below has never read a kindProviderModel scope's minute keys at all —
-// SHOULD-2, v0.22 review round, its own doc comment — so those writes were
-// 2-4 pure-cost INCRBY+EXPIRE commands per attempt with no reader anywhere
-// in this codebase, admin.go, metrics.go, or webui/src; grepped again
-// before removing them here). No month window for either scope: provider
-// health is a now-and-today question (the Providers tab's success-rate
-// badge, webui), not a billing one, so there is nothing here for a
-// month-long retention window to serve.
-//
-// The store write itself is fire-and-forget (l.spawn — SHOULD-5, v0.22
-// review round): entries is finished being built before spawn is called,
-// and never touched again afterward, so capturing it in the closure below
-// is race-free even though the write itself now runs on a goroutine this
-// function does not wait for.
+// The provider scope is written by minute and day, the model scope by day. The
+// write is asynchronous (spawn).
 func (l *limiter) recordProviderAttempt(provider, model string, resp *http.Response, err error) {
 	if provider == "" {
 		return
@@ -3167,11 +2146,8 @@ func (l *limiter) recordProviderAttempt(provider, model string, resp *http.Respo
 	wb := bucketsFor(now)
 	et := enforceTTLsFor()
 	fail := isTransient(resp, err) || isDeadlineExceeded(err)
-	// timeout (always-on-with-admin, below): a strict SUBSET of fail — the
-	// gateway's own deadline lapsed, or the watchdog's stalled-progress
-	// sentinel fired — reusing matchesSentinel/isDeadlineExceeded exactly
-	// like recordUpstreamEvent's own identical classification (events.go),
-	// never a third, independently-drifting check.
+	// timeout is a subset of fail: gateway deadline or stalled stream. Classify
+	// as recordUpstreamEvent does.
 	timeout := matchesSentinel(err, errProviderTimeout) || isDeadlineExceeded(err)
 
 	entries := make([]counterIncr, 0, 14)
@@ -3186,10 +2162,7 @@ func (l *limiter) recordProviderAttempt(provider, model string, resp *http.Respo
 		)
 	}
 	if model != "" {
-		// Day granularity only — see this function's own doc comment
-		// (dead-code sweep, 2026-09 review) for why a minute-window pair
-		// was removed here: providerCounterKeys never reads one for a
-		// kindProviderModel scope.
+		// Day only: no reader of the minute keys of a model scope exists.
 		id := providerModelScopeID(provider, model)
 		entries = append(entries,
 			counterIncr{key: windowKeyForBucket(kindProviderModel, id, metricProvAttempt, windowDay, wb.day), delta: 1, ttl: dayWindowTTL, enforceTTL: et.day},
@@ -3201,10 +2174,8 @@ func (l *limiter) recordProviderAttempt(provider, model string, resp *http.Respo
 		}
 	}
 
-	// Always-on-with-admin (DECISIONS): hourly attempt/fail for prov and
-	// provmodel, plus prov's own timeout hour+day — zero cost when admin
-	// is disabled, riding this SAME async batch otherwise, never a second
-	// round trip.
+	// With admin stats: hourly attempt and fail, plus provider timeouts, in the
+	// same batch.
 	if l.statsAdmin {
 		entries = append(entries,
 			counterIncr{key: windowKeyForBucket(kindProvider, provider, metricProvAttempt, windowHour, wb.hour), delta: 1, ttl: hourWindowTTL, enforceTTL: et.hour},
@@ -3235,34 +2206,15 @@ func (l *limiter) recordProviderAttempt(provider, model string, resp *http.Respo
 	l.countAsync(entries)
 }
 
-// providerCounterKeysPerScope is the number of windowKey strings
-// providerCounterKeys builds for a PROVIDER-level (kindProvider, or any
-// kind other than kindProviderModel) scope — attempt/fail at minute, then
-// attempt/fail at day: 4. A kindProviderModel scope reads half as many
-// (providerModelCounterKeysPerScope, below) — SHOULD-2 ruling (v0.22
-// review round): GET /admin/api/overview's own per-model minute counters
-// fed nothing but a badge title, so a dashboard with N models paid N
-// wasted minute-window reads on every 5s poll for data nobody displayed.
-// providerCounterKeys and providerUsage's own slicing loop each branch on
-// sc.kind == kindProviderModel directly rather than through a shared
-// "key count for this kind" helper — with exactly two kinds and two
-// branches, a third layer of indirection bought nothing a direct
-// comparison did not already say more plainly, mirroring
-// targetCounterKeysPerScope's fixed-stride convention exactly where the
-// stride really IS fixed (every target scope there reads the same three
-// keys) and diverging from it only where it now is not.
+// Keys per scope: provider has attempt and fail by minute and day; (provider,
+// model) by day only, to save reads on each dashboard poll.
 const (
 	providerCounterKeysPerScope      = 4
 	providerModelCounterKeysPerScope = 2
 )
 
-// providerCounterKeys returns providerCounterKeysPerScope (or, for a
-// kindProviderModel scope, providerModelCounterKeysPerScope) windowKey
-// strings providerUsage reads for one (kind, id) scope at time now: a
-// kindProviderModel scope gets attempt/fail at day only; every other kind
-// (kindProvider) gets attempt/fail at minute, then attempt/fail at day —
-// matching providerCounters' own field order exactly so providerUsage can
-// map storeGetMulti's result slice back by plain index.
+// providerCounterKeys returns the keys of one scope, in the field order of
+// providerCounters.
 func providerCounterKeys(kind, id string, now time.Time) []string {
 	if kind == kindProviderModel {
 		return []string{
@@ -3278,60 +2230,22 @@ func providerCounterKeys(kind, id string, now time.Time) []string {
 	}
 }
 
-// providerCounters is one provider's or (provider, model) pair's current-
-// window attempt/failure counters (Feature A, v0.22) — mirrors
-// targetCounters' own shape and read-only, admin-view-only role.
-// attemptsMinute/failuresMinute stay at their zero value for a
-// kindProviderModel scope (SHOULD-2, providerCounterKeys' own doc
-// comment): providerUsage never reads a model scope's minute keys at
-// all, so this is not a real "zero traffic this minute" reading for a
-// model the way it is for a provider — a caller must not treat it as one.
+// providerCounters are the attempt and failure counts of a provider or
+// (provider, model). The minute fields of a model scope are always 0 and mean
+// nothing.
 type providerCounters struct {
 	attemptsMinute int64
 	failuresMinute int64
 	attemptsDay    int64
 	failuresDay    int64
-	// storeDown reports whether reading this scope's counters failed
-	// closed (a configured store errored and failOpen is false) —
-	// mirrors scopeUsage.storeDown exactly (review fix: the doc comment
-	// below used to claim "nothing downstream treats a provider's zero
-	// counters as confirmed no-traffic", which metrics.go's renderer
-	// made false the moment it existed — a Redis blip made every
-	// provider counter read as 0, then jump back to its real value on
-	// the next successful scrape, which Prometheus reads as a counter
-	// RESET followed by a fresh increase equal to the whole prior total:
-	// one transient store error paints a phantom multi-thousand-request
-	// spike. Every field is 0 when this is true; a caller must not
-	// present them as "confirmed zero usage", the identical rule
-	// scopeUsage's own doc comment states).
+	// storeDown means the read failed; the zeros are not real. Callers must
+	// skip the entry, else Prometheus reads a counter reset and then a false
+	// spike.
 	storeDown bool
 }
 
-// providerUsage reads every scope's current attempt/failure counters in
-// ONE storeGetMulti round trip — mirrors targetUsage's own single-batch
-// discipline (limits.go) for the identical reason: GET
-// /admin/api/overview must not pay one round trip per configured provider
-// and model. scopes is built by the caller (buildAdminOverview, admin.go)
-// as kindProvider entries for the provider-level rows followed by
-// kindProviderModel entries for the per-model breakdown, all in one
-// slice, so both share this single round trip. Order is preserved:
-// providerUsage(scopes)[i] corresponds to scopes[i]. A failed read
-// (store down + fail-closed) returns every counter at its zero value
-// WITH storeDown set (review fix: adversarial verification, 2026-08-23
-// — the previous version of this comment claimed nothing downstream
-// treats a provider's zero counters as confirmed no-traffic; metrics.go
-// is exactly such a downstream, and without this flag a transient Redis
-// blip fabricated a hard 0 that Prometheus reads as a counter reset,
-// followed by a fresh "increase" equal to the whole prior total on the
-// next successful scrape). A caller reading providerCounters must skip
-// a storeDown entry the same way currentUsage's own callers already skip
-// a storeDown scopeUsage — see that type's doc comment.
-//
-// Slicing is by running offset, not a fixed i*stride multiply (SHOULD-2,
-// providerCounterKeysPerScope's own doc comment): a kindProvider and a
-// kindProviderModel scope contribute a different number of keys to
-// allKeys, so the flat result cannot be sliced back by a single constant
-// stride the way targetUsage's fixed-shape scopes can.
+// providerUsage reads all scopes in one round trip, in order. It slices by
+// running offset, because the two kinds have different key counts.
 func (l *limiter) providerUsage(scopes []limitScope) []providerCounters {
 	out := make([]providerCounters, len(scopes))
 	if len(scopes) == 0 {
@@ -3347,9 +2261,7 @@ func (l *limiter) providerUsage(scopes []limitScope) []providerCounters {
 	}
 
 	vals, ok := l.storeGetMulti(allKeys)
-	// configuredStoreDown catches the fail-open case ok alone misses
-	// (review fix, adversarial verification 2026-08-23) — see
-	// currentUsage's identical check and its own doc comment for why.
+	// configuredStoreDown covers the fail-open case, where ok stays true.
 	if !ok || len(vals) != len(allKeys) || l.configuredStoreDown() {
 		for i := range out {
 			out[i] = providerCounters{storeDown: true}
@@ -3373,21 +2285,12 @@ func (l *limiter) providerUsage(scopes []limitScope) []providerCounters {
 	return out
 }
 
-// usageKeysPerScope is the number of windowKey strings usageWindowKeys
-// builds per scope, and the stride currentUsage's flat storeGetMulti result
-// is sliced back into per-scope chunks by. Keep in step with usageWindowKeys.
+// usageKeysPerScope is the number of keys of usageWindowKeys; keep them in
+// step.
 const usageKeysPerScope = 13
 
-// scopeUsage is one scope's (a user's, a group's, or the synthetic total
-// scope's — totalScopeKind) current-window counter values — the admin
-// dashboard's usage table (spec §4, v0.2) and GET /admin/api/usage's
-// total row (v0.2 data-layer task). tokensInPerDay/tokensOutPerDay and
-// their per-month counterparts replace a single combined
-// tokensPerDay/tokensPerMonth pair (v0.2 data-layer task, tokens-in/
-// tokens-out split): a caller wanting the combined total a
-// LimitsConfig.TokensPerDay/TokensPerMonth limit is actually evaluated
-// against (checkAndCount's own probe loop, via buildBudgetProbes) sums
-// the two itself.
+// scopeUsage holds the current counters of one user, group or total scope. A
+// token limit applies to input plus output.
 type scopeUsage struct {
 	kind               string // "user", "group", or "total", mirroring limitScope.kind
 	id                 string
@@ -3399,39 +2302,21 @@ type scopeUsage struct {
 	tokensOutPerMonth  int64
 	costPerDayMicros   int64
 	costPerMonthMicros int64
-	// rejectionsPerDay is the fleet-wide count of checkAndCount rejections
-	// attributed to this scope today (metricRej, F4 v0.3 dashboard task) —
-	// GET /admin/api/usage's rejectionsPerDay field. Unlike every other
-	// field here, this counts REFUSED requests, not admitted ones.
+	// rejectionsPerDay counts refused requests; the other fields count admitted
+	// ones.
 	rejectionsPerDay int64
-	// lastSeen is the unix-second value THIS scope's last-seen SET last
-	// wrote (Q6, DECISIONS) — 0 when never seen, or when admin stats were
-	// off for the whole life of the deployment so far, matching GET
-	// /admin/api/usage's own "lastSeen 0 means never/unknown" contract.
+	// lastSeen is in unix seconds; 0 means never or unknown.
 	lastSeen int64
 	// exemptPerMonth is the scope's limit-exempt request count this month.
 	exemptPerMonth int64
 	// tokensPerMinute is the minute-window uncached input plus output; 0 for scopes with no tokensPerMinute limit (nothing is written).
 	tokensPerMinute int64
-	// storeDown reports whether reading any of the usageKeysPerScope
-	// counters above failed closed (a configured store errored and
-	// failOpen is false) — mirrors limitViolation.storeDown. Every value
-	// field is 0 in that case; a caller must not present them as
-	// "confirmed zero usage".
+	// storeDown means a read failed; the zero values are not real.
 	storeDown bool
 }
 
-// usageWindowKeys returns the usageKeysPerScope windowKey strings
-// currentUsage reads for sc at time now, in a fixed order — req/min,
-// req/day, tokin/day, tokin/month, tokout/day, tokout/month, cost/day,
-// cost/month, rej/day — matching scopeUsage's field order exactly, so
-// currentUsage can map storeGetMulti's result slice back to named fields
-// by plain index. rej/day (F4, v0.3 dashboard task) is appended after
-// every original index; lastSeenKey (Q6, DECISIONS) is appended last of
-// all — every existing index above it stays byte-for-byte unchanged. A
-// last-seen key never rolls over (lastSeenKey has no window-bucket
-// component), so it needs no `now` argument the way every other key here
-// does; passed through only so this stays a single flat literal.
+// usageWindowKeys returns the keys of sc in the field order of scopeUsage. The
+// last-seen key has no window.
 func usageWindowKeys(sc limitScope, now time.Time) []string {
 	return []string{
 		windowKey(sc.kind, sc.id, metricReq, windowMin, now),
@@ -3450,43 +2335,9 @@ func usageWindowKeys(sc limitScope, now time.Time) []string {
 	}
 }
 
-// currentUsage reads every scope's usageKeysPerScope current-window
-// counters — the same (kind, id, metric, window) combinations
-// checkAndCount/account already write — via the limiter's own
-// storeGetMulti, so it applies the identical fail-open/fail-closed policy
-// every enforcement read already does, and it is read-only: unlike
-// checkAndCount, it never increments anything.
-//
-// storeDown is also set when configuredStoreDown reports the store
-// currently latched (review fix, adversarial verification 2026-08-23):
-// with failOpen true (the default), storeGetMulti's own ok stays true
-// on a store outage — it silently reads the in-process fallback instead
-// — so ok alone is not enough to tell a real reading apart from a
-// fail-open one served from an empty fallback. Checked in addition to,
-// never instead of, storeGetMulti's own ok/length checks below.
-//
-// ONE storeGetMulti call for the whole scopes slice (v0.2 final review
-// wave, 2026-08-20; supersedes the "one call per scope" amendment this
-// comment previously described, 2026-08-20 review): every scope's keys
-// are flattened into a single round trip against the shared store,
-// rather than N separate ones. The reviewer-confirmed reason for this
-// second amendment: GET /admin/api/usage's per-scope loop was contending
-// with request admission on the same store connection as live traffic,
-// and N round trips (even pipelined usageKeysPerScope-at-a-time) scales
-// with the number of configured users and groups in a way one round trip
-// does not. buildAdminUsage (admin.go) drives this by concatenating its
-// users, groups, and the total scope into one scopes slice before calling
-// in, then slicing the flat result back into its response sections at the
-// same split points.
-//
-// Tradeoff given up by this second amendment: a transient store error
-// now marks every scope in the call storeDown together, where the
-// previous per-scope loop could let one scope's failure land mid-batch
-// while a later scope's own independent call still succeeded. That
-// isolation was never a documented guarantee of this method, only an
-// incidental property of how it was written — cutting N round trips to 1
-// is the reviewer-confirmed right side of this tradeoff. Order is
-// preserved: currentUsage(scopes)[i] corresponds to scopes[i].
+// currentUsage reads the counters of all scopes in one round trip, in order,
+// and increments nothing. storeDown is set for all scopes when the read fails
+// or the store is latched (fail-open reads the empty fallback).
 func (l *limiter) currentUsage(scopes []limitScope) []scopeUsage {
 	out := make([]scopeUsage, len(scopes))
 	if len(scopes) == 0 {
@@ -3500,12 +2351,7 @@ func (l *limiter) currentUsage(scopes []limitScope) []scopeUsage {
 	}
 
 	vals, ok := l.storeGetMulti(allKeys)
-	// len(vals) != len(allKeys) is reachable only from a non-conforming
-	// counterStore implementation (a real respClient.getMulti and
-	// memoryStore.getMulti both always return one value per key) —
-	// guarded defensively so a future or test-only store's short slice
-	// reports every scope storeDown instead of panicking on an
-	// out-of-range index below (review sweep, 2026-08-20).
+	// A short result comes only from a bad counterStore; guard it.
 	if !ok || len(vals) != len(allKeys) || l.configuredStoreDown() {
 		for i, sc := range scopes {
 			out[i] = scopeUsage{kind: sc.kind, id: sc.id, storeDown: true}
@@ -3538,31 +2384,8 @@ type historyPoint struct {
 	value  int64
 }
 
-// modelSpanTotals/modelTotals/modelSpanTotalsMulti (helpers_test.go,
-// admin-redesign WP-G cleanup) read span counter buckets per id — via
-// historyBucketKeys/historyBucketKeysAt, the identical per-id bucket walk
-// history (below) uses for one scope — flattening every id's span keys
-// into ONE storeGetMulti round trip. GET /admin/api/usage/models' actual
-// production read path is admin.go's chunkedModelSpanTotals/
-// chunkedModelSpanTotalsMulti, which read directly via
-// historyBucketKeysAt+storeGetMulti in bounded-size chunks instead of
-// delegating here (admin.go's own doc comment on chunkedModelSpanTotals
-// explains why: a single limiter.modelSpanTotalsMulti call has no chunk
-// boundary, so a wide model catalog could build one storeGetMulti larger
-// than any real Redis pipeline should be). These three stay as test-only
-// helpers because limits_test.go's own coverage of historyBucketKeys/
-// historyBucketKeysAt's span and offset semantics is written against
-// them.
-
-// historyStepBack returns the instant window's bucket was current i steps
-// before now: i=0 is now's own (current, possibly partial) bucket, i=1
-// the previous one, and so on. hour and day step by a fixed duration/day
-// count from now itself; month anchors on the 1st of now's own month
-// first, then steps whole calendar months from there —
-// time.Time.AddDate normalizes an overflowing day-of-month (e.g. "Mar 31"
-// minus one month becomes "Mar 3", not "Feb 28/29"), so stepping from day
-// 1 (which exists in every month) is the only way whole-month arithmetic
-// stays exact regardless of what day of the month now is.
+// historyStepBack returns the time of the bucket i windows before now. Months
+// step from day 1, because AddDate overflows (Mar 31 minus one month is Mar 3).
 func historyStepBack(now time.Time, window string, i int) time.Time {
 	u := now.UTC()
 	switch window {
@@ -3578,18 +2401,8 @@ func historyStepBack(now time.Time, window string, i int) time.Time {
 	}
 }
 
-// historyBucketKeysAt is historyBucketKeys generalized with an offset
-// (WP-B's own comparison-mode reads: GET /admin/api/usage/models and
-// /usage/series' ?offset= parameter): the returned span ends offset window
-// units before now instead of at now itself, letting a caller read an
-// EARLIER span of the identical width for a period-over-period
-// comparison, without duplicating historyStepBack's own calendar-aware
-// month arithmetic a second time. offset=0 is byte-for-byte
-// historyBucketKeys' own pre-existing behavior — composing historyStepBack
-// twice (once for offset, once per bucket within the span) is
-// associative with calling it once for their sum, since historyStepBack's
-// own month case always anchors on the 1st of whatever month it is
-// applied to, and its result here is always itself a 1st-of-month date.
+// historyBucketKeysAt is historyBucketKeys with the span ending offset windows
+// before now, for period comparison.
 func historyBucketKeysAt(kind, id, metric, window string, now time.Time, span, offset int) ([]string, []string) {
 	base := now
 	if offset > 0 {
@@ -3605,9 +2418,8 @@ func historyBucketKeysAt(kind, id, metric, window string, now time.Time, span, o
 	return keys, buckets
 }
 
-// monthsTouched returns the windowMonth span and offset (relative to now)
-// covering every calendar month that historyBucketKeysAt's own span of window
-// buckets falls in. For windowMonth it returns span and offset unchanged.
+// monthsTouched returns the month span and offset that cover every month of the
+// given window span.
 func monthsTouched(window string, now time.Time, span, offset int) (monthSpan, monthOffset int) {
 	newest := now
 	if offset > 0 {
@@ -3621,34 +2433,15 @@ func monthsTouched(window string, now time.Time, span, offset int) (monthSpan, m
 	return monthIndex(newest) - monthIndex(oldest) + 1, monthIndex(now) - monthIndex(newest)
 }
 
-// historyBucketKeys returns the span counterStore keys and their matching
-// bucket label strings for (kind, id, metric, window), stepping back from
-// now one whole window unit at a time — oldest first, the current
-// (possibly partial) bucket last, matching GET /admin/api/usage/history's
-// "inclusive of current bucket, oldest-first" contract. A thin offset=0
-// wrapper around historyBucketKeysAt, above — every existing caller of
-// this name keeps calling it, and its own behavior is unchanged.
+// historyBucketKeys returns span keys and bucket labels, oldest first,
+// including the current bucket.
 func historyBucketKeys(kind, id, metric, window string, now time.Time, span int) (keys, buckets []string) {
 	return historyBucketKeysAt(kind, id, metric, window, now, span, 0)
 }
 
-// chunkedGetMulti reads keys via one or more storeGetMulti round trips,
-// each capped at chunkSize keys, and returns the values concatenated back
-// in the SAME order as keys (P6 fix, admin dashboard redesign verify
-// round: GET /admin/api/usage/series and spanTotalsMulti's own predecessors
-// each used to build ONE unbounded storeGetMulti pipeline regardless of
-// how many keys the request's own scope/span/offset/metric combination
-// worked out to — holding the shared Redis connection mutex, respClient
-// (resp.go), for however long that single oversized pipeline took, while
-// live traffic's own checkAndCount/account calls queued behind it).
-// Chunking a flat key list this way is safe for a caller that does not
-// need chunk boundaries aligned to any larger unit (e.g. one id's own
-// span): values come back positionally identical to an unchunked read,
-// this just bounds how many keys any ONE round trip carries. Any chunk
-// that fails (storeDown or a mismatched read) fails the whole call — a
-// series silently missing an arbitrary subset of its own buckets is worse
-// than a 503, the same "no partial answer" rule every admin stats reader
-// in this package already follows.
+// chunkedGetMulti reads keys in chunks of chunkSize, so that one large pipeline
+// does not hold the shared Redis connection while request traffic waits. Any
+// failed chunk fails the call: no partial series.
 func (l *limiter) chunkedGetMulti(keys []string, chunkSize int) ([]int64, bool) {
 	if chunkSize < 1 {
 		chunkSize = len(keys)
@@ -3669,35 +2462,10 @@ func (l *limiter) chunkedGetMulti(keys []string, chunkSize int) ([]int64, bool) 
 	return out, true
 }
 
-// spanTotalsMulti is the ONE production "per id, per metric, sum over a
-// span of window buckets" reader every admin stats endpoint that needs a
-// span TOTAL (as opposed to GET /admin/api/usage/series' own per-bucket
-// values, which read via chunkedGetMulti directly instead) now shares
-// (P12 fix, admin dashboard redesign verify round: this exact shape used
-// to exist three times over — stats_read.go's own readSpanTotals, admin.go's
-// chunkedModelSpanTotals/chunkedModelSpanTotalsMulti hardcoded to
-// kind=kindModel, and this file's own modelSpanTotalsMulti, which drifted
-// to a test-only helper (helpers_test.go) once WP-B's rewrite
-// stopped calling it from production, so limits_test.go's own coverage of
-// the offset/chunking semantics no longer exercised what actually ran in
-// production). ids may name any kind's scopes; kind is fixed per call the
-// same way historyBucketKeysAt itself takes one kind per call.
-//
-// Reads are chunked at usageModelsChunkKeys (admin.go) keys per
-// storeGetMulti round trip, sized so each chunk's own key count
-// (len(chunk)*len(metrics)*span) stays at or under that bound — mirroring
-// chunkedModelSpanTotalsMulti's own pre-existing chunking math, generalized
-// past kindModel. now is resolved once by the caller and threaded through
-// every chunk, so every id's span ends at the identical instant regardless
-// of how many chunks ids splits into. Any chunk that fails fails the whole
-// call, for the identical "no partial ranking" reason chunkedGetMulti's own
-// doc comment gives.
-//
-// An empty ids or metrics slice (or span < 1) returns immediately with
-// each metric's own nil slice and ok=true — no store read at all, matching
-// every span-total reader's pre-existing "empty input never touches the
-// store" contract (TestModelSpanTotals_EmptyIDs_NoStoreRead pins this
-// against an always-erroring store).
+// spanTotalsMulti returns, per metric and id, the sum over a span of window
+// buckets. All ids end at the same now. It reads in chunks of at most
+// usageModelsChunkKeys keys; a failed chunk fails the call. Empty ids or
+// metrics, or span < 1, read nothing and return ok.
 func (l *limiter) spanTotalsMulti(kind string, ids, metrics []string, window string, now time.Time, span, offset int) ([][]int64, bool) {
 	out := make([][]int64, len(metrics))
 	if len(ids) == 0 || len(metrics) == 0 || span < 1 {
@@ -3745,21 +2513,9 @@ func (l *limiter) spanTotalsMulti(kind string, ids, metrics []string, window str
 	return out, true
 }
 
-// history returns span counter values for (kind, id, metric, window)
-// ending at now, oldest-first — GET /admin/api/usage/history's data
-// source (v0.2 data-layer task). It computes every bucket key up front
-// and reads them in ONE storeGetMulti round trip, the same single-batch
-// discipline currentUsage already applies to a scope's current-window
-// keys, scaled here to a whole span of one metric/window instead of a
-// fixed set of usageKeysPerScope. ok is false only in the fail-closed
-// case (storeGetMulti's own contract) OR when configuredStoreDown reports
-// a fail-open outage in progress (finding F5, 2026-09 review, applying
-// currentUsage/providerUsage's own fix here too — with the default
-// failOpen=true, storeGetMulti's ok alone stays true while silently
-// reading the in-process fallback, which a Redis blip empties out to
-// near-zero, painting a false drop on the usage-history charts instead of
-// the 503 this doc comment already promises for a store failure): a
-// caller must not present the returned points as real data then.
+// history returns span values of one counter, oldest first, in one round trip.
+// ok is false when the read fails or the store is latched; then do not show the
+// points.
 func (l *limiter) history(kind, id, metric, window string, now time.Time, span int) ([]historyPoint, bool) {
 	keys, buckets := historyBucketKeys(kind, id, metric, window, now, span)
 	vals, ok := l.storeGetMulti(keys)
