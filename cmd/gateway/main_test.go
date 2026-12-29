@@ -22,19 +22,12 @@ import (
 	yaml "go.yaml.in/yaml/v3"
 )
 
-// fixturePath is a real production config captured from the live cluster
-// (`kubectl -n traefik get middleware llmgateway -o json`, converted to
-// the ConfigMap-shaped YAML a standalone binary consumes). It carries no
-// key material: every real provider key in it is a `file:` reference
-// resolved at construction from a mounted volume, never a literal.
-//
-// It is checked in rather than read from a scratch directory so `make
-// test` works from a clean clone. testdata/ is export-ignored
-// (.gitattributes), so it never reaches the plugin's release tarball.
+// fixturePath is a production config without key material: every provider key
+// is a file: reference. testdata/ is export-ignored, so it is not in the plugin
+// tarball.
 const fixturePath = "testdata/llmgw-config.yaml"
 
-// Counts and values below are taken from the fixture itself, not from the
-// struct definitions, and are what the direct-yaml path destroys.
+// Taken from the fixture: what the direct-YAML decode destroys.
 const (
 	fixtureProviders    = 18
 	fixtureMCPServers   = 11
@@ -46,25 +39,16 @@ const (
 	fixtureMetricsCIDR  = "192.0.2.0/24"
 )
 
-// bothFieldProviders are the providers in the fixture that genuinely
-// carry BOTH apiKey and baseUrl, so both can be asserted non-empty.
-//
-// The set is deliberately NOT "every provider": anthropic has an apiKey
-// but no baseUrl by design (it defaults upstream via
-// defaultBaseURLByType), so a blanket assertion across all 18 would fail
-// for a reason that has nothing to do with the decode being correct.
+// bothFieldProviders carry both apiKey and baseUrl; anthropic has no baseUrl by
+// design.
 var bothFieldProviders = map[string]struct{ apiKey, baseURL string }{
-	// G101 false positive: the "file:" prefix is resolveSecret's
-	// file-reference form (secrets.go) — a PATH the gateway reads the key
-	// out of at construction, not a key. This fixture carries no real
-	// credential.
+	// G101 false positive: a file: reference, not a key.
 	//nolint:gosec
 	"alibaba": {
 		apiKey:  "file:/llmgw/providers/alibaba",
 		baseURL: "https://ws-example.eu-central-1.maas.aliyuncs.com/compatible-mode",
 	},
-	// G101 false positive, same as "alibaba" above: a resolveSecret file
-	// reference, not a credential.
+	// G101 false positive: a file: reference.
 	//nolint:gosec
 	"cerebras": {
 		apiKey:  "file:/llmgw/providers/cerebras",
@@ -76,10 +60,8 @@ var bothFieldProviders = map[string]struct{ apiKey, baseURL string }{
 	},
 }
 
-// TestLoadConfigRoundTripPopulatesCamelCaseFields is the primary
-// regression test for the loader's reason to exist. It asserts the real
-// VALUES the round-trip recovers, not merely that loading returned no
-// error — a nil error is exactly what the broken path also returns.
+// TestLoadConfigRoundTripPopulatesCamelCaseFields asserts values, not a nil
+// error: the broken decode returns nil too.
 func TestLoadConfigRoundTripPopulatesCamelCaseFields(t *testing.T) {
 	cfg, err := loadConfig(fixturePath)
 	if err != nil {
@@ -102,9 +84,7 @@ func TestLoadConfigRoundTripPopulatesCamelCaseFields(t *testing.T) {
 		}
 	}
 
-	// anthropic pins the other half of the contract: apiKey present,
-	// baseUrl legitimately absent. If a future change "fixes" this by
-	// populating a baseUrl, the defaulting behaviour changed.
+	// anthropic pins apiKey present and baseUrl absent.
 	anthropic, ok := cfg.Providers["anthropic"]
 	if !ok {
 		t.Fatal("provider \"anthropic\" missing from decoded config")
@@ -142,9 +122,7 @@ func TestLoadConfigRoundTripPopulatesCamelCaseFields(t *testing.T) {
 		t.Errorf("modelMeta = %d, want %d", got, fixtureModelMeta)
 	}
 
-	// metrics.allowedCIDRs decides whether an unauthenticated scrape is
-	// allowed at all, so silently emptying it is a security-relevant
-	// decode failure, not a cosmetic one.
+	// A silently emptied metrics.allowedCIDRs is security-relevant.
 	if cfg.Metrics == nil {
 		t.Fatal("metrics block missing from decoded config")
 	}
@@ -155,9 +133,8 @@ func TestLoadConfigRoundTripPopulatesCamelCaseFields(t *testing.T) {
 		t.Errorf("redis.failOpen did not decode to *true (got %+v)", cfg.Redis)
 	}
 
-	// Keys that are already all-lowercase survive BOTH paths. Asserting
-	// them here is what makes the direct-path test below meaningful:
-	// these are why the broken decode still boots and looks plausible.
+	// All-lowercase keys survive both decodes, which is why the broken one
+	// looks plausible.
 	if got := len(cfg.Agents); got != fixtureAgents {
 		t.Errorf("agents = %d, want %d", got, fixtureAgents)
 	}
@@ -169,12 +146,8 @@ func TestLoadConfigRoundTripPopulatesCamelCaseFields(t *testing.T) {
 	}
 }
 
-// TestDirectYAMLUnmarshalSilentlyLosesCamelCaseFields documents WHY
-// loadConfig round-trips through JSON, by proving the obvious-looking
-// alternative fails the exact assertions above while returning a nil
-// error. If yaml tags are ever added to the root package's Config, this
-// test fails and the round-trip can be reconsidered deliberately — which
-// is the point.
+// TestDirectYAMLUnmarshalSilentlyLosesCamelCaseFields shows why loadConfig
+// round-trips through JSON. It fails if Config gains yaml tags.
 func TestDirectYAMLUnmarshalSilentlyLosesCamelCaseFields(t *testing.T) {
 	raw, err := os.ReadFile(fixturePath)
 	if err != nil {
@@ -229,8 +202,7 @@ func TestDirectYAMLUnmarshalSilentlyLosesCamelCaseFields(t *testing.T) {
 	}
 }
 
-// TestLoadConfigAcceptsJSON checks the .json shortcut decodes to the same
-// Config as the YAML form, since the JSON shape is what kubectl emits.
+// TestLoadConfigAcceptsJSON: .json and YAML decode alike.
 func TestLoadConfigAcceptsJSON(t *testing.T) {
 	fromYAML, err := loadConfig(fixturePath)
 	if err != nil {
@@ -258,10 +230,8 @@ func TestLoadConfigAcceptsJSON(t *testing.T) {
 	}
 }
 
-// TestLoadConfigRejectsNonStringMappingKey pins the one round-trip edge
-// case that fails loudly: a mapping key YAML reads as a number cannot
-// become a JSON object key. The wrapped message must name the fix,
-// because the underlying error names only an offset or a map type.
+// TestLoadConfigRejectsNonStringMappingKey: a number-like key must name the
+// fix.
 func TestLoadConfigRejectsNonStringMappingKey(t *testing.T) {
 	const doc = `
 providers:
@@ -285,9 +255,7 @@ modelMeta:
 	}
 }
 
-// TestLoadConfigMissingFile checks a bad -config path fails loudly rather
-// than yielding an empty Config that would fail much later with a
-// confusing "at least one provider must be configured".
+// TestLoadConfigMissingFile: a bad -config path fails loudly.
 func TestLoadConfigMissingFile(t *testing.T) {
 	_, err := loadConfig(filepath.Join(t.TempDir(), "nope.yaml"))
 	if err == nil {
@@ -298,14 +266,8 @@ func TestLoadConfigMissingFile(t *testing.T) {
 	}
 }
 
-// TestLoadConfigRejectsUnknownField is the F12 regression test
-// (review-auth.md finding 12): loadConfig's decoder must run with
-// DisallowUnknownFields so a misspelled or nonexistent key fails loudly
-// at startup instead of silently doing nothing — the exact failure class
-// yamlToJSON's own doc comment already documents one real incident of
-// for the direct-yaml path (a whole different bug, same "wrong key,
-// nil error" shape). This fails before the fix (plain json.Unmarshal
-// drops the key silently, err == nil) and passes after.
+// TestLoadConfigRejectsUnknownField: a misspelled key must fail startup
+// (DisallowUnknownFields).
 func TestLoadConfigRejectsUnknownField(t *testing.T) {
 	const doc = `
 providers:
@@ -327,24 +289,15 @@ notARealConfigKey: true
 	}
 }
 
-// TestLoadConfigStillAcceptsRealFixture is the other half of F12's own
-// regression coverage: the strict decoder must not reject a real,
-// legitimate production config — the exact fixture
-// TestLoadConfigRoundTripPopulatesCamelCaseFields already exercises,
-// re-asserted here as its own named test so a future reviewer sees the
-// negative (rejects unknown) and positive (accepts known) cases side by
-// side.
+// TestLoadConfigStillAcceptsRealFixture: the strict decoder accepts the real
+// config.
 func TestLoadConfigStillAcceptsRealFixture(t *testing.T) {
 	if _, err := loadConfig(fixturePath); err != nil {
 		t.Fatalf("loadConfig(fixturePath) = %v, want the real production fixture to still load under strict decoding", err)
 	}
 }
 
-// TestMetricsCIDRWarning is the F5 regression test (review-auth.md
-// finding 5): metricsCIDRWarning must warn exactly when
-// Metrics.AllowedCIDRs is non-empty, and stay silent for every other
-// shape (nil Metrics, Metrics with no CIDRs at all) — good/bad/edge,
-// table-driven.
+// TestMetricsCIDRWarning: warn exactly when metrics.allowedCIDRs is non-empty.
 func TestMetricsCIDRWarning(t *testing.T) {
 	cases := []struct {
 		cfg  *traefikllmgateway.Config
@@ -389,10 +342,8 @@ func TestMetricsCIDRWarning(t *testing.T) {
 	})
 }
 
-// TestTerminalHandlerEnvelope pins the hand-copied 404 envelope against
-// the shape the root package's writeOAIError produces. writeOAIError is
-// unexported, so this asserts the contract literally: if the root
-// package's envelope ever changes, this is what catches the drift.
+// TestTerminalHandlerEnvelope pins the copied 404 envelope to writeOAIError's
+// shape.
 func TestTerminalHandlerEnvelope(t *testing.T) {
 	rec := httptest.NewRecorder()
 	terminalHandler().ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/nope", nil))
@@ -460,10 +411,8 @@ func TestWithHealth(t *testing.T) {
 		}
 	})
 
-	// The reason this wrapper is hand-written instead of an
-	// http.ServeMux: a mux would path-clean and 301-redirect these before
-	// dispatch, while the gateway routes on the raw EscapedPath and
-	// passthrough's traversal checks depend on it arriving unmodified.
+	// No ServeMux: it cleans and redirects these paths, and passthrough needs
+	// the raw EscapedPath.
 	t.Run("paths reach the gateway unnormalized", func(t *testing.T) {
 		for _, raw := range []string{"/v1//models", "/openai/a/../b", "/openai/a%2Fb"} {
 			seenPath, seenEscaped = "", ""
@@ -479,8 +428,7 @@ func TestWithHealth(t *testing.T) {
 	})
 }
 
-// TestParseOptionsPrecedence pins flag > env > default, the house rule
-// that an explicit override always wins.
+// TestParseOptionsPrecedence: flag > env > default.
 func TestParseOptionsPrecedence(t *testing.T) {
 	t.Run("default when neither is set", func(t *testing.T) {
 		o, err := parseOptions(nil, os.Stderr)
@@ -781,8 +729,9 @@ func (r *recordingTransport) RoundTrip(*http.Request) (*http.Response, error) {
 	return &http.Response{StatusCode: http.StatusNoContent, Body: http.NoBody}, nil
 }
 
-// TestTelemetryPredicateMatchesVendoredClient drives the real client over a recording transport, so no ping leaves
-// the machine, and checks that the log's opt-out decision equals whether the client sent nothing.
+// TestTelemetryPredicateMatchesVendoredClient runs the real client over a
+// recording transport and checks that the logged opt-out matches whether
+// anything was sent.
 func TestTelemetryPredicateMatchesVendoredClient(t *testing.T) {
 	rt := &recordingTransport{}
 	old := http.DefaultTransport

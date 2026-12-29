@@ -14,17 +14,9 @@ var (
 	fixtureOpts = pruneOptions{now: fixtureNow, maxAgeMonths: defaultMaxAgeMonths}
 )
 
-// fixtureJSON is a small, hand-built stand-in for LiteLLM's real
-// model_prices_and_context_window.json, covering every branch of the
-// pruning rule documented on this package (main.go's own doc comment):
-// the sample_spec schema-example entry, a disallowed provider, a
-// disallowed mode, null cost fields, a bare-vs-provider-prefixed
-// collision with identical values, a three-way collision with
-// DIFFERING values across providers (deepseek-v4-flash, mirroring the
-// real dashscope/deepseek disagreement this tool was built against), an
-// xai entry with float-valued (not int) max_input_tokens/max_tokens, an
-// embedding-mode entry with a genuine zero output cost, and an entry
-// with no max_input_tokens/max_tokens at all.
+// fixtureJSON is a small LiteLLM file covering each pruning and collision
+// branch: sample_spec, disallowed provider and mode, null costs, prefixed
+// collisions, float token counts, zero output cost, no token limits.
 const fixtureJSON = `{
   "sample_spec": {
     "litellm_provider": "one of https://docs.litellm.ai/docs/providers",
@@ -112,15 +104,10 @@ const fixtureJSON = `{
   }
 }`
 
-// fixtureUpstreamKeyCount is fixtureJSON's total top-level key count
-// (including every pruned-out entry and sample_spec) — parseAndPrune's
-// second return value.
+// All top-level keys of fixtureJSON, pruned ones included.
 const fixtureUpstreamKeyCount = 17
 
-// TestParseAndPrune_Golden is the generator's golden test (task
-// requirement): a small fixture JSON in, an exact expected pruned table
-// out, covering every pruning-rule branch fixtureJSON's own doc comment
-// lists.
+// TestParseAndPrune_Golden: fixture in, exact pruned table out.
 func TestParseAndPrune_Golden(t *testing.T) {
 	got, totalUpstream, err := parseAndPrune([]byte(fixtureJSON), fixtureOpts)
 	if err != nil {
@@ -132,37 +119,22 @@ func TestParseAndPrune_Golden(t *testing.T) {
 
 	want := map[string]builtinEntry{
 		"gpt-5": {ContextTokens: 400000, InputCostPerMTokMicroUSD: 1_250_000, OutputCostPerMTokMicroUSD: 10_000_000},
-		// deepseek-chat: bare key wins over the identical-valued
-		// "deepseek/deepseek-chat" prefixed key (rule: bare beats
-		// prefixed regardless of value equality).
+		// A bare key beats a prefixed one with identical values.
 		"deepseek-chat": {ContextTokens: 131072, InputCostPerMTokMicroUSD: 280_000, OutputCostPerMTokMicroUSD: 420_000},
-		// deepseek-v4-flash: three colliding keys, DIFFERING values
-		// between "dashscope/..." and the deepseek-provider ones — the
-		// bare "deepseek-v4-flash" key wins (rule 1: bare beats
-		// prefixed), not the higher- or lower-priced alternative.
+		// And one with different values.
 		"deepseek-v4-flash":     {ContextTokens: 131072, InputCostPerMTokMicroUSD: 440_000, OutputCostPerMTokMicroUSD: 1_320_000},
 		"grok-4-fast-reasoning": {ContextTokens: 2_000_000, InputCostPerMTokMicroUSD: 200_000, OutputCostPerMTokMicroUSD: 500_000},
-		// text-embedding-3-large: a genuine, known zero output cost
-		// (embeddings bill input tokens only) must survive, not be
-		// treated as "missing".
+		// A zero output cost is known, not missing.
 		"text-embedding-3-large": {ContextTokens: 8191, InputCostPerMTokMicroUSD: 130_000, OutputCostPerMTokMicroUSD: 0},
-		// no-max-tokens-at-all: neither max_input_tokens nor max_tokens
-		// present at all -> ContextTokens 0 (unknown), cost still kept.
+		// No token limits: ContextTokens 0, cost kept.
 		"no-max-tokens-at-all": {ContextTokens: 0, InputCostPerMTokMicroUSD: 1_000_000, OutputCostPerMTokMicroUSD: 2_000_000},
 		// MiniMax-M2.1-lightning: LiteLLM's own entry, kept as-is.
 		"MiniMax-M2.1-lightning": {ContextTokens: 1_000_000, InputCostPerMTokMicroUSD: 300_000, OutputCostPerMTokMicroUSD: 2_400_000},
-		// MiniMax-M2.1-highspeed: the naming-bridge duplicate (generator
-		// addendum) — identical values, no LiteLLM entry of its own in
-		// this fixture.
+		// The naming-bridge duplicate.
 		"MiniMax-M2.1-highspeed": {ContextTokens: 1_000_000, InputCostPerMTokMicroUSD: 300_000, OutputCostPerMTokMicroUSD: 2_400_000},
-		// Coverage-audit sanity (addendum, 2026-08): openai-family and
-		// anthropic bare ids resolve as LiteLLM's own canonical bare
-		// keys, with no bridging or prefix-stripping needed — "gpt-5"
-		// above already covers the openai family; this covers anthropic.
+		// Canonical bare keys need no bridge or prefix strip.
 		"claude-haiku-4-5": {ContextTokens: 200_000, InputCostPerMTokMicroUSD: 1_000_000, OutputCostPerMTokMicroUSD: 5_000_000},
-		// moonshot: Kimi models (coverage-audit addendum) — a
-		// provider-prefixed key, bareModelID strips "moonshot/" the same
-		// way it strips any other allowlisted provider's own prefix.
+		// The "moonshot/" prefix is stripped like any allowlisted one.
 		"kimi-k2.5": {ContextTokens: 262144, InputCostPerMTokMicroUSD: 600_000, OutputCostPerMTokMicroUSD: 2_500_000},
 	}
 
@@ -171,10 +143,8 @@ func TestParseAndPrune_Golden(t *testing.T) {
 	}
 }
 
-// TestRenderGoSource_ValidSortedGo asserts renderGoSource produces
-// syntactically valid, gofmt-canonical Go source (parseable by go/
-// parser) whose entries appear in sorted key order, and that its header
-// documents the pruning provenance (source URL, content digest, counts).
+// TestRenderGoSource_ValidSortedGo: the output parses, is sorted and has the
+// provenance header.
 func TestRenderGoSource_ValidSortedGo(t *testing.T) {
 	table := map[string]builtinEntry{
 		"zzz-model": {ContextTokens: 1, InputCostPerMTokMicroUSD: 1, OutputCostPerMTokMicroUSD: 1},
@@ -202,9 +172,7 @@ func TestRenderGoSource_ValidSortedGo(t *testing.T) {
 	}
 }
 
-// TestChooseWinner_Deterministic asserts chooseWinner's tiebreak order
-// (bare > provider priority > lexicographic full key) directly, beyond
-// what the golden test above exercises indirectly.
+// TestChooseWinner_Deterministic: bare, then provider priority, then full key.
 func TestChooseWinner_Deterministic(t *testing.T) {
 	cands := []candidate{
 		{fullKey: "dashscope/x", provider: "dashscope", bare: false, entry: builtinEntry{ContextTokens: 1}},
@@ -226,10 +194,8 @@ func TestChooseWinner_Deterministic(t *testing.T) {
 	}
 }
 
-// TestApplyNamingBridges_DoesNotOverwriteExistingEntry asserts a bridged
-// id that LiteLLM already prices directly (its own independent winning
-// candidate) is left untouched by the bridge — an entry LiteLLM prices
-// directly always wins over a bridged duplicate (generator addendum).
+// TestApplyNamingBridges_DoesNotOverwriteExistingEntry: a directly priced id
+// wins over a bridge.
 func TestApplyNamingBridges_DoesNotOverwriteExistingEntry(t *testing.T) {
 	winners := map[string]candidate{
 		"MiniMax-M2.1-lightning": {provider: "minimax", entry: builtinEntry{ContextTokens: 1_000_000, InputCostPerMTokMicroUSD: 300_000, OutputCostPerMTokMicroUSD: 2_400_000}},
@@ -249,12 +215,7 @@ func TestApplyNamingBridges_DoesNotOverwriteExistingEntry(t *testing.T) {
 	}
 }
 
-// TestContentDigest covers the review-fix replacement for a wall-clock
-// snapshot date: identical bytes must always produce an identical
-// digest (the whole point — a `make pricing-sync` re-run against
-// unchanged upstream data must reproduce a byte-identical file, with no
-// spurious diff), different bytes must produce a different digest, and
-// the digest is always exactly contentDigestLen hex characters.
+// TestContentDigest: equal bytes give equal digests, so a re-run makes no diff.
 func TestContentDigest(t *testing.T) {
 	a := contentDigest([]byte(`{"gpt-5":{}}`))
 	b := contentDigest([]byte(`{"gpt-5":{}}`))
