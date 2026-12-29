@@ -268,6 +268,7 @@ func upstreamBytes(ctx context.Context, client *http.Client, method, url string,
 		// gosec G704: url is an operator-configured base plus a fixed path
 		// (Gemini adds a PathEscaped model id), so no request data can change
 		// scheme or host.
+		// #nosec G704 -- operator-configured base plus a fixed path, see above
 		req, err := http.NewRequestWithContext(reqCtx, method, url, r) //nolint:gosec // see above
 		if err != nil {
 			cancel()
