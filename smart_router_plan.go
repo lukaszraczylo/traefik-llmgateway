@@ -142,19 +142,17 @@ func smartTextHash(s string) int {
 	return int(h.Sum32() & 0x7fffffff)
 }
 
-// planSmartRouter validates access and builds the attempt list: tiers from the
-// classified rank upward, never below it. A tier never takes the last slot while
-// a higher tier has a usable candidate, so escalation stays reachable.
-// Invariants plan_bounded (at most maxAttempts entries) and downgrade_gated (a lower start needs the
-// saturation gate) have one runtime exception: with timeoutFallback, addTimeoutFallback appends one
-// lower-tier entry after an all-slow plan, so entries can reach maxAttempts+1.
+// planSmartRouter checks access and builds the attempt list: tiers from the
+// classified rank upward, never below it. A tier never takes the last slot
+// while a higher tier has a usable candidate. At most maxAttempts entries, and
+// a lower start needs the saturation gate; the one exception is that
+// timeoutFallback appends one lower-tier entry after an all-slow plan.
 func (g *Gateway) planSmartRouter(ctx context.Context, rt *smartRouter, req map[string]any, endpoint string, hdr http.Header, grp *group, scopes []limitScope) (*routerPlan, error) {
 	if !grp.allowsModelName(rt.name) {
 		return nil, errModelDenied
 	}
-	// A tiered router (tiers + classifier) ranks a prompt, which neither
-	// embeddings nor rerank has in the chat sense; only a router declared
-	// with models can serve them, by balancing across its own model list.
+	// A tiered router ranks a chat prompt, so embeddings and rerank are served
+	// only by a tierless router with a models list.
 	if !rt.tierless {
 		switch endpoint {
 		case cacheEndpointEmbeddings:
@@ -428,8 +426,7 @@ func (g *Gateway) routerCandidateSkipped(cand resolveCandidate, target, tier str
 	return false
 }
 
-// setRouterHeaders is the single per-attempt seam for routing: router, reason,
-// this attempt's tier and the previous attempt's tier (escalation) are all known here.
+// setRouterHeaders sets the routing headers of attempt i.
 func setRouterHeaders(h http.Header, plan *routerPlan, i int) {
 	h.Set(headerRoutedModel, plan.entries[i].cand.canonical)
 	h.Set(headerRouterTier, plan.entries[i].tier)
@@ -458,8 +455,8 @@ func smartPromptBytes(req map[string]any, endpoint string) (promptBytes, imageTo
 	return int64(chars), int64(images) * smartImageTokens
 }
 
-// smartContextHeadroomPct caps prompt plus output at this share of a window:
-// the token estimate is a byte heuristic and can undercount.
+// smartContextHeadroomPct caps prompt plus output at this share of a window,
+// because the byte estimate can undercount.
 const smartContextHeadroomPct = 90
 
 // smartOutputTokensCap keeps the fit arithmetic far from int64 overflow.
