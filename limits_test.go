@@ -784,11 +784,8 @@ func TestLimiter_FailClosed_AccountDropsSampleOnStoreError(t *testing.T) {
 	}
 }
 
-// TestLimiter_LogsStoreErrorOncePerRateLimit asserts a store error is
-// logged via the limiter's injectable log func, rate-limited to once per
-// storeErrorLogEvery — a store outage under load must not flood the log
-// with one line per request, however many store operations fail within
-// the window.
+// TestLimiter_LogsStoreErrorOncePerRateLimit: one log line per storeErrorLogEvery, so a store outage does not
+// flood the log.
 func TestLimiter_LogsStoreErrorOncePerRateLimit(t *testing.T) {
 	store := &erroringStore{err: errors.New("boom")}
 	l := newLimiter(store, true)
@@ -817,10 +814,7 @@ func TestLimiter_LogsStoreErrorOncePerRateLimit(t *testing.T) {
 	}
 }
 
-// countingErrorStore is a counterStore stub that always errors and counts
-// how many times each method is actually invoked. It proves the
-// store-down latch (limits.go) skips the network call entirely during
-// its window, rather than merely tolerating the error each time.
+// countingErrorStore always errors and counts the calls, to show that the store-down latch skips the store.
 type countingErrorStore struct {
 	err       error
 	incrCalls int
@@ -837,30 +831,15 @@ func (s *countingErrorStore) incrMulti([]counterIncr) ([]int64, error) {
 	return nil, s.err
 }
 
-// incrAndGetMulti counts against the same incrCalls field incrMulti uses:
-// checkAndCount's own admission round trip calls incrAndGetMulti
-// exclusively since the round-3 fusion (2026-08-22, perf review), so
-// TestLimiter_StoreDownLatch_SkipsStoreCallsWithinWindow's "the store must
-// not be called" assertion needs this call counted the same way.
+// Counted as incrCalls, because checkAndCount uses only this method.
 func (s *countingErrorStore) incrAndGetMulti([]counterIncr, []string) ([]int64, []int64, error) {
 	s.incrCalls++
 	return nil, nil, s.err
 }
 
-// TestLimiter_StoreDownLatch_SkipsStoreCallsWithinWindow is review-round-3
-// item 2: after a store operation fails, every operation for the next
-// storeDownLatchFor must short-circuit straight to the fail-open policy
-// without calling the store at all — a request that touches several
-// counters (min/day/hour, tokens/cost, user/group) must not pay a fresh
-// bounded wait against a store that just proved unreachable for each one.
-// checkAndCount batches its whole req:min/req:day/req:hour increment into
-// ONE incrMulti call (perf review, 2026-08-21), so "the store must not be
-// called" now means that single call is skipped entirely during the latch
-// window, not that some subset of several per-key calls is. failOpen=true
-// is required so every checkAndCount call below returns no violation
-// (ok=true via the fallback) instead of a storeDownViolation — the
-// incrCalls assertions only make sense if checkAndCount actually
-// completes normally each time.
+// TestLimiter_StoreDownLatch_SkipsStoreCallsWithinWindow: for storeDownLatchFor after a failure, every operation
+// goes to the fail-open policy without calling the store, so a request with several counters does not wait again
+// for each. failOpen is true so that checkAndCount completes normally.
 func TestLimiter_StoreDownLatch_SkipsStoreCallsWithinWindow(t *testing.T) {
 	store := &countingErrorStore{err: errors.New("boom")}
 	l := newLimiter(store, true)
@@ -892,10 +871,7 @@ func TestLimiter_StoreDownLatch_SkipsStoreCallsWithinWindow(t *testing.T) {
 	}
 }
 
-// TestLimitsConfigValidate is carried-item (a): validate rejects
-// NaN/±Inf/negative cost limits and negative int64 count limits, accepts
-// zero/positive values, and treats a nil receiver (no limits configured
-// at all) as valid.
+// TestLimitsConfigValidate: NaN, Inf and negative limits are rejected, and a nil receiver is valid.
 func TestLimitsConfigValidate(t *testing.T) {
 	cases := []struct {
 		lc      *LimitsConfig
@@ -1979,11 +1955,8 @@ func readCounter(t *testing.T, l *limiter, kind, id, metric, window string, now 
 	return vals[0]
 }
 
-// TestAccount_ModelScopeWritesRequestsAndUsage pins the one behaviour that
-// separates a kindModel scope from every other kind inside account: it
-// carries its own request counter, because checkAndCount never counted one
-// for it at admission (the serving model is only known post-response).
-// A user scope in the SAME call must still get no req from account.
+// TestAccount_ModelScopeWritesRequestsAndUsage: account counts the request of a kindModel scope, because the
+// serving model is unknown at admission. A user scope gets no request from account.
 func TestAccount_ModelScopeWritesRequestsAndUsage(t *testing.T) {
 	now := time.Date(2026, 8, 20, 10, 0, 30, 0, time.UTC)
 	l := newLimiter(nil, true)
@@ -2005,16 +1978,12 @@ func TestAccount_ModelScopeWritesRequestsAndUsage(t *testing.T) {
 	assert.Equal(t, int64(10), readCounter(t, l, kindModel, "uni/qwen3.8-flash-next", metricTokOut, windowDay, now))
 	assert.Equal(t, int64(2_500_000), readCounter(t, l, kindModel, "uni/qwen3.8-flash-next", metricCost, windowDay, now))
 
-	// The user scope must NOT gain a req from account — checkAndCount owns
-	// that at admission, and double-counting it here would inflate every
-	// existing per-user request figure.
+	// checkAndCount counts the user's request, so account must not count it again.
 	assert.Equal(t, int64(0), readCounter(t, l, "user", "alice", metricReq, windowDay, now),
 		"account must not write req for a non-model scope")
 }
 
-// TestAccount_ModelScopeRequestCountedWithZeroUsage covers the case a
-// token/cost-gated write would miss: an upstream that reports no usage at
-// all still served a request, so the model's request counter must move.
+// TestAccount_ModelScopeRequestCountedWithZeroUsage: a reply without usage still counts the model's request.
 func TestAccount_ModelScopeRequestCountedWithZeroUsage(t *testing.T) {
 	now := time.Date(2026, 8, 20, 10, 0, 30, 0, time.UTC)
 	l := newLimiter(nil, true)

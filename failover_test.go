@@ -292,7 +292,7 @@ func TestRequestHealthTracker_RecoversAfterCooldown_ThenCloses(t *testing.T) {
 
 	tr.record("p", true)
 	assert.True(t, tr.healthy("p"))
-	// closeBreaker reset the failure count, so one failure does not reopen it.
+	// closeBreakerLocked reset the failure count, so one failure does not reopen it.
 	tr.record("p", false)
 	assert.True(t, tr.healthy("p"))
 }
@@ -1011,11 +1011,8 @@ func TestHandleChat_Failover_TenantRequestCount_IncrementsOnceAcrossFailover(t *
 	assert.Equal(t, int64(1), totalReq)
 }
 
-// TestHandleChat_Failover_PerProviderAttemptCounters_AttributeCorrectly is
-// the regression test for "rebind the attempt recorder per attempt": alpha
-// must show exactly one attempt/one failure, and beta exactly one
-// attempt/zero failures — never both attributed to alpha (the closure's
-// original, fixed-at-construction bug this feature explicitly fixes).
+// TestHandleChat_Failover_PerProviderAttemptCounters_AttributeCorrectly: the attempt recorder is bound per
+// attempt, else both attempts count against alpha.
 func TestHandleChat_Failover_PerProviderAttemptCounters_AttributeCorrectly(t *testing.T) {
 	alphaSrv := jsonServer(http.StatusInternalServerError, `{"error":{"message":"down","type":"server_error"}}`)
 	defer alphaSrv.Close()

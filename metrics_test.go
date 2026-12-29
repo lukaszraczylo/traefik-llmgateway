@@ -806,8 +806,8 @@ func TestMetrics_ProviderHealthy_ReflectsOpenBreaker(t *testing.T) {
 // --- store outage: skip, never fabricate a zero ---
 
 // TestMetrics_StoreDown_SkipsRatherThanFabricatesZero: during a store outage store-backed families emit no
-// samples, since a zero reads as a counter reset. failOpen stays at its default (true), the path that once
-// read zeros from the memory fallback. llmgateway_provider_healthy stays present: it is in process.
+// samples, since a zero reads as a counter reset. failOpen stays true, so zeros could come from the memory
+// fallback. llmgateway_provider_healthy stays present: it is in process.
 func TestMetrics_StoreDown_SkipsRatherThanFabricatesZero(t *testing.T) {
 	t.Parallel()
 	cfg := newMetricsTestConfig()
@@ -815,12 +815,7 @@ func TestMetrics_StoreDown_SkipsRatherThanFabricatesZero(t *testing.T) {
 	cfg.Users.Inline[0].Limits = &LimitsConfig{RequestsPerDay: 100}
 	h, gw := newMetricsGatewayHandle(t, cfg)
 
-	// Simulates "Redis was configured and reachable, then broke" without
-	// standing up a real broken Redis connection: gw.limiter.store starts
-	// nil (no cfg.Redis in newMetricsTestConfig) and is forced non-nil
-	// here, exactly mirroring TestLimiterCurrentUsage_StoreDown's own
-	// direct-field-injection style (admin_test.go). failOpen is left
-	// untouched at its true default.
+	// Inject a failing store directly, as after Redis broke.
 	gw.limiter.store = alwaysErrStore{}
 
 	rec := httptest.NewRecorder()
@@ -858,18 +853,13 @@ func TestMetrics_StoreDown_SkipsRatherThanFabricatesZero(t *testing.T) {
 		t.Error("llmgateway_provider_healthy missing — this family reads in-process breaker state, not the store, and must still render during a store outage")
 	}
 
-	// llmgateway_limit_store_up (item 7, adversarial verification
-	// 2026-08-23) is the one signal that IS supposed to go to 0 here —
-	// it exists specifically to explain why every family above just
-	// went silent.
+	// llmgateway_limit_store_up is the one signal that reads 0 here and explains the silence.
 	assertSample(t, samples, "llmgateway_limit_store_up", nil, "0")
 }
 
 // --- store health gauge ---
 
-// TestMetrics_LimitStoreUp_AbsentWhenNoStoreConfigured proves the gauge
-// is not emitted at all for a fallback-only deployment (no cfg.Redis) —
-// there is no store health to report there.
+// TestMetrics_LimitStoreUp_AbsentWhenNoStoreConfigured: without cfg.Redis there is no store health to report.
 func TestMetrics_LimitStoreUp_AbsentWhenNoStoreConfigured(t *testing.T) {
 	t.Parallel()
 	cfg := newMetricsTestConfig() // no cfg.Redis
