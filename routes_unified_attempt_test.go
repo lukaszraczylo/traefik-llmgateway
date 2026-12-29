@@ -56,9 +56,7 @@ func newCachedFailoverGateway(t *testing.T, alpha, beta *httptest.Server) (http.
 	return h, gw
 }
 
-// Golden values were captured from the pre-refactor implementation, where
-// the model was rewritten once on pristineReq. The per-attempt rewrite must
-// produce the same bytes.
+// Golden values: rewriting the model per attempt must give the same bytes as one rewrite of pristineReq.
 const (
 	goldenKeyNormal   = "llmgw:cache:77de5fc75c72e1181bf99a80040173eb30519d80e71b5ba6008ad4a3821128a3"
 	goldenKeyFailover = "llmgw:cache:57d6f218ff1c7343e0b6af6d061c0256e9130c9b86eb79de224d0b736a2bbac9"
@@ -210,14 +208,8 @@ func TestEstimatedUsageLog_GeminiEmbeddingsNamesInputEstimate(t *testing.T) {
 	}
 }
 
-// TestHandleModels_ContextWindowAndPricing_FieldPresenceOmission is the
-// HTTP-level counterpart to registry_modelmeta_test.go's listFor
-// coverage: a real GET /v1/models request through the full Gateway,
-// proving the OpenAI-compat-safe extension fields (feature v0.23:
-// "context_window", "pricing") are present with the expected values for
-// a model with known metadata, present-with-zeros for an explicitly free
-// one, and entirely absent (not present as null or 0) for a model
-// nothing knows anything about.
+// TestHandleModels_ContextWindowAndPricing_FieldPresenceOmission: over GET /v1/models, "context_window" and
+// "pricing" are set for known models, zero-priced for free ones, and absent (not null or 0) for unknown ones.
 func TestHandleModels_ContextWindowAndPricing_FieldPresenceOmission(t *testing.T) {
 	t.Parallel()
 	cfg := CreateConfig()

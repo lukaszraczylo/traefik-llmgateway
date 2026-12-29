@@ -158,7 +158,8 @@ func TestSmartClassifierV3RoutesLive(t *testing.T) {
 var v3TrainStrip = []string{"system-reminder"}
 
 // TestRouterV3DumpFeatures writes the model features of each request in ROUTER_V3_IN to ROUTER_V3_OUT, one JSON
-// line each, and the v2 rank on the deployed layout to ROUTER_V3_OUT.v2. tools/router-train runs it, so training and serving share one feature extractor.
+// line each, and the v2 rank on the deployed layout to ROUTER_V3_OUT.v2. tools/router-train runs it, so training
+// and serving share one feature extractor.
 func TestRouterV3DumpFeatures(t *testing.T) {
 	in, out := os.Getenv("ROUTER_V3_IN"), os.Getenv("ROUTER_V3_OUT")
 	if in == "" || out == "" {

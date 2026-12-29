@@ -398,8 +398,7 @@ func TestOpenAIAdapter_BaseURLFailure_FailsDiscovery(t *testing.T) {
 	assert.Empty(t, ad.upstreamErrors())
 }
 
-// Mirrors uni on d1: a TEI upstream answering 404 and a scaled-to-zero
-// reranker answering 502 must not degrade the provider.
+// A TEI upstream answering 404 and a scaled-to-zero reranker answering 502 must not degrade the provider.
 func TestGateway_ModelBaseURLsFailures_ProviderStaysHealthy(t *testing.T) {
 	t.Parallel()
 	main := modelsServer(t, `{"data":[{"id":"main-model"}]}`, nil)

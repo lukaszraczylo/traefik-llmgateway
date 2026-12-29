@@ -47,9 +47,8 @@ func TestResolveSecret(t *testing.T) {
 	}
 }
 
-// TestResolveSecret_EmptyFile_ErrorNamesPathNotContents is the symmetry
-// regression: env: and file: must both reject an empty resolved secret, and
-// the error must name the path, never echo the (empty) contents.
+// TestResolveSecret_EmptyFile_ErrorNamesPathNotContents: env: and file: both reject an empty secret, and the
+// error names the path.
 func TestResolveSecret_EmptyFile_ErrorNamesPathNotContents(t *testing.T) {
 	dir := t.TempDir()
 	emptyFP := filepath.Join(dir, "empty")
@@ -66,10 +65,8 @@ func TestResolveSecret_EmptyFile_ErrorNamesPathNotContents(t *testing.T) {
 	}
 }
 
-// TestResolveSecret_ErrorNeverLeaksSecretValue is a regression test: across
-// env and file resolution, on both the success and the failure path, the
-// returned error (when non-nil) must never contain the resolved secret
-// value — only the env var name or file path, which are config, not secrets.
+// TestResolveSecret_ErrorNeverLeaksSecretValue: errors may name the env var or file path, never the secret
+// value.
 func TestResolveSecret_ErrorNeverLeaksSecretValue(t *testing.T) {
 	const envSecret = "super-secret-env-value"
 	const fileSecret = "super-secret-file-value"

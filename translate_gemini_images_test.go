@@ -10,19 +10,11 @@ import (
 	"testing"
 )
 
-// geminiImagesGoldenTestdataDir is where every fixture this file walks
-// lives.
 const geminiImagesGoldenTestdataDir = "testdata/gemini_images"
 
-// geminiImagesGoldenCreated is the fixed "created" timestamp every
-// response golden fixture's "_want.json" bakes in —
-// openAIImagesResponseFromGemini takes it as a caller-supplied parameter
-// (Imagen's response carries none), so the golden test must supply the
-// same fixed value the "_want.json" files were written against.
+// The "_want.json" fixtures bake in this "created" time, which Imagen responses do not carry.
 const geminiImagesGoldenCreated = int64(1734000000)
 
-// geminiImagesReadGoldenJSON reads and json.Unmarshals name (relative to
-// testdata/gemini_images) into a fresh map[string]any.
 func geminiImagesReadGoldenJSON(t *testing.T, name string) map[string]any {
 	t.Helper()
 	b, err := os.ReadFile(filepath.Join(geminiImagesGoldenTestdataDir, name))
@@ -36,11 +28,8 @@ func geminiImagesReadGoldenJSON(t *testing.T, name string) map[string]any {
 	return m
 }
 
-// TestGeminiImagesRequestGolden walks every "req_*_in.json" fixture under
-// testdata/gemini_images, translating it via geminiImagesRequestFromOpenAI,
-// and asserts the result against the sibling "_want.json" fixture (a
-// successful translation) or "_wanterr.json" fixture (a *translateError),
-// whichever is present — exactly one of the two exists per fixture.
+// TestGeminiImagesRequestGolden: each "req_*_in.json" has exactly one of "_want.json" or "_wanterr.json" (a
+// *translateError).
 func TestGeminiImagesRequestGolden(t *testing.T) {
 	entries, err := os.ReadDir(geminiImagesGoldenTestdataDir)
 	if err != nil {
@@ -93,10 +82,6 @@ func TestGeminiImagesRequestGolden(t *testing.T) {
 	}
 }
 
-// TestGeminiImagesResponseGolden walks every "resp_*_in.json" fixture,
-// translating it via openAIImagesResponseFromGemini with the fixed
-// geminiImagesGoldenCreated, and asserts the result against the sibling
-// "_want.json" fixture.
 func TestGeminiImagesResponseGolden(t *testing.T) {
 	entries, err := os.ReadDir(geminiImagesGoldenTestdataDir)
 	if err != nil {
@@ -138,10 +123,7 @@ func TestGeminiImagesResponseGolden(t *testing.T) {
 	}
 }
 
-// TestGeminiImageAspectRatio_UnknownSizeErrors pins the boundary the
-// golden walker's req_size_unknown fixture already exercises end to end,
-// directly against geminiImageAspectRatio: an unrecognized, non-empty
-// size string is a *translateError, not a silent fallback to "1:1".
+// TestGeminiImageAspectRatio_UnknownSizeErrors: an unknown size is an error, not a silent "1:1".
 func TestGeminiImageAspectRatio_UnknownSizeErrors(t *testing.T) {
 	_, err := geminiImageAspectRatio("640x480")
 	var terr *translateError
@@ -158,8 +140,8 @@ func TestGeminiImageAspectRatio_UnknownSizeErrors(t *testing.T) {
 	}
 }
 
-// TestGeminiImagesRequest_CountBounds pins the accepted range for n: absent
-// or non-positive defaults to 1, and more than maxImagesPerRequest is refused.
+// TestGeminiImagesRequest_CountBounds: an absent or non-positive n means 1, and more than maxImagesPerRequest is
+// refused.
 func TestGeminiImagesRequest_CountBounds(t *testing.T) {
 	t.Parallel()
 	tests := []struct {
