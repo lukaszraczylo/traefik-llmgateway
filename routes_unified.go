@@ -22,8 +22,7 @@ const maxRequestBytes = 10 << 20
 // maxUnifiedRequestBytes caps the body that the unified chat, embeddings and
 // rerank routes decode into map[string]any. A body of many small values uses
 // about an order of magnitude more live heap than its size. It is not lower
-// than 4MiB so that an inline base64 image fits (imageContentPart and Gemini's
-// data: URL handling).
+// than 4MiB so that an inline base64 data: URL image fits.
 const maxUnifiedRequestBytes = 4 << 20
 
 // maxExplicitUnifiedRequestBytes is the ceiling for Config.MaxRequestBytes,
