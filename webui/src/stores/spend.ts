@@ -40,10 +40,7 @@ export function isSpendMetric(value: string): value is HistoryMetric {
 /** Models with their own series; the rest become "other". */
 export const MODEL_BREAKDOWN_TOP_N = 10
 
-/**
- * One ranking of the server's maximum size (100) serves the model breakdown and the reference-model
- * picker.
- */
+/** The server's maximum ranking size; one ranking serves the breakdown, the cost-avoided and the cache cards. */
 const MODEL_RANKING_LIMIT = 100
 
 /** The server's cap on `scope` params per series request. */
@@ -84,7 +81,7 @@ export const useSpendStore = defineStore('spend', {
      * those.
      */
     pricingHealthRanking: [] as AdminUsageModelsResponse['models'],
-    /** False when the server refused `detail=1` for this range (400 range too large) and the model ranking fell back to value-only rows, so per-model tokens, cost and free flags are absent. */
+    /** False when the model ranking holds value-only rows (detail=1 not requested or refused), so tokens, cost and free flags are absent. */
     detailAvailable: true,
     /** Same as detailAvailable, for the pricing-health ranking. */
     pricingDetailAvailable: true,
@@ -93,7 +90,7 @@ export const useSpendStore = defineStore('spend', {
     burndownBuckets: [] as string[],
     /** Per-day cost in micro-USD, not cumulative. */
     burndownPoints: [] as number[],
-    /** The scope's own configured cost/month budget in micro-USD, or null when none is configured (or the scope has no budget concept — see `burndownAvailable`). */
+    /** The scope's cost/month budget in micro-USD; null when none applies. */
     burndownBudgetMicros: null as number | null,
 
     // --- attribution drilldown ---
@@ -115,7 +112,7 @@ export const useSpendStore = defineStore('spend', {
     drilldownLoading: false,
     burndownLoading: false,
     /**
-     * True once a fetch settled for the current selection, so an empty table does not flash a skeleton on
+     * True once a fetch succeeded for the current selection, so an empty table does not flash a skeleton on
      * every poll. Reset on a selection change.
      */
     pricingHealthLoaded: false,
@@ -187,13 +184,13 @@ export const useSpendStore = defineStore('spend', {
         if (requestId === this.refreshReqId) this.loading = false
       }
     },
-    /** breakdownNeedsRanking is true when the current breakdown is built from the model ranking: model and provider breakdowns, and any provider scope. Group and single group/user scopes do not read it. */
+    /** True for the model and provider breakdowns of scope 'all', and for a provider scope. */
     breakdownNeedsRanking(): boolean {
       const filters = useFiltersStore()
       if (filters.scope === 'all') return this.by !== 'group'
       return !(filters.scope.startsWith('group:') || filters.scope.startsWith('user:'))
     },
-    /** Resolves true only when this call's ranking was applied: a failed or superseded fetch resolves false, so refresh() does not build a breakdown from a stale ranking. */
+    /** False for a failed or superseded fetch, so refresh() does not build a breakdown from a stale ranking. */
     async fetchModelRanking(): Promise<boolean> {
       const filters = useFiltersStore()
       const requestId = ++this.rankingReqId
@@ -459,13 +456,13 @@ export const useSpendStore = defineStore('spend', {
 
 type ModelsRanking = { res: AdminUsageModelsResponse; detail: boolean }
 
-/** The metric each detail row carries a total for, so one detail response can be re-ranked by any of them. */
+/** The detail-row field of each metric, to re-rank one detail response. */
 const DETAIL_VALUE_FIELD = { req: 'requests', tokin: 'tokensIn', tokout: 'tokensOut', cost: 'costMicroUsd' } as const
 
-/** Detail fetches in flight per window/span, so concurrent callers with another metric share one request instead of sending their own. */
+/** Detail fetches in flight per window and span, shared by concurrent callers of other metrics. */
 const inflightDetailRankings = new Map<string, { metric: string; promise: Promise<ModelsRanking> }>()
 
-/** rerankDetail returns `got` re-ranked by `metric` as the server would rank it, or null when it cannot: a non-detail or truncated response is missing rows the other ranking would include. */
+/** `got` re-ranked by `metric` as the server ranks it; null for a non-detail or truncated response, which can lack rows. */
 function rerankDetail(got: ModelsRanking, metric: string): ModelsRanking | null {
   const field = DETAIL_VALUE_FIELD[metric as keyof typeof DETAIL_VALUE_FIELD]
   if (!got.detail || !field || got.res.models.length >= MODEL_RANKING_LIMIT) return null
@@ -476,7 +473,7 @@ function rerankDetail(got: ModelsRanking, metric: string): ModelsRanking | null 
   return { res: { ...got.res, metric, models }, detail: true }
 }
 
-/** fetchModelsRanking asks for `detail=1` except on ranges the server is known to refuse (48h, 30d); a 400 elsewhere retries once without detail. Reports which form it got. A concurrent call for the same range with another metric re-ranks the in-flight detail response instead of fetching again. */
+/** Asks for `detail=1` unless modelDetailSupported is false, and retries without it on a 400. A concurrent call for another metric re-ranks the in-flight response when it can. */
 export async function fetchModelsRanking(metric: string, window: HistoryWindow, span: number): Promise<ModelsRanking> {
   if (!modelDetailSupported(window, span)) return fetchModelsRankingOnce(metric, window, span)
   const key = `${window}|${span}`
@@ -512,7 +509,7 @@ async function fetchModelsRankingOnce(metric: string, window: HistoryWindow, spa
   }
 }
 
-/** burndownScopeParam maps the global scope filter to the /usage/series scope this store's burn-down line requests — null for a provider scope, which has no cost series and no budget concept (see useSpendStore's own doc comment). */
+/** The series scope of the burn-down; null for a provider scope, which has no cost series and no budget. */
 function burndownScopeParam(filtersScope: string): string | null {
   if (filtersScope === 'all') return 'total'
   if (filtersScope.startsWith('group:') || filtersScope.startsWith('user:')) return filtersScope

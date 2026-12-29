@@ -15,7 +15,7 @@ const EVENTS_LIMIT = 200
 /** Events from GET /admin/api/events, polled only while a page that shows them is mounted. */
 export const useEventsStore = defineStore('events', {
   state: () => ({
-    /** Newest first, exactly as the server orders them — see types/api.ts's AdminEventsResponse doc comment. */
+    /** Newest first, in server order. */
     events: [] as AdminEventView[],
     /**
      * 'replica' means this replica's in-memory ring, because Redis is unreachable or unconfigured: the
@@ -23,7 +23,7 @@ export const useEventsStore = defineStore('events', {
      */
     source: 'replica' as 'redis' | 'replica',
     replica: '',
-    /** The ring's fixed capacity (events.go: eventRingCap) — lets the view show "N of capacity" rather than a bare list length. */
+    /** The ring's fixed capacity (eventRingCap). */
     capacity: 0,
     /** Set only when Redis is configured and the read failed. */
     degraded: false,

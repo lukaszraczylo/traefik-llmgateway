@@ -15,9 +15,9 @@ export const useFiltersStore = defineStore('filters', {
     scope: DEFAULT_SCOPE,
   }),
   getters: {
-    /** window is the current range's bucket resolution (lib/range.ts's RANGE_PRESETS) — every page-store fetch reads this instead of re-deriving it from `range` itself. */
+    /** The current range's bucket resolution (RANGE_PRESETS). */
     window: (state): HistoryWindow => RANGE_PRESETS[state.range].window,
-    /** span is the current range's bucket count. */
+    /** The current range's bucket count. */
     span: (state): number => RANGE_PRESETS[state.range].span,
     /**
      * `requested` is true only when cmp is 'prev' and the range supports it, so a stale cmp never sends

@@ -14,7 +14,7 @@ export function hourOrDayWindow(window: HistoryWindow, span: number): { window: 
   return { window: 'day', span: 30 }
 }
 
-/** One provider's own error-rate series — a 0-1 ratio per bucket, or null where that bucket had zero attempts (never a fabricated 0%, mirroring lib/provider-rate.ts's own providerSuccessRate convention). */
+/** One provider's error rate per bucket, 0 to 1; null for a bucket without attempts, never 0%. */
 export interface ProviderRatioSeries {
   scope: string
   points: (number | null)[]
@@ -29,7 +29,7 @@ export function errorRateSeries(attempts: AdminSeriesResponse, fails: AdminSerie
   }))
 }
 
-/** One plain (non-ratio) metric series, e.g. failovers/timeouts per provider, or the fleet-wide rej/r402 total. */
+/** One count series per scope. */
 export interface CountSeries {
   scope: string
   points: number[]
@@ -51,9 +51,9 @@ export const useReliabilityStore = defineStore('reliability', {
     timeouts: [] as CountSeries[],
     /** Failovers away from this provider. */
     failovers: [] as CountSeries[],
-    /** Fleet-wide total rejections/minute-window-denied series (metric `rej`, scope `total`). */
+    /** Fleet-wide limit rejections (metric `rej`, scope `total`). */
     rejections: [] as number[],
-    /** Fleet-wide total 402 unpriced-refusal series (metric `r402`, scope `total`). */
+    /** Fleet-wide 402 refusals of unpriced models (metric `r402`, scope `total`). */
     unpriced: [] as number[],
     loading: false,
     lastUpdated: null as Date | null,
@@ -73,7 +73,7 @@ export const useReliabilityStore = defineStore('reliability', {
     /** Provider whose perf response last landed successfully; '' until one does, so a miss never reads as an empty success. */
     providerPerfLoadedFor: '',
     providerPerfError: '',
-    /** Same latest-request-wins guard as `reqId` above, scoped to fetchProviderPerf's own independent fetch lifecycle. */
+    /** Latest request wins, separate from `reqId`. */
     providerPerfReqId: 0,
   }),
   actions: {

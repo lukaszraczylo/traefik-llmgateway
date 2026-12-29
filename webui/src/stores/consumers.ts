@@ -16,11 +16,11 @@ export interface UserDetailState {
   loading: boolean
   reqError: string
   costError: string
-  /** '' whenever modelTotalsUnavailable is true (a 404 is an expected, named state — modelTotalsUnavailable below, not a generic error) or the fetch was skipped (userModelStatsEnabled false). */
+  /** '' on a 404 (see modelTotalsUnavailable) and when the fetch was skipped. */
   modelError: string
   reqSeries: AdminSeriesResponse | null
   costSeries: AdminSeriesResponse | null
-  /** null while userModelStats is off (no fetch attempted), the 404 case (see modelTotalsUnavailable), or before the first fetch resolves. */
+  /** null when userModelStats is off, on a 404, or before the first answer. */
   modelTotals: AdminTotalsResponse | null
   /**
    * The usermodel call answered 404: the feature is off. Tracked apart from the overview flag, which may
@@ -28,7 +28,7 @@ export interface UserDetailState {
    */
   modelTotalsUnavailable: boolean
   fetchedAt: number | null
-  /** reqId guards against an out-of-order response overwriting a newer one (latest-request-wins) — two ranges in flight for the same user can otherwise land out of order. */
+  /** Latest request wins: two ranges in flight for one user can land out of order. */
   reqId: number
   /** The (window, span) of this state's data; a change clears the data before the refetch. */
   window: HistoryWindow | null
@@ -78,7 +78,7 @@ function emptyDetail(): UserDetailState {
   }
 }
 
-/** settledError reads one Error message off a rejected PromiseSettledResult, or '' for a fulfilled one. */
+/** The message of a rejected result, '' for a fulfilled one. */
 function settledError(result: PromiseSettledResult<unknown>): string {
   if (result.status !== 'rejected') return ''
   return messageOf(result.reason)
@@ -121,7 +121,7 @@ export const useConsumersStore = defineStore('consumers', {
       if (this.data && this.fetchedAt !== null && Date.now() - this.fetchedAt < REFRESH_STALE_MS) return
       await this.fetchConsumers()
     },
-    /** fetchUserModels loads only the usermodel totals (latest request wins); a 404 sets `unavailable` instead of an error. */
+    /** Loads only the usermodel totals (latest request wins); a 404 sets `unavailable` instead of an error. */
     async fetchUserModels(userId: string, window: HistoryWindow, span: number): Promise<void> {
       const auth = useAuthStore()
       if (!auth.isAuthenticated) return

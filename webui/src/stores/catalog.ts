@@ -6,8 +6,8 @@ import { useAuthStore } from '@/stores/auth'
 import type { AdminCatalogModel, AdminCatalogResponse } from '@/types/api'
 
 /**
- * The catalog changes only on a discovery refresh or a config reload, so it stays fresh far longer than
- * the 5s overview.
+ * Models and prices change only on a discovery refresh or a config reload, so the catalog stays fresh far
+ * longer than the 5s overview. Its router counters do move with traffic; refreshRouters refetches them.
  */
 const STALE_MS = 5 * 60 * 1000
 

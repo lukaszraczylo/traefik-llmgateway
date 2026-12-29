@@ -31,9 +31,9 @@ export const useModelsStore = defineStore('models', {
     perfWindow: { window: 'day' as Extract<HistoryWindow, 'hour' | 'day'>, span: 0 },
     /** From the performance response (admin.stats.latency); false explains empty p50/p95. */
     latencyEnabled: false,
-    /** False when the server gave the ranking without per-model detail for this range (48h, 30d), so tokens and prompt-cache figures are absent. */
+    /** False when the ranking came without per-model detail, so tokens and prompt-cache figures are absent. */
     detailAvailable: true,
-    /** Requests per provider over the range, from the provider series (not capped like the model ranking); null until loaded or when unavailable. */
+    /** Upstream attempts per provider, from the provider series (not capped like the model ranking); null until loaded or when unavailable. */
     providerRequests: null as Record<string, number> | null,
     /** The hour/day window + span the provider series was actually requested with (provider series have no month bucket). */
     providerRequestsRange: { window: 'day' as Extract<HistoryWindow, 'hour' | 'day'>, span: 0 },
@@ -46,7 +46,7 @@ export const useModelsStore = defineStore('models', {
     providerReqId: 0,
   }),
   actions: {
-    /** Sums the per-provider attempt series (the only count kind=provider series offers) over the global range clamped to hour/day. Failure leaves totals null so the page shows a dash, never a false 0. */
+    /** Sums each provider's `attempt` series (provider scopes have no `req`) over the range clamped to hour/day. A failure leaves null, so the page shows a dash, never a false 0. */
     async fetchProviderRequests(names: string[]): Promise<void> {
       if (names.length === 0) return
       const filters = useFiltersStore()

@@ -1,6 +1,6 @@
 import { defineStore } from 'pinia'
 
-/** ToastKind is one toast's visual/urgency tier — 'error' gets the longer default timeout (TOAST_TIMEOUT_MS) and an assertive aria-live region in ToastViewport.vue; 'success'/'info' share the shorter default and a polite region. */
+/** 'error' stays longer and is announced assertively (ToastViewport.vue). */
 export type ToastKind = 'success' | 'error' | 'info'
 
 /** `id` is never reused, so a timer cannot dismiss a later toast. */

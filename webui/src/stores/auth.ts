@@ -6,7 +6,7 @@ import { clearStoredKey, getStoredKey, setStoredKey } from '@/lib/key-storage'
 export const useAuthStore = defineStore('auth', {
   state: () => ({
     apiKey: getStoredKey(),
-    /** Set after a 401/403 (lib/api.ts) or on a still-empty submit. */
+    /** Set by reject() after a 401/403. */
     error: '',
   }),
   getters: {
