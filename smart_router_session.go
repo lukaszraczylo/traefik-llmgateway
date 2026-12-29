@@ -501,8 +501,9 @@ func (l *sessionLRU) snapshot() map[string]smartSession {
 	return out
 }
 
-// routerSessions reads and writes session state: the LRU first, then one Redis GET.
-// A Redis error is a miss and opens a short down-latch; it never fails a request.
+// routerSessions reads and writes session state; a read tries the LRU, then one
+// Redis GET. A Redis error is a miss, opens a short down-latch and never fails
+// a request.
 type routerSessions struct {
 	store routerStateStore
 	lru   *sessionLRU
