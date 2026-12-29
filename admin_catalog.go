@@ -8,41 +8,17 @@ import (
 	"time"
 )
 
-// adminCatalogPath and adminConsumersPath are GET /admin/api/catalog and
-// GET /admin/api/consumers' routes (admin dashboard redesign, WP-B) —
-// defined here, alongside the rest of these two features' own constants,
-// mirroring adminEventsPath's own precedent (events.go).
+// The routes of GET /admin/api/catalog and /admin/api/consumers.
 const (
 	adminCatalogPath   = "/admin/api/catalog"
 	adminConsumersPath = "/admin/api/consumers"
 )
 
-// adminCatalogModel is one upstream model's read-only catalog row in GET
-// /admin/api/catalog: ContextTokens is resolved display metadata
-// (buildAdminModelMetaView, admin.go — the SAME resolution GET
-// /admin/api/overview's own adminProviderView.ModelMeta already exposes,
-// so the two views can never disagree about a model's context window),
-// while InputPerMTokUSD/OutputPerMTokUSD/PriceSource are ALL the SAME
-// BILLING resolution (billingPriceSource, pricing.go: modelMetaFree >
-// override > builtinPricing > LiteLLM table > unpriced) — the exact
-// price/source pair a real request against this model actually gets
-// charged, never a separately-resolved display price.
-//
-// N1 fix (verify-redesign-final.md): an earlier version filled
-// InputPerMTokUSD/OutputPerMTokUSD from buildAdminModelMetaView's own
-// DISPLAY-layer resolution (operator override > discovery > built-in
-// table) instead of billingPriceSource's, so a model with a `pricing:`
-// override and no modelMeta/discovery price at all reported
-// PriceSource: "override" alongside undefined prices — CostAvoidedCard's
-// pickReferenceModel (lib/cost-avoided.ts) would select exactly that
-// model as its default reference (its source is neither free nor
-// unpriced) and then be unable to price anything against it, and
-// PricingHealthTable showed "—" next to a badge claiming a real price
-// source. Both fields are nil for `priceSourceFree`/`priceSourceUnpriced`
-// (a genuinely free-or-unknown price has nothing to report), and the
-// billingPriceSource-resolved price otherwise — always the SAME price
-// billingPriceSource itself would report for a real request, by
-// construction, never a second, independently-derived number.
+// adminCatalogModel is one upstream model's row in GET /admin/api/catalog.
+// ContextTokens is display metadata (buildAdminModelMetaView). InputPerMTokUSD,
+// OutputPerMTokUSD and PriceSource all come from billingPriceSource, the price
+// that a request is charged, never from the display layer. Both prices are nil
+// for priceSourceFree and priceSourceUnpriced.
 type adminCatalogModel struct {
 	ContextTokens    *int     `json:"contextTokens,omitempty"`
 	InputPerMTokUSD  *float64 `json:"inputPerMTokUsd,omitempty"`
@@ -60,12 +36,8 @@ type adminCatalogModel struct {
 	Endpoint bool `json:"endpoint,omitempty"`
 }
 
-// adminCatalogProvider is one configured provider's catalog row in GET
-// /admin/api/catalog — the SAME provider identity/health fields GET
-// /admin/api/overview's adminProviderView already exposes (LastRefresh,
-// OpenUntil, HealthState, DiscoveryEnabled), reused here rather than a
-// second, divergent provider summary, plus its full model catalog
-// (Models, above).
+// adminCatalogProvider is one provider's row in GET /admin/api/catalog: the
+// identity and health fields of adminProviderView plus its models.
 type adminCatalogProvider struct {
 	LastRefresh      time.Time           `json:"lastRefresh"`
 	OpenUntil        time.Time           `json:"openUntil"`
@@ -76,31 +48,21 @@ type adminCatalogProvider struct {
 	DiscoveryEnabled bool                `json:"discoveryEnabled"`
 }
 
-// adminCatalogResponse is the full body of GET /admin/api/catalog: every
-// configured provider's model catalog, plus the SAME alias listing GET
-// /admin/api/overview's own Aliases already carries
-// (buildAdminAliasViews, admin.go) — the catalog is the Models/
-// Reliability pages' own on-demand data source (plan §3.3: "catalog
-// (/catalog on demand, 5-minute stale)"), distinct from the 5s-polled
-// overview, which stays compact by design.
+// adminCatalogResponse is the body of GET /admin/api/catalog. The UI fetches it
+// on demand, unlike the polled overview, which stays compact.
 type adminCatalogResponse struct {
 	Providers []adminCatalogProvider `json:"providers"`
 	Aliases   []adminAliasView       `json:"aliases"`
 	Routers   []adminRouterView      `json:"routers"`
 }
 
-// buildAdminCatalog assembles adminCatalogResponse from the SAME
-// registry snapshot GET /admin/api/overview reads (g.registry.
-// snapshot()) — no live counter read at all, unlike overview: every
-// field here is either static configuration or the registry's own
-// discovery state, so this endpoint needs no limiter round trip.
+// buildAdminCatalog uses only configuration and the registry's discovery state,
+// so it needs no limiter round trip.
 func (g *Gateway) buildAdminCatalog() adminCatalogResponse {
 	snaps := g.registry.snapshot()
 
-	// aliasesByTarget groups every alias by the canonical id its target
-	// resolves to (a target may be bare or provider-prefixed), so each
-	// model's own Aliases field below is a single map lookup. An alias
-	// whose target resolves to no known model attaches to no model.
+	// Aliases are grouped by the canonical id that their target resolves to. An
+	// alias with an unknown target attaches to no model.
 	aliasViews := g.buildAdminAliasViews()
 	aliasesByTarget := make(map[string][]string)
 	for _, a := range aliasViews {
@@ -125,17 +87,8 @@ func (g *Gateway) buildAdminCatalog() adminCatalogResponse {
 			source, price := billingPriceSource(canonical, model, g.cfg.Pricing, g.cfg.ModelMeta)
 			displayFree := source == priceSourceUnpriced && strings.HasSuffix(model, freeTierSuffix)
 
-			// N1 fix: InputPerMTokUSD/OutputPerMTokUSD report the SAME
-			// price billingPriceSource just resolved, never
-			// metaView's own display-layer price — see
-			// adminCatalogModel's own doc comment. Left nil for
-			// priceSourceFree/priceSourceUnpriced: there is no real
-			// per-token rate to report for either (billingPriceSource
-			// itself returns the zero ModelPricing for both), and a
-			// nil price here is exactly what every UI consumer
-			// (priceCell in both ModelCatalogTable and
-			// PricingHealthTable) already renders as "—" instead of a
-			// misleading "$0.00".
+			// Report the billing price, not metaView's display price. A nil
+			// price renders as "—" in the UI, not as "$0.00".
 			var inputPerM, outputPerM *float64
 			if source != priceSourceFree && source != priceSourceUnpriced {
 				in := price.InputPerM
@@ -222,27 +175,16 @@ type adminConsumerUser struct {
 	Admin        bool              `json:"admin,omitempty"`
 }
 
-// adminModelAccessCount is one group's per-provider model-access tally in
-// GET /admin/api/consumers: Allowed (how many of that provider's
-// catalogued models group.allowsProviderModel authorizes) out of Total
-// (that provider's full catalogued model count) — so the Access Matrix
-// page can render "12/40 models" beside a provider a group is only
-// partially restricted to, without the response carrying the full
-// per-model boolean grid.
+// adminModelAccessCount is one group's tally for one provider: the catalogued
+// models that allowsProviderModel authorizes, out of all of them.
 type adminModelAccessCount struct {
 	Allowed int `json:"allowed"`
 	Total   int `json:"total"`
 }
 
-// adminConsumerGroup is one configured group's read-only row in GET
-// /admin/api/consumers: its configured access lists (groupSummary's own
-// doc comment, auth.go) plus two RESOLVED views neither GET
-// /admin/api/overview nor GET /admin/api/usage already expose —
-// AllowedProviders (every currently catalogued provider name this group
-// can reach at all, never nil) and ModelAccess (per-provider allowed/
-// total model tallies, adminModelAccessCount above) — both computed
-// against the LIVE registry catalog, not merely echoing the group's own
-// configured glob list the way Providers/Models below do.
+// adminConsumerGroup is one group's row in GET /admin/api/consumers: its
+// configured access lists, plus AllowedProviders and ModelAccess, resolved
+// against the live catalog.
 type adminConsumerGroup struct {
 	Limits           *LimitsConfig                    `json:"limits,omitempty"`
 	MemberLimits     *LimitsConfig                    `json:"memberLimits,omitempty"`
@@ -253,37 +195,22 @@ type adminConsumerGroup struct {
 	MCPServers       []string                         `json:"mcpServers,omitempty"`
 	Agents           []string                         `json:"agents,omitempty"`
 	PassthroughPaths []string                         `json:"passthroughPaths,omitempty"`
-	// AllowedProviders is never nil — an empty (but non-nil) slice for a
-	// group the live catalog currently has no configured provider for,
-	// distinct from a JSON "null" a stale client build might otherwise
-	// mistake for "not yet loaded" (adminTargetView.Access's own doc
-	// comment, admin.go, documents the identical null-vs-empty
-	// distinction for a different field).
+	// AllowedProviders is never nil, so a group with no provider encodes as [],
+	// not null.
 	AllowedProviders []string `json:"allowedProviders"`
 	MemberCount      int      `json:"memberCount"`
 }
 
-// adminConsumersResponse is the full body of GET /admin/api/consumers:
-// every currently active user and every configured group, redaction-safe
-// (auth.go's userSummary/groupSummary doc comments), plus the configured
-// users-file PATH ONLY — never its contents (plan §6's own "usersFile
-// path shown, contents never" risk note).
+// adminConsumersResponse is the body of GET /admin/api/consumers. It carries
+// the users file path only, never its contents.
 type adminConsumersResponse struct {
 	UsersFile string               `json:"usersFile,omitempty"`
 	Users     []adminConsumerUser  `json:"users"`
 	Groups    []adminConsumerGroup `json:"groups"`
 }
 
-// buildAdminConsumers assembles adminConsumersResponse: authStore.
-// snapshot's own listing (userSummary/groupSummary, auth.go) for the
-// redaction-safe fields, plus the live registry catalog (g.registry.
-// snapshot()) for AllowedProviders/ModelAccess — computed by calling the
-// group's own allowsProvider/allowsProviderModel methods DIRECTLY
-// against authStore's internal groups map (g.auth.groups, same package):
-// those methods are the exact request-path authorization check
-// (allowsProviderModel's own doc comment, auth.go), so this view can
-// never authorize (or restrict) a provider/model pair differently than a
-// real request would.
+// buildAdminConsumers calls the group's allowsProvider and allowsProviderModel
+// directly, the request path's own check, so this view cannot differ from it.
 func (g *Gateway) buildAdminConsumers() adminConsumersResponse {
 	userSummaries, groupSummaries := g.auth.snapshot()
 	snaps := g.registry.snapshot()

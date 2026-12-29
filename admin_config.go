@@ -6,24 +6,16 @@ import (
 	"strings"
 )
 
-// adminConfigPath is GET /admin/api/config's route (admin dashboard
-// redesign, WP-B) — defined here, alongside the rest of this feature's
-// own constants, mirroring adminEventsPath's own precedent (events.go).
+// adminConfigPath is the route of GET /admin/api/config.
 const adminConfigPath = "/admin/api/config"
 
-// redactedSecretPlaceholder replaces a LITERAL secret value redactConfig
-// finds (below) — never an "env:"/"file:" indirection, which is kept
-// verbatim (redactSecretString's own doc comment).
+// redactedSecretPlaceholder replaces a literal secret. An "env:" or "file:"
+// reference is kept.
 const redactedSecretPlaceholder = "[redacted]"
 
-// adminConfigResponse is the full body of GET /admin/api/config: the
-// live Config, redacted (redactConfig, below) so no secret — a literal
-// API key, Redis password, or embedded URL credential — ever leaves the
-// process, plus the SAME construction warnings GET /admin/api/overview
-// already exposes (Warnings) and the SAME feature-availability flags
-// (Features, admin.go's buildAdminFeatures) every other new admin
-// endpoint echoes, so the Config tab's change-helper forms can gate
-// their own UI on the identical flags without a second round trip.
+// adminConfigResponse is the body of GET /admin/api/config: the live Config
+// redacted by redactConfig, so that no secret leaves the process, plus the
+// warnings and features that other admin endpoints send.
 type adminConfigResponse struct {
 	Config   map[string]any    `json:"config"`
 	Version  string            `json:"version"`
@@ -31,23 +23,17 @@ type adminConfigResponse struct {
 	Features adminFeaturesView `json:"features"`
 }
 
-// redactedConfigKeys names every JSON object key redactConfig treats as
-// carrying a secret VALUE outright (as opposed to baseURLLikeConfigKeys,
-// below, whose value is a URL that may EMBED one): "apiKey" (Provider/
-// UserConfig) and "password" (RedisConfig). Matched by JSON key name
-// alone, not by which Go struct it came from — redactConfig walks the
-// generic map[string]any json.Marshal produces, with no notion of the
-// original struct type, so a future secret-shaped field is covered
-// automatically the moment it reuses one of these same JSON tag names.
+// redactedConfigKeys names JSON keys whose string value is a secret. The match
+// is by key name alone, so a new field with one of these tags is redacted
+// automatically.
 var redactedConfigKeys = map[string]bool{
 	"apiKey":   true,
 	"password": true,
 }
 
-// hiddenConfigKeys names JSON keys whose non-empty value is replaced
-// outright: RedisConfig.Address ("address"), which can embed credentials in
-// a redis:// URL. UsersConfig.File stays visible on purpose, as a path
-// reveals where user keys live without holding one.
+// hiddenConfigKeys names JSON keys whose non-empty value is always replaced:
+// RedisConfig.Address can embed credentials in a redis:// URL. UsersConfig.File
+// stays visible, because a path shows where user keys live without holding one.
 var hiddenConfigKeys = map[string]bool{
 	"address": true,
 }
@@ -62,37 +48,19 @@ var secretMapConfigKeys = map[string]bool{
 // secrets while other "key" fields are not.
 const apiKeyListConfigKey = "apiKeys"
 
-// baseURLLikeConfigKeys names every JSON object key redactConfig passes
-// through sanitizeBaseURL (admin.go) instead of the literal/env/file
-// redaction rule above: ProviderConfig.BaseURL ("baseUrl") and
-// TargetConfig/AgentConfig.URL ("url") — a URL is not itself a secret,
-// but an operator can embed one in its userinfo or query string
-// (sanitizeBaseURL's own doc comment), exactly the same risk GET
-// /admin/api/overview's adminProviderView.BaseURL already guards
-// against.
+// baseURLLikeConfigKeys names JSON keys whose value is a URL. A URL can embed a
+// secret in its userinfo or query, so redactConfig passes it through
+// sanitizeBaseURL.
 var baseURLLikeConfigKeys = map[string]bool{
 	"baseUrl": true,
 	"url":     true,
 	"issuer":  true,
 }
 
-// redactConfig returns a redacted map[string]any view of cfg, safe to
-// serve over GET /admin/api/config (plan §6's security risk: "new
-// endpoints expose user/model names... config redaction fuzz-tested").
-// cfg is round-tripped through json.Marshal then json.Unmarshal into a
-// generic map, then walked recursively (redactValue, below), so the walk
-// needs no knowledge of Config's own nested struct types — a field added
-// to any struct in llmgateway.go is redacted automatically the moment it
-// round-trips through this walk, purely by its JSON key name matching
-// redactedConfigKeys or baseURLLikeConfigKeys.
-//
-// The marshal/unmarshal round trip can fail only for a Config value that
-// is not itself valid JSON in the first place — never reachable for a
-// *Gateway's own g.cfg, which newGateway already round-tripped through
-// Traefik's own YAML/JSON decoder to construct — so an error here is
-// reported, never silently swallowed, but is not expected to fire on any
-// real, already-running Gateway (buildAdminConfig, below, degrades
-// gracefully rather than 500ing if it ever does).
+// redactConfig returns a redacted map view of cfg for GET /admin/api/config. It
+// walks the marshaled JSON, so a new Config field is redacted by key name
+// alone. The JSON round trip is not expected to fail, but its error is
+// returned.
 func redactConfig(cfg *Config) (map[string]any, error) {
 	raw, err := json.Marshal(cfg)
 	if err != nil {
@@ -106,13 +74,7 @@ func redactConfig(cfg *Config) (map[string]any, error) {
 	return m, nil
 }
 
-// redactValue walks v in place. json.Unmarshal decodes a JSON object
-// into map[string]any and a JSON array into []any — the two cases this
-// switch handles — so this walk reaches every nesting depth Config's own
-// struct tree can produce (Config.Groups, Config.Users.Inline,
-// Config.Providers, Config.MCPServers, Config.Agents, Config.ModelMeta,
-// Config.Pricing all nest further object/array values) without needing
-// its own copy of that struct tree's shape.
+// redactValue redacts v in place at every depth.
 func redactValue(v any) {
 	switch t := v.(type) {
 	case map[string]any:
@@ -188,18 +150,9 @@ func redactAPIKeyList(list []any) {
 	}
 }
 
-// redactSecretString applies plan §1.3(ix)'s redaction rule to one
-// apiKey/password value: empty stays empty (nothing configured, nothing
-// to hide), an "env:NAME" or "file:/path" reference is kept verbatim
-// (resolveSecret's own doc comment, secrets.go — neither form is the
-// secret itself, only where to find it, and an operator reading their
-// own config back needs to see which indirection a field actually uses),
-// and any other value — a literal secret typed directly into config — is
-// replaced with redactedSecretPlaceholder. Mirrors resolveSecret's own
-// "env:"/"file:" prefix check exactly, so a value this function keeps is
-// always one resolveSecret would also resolve through an indirection,
-// never a literal — fuzz-tested (admin_config_test.go) so no generated
-// literal secret ever survives this function.
+// redactSecretString keeps "" and "env:" or "file:" references and replaces any
+// other value with redactedSecretPlaceholder. The prefix check must match
+// resolveSecret, so that a kept value is never a literal secret.
 func redactSecretString(s string) string {
 	switch {
 	case s == "":
@@ -211,15 +164,8 @@ func redactSecretString(s string) string {
 	}
 }
 
-// buildAdminConfig assembles adminConfigResponse: g.cfg redacted
-// (redactConfig, above), the same construction warnings
-// configWarningsSnapshot already exposes on GET /admin/api/overview
-// (admin.go), and this Gateway's feature-availability flags
-// (buildAdminFeatures, admin.go). A redaction failure (redactConfig's
-// own doc comment — not expected on any real running Gateway) degrades
-// to an empty config map with a warning appended, rather than a 500:
-// every other field in the response is still meaningful even if the
-// config tree itself could not be built.
+// buildAdminConfig assembles the response. A redaction failure gives an empty
+// config map and a warning, not a 500.
 func (g *Gateway) buildAdminConfig() adminConfigResponse {
 	warnings, _ := g.configWarningsSnapshot()
 	redacted, err := redactConfig(g.cfg)

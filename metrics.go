@@ -16,41 +16,15 @@ import (
 	"unicode/utf8"
 )
 
-// MetricsConfig configures the Prometheus text-exposition endpoint
-// (default path /metrics, overridable via Path). nil or Enabled false
-// means the metrics route is not registered at all, matching Admin's own
-// nil-disables convention (AdminConfig, llmgateway.go).
+// MetricsConfig configures the Prometheus endpoint. nil or Enabled false means
+// no route. It exposes per-user and per-group cost, so it requires the admin
+// API key, except for sources in AllowedCIDRs.
 //
-// This endpoint exposes per-user and per-group cost and usage, so it must
-// never be reachable unauthenticated by default. Auth reuses the SAME
-// admin-bearer-token check GET /admin/api/* already applies (auth.go's
-// identify, gated on user.admin) — handleMetrics below is not a second
-// credential path. AllowedCIDRs is an additional, OPTIONAL bypass for a
-// caller whose SOURCE ADDRESS is trusted enough to skip the key entirely
-// — a co-located Prometheus server that should not need to carry a
-// credential — checked against the request's source address exactly as
-// clientIP reads it elsewhere in this package (net/http's own
-// RemoteAddr, never a client-supplied header, auth.go's own doc comment).
-// This is only meaningful for a caller whose real source address
-// actually survives to this gateway: behind a Kubernetes Service or a
-// second reverse proxy that does not preserve the original address,
-// every caller looks identical to this check, and the allowlist becomes
-// either "everyone" or "no one" depending on what address arrives.
-// Confirm RemoteAddr reflects the scraper's own address in your
-// deployment before relying on this instead of a key.
-//
-// THE FAILURE MODE TO AVOID IS NOT "the allowlist does not work" — it is
-// "the allowlist works exactly as configured, and what survives to
-// RemoteAddr is an address you never intended to trust" (review fix,
-// adversarial verification 2026-08-23, reproduced live): a whole RFC1918
-// block such as 10.0.0.0/8 is never a correct entry, because a SNAT-ing
-// router or load balancer makes EXTERNAL traffic arrive from an address
-// inside that same private range — on the reproduction cluster,
-// AllowedCIDRs: ["10.0.0.0/8"] paired with the router's own SNAT address
-// returned full per-user cost data to an external caller with no key at
-// all. Always scope this to the NARROWEST block that covers only your
-// actual scrapers — a Prometheus/VictoriaMetrics pod CIDR such as
-// 10.42.0.0/16, not the broad private range it happens to sit inside.
+// Security: AllowedCIDRs matches RemoteAddr. Behind a Service or proxy that
+// rewrites the source address (SNAT), external callers can appear inside a
+// private range: a block such as 10.0.0.0/8 can give them all cost data without
+// a key. Use the narrowest block that holds only the scrapers, for example a
+// pod CIDR 10.42.0.0/16, and confirm which address RemoteAddr shows.
 type MetricsConfig struct {
 	// StateMetrics emits the breaker-open, limit-store failure and router
 	// outcome families. Unset means true.
@@ -58,23 +32,13 @@ type MetricsConfig struct {
 	// Path overrides the served path. Empty (the default) serves at
 	// metricsPathDefault ("/metrics").
 	Path string `json:"path,omitempty"`
-	// AllowedCIDRs lists CIDR blocks whose source address may scrape
-	// without an admin key — e.g. "10.42.0.0/16" for a cluster's pod
-	// network, never a whole RFC1918 range like "10.0.0.0/8". Empty
-	// means every scrape must carry a valid admin bearer token — see
-	// this type's own doc comment for the trust assumption this relies
-	// on, and for why the narrowest-possible block matters here.
+	// AllowedCIDRs lists source blocks that can scrape without an admin key.
+	// Never a whole RFC1918 range (see the type comment). Empty means every
+	// scrape needs the key.
 	AllowedCIDRs []string `json:"allowedCIDRs,omitempty"`
 	Enabled      bool     `json:"enabled,omitempty"`
-	// ModelLabel adds a `model` label to the provider attempt/failure
-	// counters (llmgateway_provider_model_attempts_total/
-	// llmgateway_provider_model_failures_total), breaking them out per
-	// (provider, model) pair in addition to the always-on per-provider
-	// totals. Defaults to false: a deployment with roughly 1,000
-	// discovered model ids across several providers is a series-count
-	// explosion waiting to happen, so this stays opt-in — enable only
-	// when your Prometheus retention and cardinality budget can absorb
-	// one series per (provider, model) pair actually seen.
+	// ModelLabel adds per (provider, model) series. Default false: with about
+	// 1,000 discovered models the series count explodes.
 	ModelLabel bool `json:"modelLabel,omitempty"`
 }
 
@@ -82,20 +46,16 @@ func stateMetricsEnabled(cfg *Config) bool {
 	return cfg.Metrics == nil || cfg.Metrics.StateMetrics == nil || *cfg.Metrics.StateMetrics
 }
 
-// metricsPathDefault is where the Prometheus endpoint is served when
-// MetricsConfig.Path is left empty.
+// metricsPathDefault is the path when MetricsConfig.Path is empty.
 const metricsPathDefault = "/metrics"
 
-// metricsEnabled reports whether cfg's Metrics block is present and
-// enabled — the single gate ServeHTTP checks before matching the metrics
-// route at all, mirroring adminEnabled (admin.go).
+// metricsEnabled is the gate for the metrics route.
 func metricsEnabled(cfg *Config) bool {
 	return cfg.Metrics != nil && cfg.Metrics.Enabled
 }
 
-// metricsPath returns the path the metrics route is served at: cfg.
-// Metrics.Path when set, metricsPathDefault otherwise. Only meaningful
-// when metricsEnabled(cfg).
+// metricsPath returns the metrics route path; it is meaningful only when
+// metricsEnabled.
 func metricsPath(cfg *Config) string {
 	if cfg.Metrics != nil && cfg.Metrics.Path != "" {
 		return cfg.Metrics.Path
@@ -103,12 +63,8 @@ func metricsPath(cfg *Config) string {
 	return metricsPathDefault
 }
 
-// parseMetricsCIDRs parses mc's AllowedCIDRs once, at construction, so
-// the request path never re-parses a CIDR string per scrape. A malformed
-// entry is a constructor error (validate-at-construction, matching
-// LimitsConfig.validate's own convention, limits.go) rather than a
-// silently-ignored allowlist entry an operator would only discover was
-// never applied by testing it.
+// parseMetricsCIDRs parses AllowedCIDRs at construction. A bad entry is a
+// constructor error, not a silently ignored one.
 func parseMetricsCIDRs(mc *MetricsConfig) ([]*net.IPNet, error) {
 	if mc == nil || len(mc.AllowedCIDRs) == 0 {
 		return nil, nil
@@ -124,17 +80,9 @@ func parseMetricsCIDRs(mc *MetricsConfig) ([]*net.IPNet, error) {
 	return nets, nil
 }
 
-// handleMetrics implements GET <metrics path>: the Prometheus text-
-// exposition endpoint. Gate order mirrors handleAdminAPI (admin.go)
-// exactly — reusing the SAME admin bearer-token check, never a second
-// credential path — with one addition checked FIRST: a source address
-// inside Config.Metrics.AllowedCIDRs skips the key requirement entirely,
-// so a co-located Prometheus server needs no credential. Checking the
-// CIDR allowlist before ever looking at a presented key also means a
-// keyless, allowlisted scrape never touches authStore's failed-attempt
-// tracking (auth.go's identify records a failure on every call with no
-// valid key) — an allowlisted scraper polling every 15s must not look
-// like a sustained attack against itself.
+// handleMetrics serves the Prometheus endpoint: an allowlisted source first,
+// else an admin key, as in handleAdminAPI. The allowlist is checked first so
+// that a keyless scraper never counts as an auth failure.
 func (g *Gateway) handleMetrics(sw *statusTrackingWriter, r *http.Request) {
 	if g.metricsSourceAllowed(r) {
 		g.serveMetrics(r.Context(), sw)
@@ -153,10 +101,7 @@ func (g *Gateway) handleMetrics(sw *statusTrackingWriter, r *http.Request) {
 	g.serveMetrics(r.Context(), sw)
 }
 
-// metricsSourceAllowed reports whether r's source address (clientIP,
-// auth.go) falls inside any of g.metricsNets, parsed once at
-// construction from Config.Metrics.AllowedCIDRs (parseMetricsCIDRs).
-// Always false when no CIDRs are configured.
+// metricsSourceAllowed reports whether the source address is in AllowedCIDRs.
 func (g *Gateway) metricsSourceAllowed(r *http.Request) bool {
 	if len(g.metricsNets) == 0 {
 		return false
@@ -173,12 +118,7 @@ func (g *Gateway) metricsSourceAllowed(r *http.Request) bool {
 	return false
 }
 
-// serveMetrics writes renderMetrics' result with the Prometheus text-
-// exposition Content-Type. X-Content-Type-Options/Cache-Control mirror
-// setAdminJSONHeaders' own reasoning (admin.go): this response is built
-// fresh per request from live state and must never linger in a shared or
-// disk cache, and its declared Content-Type must never be second-guessed
-// by a client's MIME sniffer.
+// serveMetrics writes the exposition document, uncached and with nosniff.
 func (g *Gateway) serveMetrics(ctx context.Context, w http.ResponseWriter) {
 	g.maybeSweepTargetHealth()
 	w.Header().Set("Content-Type", "text/plain; version=0.0.4; charset=utf-8")
@@ -210,78 +150,13 @@ func writeReloadStatusMetric(ctx context.Context, w io.Writer) {
 	_, _ = w.Write(m.buf.Bytes())
 }
 
-// escapeLabelValue escapes s for use as a Prometheus label value inside
-// double quotes in the text exposition format: backslash becomes \\,
-// double quote becomes \", and newline becomes \n — the exact rule the
-// format requires. An unescaped quote or embedded newline in a label
-// value (a user or group name, a model id, an operator picks these) would
-// otherwise emit an unparseable exposition document, which is fatal to a
-// real scrape — see the CORRECTNESS section below for exactly how, and
-// for a claim this comment previously made that turned out to be wrong.
-//
-// Two independent correctness properties, both required, are in tension
-// here and this function's whole shape exists to satisfy both at once:
-//
-//  1. INJECTIVE: two distinct inputs must never produce the same escaped
-//     output. A collision means two distinct scope_id/model/provider
-//     values render as the identical label value — a duplicate series.
-//  2. VALID UTF-8 OUT: the output must always be valid UTF-8, regardless
-//     of whether s is.
-//
-// CORRECTNESS (review fixes, adversarial verification 2026-08-23, two
-// rounds): round 1 walked s byte-by-byte and copied every non-special
-// byte through verbatim, including an invalid one — injective (property
-// 1 held), but an invalid byte copied through means the OUTPUT can itself
-// be invalid UTF-8, which fails property 2. Measured this round against
-// prometheus/prometheus's real scrape path (promparse.go): an invalid-
-// UTF-8 label value is FATAL — the parser errors, the scrape loop breaks,
-// and Prometheus marks the target up=0 (DOWN). That is a strictly worse
-// failure than the one round 1 was fixing: the doc comment at the time
-// claimed a duplicate series is ALSO fatal ("the whole target reports
-// DOWN"); measured properly this round against scrape.go, that claim was
-// wrong — checkAddError treats a duplicate sample as non-fatal (returns
-// false, nil), bumps a counter, and the scrape still succeeds with
-// up=1. So the ORIGINAL rune-based version (pre-round-1) was lossy but
-// safe: colliding invalid-UTF-8 inputs onto one U+FFFD-bearing series
-// dropped data but never took the target down. Round 1's byte-oriented
-// version was lossless but unsafe: correct in the one dimension it
-// measured, worse in the one it did not.
-//
-// This version keeps both: valid runes (including a genuine, already-
-// valid 3-byte-encoded U+FFFD that was actually present in s) pass
-// through unchanged via utf8.DecodeRuneInString, which reports both the
-// rune and how many bytes it consumed; only a TRULY undecodable single
-// byte (RuneError with a reported width of 1 — DecodeRuneInString's own
-// documented signal that byte could not start any valid encoding, as
-// opposed to width 3 for a real U+FFFD) is replaced with \xHH, HH being
-// that byte's own hex value — recoverable, so distinct invalid bytes can
-// never collide, and it can never appear from the normal escape path
-// either: every literal backslash in s is ASCII and therefore always
-// decodes as its own valid 1-byte rune, which the switch below always
-// doubles to \\ — a lone, undoubled backslash in the output can
-// therefore only ever be this marker, never user-typed text. Reachability
-// caveat: no live config path is known to reach the invalid-UTF-8 branch
-// today (encoding/json, which every user/group name currently decodes
-// through, coerces invalid UTF-8 to U+FFFD before this function ever
-// sees it) — this is closing a latent gap, not a currently-exploitable
-// one, but the SAME property (injective, always-valid-UTF-8 output) is
-// what a future caller — an upstream-reported model id read some other
-// way, say — would need without re-deriving this reasoning.
-//
-// Fast path (item 5, adversarial verification round 2, benchmarked):
-// nearly every real user/group/model name needs none of the above — no
-// backslash/quote/newline, already valid UTF-8 (true of every Go string
-// literal and every encoding/json-decoded value by construction) — so
-// skip the walk and its allocation entirely when s is already its own
-// answer. Benchmarked over 7 representative values: the byte-oriented
-// slow path alone cost 318.8 ns/op, 560 B/op, 14 allocs/op (worse than
-// the original rune-based version's 344.7 ns, 120 B, 7 allocs on
-// allocations specifically, from bytes.Buffer.String() copying where
-// strings.Builder.String() does not — fixed below by switching to
-// strings.Builder too); the fast path measures 84.4 ns/op, 0 B, 0
-// allocs/op. At 1,000 configured users that is the difference between
-// roughly 20,000 allocations and 800 KB of garbage per scrape, inside
-// the shared Traefik process, and zero.
+// escapeLabelValue escapes s for a label value: backslash, double quote and
+// newline. The result must be injective (else duplicate series) and valid UTF-8
+// (invalid UTF-8 fails the whole Prometheus scrape; a duplicate series does
+// not). Thus each undecodable byte becomes \xHH: a single backslash in the
+// output can only be this marker, because real backslashes are doubled. Valid
+// runes, also a real U+FFFD (width 3, not 1), pass unchanged. The fast path
+// avoids allocation for ordinary names.
 func escapeLabelValue(s string) string {
 	if !strings.ContainsAny(s, "\\\"\n") && utf8.ValidString(s) {
 		return s
@@ -292,10 +167,7 @@ func escapeLabelValue(s string) string {
 	for i := 0; i < len(s); {
 		r, size := utf8.DecodeRuneInString(s[i:])
 		if r == utf8.RuneError && size == 1 {
-			// A genuinely undecodable byte — see this function's own
-			// CORRECTNESS section above for why \xHH, not � and not
-			// a raw copy, is the only choice that keeps both required
-			// properties.
+			// Undecodable byte: \xHH, not U+FFFD and not a raw copy.
 			b.WriteString(`\x`)
 			b.WriteByte(hexDigit(s[i] >> 4))
 			b.WriteByte(hexDigit(s[i] & 0x0f))
@@ -310,11 +182,8 @@ func escapeLabelValue(s string) string {
 		case '\n':
 			b.WriteString(`\n`)
 		default:
-			// A valid rune, 1-4 bytes: none of the three special ASCII
-			// characters above can appear as any byte of a valid
-			// multi-byte encoding (every byte of one is >= 0x80), so a
-			// verbatim copy of s[i:i+size] can never hide an unescaped
-			// backslash/quote/newline inside it.
+			// Every byte of a multi-byte rune is >= 0x80, so a verbatim copy
+			// hides no special character.
 			b.WriteString(s[i : i+size])
 		}
 		i += size
@@ -322,33 +191,25 @@ func escapeLabelValue(s string) string {
 	return b.String()
 }
 
-// hexDigit returns the lowercase hex digit for the low nibble of n
-// (0x0-0xf) — escapeLabelValue's own \xHH marker for an undecodable
-// byte, written without fmt.Sprintf to keep that (already-rare) branch
-// allocation-free too.
+// hexDigit returns the hex digit of the low nibble of n, without fmt.
 func hexDigit(n byte) byte {
 	const digits = "0123456789abcdef"
 	return digits[n&0x0f]
 }
 
-// metricLabel is one label name/value pair a metricWriter sample carries.
+// metricLabel is one label pair.
 type metricLabel struct {
 	name  string
 	value string
 }
 
-// metricWriter accumulates one Prometheus text-exposition document.
-// Every value written through it is escaped via escapeLabelValue — no
-// call site below is responsible for escaping its own label values.
+// metricWriter builds one exposition document and escapes every label value.
 type metricWriter struct {
 	buf bytes.Buffer
 }
 
-// family writes name's HELP and TYPE lines. Every metric name this file
-// emits is a package-level string literal (never derived from request or
-// config input), so no runtime validation of the name character set
-// ([a-zA-Z_:][a-zA-Z0-9_:]*) is needed here — the literals below are
-// already compliant.
+// family writes the HELP and TYPE lines. Names are literals in this file, so
+// they are not validated.
 func (m *metricWriter) family(name, kind, help string) {
 	m.buf.WriteString("# HELP ")
 	m.buf.WriteString(name)
@@ -362,8 +223,7 @@ func (m *metricWriter) family(name, kind, help string) {
 	m.buf.WriteByte('\n')
 }
 
-// sample writes one series: name{label="value",...} value\n. Every label
-// value is escaped via escapeLabelValue.
+// sample writes one series line.
 func (m *metricWriter) sample(name string, labels []metricLabel, value string) {
 	m.buf.WriteString(name)
 	if len(labels) > 0 {
@@ -384,49 +244,21 @@ func (m *metricWriter) sample(name string, labels []metricLabel, value string) {
 	m.buf.WriteByte('\n')
 }
 
-// sampleInt writes one integer-valued series (every counter and the
-// provider-healthy gauge below).
+// sampleInt writes one integer series.
 func (m *metricWriter) sampleInt(name string, labels []metricLabel, v int64) {
 	m.sample(name, labels, strconv.FormatInt(v, 10))
 }
 
-// sampleFloat writes one float-valued series (the budget-consumed-ratio
-// gauge below, which is rarely a whole number).
+// sampleFloat writes one float series.
 func (m *metricWriter) sampleFloat(name string, labels []metricLabel, v float64) {
 	m.sample(name, labels, strconv.FormatFloat(v, 'g', -1, 64))
 }
 
-// histogram writes one Prometheus histogram family's samples for one
-// label set (feat: instrument upstream latency): cumulative `name+
-// "_bucket"` series in ascending `le` order, ending with `le="+Inf"`,
-// followed by `name+"_sum"` then `name+"_count"` — the exact shape a
-// real scrape parser requires (see escapeLabelValue's own doc comment
-// for what getting exposition format wrong costs in general: this is
-// not "one bad metric gets dropped", it is "the whole scrape fails to
-// parse and the target reports DOWN"). Getting a histogram wrong is
-// worse than getting a label escape wrong: a non-cumulative or
-// out-of-order bucket set, or a missing +Inf terminator, are ALSO
-// spec violations a strict parser rejects outright.
-//
-// buckets is DENSE, one entry per latencyBucketBounds index — index i
-// counts every observation in (latencyBucketBounds[i-1],
-// latencyBucketBounds[i]] — converted to the CUMULATIVE form the
-// exposition format requires here, once, at render time
-// (observeLatencyBucket, this file's own accumulation-side counterpart,
-// only ever needs to bump one dense bucket per observation, never
-// rewrite every bucket at or above its own). overflow is the +Inf
-// bucket's own dense count: every observation past the largest
-// configured bound. _count is derived from the SAME cumulative running
-// total the last +Inf bucket line already computed, rather than a
-// separately-tracked counter passed in alongside sum — by construction,
-// these can never diverge from what the bucket lines above them show,
-// closing off exactly the "buckets and _count silently disagree" failure
-// mode a real parser would also reject.
-//
-// labels is never mutated or its backing array reused across calls: a
-// fresh []metricLabel is built per bucket line instead of append(labels,
-// ...), so this is safe regardless of what spare capacity the caller's
-// own labels slice happens to have.
+// histogram writes the _bucket (cumulative, ascending le, ending at +Inf), _sum
+// and _count lines. A parser rejects the whole scrape if they are malformed.
+// buckets is dense (one count per latencyBucketBounds index) and overflow is
+// the count past the last bound. _count is the +Inf total, so they cannot
+// disagree. labels is never appended to in place.
 func (m *metricWriter) histogram(name string, labels []metricLabel, buckets []int64, overflow int64, sum float64) {
 	cumulative := int64(0)
 	for i, bound := range latencyBucketBounds {
@@ -446,40 +278,20 @@ func (m *metricWriter) histogram(name string, labels []metricLabel, buckets []in
 	m.sampleInt(name+"_count", labels, cumulative)
 }
 
-// aggregationNoteStoreBacked is appended to every store-backed family's
-// HELP text below (item 1, adversarial verification 2026-08-23,
-// reproduced against a 3-replica Traefik deployment): windowKey
-// (limits.go) carries no per-instance component, so with Config.Redis
-// configured every replica's counterStore read returns the SAME
-// gateway-wide value — Prometheus scrapes each replica as its own
-// target, so sum(rate(...)) or sum(...) across replicas TRIPLE-COUNTS
-// on 3 replicas (a cost alert fires at a third of its intended
-// threshold). The correct cross-replica aggregation is max(), since
-// every replica already reports the true total on its own. Without
-// Config.Redis (the in-memory memoryStore fallback), the IDENTICAL
-// family becomes genuinely per-process instead — each replica counts
-// only the traffic it personally handled — and sum() becomes the
-// correct aggregation instead of max(). This flips on that one config
-// bit; know which one a deployment is running before wiring an alert.
+// aggregationNoteStoreBacked goes on store-backed families. With Redis, every
+// replica reports the same gateway-wide value (windowKey has no instance part),
+// so aggregate with max(): sum() counts it once per replica. Without Redis the
+// values are per process, so use sum().
 const aggregationNoteStoreBacked = " AGGREGATION ACROSS REPLICAS: with Redis configured, this value is the gateway-wide total read from shared limit state and is IDENTICAL on every replica's own /metrics response — aggregate with max(), never sum(), or a multi-replica deployment overcounts by the replica count. Without Redis (the in-memory fallback), this SAME family becomes genuinely per-process instead, and sum() becomes the correct aggregation. Know which one you are running."
 
-// aggregationNotePerProcess is appended to llmgateway_rate_limit_
-// rejections_total's HELP text, and to both usage-provenance counter
-// families' HELP text below (llmgateway_usage_provenance_requests_total/
-// -_tokens_total, feat: expose token-accounting provenance): each is a
-// bare in-process store — limiter.rejections and g.provenance
-// respectively — never written to or read from Redis regardless of
-// Config.Redis. Unlike every store-backed family above, none of these
-// ever flips, and sum() is always the right cross-replica aggregation.
+// aggregationNotePerProcess goes on in-process counters that never use Redis;
+// sum() is right.
 const aggregationNotePerProcess = " AGGREGATION ACROSS REPLICAS: this counter lives only in this process's memory, never in Redis, regardless of Config.Redis — aggregate with sum(), which is always correct for it, unlike the store-backed families above."
 
-// aggregationNoteProviderHealthy is appended to llmgateway_provider_
-// healthy's HELP text: with redis.sharedState on, the discovery circuit
-// breaker (registry.go's providerState.health) is shared through Redis;
-// without it, each replica's own discovery loop sets it in-process.
+// Breaker state is shared through Redis only with redis.sharedState.
 const aggregationNoteProviderHealthy = " AGGREGATION ACROSS REPLICAS: with redis.sharedState on, the discovery circuit breaker is shared via Redis, so every replica reports the same value and max() is correct. Without it, each replica runs its own breaker, so the value can differ per replica; use min() to surface \"at least one replica sees this provider as unhealthy\". sum() is meaningless for a 0/1 gauge."
 
-// aggregationNoteBreakerOpen: shared breakers agree only with redis.sharedState.
+// Shared breakers agree only with redis.sharedState.
 const aggregationNoteBreakerOpen = " AGGREGATION ACROSS REPLICAS: use max() to surface \"at least one replica has this breaker open\". sum() is meaningless for a 0/1 gauge."
 
 // gaugeBool renders a 0/1 gauge value.
@@ -490,34 +302,17 @@ func gaugeBool(b bool) int64 {
 	return 0
 }
 
-// aggregationNoteTargetHealthy is appended to llmgateway_target_healthy's
-// HELP text (feat/target-health): the tracker behind this gauge
-// (target_health.go) is per-process, in-memory state, fed by each
-// replica's own passive traffic and, when enabled, its own active probe
-// sweep — never shared via Redis. A sibling to
-// aggregationNoteProviderHealthy above, not a reuse of it: this
-// tracker has no discovery step of its own, so that note's own
-// reference to "discovery circuit breaker" would not apply here.
+// Target health is per process, from each replica's own traffic and probes,
+// never shared.
 const aggregationNoteTargetHealthy = " AGGREGATION ACROSS REPLICAS: each replica tracks this target's health independently from its own passive traffic and, if enabled, its own active probes — never shared via Redis — so this can legitimately differ per replica. Read it per-instance where possible; if you must aggregate, use min() to surface \"at least one replica sees this target as unhealthy\" — sum() is meaningless for a 0/1 gauge."
 
-// aggregationNoteStoreHealth is appended to llmgateway_limit_store_up's
-// HELP text: whether THIS replica's own connection to the configured
-// limit store is currently healthy is, by definition, discovered
-// locally (limiter.storeLatched, limits.go) — it cannot itself be read
-// from the store being described, so — like provider health above —
-// it is inherently per-replica, never shared via Redis.
+// Each replica finds out its own connection health (limiter.storeLatched); it
+// is never shared.
 const aggregationNoteStoreHealth = " AGGREGATION ACROSS REPLICAS: each replica discovers its own connection health to the configured store independently — this cannot itself be read from the store being described — so it can legitimately differ per replica. Read it per-instance where possible; if you must aggregate, use min() to surface \"at least one replica currently sees the store as down\" — sum() is meaningless for a 0/1 gauge."
 
-// renderMetrics builds the full Prometheus text-exposition document for
-// GET <metrics path>. Every read below goes through the SAME batched,
-// chunked accessors GET /admin/api/overview and GET /admin/api/usage
-// already use (admin.go's buildAdminOverview/chunkedCurrentUsage) — no
-// per-series store round trip, and no second counting path: every number
-// here is read from accounting limits.go already maintains, with one
-// exception (llmgateway_rate_limit_rejections_total) that has no
-// existing counter to read at all — see limiter.rejections' own doc
-// comment (limits.go) for why that one is a new, deliberately minimal,
-// in-process-only counter rather than a store round trip.
+// renderMetrics builds the document from the same batched readers as the admin
+// endpoints, so there is one counting path. The exception is the rejection
+// counter (limiter.rejections).
 func (g *Gateway) renderMetrics() []byte {
 	var m metricWriter
 	g.writeUsageMetrics(&m)
@@ -539,20 +334,9 @@ func (g *Gateway) renderMetrics() []byte {
 	return m.buf.Bytes()
 }
 
-// writeUsageMetrics emits llmgateway_requests_total, llmgateway_tokens_total,
-// llmgateway_cost_micro_usd_total, and llmgateway_budget_consumed_ratio —
-// one batched, chunked limiter.currentUsage read (via chunkedCurrentUsage,
-// admin.go) covering every active user, every configured group, and the
-// synthetic total scope, exactly mirroring buildAdminUsage's own scope
-// construction so this pays no additional store round trip beyond what
-// GET /admin/api/usage already pays.
-//
-// A scope whose read failed closed (scopeUsage.storeDown) is skipped
-// entirely for every counter/gauge in this function, rather than reported
-// as a false zero — the same "must not present as confirmed zero usage"
-// rule scopeUsage's own doc comment states (limits.go). Prometheus treats
-// a temporarily missing series as a gap, which is the honest signal here;
-// a fabricated zero would not be.
+// writeUsageMetrics emits requests, tokens, cost and budget ratio for every
+// user, group and the total, in one chunked read. A storeDown scope is skipped:
+// a gap is honest, a zero is not.
 func (g *Gateway) writeUsageMetrics(m *metricWriter) {
 	userSummaries, groupSummaries := g.auth.snapshot()
 
@@ -613,25 +397,16 @@ func (g *Gateway) writeUsageMetrics(m *metricWriter) {
 	}
 }
 
-// budgetRatioSpec is one configured limit's usage-vs-limit pair,
-// budgetRatios' own output — name matches requestLimitViolation's and
-// buildBudgetProbes' own name strings exactly (limits.go), so the label
-// value an operator sees here is the identical vocabulary a 429's own
-// error message already uses.
+// budgetRatioSpec is one configured limit with its usage; name matches the name
+// in a 429 message (requestLimitViolation).
 type budgetRatioSpec struct {
 	name  string
 	used  int64
 	limit int64
 }
 
-// budgetRatios returns one budgetRatioSpec per limit lc has actually
-// configured (limit<=0 means unlimited and is skipped — the same
-// short-circuit buildBudgetProbes applies, limits.go), pairing each
-// against su's own current usage. lc nil (no limits configured for this
-// scope, e.g. the synthetic total scope) returns nil. tokens-per-day/
-// -month sum tokensIn+tokensOut, matching checkAndCount's own probe loop
-// — a TokensPerDay/Month limit enforces a combined budget across both
-// directions, not either alone.
+// budgetRatios returns one entry per set limit (<=0 is unlimited). Token limits
+// count input plus output, as checkAndCount does. nil lc gives nil.
 func budgetRatios(su scopeUsage, lc *LimitsConfig) []budgetRatioSpec {
 	if lc == nil {
 		return nil
@@ -652,14 +427,8 @@ func budgetRatios(su scopeUsage, lc *LimitsConfig) []budgetRatioSpec {
 	return out
 }
 
-// writeProviderMetrics emits llmgateway_provider_attempts_total,
-// llmgateway_provider_failures_total, and llmgateway_provider_healthy —
-// always, for every configured provider — plus
-// llmgateway_provider_model_attempts_total/-_failures_total, only when
-// Config.Metrics.ModelLabel opts into the higher-cardinality per-model
-// breakdown. Provider-level and (opt-in) per-model counters ride the SAME
-// batched limiter.providerUsage round trip buildAdminOverview already
-// pays (admin.go) — this adds no additional store call, on or off.
+// writeProviderMetrics emits attempts, failures and healthy per provider, and
+// per model with Metrics.ModelLabel, from one providerUsage round trip.
 func (g *Gateway) writeProviderMetrics(m *metricWriter) {
 	snaps := g.registry.snapshot()
 
@@ -679,21 +448,9 @@ func (g *Gateway) writeProviderMetrics(m *metricWriter) {
 	counters := g.limiter.providerUsage(scopes)
 	providerCounts := counters[:len(snaps)]
 
-	// A storeDown counter is a failed-closed read (limits.go's
-	// providerUsage), not a real zero (review fix, adversarial
-	// verification 2026-08-23): emitting it as a hard 0 here is exactly
-	// the bug writeUsageMetrics' own storeDown guard above already avoids
-	// for the request/token/cost families — a Redis blip would otherwise
-	// paint a phantom counter-reset spike the instant the store recovers
-	// and this value jumps back to its real total. Skip the series
-	// entirely; a temporary gap is the honest signal, a fabricated 0 is
-	// not.
-	//
-	// Each family below is written as its own complete pass over snaps
-	// (L7 fix): llmgateway_provider_attempts_total's samples must not
-	// interleave with llmgateway_provider_failures_total's — the
-	// exposition format requires one metric's lines to form a single
-	// contiguous group.
+	// Skip a storeDown counter: a zero would look like a counter reset. Write
+	// each family in one complete pass: the format requires its lines to be
+	// contiguous.
 	m.family("llmgateway_provider_attempts_total", "counter",
 		"Total upstream attempts today (UTC calendar day; resets at UTC midnight), by provider."+aggregationNoteStoreBacked)
 	for i, s := range snaps {
@@ -729,8 +486,7 @@ func (g *Gateway) writeProviderMetrics(m *metricWriter) {
 	}
 	modelCounts := counters[len(snaps):]
 
-	// Each family below is again its own complete pass over snaps/models
-	// (L7 fix), same reasoning as the provider-level pair above.
+	// Again one contiguous pass per family.
 	m.family("llmgateway_provider_model_attempts_total", "counter",
 		"Total upstream attempts today (UTC calendar day; resets at UTC midnight), by provider and model. Opt-in via metrics.modelLabel — see MetricsConfig's own doc comment for the cardinality trade-off."+aggregationNoteStoreBacked)
 	mi := 0
@@ -738,7 +494,7 @@ func (g *Gateway) writeProviderMetrics(m *metricWriter) {
 		for _, model := range s.models {
 			mc := modelCounts[mi]
 			mi++
-			if mc.storeDown { // same fabricated-reset hazard as the provider-level loop above
+			if mc.storeDown { // skip, as above
 				continue
 			}
 			m.sampleInt("llmgateway_provider_model_attempts_total", []metricLabel{{"provider", s.name}, {"model", model}}, mc.attemptsDay)
@@ -760,8 +516,8 @@ func (g *Gateway) writeProviderMetrics(m *metricWriter) {
 	}
 }
 
-// writeBreakerOpenMetrics emits llmgateway_provider_breaker_open for each breaker
-// that can hold state: discovery for a discovery provider, request once tracked.
+// writeBreakerOpenMetrics emits the gauge for each breaker that can hold state:
+// discovery for a discovery provider, request once tracked.
 func (g *Gateway) writeBreakerOpenMetrics(m *metricWriter, snaps []providerSnapshot) {
 	if !stateMetricsEnabled(g.cfg) {
 		return
@@ -786,20 +542,9 @@ func (g *Gateway) writeBreakerOpenMetrics(m *metricWriter, snaps []providerSnaps
 	}
 }
 
-// writeTargetMetrics emits llmgateway_target_healthy (feat/target-health):
-// 1 for a healthy MCP server or A2A agent, 0 for an unhealthy one, and NO
-// sample at all for a target this tracker has never observed — the
-// identical "a gap is honest, a fabricated value is not" convention
-// writeUsageMetrics/writeProviderMetrics already apply to a storeDown
-// read, applied here to "never yet observed" instead of "currently
-// unreadable". Iterates every CONFIGURED MCP server and agent (not just
-// ones the tracker happens to have an entry for), so a target removed
-// from config since its last observation contributes no stale series.
-// F7, feat/target-health review: returns before emitting even the family's
-// own HELP/TYPE header when no MCP server or agent is configured at all —
-// mirrors writeStoreHealthMetrics' identical "nothing to report, no family
-// either" early return above, rather than a HELP/TYPE line promising a
-// metric family that can never carry a sample in this deployment.
+// writeTargetMetrics emits llmgateway_target_healthy for configured MCP servers
+// and agents, so removed targets leave no series. A never observed target has
+// no sample. Without targets, the family is absent.
 func (g *Gateway) writeTargetMetrics(m *metricWriter) {
 	if len(g.cfg.MCPServers) == 0 && len(g.cfg.Agents) == 0 {
 		return
@@ -815,11 +560,8 @@ func (g *Gateway) writeTargetMetrics(m *metricWriter) {
 	}
 }
 
-// writeTargetHealthySample writes llmgateway_target_healthy's one sample
-// for (kindLabel, name), skipped entirely while snap's state is unknown
-// — see writeTargetMetrics' own doc comment for why. kindLabel is the
-// external "mcp"/"agent" spelling (targetScopeKind), never the internal
-// routing kind ("a2a") targetHealthTracker itself keys on.
+// writeTargetHealthySample writes nothing for an unknown state. kindLabel is
+// "mcp" or "agent", not the internal kind "a2a".
 func writeTargetHealthySample(m *metricWriter, snap targetHealthSnapshot, kindLabel, name string) {
 	if snap.state == targetHealthUnknown {
 		return
@@ -831,68 +573,20 @@ func writeTargetHealthySample(m *metricWriter, snap targetHealthSnapshot, kindLa
 	m.sampleInt("llmgateway_target_healthy", []metricLabel{{"kind", kindLabel}, {"target", name}}, healthy)
 }
 
-// --- upstream latency (feat: instrument upstream latency) ---
-//
-// The task: "priority-based throttling that engages when providers are
-// under strain" needs real data on what strain looks like first — this
-// section adds the measurement and nothing else. No throttling, no
-// priorities, no control logic reads any of it; it exists purely to be
-// scraped and looked at.
+// Upstream latency is measured only; no control logic reads it.
 
-// latencyBucketBounds are the shared histogram bucket upper bounds, in
-// seconds, for both llmgateway_upstream_ttfb_seconds and
-// llmgateway_upstream_duration_seconds below.
-//
-// Bucket choice, reasoned from how upstream LLM latency actually
-// distributes: total upstream duration is roughly TTFB + output_tokens/
-// tokens_per_sec (task brief), so the useful range spans sub-second
-// (a fast TTFB, or a very short completion) through several minutes (a
-// long generation, or a request approaching defaultRequestTimeout,
-// timeout.go — 5 minutes, the point this gateway aborts an idle
-// upstream outright, regardless of Config.RequestTimeout overrides).
-//
-//   - 0.1/0.25/0.5/1s: resolves a fast TTFB and short completions at
-//     useful granularity — most of a healthy provider's TTFB population
-//     lives in this range.
-//   - 2/5/10/15/30/60s: the bulk of real chat completions, where most
-//     observations should land; finer-grained here than at the extremes
-//     because this is where an operator needs to tell "a bit slower"
-//     from "a lot slower".
-//   - 120/300s: brackets defaultRequestTimeout itself (300s = 5
-//     minutes), so mass building up in this range is visibly "close to
-//     where this gateway would abort the request outright", not just
-//     "slow".
-//   - 600s (10 minutes): headroom for a deployment that configures a
-//     longer RequestTimeout override; anything past it falls into the
-//     mandatory +Inf bucket.
-//
-// Both histograms share this one bound set deliberately, not two
-// independently tuned ones: it lets TTFB and duration be read off the
-// same axis on one dashboard, and one set is one less thing to keep in
-// sync as this feature evolves.
+// latencyBucketBounds are the bounds in seconds of the TTFB and duration
+// histograms, one shared set so that both read on one axis. 300 is
+// defaultRequestTimeout; 600 covers a longer override.
 var latencyBucketBounds = []float64{0.1, 0.25, 0.5, 1, 2, 5, 10, 15, 30, 60, 120, 300, 600}
 
-// aggregationNoteLatency is appended to both upstream-latency histogram
-// families' HELP text: g.latency (latencyStore, below) is in-process
-// only, like limiter.rejections (aggregationNotePerProcess above) —
-// NEVER written to or read from Redis regardless of Config.Redis, unlike
-// the store-backed request/token/cost/provider-attempt families
-// elsewhere in this file, which flip between sum() and max() depending
-// on whether Redis is configured (aggregationNoteStoreBacked's own doc
-// comment). Each replica reports only the upstream traffic it personally
-// handled, so sum() (or, for a real percentile, Prometheus's own
-// histogram_quantile over a sum()-aggregated set) is always the correct
-// cross-replica aggregation here, unconditionally.
+// Latency is in process only, never in Redis, so sum() across replicas is
+// right.
 const aggregationNoteLatency = " AGGREGATION ACROSS REPLICAS: this histogram lives only in this process's memory, never in Redis, regardless of Config.Redis — each replica reports only the upstream traffic it personally handled, so aggregate with sum() (histogram_quantile over a sum()-aggregated set, for a real percentile), which is always correct for it, unlike the store-backed families above that flip between sum() and max() depending on whether Redis is configured."
 
-// latencySample is what one completed upstream watchdogBody (timeout.go)
-// hands its latencyRecorder exactly once, from Close: duration always
-// (the whole body's lifetime, start to Close); ttfb only when hasTTFB —
-// a body that never delivered one successful byte (e.g. the watchdog
-// fired before any read succeeded) has nothing meaningful to report
-// there, and must not fabricate a zero. streaming is the distinguishing
-// label the task brief requires, derived once by the caller from the
-// response's own Content-Type (isEventStreamResponse, timeout.go).
+// latencySample is what a watchdogBody gives its recorder once, at Close. ttfb
+// is valid only with hasTTFB; do not invent a zero. streaming comes from the
+// response Content-Type.
 type latencySample struct {
 	duration time.Duration
 	ttfb     time.Duration
@@ -904,25 +598,17 @@ type latencySample struct {
 	hasFirstOutput bool
 }
 
-// latencyKey identifies one label set's histogram pair within
-// latencyStore: provider and streaming are always populated (the task
-// brief's "always" cardinality); model is empty unless Config.Metrics.
-// ModelLabel opted into the per-model breakdown AND the caller actually
-// knew the upstream model at record time (recordLatency below —
-// native passthrough never does, mirroring recordProviderAttempt's own
-// identical limitation, limits.go).
+// latencyKey labels one histogram pair. model is empty unless
+// Metrics.ModelLabel is on and the model is known (native passthrough never
+// knows it).
 type latencyKey struct {
 	provider  string
 	model     string
 	streaming bool
 }
 
-// latencyHistogram accumulates one latencyKey's two histograms (TTFB,
-// duration): DENSE per-bucket occurrence counts (observeLatencyBucket
-// below converts to the exposition format's required CUMULATIVE form
-// only at render time, metricWriter.histogram above), each with its own
-// running sum/count, plus overflow — the +Inf bucket's own dense count,
-// every observation past the largest configured bound.
+// latencyHistogram holds dense TTFB and duration buckets; they become
+// cumulative only at render time. overflow counts values past the last bound.
 type latencyHistogram struct {
 	ttfbBuckets      []int64
 	durationBuckets  []int64
@@ -934,10 +620,7 @@ type latencyHistogram struct {
 	durationOverflow int64
 }
 
-// newLatencyHistogram allocates one latencyHistogram with dense bucket
-// slices sized to latencyBucketBounds, freshly zeroed — called at most
-// once per DISTINCT latencyKey ever observed (latencyStore.record
-// below), never per observation.
+// newLatencyHistogram allocates the dense buckets, once per key.
 func newLatencyHistogram() *latencyHistogram {
 	return &latencyHistogram{
 		ttfbBuckets:     make([]int64, len(latencyBucketBounds)),
@@ -945,13 +628,8 @@ func newLatencyHistogram() *latencyHistogram {
 	}
 }
 
-// observeLatencyBucket bumps the correct dense bucket (or overflow, for
-// a value past every configured bound) for one observation, and updates
-// the running sum/count alongside it — shared by latencyHistogram's own
-// two observations (TTFB, duration) so the bucket-selection rule can
-// never drift between them. latencyBucketBounds is ascending, so the
-// first bound the observation is <= is its bucket, matching Prometheus's
-// own "le" (less-than-or-equal) histogram semantics exactly.
+// observeLatencyBucket adds one observation to its bucket, or to overflow, and
+// to sum and count.
 func observeLatencyBucket(buckets []int64, overflow *int64, sum *float64, count *int64, d time.Duration) {
 	*sum += d.Seconds()
 	*count++
@@ -963,15 +641,9 @@ func observeLatencyBucket(buckets []int64, overflow *int64, sum *float64, count 
 	buckets[idx]++
 }
 
-// latencyBucketIndex returns d's index into latencyBucketBounds — the
-// first bound d.Seconds() is <= to — or overflow=true, with idx equal to
-// len(latencyBucketBounds), when d exceeds every configured bound. Shared
-// by observeLatencyBucket (this in-process Prometheus histogram, above)
-// and limits.go's accountWith/latencyCounterEntries (admin-redesign WP-A,
-// admin.stats.latency's own opt-in per-bucket counter family), so the two
-// can never disagree about which bucket a given duration belongs to —
-// accountWith's own counter names (latencyDurationMetric/
-// latencyTTFBMetric, limits.go) are built directly from this same index.
+// latencyBucketIndex returns the first bound that d is <= (Prometheus "le"), or
+// overflow. limits.go uses it for the stats latency counters, so both must
+// agree.
 func latencyBucketIndex(d time.Duration) (idx int, overflow bool) {
 	v := d.Seconds()
 	for i, bound := range latencyBucketBounds {
@@ -982,41 +654,21 @@ func latencyBucketIndex(d time.Duration) (idx int, overflow bool) {
 	return len(latencyBucketBounds), true
 }
 
-// latencyStore is the Gateway's in-process, per-replica upstream-latency
-// accumulator (feat: instrument upstream latency) — see
-// aggregationNoteLatency above for why sum(), never max(), is always the
-// correct cross-replica aggregation for it.
-//
-// Every method is nil-receiver-safe, mirroring requestHealthTracker's
-// own convention (failoverHealth, llmgateway.go): a Gateway assembled
-// directly as a bare &Gateway{} literal (bypassing newGateway, as a few
-// older tests do) degrades to "no latency observed", rather than a
-// nil-pointer panic, even though newGateway itself always constructs a
-// real one.
+// latencyStore is the per-replica latency accumulator. Methods accept a nil
+// receiver, for tests that build a bare &Gateway{}.
 type latencyStore struct {
-	// data declared before mu (fieldalignment, govet): a map header is
-	// fully pointer-shaped, while sync.Mutex is a plain int32+uint32 pair
-	// with no pointer at all — grouping the pointer-shaped field first
-	// keeps the GC's pointer-scan span as short as possible, the same
-	// convention Gateway and adminProviderView follow (llmgateway.go,
-	// admin.go).
+	// Fields before mu for fieldalignment.
 	data map[latencyKey]*latencyHistogram
 	mu   sync.Mutex
 }
 
-// newLatencyStore returns an empty, ready-to-use latencyStore.
+// newLatencyStore returns an empty store.
 func newLatencyStore() *latencyStore {
 	return &latencyStore{data: make(map[latencyKey]*latencyHistogram)}
 }
 
-// record accumulates sample into key's histogram, allocating a fresh
-// latencyHistogram the first time key is seen. Called at most twice per
-// completed upstream body — recordLatency below's own dual-write, once
-// for the always-on provider+streaming key and once more for the opt-in
-// provider+streaming+model key — nowhere near the hot per-Read path
-// watchdogBody.Read/Close themselves stay off (armLatency's and Read's
-// own doc comments, timeout.go, make that constraint explicit): this
-// lock is paid once per REQUEST, never once per chunk of a stream.
+// record adds one sample under key. It runs per request, never per stream
+// chunk.
 func (s *latencyStore) record(key latencyKey, sample latencySample) {
 	if s == nil {
 		return
@@ -1034,8 +686,7 @@ func (s *latencyStore) record(key latencyKey, sample latencySample) {
 	observeLatencyBucket(h.durationBuckets, &h.durationOverflow, &h.durationSum, &h.durationCount, sample.duration)
 }
 
-// latencySnapshot is one latencyKey's fully-copied histogram state, safe
-// to read after latencyStore.snapshot returns without holding its lock.
+// latencySnapshot is a copy of one key's histograms, safe without the lock.
 type latencySnapshot struct {
 	key              latencyKey
 	ttfbBuckets      []int64
@@ -1048,10 +699,7 @@ type latencySnapshot struct {
 	durationOverflow int64
 }
 
-// snapshot returns a fully-copied view of every latencyKey s currently
-// holds, safe to read without s's lock — writeLatencyMetrics and
-// buildAdminLatencyViews (admin.go) both read through this rather than
-// s.data directly.
+// snapshot copies every histogram under the lock.
 func (s *latencyStore) snapshot() []latencySnapshot {
 	if s == nil {
 		return nil
@@ -1075,19 +723,9 @@ func (s *latencyStore) snapshot() []latencySnapshot {
 	return out
 }
 
-// recordLatency accumulates sample into g.latency: always under
-// (provider, streaming) — the always-on dimension the task brief
-// requires — and additionally under (provider, streaming, model) when
-// both Config.Metrics.ModelLabel is enabled and model is known,
-// mirroring limiter.recordProviderAttempt's own dual-write rule (limits.
-// go) for the identical opt-in-cardinality reason.
-//
-// This is the ONLY write path into g.latency, and it is reached only
-// when a latencyRecorder was ever wired onto a request's context in the
-// first place — every withLatencyRecorder call site (routes_unified.go,
-// routes_media.go, routes_passthrough.go) gates that wiring on
-// metricsEnabled(g.cfg) — so a deployment with metrics disabled calls
-// this exactly zero times, and g.latency's map simply never grows.
+// recordLatency records under (provider, streaming), and also under the model
+// key with Metrics.ModelLabel. It is the only write path into g.latency and is
+// wired only when metrics are enabled.
 func (g *Gateway) recordLatency(provider, model string, sample latencySample) {
 	g.latency.record(latencyKey{provider: provider, streaming: sample.streaming}, sample)
 	if model != "" && g.cfg.Metrics != nil && g.cfg.Metrics.ModelLabel {
@@ -1134,43 +772,11 @@ func writeFirstOutputFamily(m *metricWriter, name string, snaps []latencySnapsho
 	}
 }
 
-// writeLatencyMetrics emits llmgateway_upstream_ttfb_seconds and
-// llmgateway_upstream_duration_seconds — this feature's own two
-// always-on histograms (provider+stream labels only) — plus, when
-// Config.Metrics.ModelLabel is on and at least one sample carries a
-// model, the opt-in llmgateway_upstream_model_ttfb_seconds and
-// llmgateway_upstream_model_duration_seconds (provider+stream+model
-// labels). These are DISTINCT metric names, not the same name emitted
-// twice under different label sets (M4 fix): recordLatency dual-writes
-// every sample into both the bare (provider, streaming) key and, when
-// ModelLabel is on, the (provider, streaming, model) key, so the two
-// snapshot groups below cover the identical underlying requests —
-// rendering both under one metric name would make sum()/
-// histogram_quantile() over that name double-count every request,
-// exactly like llmgateway_provider_model_attempts_total staying a
-// separate name from llmgateway_provider_attempts_total avoids for the
-// counter families above.
-//
-// Each family's own HELP/TYPE line is followed by ALL of that family's
-// samples before the next family starts (L7 fix: the exposition format
-// requires one metric's lines to form a single contiguous group) — the
-// four families here are written as four back-to-back blocks, never
-// interleaved.
-//
-// Absent entirely (no # HELP/TYPE lines even emitted) when g.latency has
-// recorded nothing yet — a fresh process, or a deployment with metrics
-// collection gated off at every wiring site — mirroring how a brand-new
-// histogram with zero observations would look on any real Prometheus
-// exporter too: no series until the first observation, not a family of
-// all-zero ones. The same applies independently to the model-labeled
-// pair: absent when ModelLabel is off, or on but no sample yet carries a
-// model.
-//
-// snaps is sorted (provider, then streaming, then model) purely for
-// deterministic output across repeated scrapes of identical underlying
-// state — Prometheus does not require sample ordering, but a stable
-// scrape body makes diffing two scrapes by eye meaningful, matching
-// writeRejectionMetrics' own sort.Slice above.
+// writeLatencyMetrics emits TTFB and duration histograms, plus separate
+// llmgateway_upstream_model_* names with ModelLabel. Separate names prevent
+// double counting, because every sample is in both key sets. Each family is
+// contiguous. A family without observations is absent. The sort only makes
+// output stable.
 func (g *Gateway) writeLatencyMetrics(m *metricWriter) {
 	snaps := g.latency.snapshot()
 	note := aggregationNoteLatency
@@ -1191,17 +797,13 @@ func (g *Gateway) writeLatencyMetrics(m *metricWriter) {
 			return a.provider < b.provider
 		}
 		if a.streaming != b.streaming {
-			return !a.streaming // "false" (non-streaming) sorts before "true"
+			return !a.streaming // false sorts first
 		}
 		return a.model < b.model
 	})
 
-	// base/withModel split (M4 fix): a snapshot with an empty key.model
-	// is the always-on (provider, streaming) write; a non-empty one is
-	// the opt-in (provider, streaming, model) write recordLatency also
-	// made for the SAME sample. Rendering each group under its own metric
-	// name, instead of both under the same one, is what stops the two
-	// from double-counting once aggregated.
+	// Keys without a model and with one go under different metric names (see
+	// above).
 	var base, withModel []latencySnapshot
 	for _, s := range snaps {
 		if s.key.model == "" {
@@ -1227,14 +829,8 @@ func (g *Gateway) writeLatencyMetrics(m *metricWriter) {
 		withModel, true)
 }
 
-// writeUpstreamLatencyFamily writes one pair of upstream-latency
-// histogram families (ttfb, then duration) for snaps, each family's
-// HELP/TYPE line followed immediately by all of its own samples (L7
-// fix) — ttfbName's block never interleaves with durationName's.
-// includeModel controls whether each sample's label set carries a
-// "model" label; snaps' own key.model is otherwise unused here since the
-// caller (writeLatencyMetrics) has already partitioned snaps into a
-// model-less and a model-carrying group before calling this twice.
+// writeUpstreamLatencyFamily writes the TTFB family and then the duration
+// family, each contiguous. includeModel adds the model label.
 func writeUpstreamLatencyFamily(m *metricWriter, ttfbName, ttfbHelp, durationName, durationHelp string, snaps []latencySnapshot, includeModel bool) {
 	labelsFor := func(s latencySnapshot) []metricLabel {
 		labels := []metricLabel{{"provider", s.key.provider}, {"stream", strconv.FormatBool(s.key.streaming)}}
@@ -1259,28 +855,12 @@ func writeUpstreamLatencyFamily(m *metricWriter, ttfbName, ttfbHelp, durationNam
 	}
 }
 
-// --- usage provenance (feat: expose token-accounting provenance) ---
-//
-// Token accounting has three provenances (usage.estimated's own doc
-// comment, limits.go), and before this section nothing on any read
-// surface distinguished them: REPORTED (the provider returned real
-// usage — the normal, accurate case), ESTIMATED (a non-streaming
-// response carried none, so prompt is substituted with
-// ceil(len(body)/4) and completion is billed as zero — runUnified's own
-// recording call site, routes_unified.go), and UNBILLED (a streaming
-// response carried none, so the request is counted but zero tokens are
-// billed). This section adds the metric surface only; billing itself is
-// unchanged — see runUnified's own doc comment at its recording call
-// site for the guarantee that no value recorded here ever feeds back
-// into what gets billed.
-//
-// ESTIMATED and UNBILLED are deliberately never merged into one "not
-// reported" signal: estimated substitutes an approximation (a nonzero
-// prompt count is still billed), unbilled charges nothing at all. A
-// provider silently ignoring stream_options.include_usage serves
-// completions entirely free against every configured budget, and that
-// is the one fact this feature exists to make visible — collapsing the
-// two would hide it again.
+// Usage provenance: REPORTED is real provider usage. ESTIMATED is a
+// non-streaming response without usage: prompt billed as ceil(len(body)/4),
+// completion as zero. UNBILLED is a stream without usage: counted, but no
+// tokens billed, so a provider that ignores stream_options.include_usage serves
+// free against every budget. Keep the two apart. These values never feed back
+// into billing.
 
 const (
 	provenanceReported  = "reported"
@@ -1288,51 +868,31 @@ const (
 	provenanceUnbilled  = "unbilled"
 )
 
-// provenanceKey identifies one (provider, provenance) series pair
-// provenanceStore accumulates under. provider is always one of this
-// deployment's configured provider names (config-bounded, never user
-// input, exactly like latencyKey.provider above), and provenance is
-// always one of the three package-level constants above — the total key
-// space is bounded by (configured providers) x 3, so no rotation/cap
-// logic is needed here, unlike rejectionCounter's own user/group-name
-// keys (limits.go), which ARE operator/end-user controlled and can churn
-// without bound.
+// provenanceKey is bounded by configured providers times 3, so it needs no cap.
 type provenanceKey struct {
 	provider   string
 	provenance string
 }
 
-// provenanceCounts is one provenanceKey's accumulated totals: requests
-// (how many accounted candidate outcomes were recorded under this
-// provenance) and tokens (their summed result.total() — the SAME number
-// runUnified already passed to accounting, never a second count),
-// answering the task brief's "what fraction of billed tokens came from
-// real reported usage" question directly: sum(tokens where provenance ==
-// reported) / sum(tokens across every provenance).
+// provenanceCounts holds the requests and the accounted tokens of one key.
 type provenanceCounts struct {
 	requests int64
 	tokens   int64
 }
 
-// provenanceStore is the Gateway's in-process, per-replica usage-
-// provenance accumulator — mirrors latencyStore's own shape and
-// nil-receiver-safe convention above for the identical reason: a Gateway
-// assembled directly as a bare &Gateway{} literal (bypassing newGateway,
-// as a few older tests do) degrades to "no provenance observed" rather
-// than a nil-pointer panic.
+// provenanceStore is the per-replica accumulator. A nil receiver is safe, as
+// for latencyStore.
 type provenanceStore struct {
 	data map[provenanceKey]*provenanceCounts
 	mu   sync.Mutex
 }
 
-// newProvenanceStore returns an empty, ready-to-use provenanceStore.
+// newProvenanceStore returns an empty store.
 func newProvenanceStore() *provenanceStore {
 	return &provenanceStore{data: make(map[provenanceKey]*provenanceCounts)}
 }
 
-// record accumulates one candidate outcome under (provider, provenance):
-// one request, plus tokens — allocating a fresh provenanceCounts the
-// first time key is seen.
+// record adds one request and its tokens.
 func (s *provenanceStore) record(provider, provenance string, tokens int64) {
 	if s == nil {
 		return
@@ -1349,18 +909,14 @@ func (s *provenanceStore) record(provider, provenance string, tokens int64) {
 	c.tokens += tokens
 }
 
-// provenanceSnapshot is one provenanceKey's fully-copied counts, safe to
-// read after provenanceStore.snapshot returns without holding its lock.
+// provenanceSnapshot is a copy of one key's counts.
 type provenanceSnapshot struct {
 	key      provenanceKey
 	requests int64
 	tokens   int64
 }
 
-// snapshot returns a fully-copied view of every provenanceKey s
-// currently holds, safe to read without s's lock — writeProvenanceMetrics
-// and buildAdminProvenanceViews (admin.go) both read through this rather
-// than s.data directly.
+// snapshot copies the counts under the lock.
 func (s *provenanceStore) snapshot() []provenanceSnapshot {
 	if s == nil {
 		return nil
@@ -1374,25 +930,14 @@ func (s *provenanceStore) snapshot() []provenanceSnapshot {
 	return out
 }
 
-// recordUsageProvenance accumulates one candidate outcome into
-// g.provenance — runUnified's (routes_unified.go) only write path into
-// it, reached only for a candidate whose own response actually completed
-// (callErr == nil), gated on metricsEnabled exactly like
-// withLatencyRecorder's own wiring (routes_unified.go): a deployment
-// with metrics off calls this exactly zero times.
+// recordUsageProvenance is called for a completed candidate response (callErr
+// == nil), only with metrics enabled.
 func (g *Gateway) recordUsageProvenance(provider, provenance string, tokens int64) {
 	g.provenance.record(provider, provenance, tokens)
 }
 
-// writeProvenanceMetrics emits llmgateway_usage_provenance_requests_total
-// and llmgateway_usage_provenance_tokens_total — this feature's own two
-// counter families. Absent entirely (no # HELP/TYPE lines emitted) when
-// g.provenance has recorded nothing yet, mirroring writeLatencyMetrics'
-// own "no series until the first observation" convention above.
-//
-// snaps is sorted (provider, then provenance) purely for a deterministic
-// scrape body across repeated scrapes of identical state, matching
-// writeLatencyMetrics' own reasoning.
+// writeProvenanceMetrics emits the request and token provenance counters;
+// absent until the first observation.
 func (g *Gateway) writeProvenanceMetrics(m *metricWriter) {
 	snaps := g.provenance.snapshot()
 	note := aggregationNotePerProcess
@@ -1415,11 +960,7 @@ func (g *Gateway) writeProvenanceMetrics(m *metricWriter) {
 		return a.provenance < b.provenance
 	})
 
-	// Each family below is its own complete pass over snaps (L7 fix):
-	// llmgateway_usage_provenance_requests_total's samples must not
-	// interleave with llmgateway_usage_provenance_tokens_total's — the
-	// exposition format requires one metric's lines to form a single
-	// contiguous group.
+	// One contiguous pass per family.
 	m.family("llmgateway_usage_provenance_requests_total", "counter",
 		"Total accounted candidate outcomes (a successful upstream response, callErr == nil, that reached usage accounting in runUnified, routes_unified.go), by provider and provenance. provenance is \"reported\" (the provider returned real usage), \"estimated\" (a non-streaming response carried none, so prompt was substituted with ceil(len(body)/4) and completion billed as zero — usage.estimated, limits.go), or \"unbilled\" (a streaming response carried none, so the request is counted but zero tokens are billed). This family only reports how an already-billed number was arrived at; it never changes what gets billed."+note)
 	for _, s := range snaps {
@@ -1435,15 +976,9 @@ func (g *Gateway) writeProvenanceMetrics(m *metricWriter) {
 	}
 }
 
-// writeRejectionMetrics emits llmgateway_rate_limit_rejections_total from
-// limiter.rejections (limits.go) — the one metric family in this file
-// with no existing counterStore-backed accounting to read: checkAndCount
-// increments/reads req:min/req:day for EVERY admission attempt regardless
-// of outcome, so "how many were actually rejected" is not otherwise
-// derivable without a second, redundant read against the store. See
-// limiter.rejections' own doc comment for why this is a cheap, in-process
-// -only, per-process-lifetime counter rather than a new windowed
-// counterStore key.
+// writeRejectionMetrics emits the rejection counter from limiter.rejections:
+// the req counters count every attempt, so rejections cannot be derived from
+// them. With a fleet store, it writes the fleet counts.
 func (g *Gateway) writeRejectionMetrics(m *metricWriter) {
 	if g.fleetStore() {
 		g.writeFleetRejectionMetrics(m)
@@ -1468,25 +1003,9 @@ func (g *Gateway) writeRejectionMetrics(m *metricWriter) {
 	}
 }
 
-// writeStoreHealthMetrics emits llmgateway_limit_store_up (item 7,
-// adversarial verification 2026-08-23): every store-backed family above
-// simply goes silent for the scopes it cannot read during an outage
-// (writeUsageMetrics/writeProviderMetrics's own storeDown skip) — the
-// honest choice for THOSE families (see their own doc comments), but it
-// means a store outage has NO signal of its own on this endpoint: with
-// failOpen false and a store flapping faster than the fail latch
-// (storeDownLatchFor, limits.go), every store-backed family can simply
-// be ABSENT, scrape after scrape, with nothing on /metrics itself
-// saying why — an operator needs live traffic AND a fail-closed config
-// to even notice. This gauge exists to be the "why are my other
-// families missing" signal on its own, independent of traffic volume or
-// failOpen.
-//
-// Absent entirely when no limit store is configured at all (a fallback-
-// only deployment, limiter.redisStatus' own "configured" return) —
-// there is no store health to report there; the fallback is always
-// "up" by definition, a trivial, uninteresting reading not worth a
-// series.
+// writeStoreHealthMetrics emits llmgateway_limit_store_up. During an outage the
+// store-backed series are just absent; this gauge says why, without traffic.
+// Absent when no store is configured.
 func (g *Gateway) writeStoreHealthMetrics(m *metricWriter) {
 	configured, _, _ := g.limiter.redisStatus()
 	if !configured {
@@ -1501,7 +1020,8 @@ func (g *Gateway) writeStoreHealthMetrics(m *metricWriter) {
 	m.sampleInt("llmgateway_limit_store_up", nil, up)
 }
 
-// writeStoreFailureMetrics emits the limit-store failure counters, only when a store is configured.
+// writeStoreFailureMetrics emits the store failure counters when a store is
+// configured.
 func (g *Gateway) writeStoreFailureMetrics(m *metricWriter) {
 	if configured, _, _ := g.limiter.redisStatus(); !configured || !stateMetricsEnabled(g.cfg) {
 		return
@@ -1517,7 +1037,8 @@ func (g *Gateway) writeStoreFailureMetrics(m *metricWriter) {
 	m.sampleInt("llmgateway_limit_store_errors_total", []metricLabel{{"op", storeOpIncrGet}}, c.incrGet)
 }
 
-// writeRouterOutcomeMetrics emits the router outcome counter; absent until the first observation.
+// writeRouterOutcomeMetrics emits the router outcome counter; absent until the
+// first observation.
 func (g *Gateway) writeRouterOutcomeMetrics(m *metricWriter) {
 	if !stateMetricsEnabled(g.cfg) {
 		return
@@ -1559,15 +1080,9 @@ func (g *Gateway) writeRouterOutcomeMetrics(m *metricWriter) {
 	}
 }
 
-// pruneRejectionsAfterReload evicts every "user"-kind rejection scope
-// (limiter.pruneRejections, limits.go) whose name is no longer among
-// g.auth's currently active users — ServeHTTP's own call site
-// (llmgateway.go), gated on authStore.maybeReload just having performed
-// a REAL file-sourced reload, never run unconditionally (see
-// maybeReload's own doc comment, users_file.go, for why). Without this,
-// a user removed from a hot-reloaded users file would keep exporting
-// llmgateway_rate_limit_rejections_total for the rest of the process's
-// life (review fix, adversarial verification 2026-08-23).
+// pruneRejectionsAfterReload drops rejection counts of users that a users-file
+// reload removed, so their series stop. ServeHTTP calls it only after a real
+// reload (maybeReload).
 func (g *Gateway) pruneRejectionsAfterReload() {
 	userSummaries, _ := g.auth.snapshot()
 	keep := make(map[string]bool, len(userSummaries))
