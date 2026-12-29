@@ -457,9 +457,9 @@ type authStore struct {
 	reloadMu        sync.Mutex
 }
 
-// newAuthStore builds an authStore from cfg's groups and inline users. It
-// errors if a user references an unknown group, if a user's resolved API
-// key is empty, or if two users resolve to the same API key.
+// newAuthStore builds an authStore from cfg's groups and inline users. An
+// invalid group or user is an error, for example an unknown group, an empty API
+// key or a duplicate API key.
 func newAuthStore(cfg *Config) (*authStore, error) {
 	a := &authStore{
 		groups:   make(map[string]*group, len(cfg.Groups)),

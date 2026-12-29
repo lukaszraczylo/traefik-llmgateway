@@ -1220,7 +1220,7 @@ type aliasTargetError struct {
 	alias, target string
 }
 
-// Error names both the alias and its unresolved target, per spec §5.
+// Error names both the alias and its unresolved target.
 func (e *aliasTargetError) Error() string {
 	return fmt.Sprintf("llmgateway: alias %q targets %q, which is not a known model", e.alias, e.target)
 }

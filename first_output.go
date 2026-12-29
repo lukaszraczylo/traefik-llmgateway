@@ -176,7 +176,7 @@ type holdWriter struct {
 	hdr http.Header
 	// base is what hdr started as, so that release applies only the adapter's own changes.
 	base http.Header
-	// onCommit runs when the adapter commits, where the response used to start.
+	// onCommit runs when the adapter commits.
 	onCommit func()
 	// snap is hdr at the adapter's WriteHeader or first Write; nil before that.
 	snap    http.Header

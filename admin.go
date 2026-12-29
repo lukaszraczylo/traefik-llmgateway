@@ -315,10 +315,7 @@ func textRenderings(s string) []string {
 	return out
 }
 
-// adminProviderView is one provider in GET /admin/api/overview. API keys (also
-// digests), the redis password and users file contents are never exposed;
-// baseUrl passes sanitizeBaseURL. adminUpstreamErrorView is one tolerated
-// modelBaseUrls discovery failure.
+// adminUpstreamErrorView is one tolerated modelBaseUrls discovery failure.
 type adminUpstreamErrorView struct {
 	Upstream string `json:"upstream"`
 	Error    string `json:"error"`
@@ -338,6 +335,9 @@ func adminUpstreamErrors(fails []upstreamFailure, rawBaseURL string) []adminUpst
 	return out
 }
 
+// adminProviderView is one provider in GET /admin/api/overview. API keys (also
+// digests), the redis password and users file contents are never exposed;
+// baseUrl passes sanitizeBaseURL.
 type adminProviderView struct {
 	LastRefresh time.Time `json:"lastRefresh"`
 	// OpenUntil is when the open breaker allows a half-open probe; zero when
@@ -818,9 +818,6 @@ func usageEntryView(su scopeUsage, limits *LimitsConfig) adminUsageEntryView {
 	}
 }
 
-// buildAdminUsage reads all users, groups and the total scope, limited or not.
-// They form one slice, so it splits back at the same points.
-//
 // adminUsageChunkScopes bounds one storeGetMulti round trip: the Redis
 // connection is shared and mutex-guarded (respClient), so checkAndCount waits
 // behind a large pipeline. 123 scopes * usageKeysPerScope (13) = 1,599 keys,
@@ -843,6 +840,8 @@ func (g *Gateway) chunkedCurrentUsage(scopes []limitScope) []scopeUsage {
 	return out
 }
 
+// buildAdminUsage reads all users, groups and the total scope, limited or not.
+// They form one slice, so it splits back at the same points.
 func (g *Gateway) buildAdminUsage() adminUsageResponse {
 	userSummaries, groupSummaries := g.auth.snapshot()
 
@@ -1327,10 +1326,6 @@ func adminUsageModelFree(canonical, bare string, overrides map[string]*ModelPric
 	return known && price.InputPerM == 0 && price.OutputPerM == 0
 }
 
-// serveAdminUsageModelsDetail handles detail=1; all parameters are validated. A
-// model stays when any of the four metrics is non-zero, so free traffic shows
-// in a cost ranking. Sort: value desc, requests desc, id asc.
-//
 // monthRangeToDayBuckets converts a month span and offset into the day span and
 // offset of the same calendar range, for counters without month buckets (r402,
 // chit, csave). The span is capped at the day retention
@@ -1410,6 +1405,9 @@ func dropZeroModels(ids []string, totals [][]int64) ([]string, [][]int64) {
 	return keptIDs, kept
 }
 
+// serveAdminUsageModelsDetail handles detail=1; all parameters are validated. A
+// model stays when any of the four metrics is non-zero, so free traffic shows
+// in a cost ranking. Sort: value desc, requests desc, id asc.
 func (g *Gateway) serveAdminUsageModelsDetail(sw *statusTrackingWriter, ids []string, metric, window string, span, offset, limit int) {
 	now := g.limiter.now()
 	metrics := usageModelsDetailMetrics()
