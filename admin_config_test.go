@@ -75,10 +75,8 @@ func TestAdminConfig_Shape(t *testing.T) {
 
 func TestRedactConfig_LiteralAndIndirectSecrets(t *testing.T) {
 	t.Parallel()
-	// Every string below is a synthetic test fixture, not a real
-	// credential; this test exists specifically to assert none of them
-	// survive redactConfig. The userinfo URL is built via net/url rather
-	// than written as one literal, so secret scanners do not flag it.
+	// Synthetic secrets that redactConfig must remove. The userinfo URL is built with net/url so
+	// secret scanners do not flag it.
 	credentialBaseURL := (&url.URL{Scheme: "https", User: url.UserPassword("token", "s3cr3t"), Host: "openai.invalid"}).String()
 	cfg := &Config{
 		Providers: map[string]*ProviderConfig{
@@ -182,8 +180,6 @@ func TestRedactConfig_APIKeysAndTargetHeaders(t *testing.T) {
 	}
 }
 
-// TestRedactSecretString_Table pins redactSecretString's three cases
-// directly, independent of the full Config walk above.
 func TestRedactSecretString_Table(t *testing.T) {
 	t.Parallel()
 	cases := []struct{ in, want string }{
@@ -200,9 +196,8 @@ func TestRedactSecretString_Table(t *testing.T) {
 	}
 }
 
-// TestSanitizeBaseURL_ParseFailure_NeverLeaksRawValue: url.Parse fails on some real URLs (an unescaped '/' in
-// the password, a bad '%' escape), so the failure path must return the placeholder, never the raw value with
-// its credential.
+// url.Parse fails on some real URLs (an unescaped "/" in the password, a bad "%" escape), so that path
+// must return the placeholder, never the raw value.
 func TestSanitizeBaseURL_ParseFailure_NeverLeaksRawValue(t *testing.T) {
 	t.Parallel()
 	cases := []struct {
@@ -225,12 +220,7 @@ func TestSanitizeBaseURL_ParseFailure_NeverLeaksRawValue(t *testing.T) {
 	}
 }
 
-// TestAdminConfigAndOverview_UnparseableBaseURL_NeverLeaksCredentials
-// drives P5's two vectors through the real HTTP surface: GET
-// /admin/api/config (redactConfig -> sanitizeBaseURL) and GET
-// /admin/api/overview (buildAdminOverview's own provider view) both used
-// to echo the embedded credential verbatim whenever a provider's baseUrl
-// failed to parse.
+// The same through GET /admin/api/config and /admin/api/overview.
 func TestAdminConfigAndOverview_UnparseableBaseURL_NeverLeaksCredentials(t *testing.T) {
 	t.Parallel()
 	cfg := newAdminTestConfig()
@@ -253,15 +243,10 @@ func TestAdminConfigAndOverview_UnparseableBaseURL_NeverLeaksCredentials(t *test
 	}
 }
 
-// --- fuzz: no random literal secret ever survives redaction ---
+// --- fuzz: no random literal secret survives redaction ---
 
-// TestRedactConfig_FuzzNoLiteralSecretSurvives generates many random
-// "secret" strings (varying length, charset, and shape — including some
-// that happen to start with substrings resembling "env"/"file" without
-// the ":" prefix redactSecretString actually checks for) and asserts each
-// literal one is fully absent from the redacted, re-marshaled output —
-// the property the task explicitly calls for ("Config redaction must be
-// fuzz-tested so no literal secret ever appears").
+// Random secrets, some starting like "env" or "file" without the colon, must be absent from the
+// redacted JSON.
 func TestRedactConfig_FuzzNoLiteralSecretSurvives(t *testing.T) {
 	t.Parallel()
 	rng := rand.New(rand.NewSource(20260923)) // #nosec G404 -- deterministic test-fixture generator, not security-sensitive
@@ -270,13 +255,8 @@ func TestRedactConfig_FuzzNoLiteralSecretSurvives(t *testing.T) {
 	for i := 0; i < iterations; i++ {
 		secret := randomSecretLikeString(rng)
 		cfg := &Config{
-			// BaseURL/URL userinfo redaction (sanitizeBaseURL) is covered
-			// separately by TestRedactConfig_LiteralAndIndirectSecrets — this
-			// fuzz loop targets apiKey/password specifically, the fields
-			// redactSecretString's literal/env/file rule directly governs, so
-			// a fuzzed secret containing URL-structural characters (":", "/")
-			// can never produce a false failure from URL re-parsing instead of
-			// from redaction itself.
+			// Only apiKey and password are fuzzed, so URL characters in a secret cannot cause a false
+			// failure through URL parsing.
 			Providers: map[string]*ProviderConfig{"p": {Type: "openai", APIKey: secret}},
 			Redis:     &RedisConfig{Address: "redis:6379", Password: secret},
 			Users: &UsersConfig{Inline: []*UserConfig{
@@ -289,16 +269,8 @@ func TestRedactConfig_FuzzNoLiteralSecretSurvives(t *testing.T) {
 			t.Fatalf("iteration %d: redactConfig: %v", i, err)
 		}
 
-		// Checked field-by-field, not as a whole-body substring search:
-		// a short random secret (e.g. "u") can coincidentally collide with
-		// an unrelated STRUCTURAL literal already in the config (a user
-		// name, a group name, a provider key) that legitimately survives
-		// redaction — a substring search over the whole marshaled body
-		// would then false-positive on that collision instead of on an
-		// actual secret leak. Reading the exact redacted field back is
-		// both more precise and a stronger assertion: the field's value
-		// must equal secret's indirection form exactly, not merely "not
-		// contain the raw secret somewhere in the JSON".
+		// Check the redacted field itself: a short random secret can occur in an unrelated name, so a
+		// body-wide search gives false failures.
 		providers, _ := redacted["providers"].(map[string]any)
 		p, _ := providers["p"].(map[string]any)
 		redis, _ := redacted["redis"].(map[string]any)
@@ -324,11 +296,8 @@ func TestRedactConfig_FuzzNoLiteralSecretSurvives(t *testing.T) {
 			t.Fatalf("iteration %d: secret %q -> users.inline[0].apiKey = %q, want %q", i, secret, got, wantVal)
 		}
 
-		// Belt-and-braces: the raw secret bytes must never appear ANYWHERE
-		// in the re-marshaled JSON either, unless it's short enough to
-		// plausibly collide with an unrelated structural literal (name,
-		// group, provider key) — only enforced for a long-enough secret,
-		// where a coincidental collision is astronomically unlikely.
+		// Search the whole body only for secrets of 8 characters or more, where a chance match is
+		// unlikely.
 		if !isIndirect && len(secret) >= 8 {
 			raw, err := json.Marshal(redacted)
 			if err != nil {
@@ -341,13 +310,8 @@ func TestRedactConfig_FuzzNoLiteralSecretSurvives(t *testing.T) {
 	}
 }
 
-// randomSecretLikeString generates a pseudo-random string a fuzz
-// iteration treats as a secret: length 0..63, drawn from a charset wide
-// enough to include characters a real API key/password/URL-userinfo
-// value might carry (alnum plus a handful of URL/shell-adjacent
-// punctuation), occasionally producing an "env:"/"file:"-prefixed value
-// on purpose so both code paths (kept verbatim vs. redacted) get
-// exercised across the run.
+// randomSecretLikeString returns 0 to 63 characters with URL punctuation, sometimes with an "env:" or
+// "file:" prefix.
 func randomSecretLikeString(rng *rand.Rand) string {
 	const charset = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-_./:+="
 	n := rng.Intn(64)

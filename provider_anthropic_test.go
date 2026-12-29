@@ -13,11 +13,6 @@ import (
 	"testing"
 )
 
-// TestAnthropicAdapter_ChatCompletion_NonStreaming proves the adapter
-// translates an OpenAI-shaped request to Anthropic's wire format, sends
-// the required x-api-key/anthropic-version headers, and translates the
-// Anthropic response back to an OpenAI-shaped chat.completion body on the
-// wire, with usage extracted from Anthropic's input_tokens/output_tokens.
 func TestAnthropicAdapter_ChatCompletion_NonStreaming(t *testing.T) {
 	const anthResp = `{"id":"msg_01ABC","type":"message","role":"assistant","content":[{"type":"text","text":"hi there"}],"model":"claude-opus-5","stop_reason":"end_turn","usage":{"input_tokens":10,"output_tokens":4}}`
 
@@ -96,9 +91,7 @@ func TestAnthropicAdapter_ChatCompletion_NonStreaming(t *testing.T) {
 	}
 }
 
-// anthropicStreamFrames are the raw SSE events a fake streaming upstream
-// emits for the tests below: a message_start, one text delta, and a
-// message_delta/message_stop pair.
+// anthropicStreamFrames are the SSE events of the fake streaming upstream.
 var anthropicStreamFrames = []struct {
 	event string
 	data  string
@@ -111,12 +104,7 @@ var anthropicStreamFrames = []struct {
 	{"message_stop", `{"type":"message_stop"}`},
 }
 
-// TestAnthropicAdapter_ChatCompletion_Streaming proves the adapter
-// forwards a streaming Anthropic response as OpenAI-shaped SSE chunks on
-// the wire, flushing per event, terminated by "[DONE]" once the upstream
-// stream ends (ruling (b): message_stop carries no output of its own —
-// the adapter writes "[DONE]" after readSSE returns, not because of any
-// particular event).
+// The adapter writes "[DONE]" after readSSE returns: message_stop has no output of its own.
 func TestAnthropicAdapter_ChatCompletion_Streaming(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
@@ -157,9 +145,8 @@ func TestAnthropicAdapter_ChatCompletion_Streaming(t *testing.T) {
 		t.Errorf("Content-Type = %q, want text/event-stream", got)
 	}
 
-	// 4 chunks are expected on the wire: role, content delta, finish — the
-	// content_block_start/stop and message_stop events produce nothing —
-	// plus the terminal [DONE].
+	// Role, content delta, finish and [DONE]. content_block_start, content_block_stop and message_stop
+	// give nothing.
 	wantSubstrings := []string{
 		`"delta":{"role":"assistant"}`,
 		`"delta":{"content":"Hi!"}`,
@@ -171,22 +158,14 @@ func TestAnthropicAdapter_ChatCompletion_Streaming(t *testing.T) {
 			t.Errorf("streamed body missing %q; got:\n%s", want, body)
 		}
 	}
-	// 3 events translate to a chunk (message_start, the text delta,
-	// message_delta) — content_block_start/stop produce nothing — plus one
-	// more flush for the terminal [DONE]: 4 flushes, one per writeData/
-	// writeDone call, proving the adapter flushes per event rather than
-	// buffering the whole stream.
+	// Three events give a chunk, plus one flush for [DONE], so the adapter flushes per event.
 	const wantFlushes = 4
 	if rec.flushed < wantFlushes {
 		t.Errorf("flushed = %d, want >= %d", rec.flushed, wantFlushes)
 	}
 }
 
-// sseDataChunks splits an SSE response body into its individual "data:
-// ..." payloads, in wire order, stripping the "data: " prefix — a small
-// shared parser for the M1 tests below, since forwardStream's per-event
-// framing (sseWriter.writeData, sse.go) always separates events with a
-// blank line.
+// sseDataChunks returns the "data: " payloads of an SSE body in order.
 func sseDataChunks(t *testing.T, body string) []string {
 	t.Helper()
 	var out []string
@@ -204,14 +183,8 @@ func sseDataChunks(t *testing.T, body string) []string {
 	return out
 }
 
-// TestAnthropicAdapter_ChatCompletion_Streaming_IncludeUsage_EmitsFinalUsageChunk
-// is the M1 regression test: a client that sets
-// stream_options.include_usage on a request routed to an anthropic-type
-// provider must still get a final usage-only chunk on the wire, exactly
-// as an OpenAI-type provider's own forwardStream relays from a real
-// upstream usage chunk (provider_openai.go) — Anthropic has no such
-// upstream chunk, so the adapter must synthesize one from the usage it
-// already accumulated translating message_start/message_delta.
+// Anthropic sends no usage chunk, so with stream_options.include_usage the adapter must synthesize
+// one.
 func TestAnthropicAdapter_ChatCompletion_Streaming_IncludeUsage_EmitsFinalUsageChunk(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
@@ -277,10 +250,7 @@ func TestAnthropicAdapter_ChatCompletion_Streaming_IncludeUsage_EmitsFinalUsageC
 	}
 }
 
-// TestAnthropicAdapter_ChatCompletion_Streaming_NoIncludeUsage_NoFinalUsageChunk
-// proves the M1 fix is opt-in: a client that never sets
-// stream_options.include_usage gets the stream unchanged from before the
-// fix — no extra usage-only chunk on the wire.
+// Without include_usage no usage chunk is added.
 func TestAnthropicAdapter_ChatCompletion_Streaming_NoIncludeUsage_NoFinalUsageChunk(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
@@ -318,8 +288,7 @@ func TestAnthropicAdapter_ChatCompletion_Streaming_NoIncludeUsage_NoFinalUsageCh
 	}
 }
 
-// TestAnthropicAdapter_ChatCompletion_Streaming_CaseInsensitiveContentType: the SSE gate ignores Content-Type
-// case. Only the streaming path extracts usage and writes a lowercase "text/event-stream".
+// The SSE gate ignores Content-Type case. Only the streaming path extracts usage.
 func TestAnthropicAdapter_ChatCompletion_Streaming_CaseInsensitiveContentType(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "Text/Event-Stream; charset=utf-8")
@@ -358,9 +327,7 @@ func TestAnthropicAdapter_ChatCompletion_Streaming_CaseInsensitiveContentType(t 
 	}
 }
 
-// TestAnthropicAdapter_ChatCompletion_Upstream429 proves a non-2xx
-// upstream response returns a *providerHTTPError with nothing written to
-// the client, mirroring the openai-type adapter's contract.
+// A non-2xx gives a *providerHTTPError and nothing is written to the client.
 func TestAnthropicAdapter_ChatCompletion_Upstream429(t *testing.T) {
 	const errBody = `{"type":"error","error":{"type":"rate_limit_error","message":"rate limited"}}`
 
@@ -396,10 +363,7 @@ func TestAnthropicAdapter_ChatCompletion_Upstream429(t *testing.T) {
 	}
 }
 
-// TestAnthropicAdapter_ChatCompletion_TranslateErrorSkipsUpstream proves a
-// request field anthropicRequestFromOpenAI rejects (n>1, here) never
-// reaches the upstream at all — the adapter returns the *translateError
-// before making any HTTP request.
+// A rejected field (n>1 here) returns before any upstream request.
 func TestAnthropicAdapter_ChatCompletion_TranslateErrorSkipsUpstream(t *testing.T) {
 	called := false
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -428,8 +392,6 @@ func TestAnthropicAdapter_ChatCompletion_TranslateErrorSkipsUpstream(t *testing.
 	}
 }
 
-// TestAnthropicAdapter_ListModels proves listModels parses Anthropic's
-// "data": [{"id": ...}] Models API response into a flat slice of ids.
 func TestAnthropicAdapter_ListModels(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/v1/models" {
@@ -461,10 +423,7 @@ func TestAnthropicAdapter_ListModels(t *testing.T) {
 	}
 }
 
-// TestAnthropicAdapter_ListModels_FollowsPagination is the M7 regression
-// test: has_more:true plus a last_id must make listModels fetch a second
-// page via ?after_id=<last_id> and return the union of both pages, not
-// just the first page's 20 (Anthropic's own default page size).
+// has_more with last_id must fetch the next page through ?after_id.
 func TestAnthropicAdapter_ListModels_FollowsPagination(t *testing.T) {
 	var gotAfterIDs, gotLimits []string
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -500,8 +459,8 @@ func TestAnthropicAdapter_ListModels_FollowsPagination(t *testing.T) {
 	if len(gotAfterIDs) != 2 || gotAfterIDs[0] != "" || gotAfterIDs[1] != "claude-sonnet-5" {
 		t.Errorf("after_id sequence = %#v, want [\"\", \"claude-sonnet-5\"] (first page unqualified, second page's after_id = first page's last_id)", gotAfterIDs)
 	}
-	// Every page asks for Anthropic's maximum page size, so a real catalog
-	// arrives in one request inside warmFillTimeout.
+	// Every page asks for the maximum size, so a real catalog arrives in one request inside
+	// warmFillTimeout.
 	for i, l := range gotLimits {
 		if l != "1000" {
 			t.Errorf("page %d limit = %q, want \"1000\"", i, l)
@@ -509,12 +468,7 @@ func TestAnthropicAdapter_ListModels_FollowsPagination(t *testing.T) {
 	}
 }
 
-// TestAnthropicAdapter_ListModels_PageCapStopsRunawayPagination proves
-// the M7 fix's other half: an upstream that always reports has_more:true
-// with an ever-advancing last_id does not page forever — listModels
-// stops after anthropicListModelsPageCap requests and returns
-// successfully with whatever it accumulated, rather than looping until
-// context cancellation or exhausting memory.
+// An upstream that always says has_more stops at anthropicListModelsPageCap and returns what it has.
 func TestAnthropicAdapter_ListModels_PageCapStopsRunawayPagination(t *testing.T) {
 	var requests int
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -584,7 +538,6 @@ func newBetaCacheFixture(t *testing.T, strip bool) *betaCacheFixture {
 	return f
 }
 
-// send posts the fixed messages body with the given beta header values and returns X-Llmgw-Cache.
 func (f *betaCacheFixture) send(t *testing.T, betas ...string) string {
 	t.Helper()
 	body := map[string]any{"model": "claude-test", "max_tokens": 10, "messages": []any{map[string]any{"role": "user", "content": "hello"}}}

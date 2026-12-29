@@ -11,14 +11,8 @@ import (
 	"time"
 )
 
-// delayedReadCloser is a minimal io.ReadCloser test double for
-// watchdogBody's own latency unit tests below: its FIRST Read call
-// sleeps firstReadDelay before delivering one byte; its SECOND sleeps
-// afterFirstRead before returning io.EOF; every call after that is a
-// no-op io.EOF. This lets a test control exactly how much wall-clock
-// time falls BEFORE the first successful read (what TTFB must measure)
-// versus AFTER it (what must count toward duration but never toward
-// TTFB) without a real network connection.
+// delayedReadCloser sleeps firstReadDelay before its one byte and afterFirstRead before EOF, so a test
+// controls the time before and after the first read.
 type delayedReadCloser struct {
 	firstReadDelay time.Duration
 	afterFirstRead time.Duration
@@ -40,25 +34,8 @@ func (d *delayedReadCloser) Read(p []byte) (int, error) {
 
 func (d *delayedReadCloser) Close() error { return nil }
 
-// TestChatCompletion_NonStreaming_SmallBufferedBody_HasTTFB proves TTFB
-// is still captured when the underlying reader combines its final data
-// with io.EOF in ONE Read call — io.Reader's own contract explicitly
-// permits this ("an instance ... may return either err == EOF or err ==
-// nil"), and Go's real net/http body reader does exactly this for a
-// small, fully-buffered response: measured directly against this test's
-// own httptest server, a ~200-byte JSON completion arrives as a single
-// Read call reporting (n=200, err=io.EOF) together, not as a data call
-// followed by a separate EOF call. This is the common case for a
-// typical, fully-buffered non-streaming completion — most real traffic
-// — so getting it wrong here means hasTTFB is false for most requests,
-// not an edge case.
-//
-// MUTATION VERIFIED: moving the TTFB-capture block (timeout.go's Read)
-// back inside the `if err != nil { ... return ... }` branch's implicit
-// else (i.e., gating it on err == nil, matching the pre-fix shape) made
-// this test fail — samples[0].hasTTFB read false, since this test's own
-// server response arrives in one combined (n>0, io.EOF) call. Reverted
-// before committing.
+// net/http can return a small buffered body as one Read with both data and io.EOF, which is the common
+// non-streaming case. TTFB must still be captured.
 func TestChatCompletion_NonStreaming_SmallBufferedBody_HasTTFB(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "application/json")
@@ -101,22 +78,7 @@ func TestChatCompletion_NonStreaming_SmallBufferedBody_HasTTFB(t *testing.T) {
 	}
 }
 
-// TestWatchdogBody_ArmLatency_TTFBAtFirstRead_NotConstructionOrClose
-// proves the task brief's core timing requirement directly, at the
-// watchdogBody level: TTFB is captured strictly at the moment of the
-// FIRST successful (n>0) Read, never at armLatency's own construction-
-// time "start" and never re-derived at Close. firstReadDelay elapses
-// BEFORE the first Read returns; afterFirstRead elapses AFTER it,
-// before Close. A correct capture reports ttfb in
-// [firstReadDelay, firstReadDelay+afterFirstRead) and duration >=
-// firstReadDelay+afterFirstRead.
-//
-// MUTATION VERIFIED: changing Close (timeout.go) to unconditionally set
-// `sample.ttfb = time.Since(wb.latencyStart); sample.hasTTFB = true`
-// (ignoring the Read-captured wb.ttfb/ttfbRecorded entirely) made this
-// test fail: got.ttfb read ~180ms (firstReadDelay+afterFirstRead, i.e.
-// Close time), failing the "< firstReadDelay+afterFirstRead" assertion
-// below. Reverted before committing.
+// TTFB is taken at the first Read with data, not at armLatency or at Close.
 func TestWatchdogBody_ArmLatency_TTFBAtFirstRead_NotConstructionOrClose(t *testing.T) {
 	const (
 		firstReadDelay = 60 * time.Millisecond
@@ -164,26 +126,11 @@ func TestWatchdogBody_ArmLatency_TTFBAtFirstRead_NotConstructionOrClose(t *testi
 	}
 }
 
-// TestWatchdogBody_ArmLatency_NeverArmed_NoSampleEmitted proves the
-// "no measurable hot-path cost, nothing collected" contract for a
-// watchdogBody that is never armed at all (the disabled-metrics path,
-// end to end: upstreamBytes/proxyUpstream only call armLatency when a
-// non-nil latencyRecorder was actually looked up from context) — Read
-// and Close must both behave exactly as they did before this feature
-// existed, and nothing resembling a latencySample must ever be built or
-// reported.
-//
-// MUTATION VERIFIED: changing Close (timeout.go) to call wb.onLatency
-// unconditionally (dropping the `wb.onLatency != nil` guard) made this
-// test panic with a nil-function-call ("runtime error: invalid memory
-// address or nil pointer dereference"), which go test reports as a
-// failure — confirming the guard is what this test actually exercises.
-// Reverted before committing.
+// An unarmed watchdogBody (metrics off) reads and closes without building a latencySample.
 func TestWatchdogBody_ArmLatency_NeverArmed_NoSampleEmitted(t *testing.T) {
 	rc := &delayedReadCloser{firstReadDelay: time.Millisecond, afterFirstRead: time.Millisecond}
 	_, cancel := context.WithCancel(context.Background())
 	wb := newWatchdogBody(rc, cancel, 5*time.Second, "p1", nil)
-	// armLatency deliberately never called.
 
 	buf := make([]byte, 16)
 	if _, err := wb.Read(buf); err != nil {
@@ -200,21 +147,7 @@ func TestWatchdogBody_ArmLatency_NeverArmed_NoSampleEmitted(t *testing.T) {
 	}
 }
 
-// TestChatCompletion_Stream_LongSteadyStream_ReportsSmallTTFBLargeDuration
-// is the end-to-end proof for the exact case this whole feature exists
-// to distinguish (task brief, "The signal, and the trap"): a stream
-// whose total wall-clock duration is large, but whose FIRST chunk
-// arrives quickly and every later chunk keeps the connection making
-// progress, must report a SMALL time-to-first-byte and a LARGE total
-// duration — never a duration that collapses to roughly the same value
-// as TTFB (which is what a non-streaming, fully-buffered response looks
-// like instead).
-//
-// MUTATION VERIFIED: deleting the `if n > 0 && wb.onLatency != nil && ...
-// { ... }` TTFB-capture block from watchdogBody.Read (timeout.go)
-// entirely made this test fail: ttfbRecorded never flips, hasTTFB stays
-// false on every sample, and the `!s.hasTTFB` assertion below fails
-// immediately. Reverted before committing.
+// A steady stream with a fast first chunk must report a small TTFB and a large duration.
 func TestChatCompletion_Stream_LongSteadyStream_ReportsSmallTTFBLargeDuration(t *testing.T) {
 	const (
 		chunkGap  = 40 * time.Millisecond
@@ -273,24 +206,9 @@ func TestChatCompletion_Stream_LongSteadyStream_ReportsSmallTTFBLargeDuration(t 
 	}
 }
 
-// TestProxyUpstream_Latency_ArmedFromContext_StreamingDerivedFromContentType
-// proves proxyUpstream (routes_passthrough.go, native passthrough's
-// shared core) wires latency the same way upstreamBytes (providers.go)
-// does: armed with whatever latencyRecorder its caller's request context
-// carries, with streaming derived from the upstream response's own
-// Content-Type — not from anything passthrough itself would have no way
-// to know (it forwards an opaque body, never decoding a "stream"
-// request field the way an adapter's chatCompletion does). The
-// recorder is injected directly onto the request's context here (cfg.
-// Metrics is left unset, so handlePassthrough's own metricsEnabled-
-// gated wiring never runs and never overwrites it) — this test is about
-// proxyUpstream's OWN arming/derivation logic, not about the
-// metricsEnabled gate itself (covered separately).
-//
-// MUTATION VERIFIED: removing the `if latRec != nil { wb.armLatency(...)
-// }` block from proxyUpstream (routes_passthrough.go) made this test
-// fail — the spy recorder was never invoked, so `len(samples) != 1`
-// failed with 0. Reverted before committing.
+// proxyUpstream arms latency from the context recorder and derives streaming from the response
+// Content-Type, because passthrough never decodes the request. cfg.Metrics is unset, so the handler
+// does not replace the injected recorder.
 func TestProxyUpstream_Latency_ArmedFromContext_StreamingDerivedFromContentType(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Content-Type", "text/event-stream")
