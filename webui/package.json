@@ -14,7 +14,7 @@
   "dependencies": {
     "@fortawesome/free-brands-svg-icons": "^7.3.1",
     "@fortawesome/free-solid-svg-icons": "^7.3.1",
-    "@perfect-design/ui": "https://github.com/lukaszraczylo/perfect-design/releases/download/v0.4.0/perfect-design-ui-0.4.0.tgz",
+    "@perfect-design/ui": "https://github.com/lukaszraczylo/perfect-design/releases/download/v0.6.1/perfect-design-ui-0.6.1.tgz",
     "@vueuse/core": "^14.4.0",
     "pinia": "^4.0.3",
     "reka-ui": "^2.10.3",
