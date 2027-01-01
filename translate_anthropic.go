@@ -4,6 +4,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"math"
+	"sort"
 	"strconv"
 	"strings"
 	"unicode/utf8"
@@ -1420,6 +1421,38 @@ func openAIToolChoiceFromAnthropic(tc any) any {
 	}
 }
 
+// openAIResponseFormatFromOutputConfig maps output_config.format of type json_schema to response_format, and
+// names what it cannot map. "strict" stays off: OpenAI then refuses schemas with optional properties.
+func openAIResponseFormatFromOutputConfig(v any) (map[string]any, []string) {
+	config, ok := v.(map[string]any)
+	if !ok {
+		return nil, []string{"output_config"}
+	}
+	var responseFormat map[string]any
+	var unmapped []string
+	for key, value := range config {
+		if value == nil {
+			continue
+		}
+		if key != "format" {
+			unmapped = append(unmapped, "output_config."+key)
+			continue
+		}
+		var format map[string]any
+		format, _ = value.(map[string]any)
+		var schema map[string]any
+		schema, _ = format["schema"].(map[string]any)
+		if format["type"] != "json_schema" || schema == nil {
+			unmapped = append(unmapped, "output_config.format")
+			continue
+		}
+		// OpenAI requires a name; Anthropic has none.
+		responseFormat = map[string]any{"type": "json_schema", "json_schema": map[string]any{"name": "response", "schema": schema}}
+	}
+	sort.Strings(unmapped)
+	return responseFormat, unmapped
+}
+
 // openAIReasoningModelPrefixes are model ids that reject "max_tokens" with 400
 // and need "max_completion_tokens". Case-sensitive.
 var openAIReasoningModelPrefixes = []string{"o1", "o3", "o4", "gpt-5"}
@@ -1560,6 +1593,15 @@ func openAIRequestFromAnthropic(req map[string]any) (map[string]any, []string, e
 	// OpenAI has no top_k: report it.
 	if _, ok := req["top_k"]; ok {
 		addDropped("top_k")
+	}
+	if v := req["output_config"]; v != nil {
+		responseFormat, unmapped := openAIResponseFormatFromOutputConfig(v)
+		if responseFormat != nil {
+			out["response_format"] = responseFormat
+		}
+		for _, name := range unmapped {
+			addDropped(name)
+		}
 	}
 
 	return out, dropped, nil

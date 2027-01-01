@@ -707,6 +707,30 @@ func TestOpenAIRequestFromAnthropic_TopKReportedAsDropped(t *testing.T) {
 	}
 }
 
+func TestOpenAIRequestFromAnthropic_OutputConfig(t *testing.T) {
+	schema := map[string]any{"type": "object"}
+	mapped := map[string]any{"type": "json_schema", "json_schema": map[string]any{"name": "response", "schema": schema}}
+	for _, tc := range []struct {
+		name    string
+		config  any
+		format  any
+		dropped []string
+	}{
+		{name: "json schema", config: map[string]any{"format": map[string]any{"type": "json_schema", "schema": schema}}, format: mapped},
+		{name: "other keys", config: map[string]any{"format": map[string]any{"type": "json_schema", "schema": schema}, "effort": "high"}, format: mapped, dropped: []string{"output_config.effort"}},
+		{name: "unknown format", config: map[string]any{"format": map[string]any{"type": "xml"}}, dropped: []string{"output_config.format"}},
+		{name: "no schema", config: map[string]any{"format": map[string]any{"type": "json_schema"}}, dropped: []string{"output_config.format"}},
+		{name: "not an object", config: "json", dropped: []string{"output_config"}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			out, dropped, err := openAIRequestFromAnthropic(map[string]any{"model": "m", "output_config": tc.config})
+			require.NoError(t, err)
+			assert.Equal(t, tc.format, out["response_format"])
+			assert.Equal(t, tc.dropped, dropped)
+		})
+	}
+}
+
 func TestOpenAIRequestFromAnthropic_ToolChoiceNoneReportedAsDropped(t *testing.T) {
 	req := map[string]any{
 		"model":       "claude-x",

@@ -56,6 +56,17 @@ func exerciseTranslate(i *interp.Interpreter, pkgName string) error {
 			}
 		}
 	}
+	v, err := i.Eval(pkgName + `.openAIRequestFromAnthropic(map[string]any{"output_config": map[string]any{"format": map[string]any{"type": "json_schema", "schema": map[string]any{"type": "object"}}}})`)
+	if err != nil {
+		return fmt.Errorf("translate probe: output_config under yaegi: %w", err)
+	}
+	b, err := json.Marshal(v.Interface())
+	if err != nil {
+		return fmt.Errorf("translate probe: marshal output_config result: %w", err)
+	}
+	if want := `"response_format":{"json_schema":{"name":"response","schema":{"type":"object"}},"type":"json_schema"}`; !strings.Contains(string(b), want) {
+		return fmt.Errorf("translate probe: output_config was not mapped: %s", b)
+	}
 	fmt.Println("yaegi-check: large integers and thought signatures survived translation under the interpreter")
 	return nil
 }

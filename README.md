@@ -3454,6 +3454,10 @@ A few translation specifics worth knowing:
   equivalent and is dropped when translating to an `openai`/`gemini`
   target; the gateway logs a warning naming the dropped field rather
   than discarding it silently.
+- **`output_config.format`** of type `json_schema` becomes OpenAI's
+  `response_format`, with the schema name `response` and without `strict`.
+  The gateway drops every other part of `output_config`, for example
+  `effort`, and logs a warning.
 
 ### Streaming
 
