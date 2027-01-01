@@ -1595,3 +1595,19 @@ func TestNumericHelpersReadJSONNumber(t *testing.T) {
 	assert.False(t, isTruthy(json.Number("0.0")))
 	assert.True(t, isTruthy(json.Number("1")))
 }
+
+// Gemini refuses a response schema with tools, so /v1/messages keeps the tools and drops the format.
+func TestMessagesOutputConfigForGemini(t *testing.T) {
+	for _, withTools := range []bool{true, false} {
+		gw, bodies := dropGateway(t, providerTypeGemini, "gemini-x", geminiOKReply, false)
+		body := map[string]any{"model": "gemini-x", "max_tokens": 5, "messages": []any{map[string]any{"role": "user", "content": "hi"}},
+			"output_config": map[string]any{"format": map[string]any{"type": "json_schema", "schema": testSchema}}}
+		if withTools {
+			body["tools"] = []any{map[string]any{"name": "f", "input_schema": testSchema}}
+		}
+		rec, log := postJSON(t, gw, "/v1/messages", body)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		assert.Equal(t, !withTools, strings.Contains((*bodies)[0], "responseJsonSchema"))
+		assert.Equal(t, withTools, strings.Contains(log, `"output_config.format"`))
+	}
+}

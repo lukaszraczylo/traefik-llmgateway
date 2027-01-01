@@ -3468,7 +3468,8 @@ A few translation specifics worth knowing:
 - **`output_config.format`** of type `json_schema` becomes OpenAI's
   `response_format`, with the schema name `response` and without `strict`.
   The gateway drops every other part of `output_config`, for example
-  `effort`, and logs a warning.
+  `effort`, and logs a warning. It also drops the format for a `gemini`
+  provider when the request has tools, because Gemini 2.5 refuses both.
 
 ### Streaming
 

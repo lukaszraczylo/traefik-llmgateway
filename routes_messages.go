@@ -260,6 +260,15 @@ func (g *Gateway) sendTranslatedMessages(ctx context.Context, w http.ResponseWri
 	if err != nil {
 		return usage{}, err
 	}
+	// Gemini 2.5 answers 400 to a response schema together with tools.
+	if adapter.typeName() == providerTypeGemini && openaiReq["response_format"] != nil {
+		var tools []any
+		tools, _ = openaiReq["tools"].([]any)
+		if len(tools) > 0 {
+			delete(openaiReq, "response_format")
+			dropped = append(dropped, "output_config.format")
+		}
+	}
 	// Log fields that were dropped, so an operator sees the request was only
 	// partly honored.
 	for _, field := range dropped {
