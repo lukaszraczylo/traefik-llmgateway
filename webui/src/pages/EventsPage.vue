@@ -4,12 +4,12 @@ import type { FilterField, FilterItem } from '@perfect-design/ui'
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 
 import { collapseEvents } from '@/lib/event-feed'
-import { EVENT_KIND_LABEL, EVENT_KINDS, eventFilterFromParams, filterEvents, itemsFromFilter, paramsFromItems } from '@/lib/events-filter'
+import { EVENT_KIND_LABEL, EVENT_KINDS, eventFilterFromParams, filterEvents, itemsFromFilter, kindLabel, paramsFromItems } from '@/lib/events-filter'
 import { loadState } from '@/lib/load-state'
 import { EVENTS_POLL_MS, useEventsStore } from '@/stores/events'
 import { useNavStore } from '@/stores/nav'
 import PageShell from '@/widgets/PageShell.vue'
-import RecentEvents from '@/widgets/RecentEvents.vue'
+import EventTable from '@/widgets/EventTable.vue'
 import StateView from '@/widgets/StateView.vue'
 import type { ViewState } from '@/widgets/StateView.vue'
 
@@ -41,6 +41,17 @@ watch(filter, () => (shown.value = PAGE_STEP))
 const grouped = computed(() => collapseEvents(filtered.value))
 const visible = computed(() => grouped.value.slice(0, shown.value))
 const remaining = computed(() => grouped.value.length - visible.value.length)
+
+// --- Type chips: one per kind present, with its event count ---
+const kinds = computed(() => {
+  const counts = new Map<string, number>()
+  for (const e of events.events) counts.set(e.kind, (counts.get(e.kind) ?? 0) + 1)
+  return [...counts].sort((a, b) => b[1] - a[1]).map(([kind, count]) => ({ kind, count, label: kindLabel(kind) }))
+})
+function pickKind(kind: string): void {
+  const { kind: _kind, ...rest } = nav.params
+  nav.goTo('events', filter.value.kind === kind ? rest : { ...rest, kind })
+}
 
 // --- Live tail: the store polls while mounted and not paused ---
 const live = ref(true)
@@ -82,13 +93,18 @@ const countNote = computed(() => (filtered.value.length === events.events.length
         <p v-if="events.degraded" role="note" class="border-border bg-card text-muted-foreground m-0 rounded-md border px-3 py-2 text-sm">
           Redis could not be read. Showing this replica's own events, which may miss events from other replicas.
         </p>
-        <FilterBar :model-value="items" :fields="fields" variant="compact" size="sm" clearable @update:model-value="setItems" />
+        <div v-if="kinds.length > 0" class="flex flex-wrap gap-1" role="group" aria-label="Event types">
+        <Button v-for="k in kinds" :key="k.kind" :variant="filter.kind === k.kind ? 'secondary' : 'outline'" size="sm" :aria-pressed="filter.kind === k.kind" @click="pickKind(k.kind)">
+          {{ k.label }} <span class="text-muted-foreground tabular-nums">{{ k.count }}</span>
+        </Button>
+      </div>
+      <FilterBar class="w-auto" :model-value="items" :fields="fields" variant="compact" size="sm" clearable @update:model-value="setItems" />
         <div v-if="events.lastUpdated !== null" class="text-muted-foreground flex flex-wrap items-center justify-between gap-2 text-xs">
           <span>{{ countNote }}</span>
           <span>{{ sourceNote }}</span>
         </div>
         <StateView :state="state" :empty-title="emptyTitle" :empty-description="emptyDescription" :error-message="events.error" :updated-at="events.lastUpdated ?? undefined" @retry="events.refresh()">
-          <RecentEvents :groups="visible" label="Events" with-message />
+          <EventTable :groups="visible" />
           <div v-if="remaining > 0" class="flex items-center justify-between gap-2">
             <span class="text-muted-foreground text-xs">Showing {{ visible.length.toLocaleString('en-US') }} of {{ grouped.length.toLocaleString('en-US') }} rows</span>
             <Button variant="outline" size="sm" @click="shown += PAGE_STEP">Show {{ Math.min(PAGE_STEP, remaining) }} more</Button>
