@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Button, Card, CardAction, CardContent, CardHeader, CardTitle, Pagination, SearchInput, SegmentedControl } from '@perfect-design/ui'
+import { Button, Pagination, SearchInput } from '@perfect-design/ui'
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 
 import { useNow } from '@/composables/useNow'
@@ -19,13 +19,14 @@ import { useDashboardStore } from '@/stores/dashboard'
 import { useNavStore } from '@/stores/nav'
 import type { AdminUsageEntryView } from '@/types/api'
 import LimitBadge from '@/widgets/LimitBadge.vue'
+import PageShell from '@/widgets/PageShell.vue'
 import StateView from '@/widgets/StateView.vue'
 import type { ViewState } from '@/widgets/StateView.vue'
 import WbTable from '@/widgets/WbTable.vue'
 
 const PAGE_SIZE = 12
 type Tab = 'users' | 'groups'
-const TAB_OPTIONS = [
+const TABS = [
   { value: 'users', label: 'Users' },
   { value: 'groups', label: 'Groups' },
 ]
@@ -177,15 +178,8 @@ onUnmounted(stopClock)
 </script>
 
 <template>
-  <div class="flex flex-col gap-4">
-    <Card size="sm">
-      <CardHeader class="items-center">
-        <CardTitle>{{ tab === 'users' ? 'Users' : 'Groups' }}</CardTitle>
-        <CardAction class="self-center">
-          <SegmentedControl :model-value="tab" :options="TAB_OPTIONS" size="sm" aria-label="Users or groups" @update:model-value="pick" />
-        </CardAction>
-      </CardHeader>
-      <CardContent class="flex flex-col gap-2">
+  <PageShell title="Users & groups" :tabs="TABS" :tab="tab" @pick="pick">
+    <div class="flex flex-col gap-2">
         <div class="flex flex-wrap items-center gap-2">
           <SearchInput v-model="query" size="sm" class="max-w-sm" :placeholder="tab === 'users' ? 'Filter by name or group' : 'Filter by name'" :aria-label="`Filter ${tab}`" />
           <Button v-if="tab === 'users' && groupFilter" variant="outline" size="sm" @click="clearGroup">Clear group filter {{ groupFilter }} <span aria-hidden="true">×</span></Button>
@@ -214,10 +208,9 @@ onUnmounted(stopClock)
             <Pagination v-model:page="page" :total="rows.length" :page-size="PAGE_SIZE" variant="compact" size="sm" />
           </div>
         </StateView>
-      </CardContent>
-    </Card>
+    </div>
 
     <UserPanel v-if="openSel?.kind === 'user'" :id="openSel.id" @close="nav.closePanel()" />
     <GroupPanel v-else-if="openSel?.kind === 'group'" :id="openSel.id" @close="nav.closePanel()" />
-  </div>
+  </PageShell>
 </template>

@@ -20,6 +20,8 @@ import { useFiltersStore } from '@/stores/filters'
 import { useNavStore } from '@/stores/nav'
 import { hourOrDayWindow, useReliabilityStore } from '@/stores/reliability'
 import type { CountSeries } from '@/stores/reliability'
+import PageShell from '@/widgets/PageShell.vue'
+import PageToolbar from '@/widgets/PageToolbar.vue'
 import StateView from '@/widgets/StateView.vue'
 import type { ViewState } from '@/widgets/StateView.vue'
 import WbTable from '@/widgets/WbTable.vue'
@@ -189,7 +191,13 @@ const windowUsed = computed(() => hourOrDayWindow(filters.window, filters.span))
 </script>
 
 <template>
-  <div class="flex flex-col gap-4">
+  <PageShell title="Reliability">
+    <template #actions>
+      <Button variant="outline" size="sm" :disabled="!selected" @click="nav.goTo('events', { provider: selected }, { replace: false })">
+        Events for {{ selected || 'provider' }}
+      </Button>
+    </template>
+    <PageToolbar />
     <div
       v-if="clampedNote"
       role="note"
@@ -220,9 +228,6 @@ const windowUsed = computed(() => hourOrDayWindow(filters.window, filters.span))
           @update:model-value="pick"
         />
       </div>
-      <Button variant="outline" size="sm" :disabled="!selected" @click="nav.goTo('events', { provider: selected }, { replace: false })">
-        Events for {{ selected || 'provider' }}
-      </Button>
     </div>
 
     <div class="grid grid-cols-1 gap-4 lg:grid-cols-2">
@@ -331,5 +336,5 @@ const windowUsed = computed(() => hourOrDayWindow(filters.window, filters.span))
         </CardContent>
       </Card>
     </div>
-  </div>
+  </PageShell>
 </template>

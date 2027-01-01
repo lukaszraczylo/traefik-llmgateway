@@ -5,6 +5,17 @@ export const RANGE_KEYS = ['24h', '48h', '7d', '14d', '30d', '3mo', '6mo', '12mo
 
 export type RangeKey = (typeof RANGE_KEYS)[number]
 
+export const RANGE_LABEL: Record<RangeKey, string> = {
+  '24h': 'Last 24 hours',
+  '48h': 'Last 48 hours',
+  '7d': 'Last 7 days',
+  '14d': 'Last 14 days',
+  '30d': 'Last 30 days',
+  '3mo': 'Last 3 months',
+  '6mo': 'Last 6 months',
+  '12mo': 'Last 12 months',
+}
+
 export const DEFAULT_RANGE: RangeKey = '7d'
 
 /** One range preset's resolved (window, span) pair. */

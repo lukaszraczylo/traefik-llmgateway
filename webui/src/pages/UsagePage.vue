@@ -34,6 +34,8 @@ import { USERS_RANGE_TOO_LARGE, useUsageUsersStore } from '@/stores/usage-users'
 import type { HistoryMetric } from '@/types/api'
 import ModelName from '@/widgets/ModelName.vue'
 import ShareCell from '@/widgets/ShareCell.vue'
+import PageShell from '@/widgets/PageShell.vue'
+import PageToolbar from '@/widgets/PageToolbar.vue'
 import StateView from '@/widgets/StateView.vue'
 import type { ViewState } from '@/widgets/StateView.vue'
 import WbTable from '@/widgets/WbTable.vue'
@@ -326,14 +328,14 @@ const money = (micros: number | null): string | null => (micros === null ? null 
 </script>
 
 <template>
-  <div class="flex flex-col gap-4">
-    <div class="flex flex-wrap items-center justify-between gap-3">
-      <div class="flex flex-wrap items-center gap-3">
-        <SegmentedControl :model-value="metric" :options="metricOptions" size="sm" aria-label="Metric" @update:model-value="onMetric" />
-        <SegmentedControl :model-value="by" :options="byOptions" size="sm" aria-label="Break down by" @update:model-value="onBy" />
-      </div>
+  <PageShell title="Usage & spend">
+    <template #actions>
       <Button variant="outline" size="sm" @click="exportCsv">{{ feedback ? FEEDBACK_LABEL[feedback] : 'Export CSV' }}</Button>
-    </div>
+    </template>
+    <PageToolbar compare scope>
+      <SegmentedControl :model-value="metric" :options="metricOptions" size="sm" aria-label="Metric" @update:model-value="onMetric" />
+      <SegmentedControl :model-value="by" :options="byOptions" size="sm" aria-label="Break down by" @update:model-value="onBy" />
+    </PageToolbar>
 
     <StatGroup :columns="4" gap="sm" aria-label="Spend summary">
       <KpiTile
@@ -538,5 +540,5 @@ const money = (micros: number | null): string | null => (micros === null ? null 
         </StateView>
       </CardContent>
     </Card>
-  </div>
+  </PageShell>
 </template>

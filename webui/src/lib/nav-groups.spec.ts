@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { NAV_GROUPS, navCounts } from './nav-groups'
+import { NAV_GROUPS, navAlerts } from './nav-groups'
 import { DEFAULT_PAGE, PAGE_IDS } from './pages'
 
 describe('NAV_GROUPS', () => {
@@ -10,17 +10,14 @@ describe('NAV_GROUPS', () => {
     expect(new Set(ids).size).toBe(ids.length)
   })
 
-  it('orders groups as Overview/Usage/Reliability | Directory | Events/Config', () => {
+  it('groups pages by task and pins Config last', () => {
     expect(NAV_GROUPS.map((g) => [g.label, g.items.map((i) => i.id)])).toEqual([
-      [null, ['overview', 'usage', 'reliability']],
-      ['Directory', ['users', 'models', 'routers', 'targets']],
-      [null, ['events', 'config']],
+      [null, ['overview', 'usage']],
+      ['Health', ['reliability', 'events']],
+      ['Gateway', ['models', 'routers', 'targets']],
+      ['Access', ['users']],
+      [null, ['config']],
     ])
-  })
-
-  it('labels the directory pages as specified', () => {
-    const labels = NAV_GROUPS[1].items.map((i) => i.label)
-    expect(labels).toEqual(['Users & groups', 'Models & providers', 'Smart routers', 'MCP & agents'])
   })
 
   it('defaults to overview', () => {
@@ -28,17 +25,17 @@ describe('NAV_GROUPS', () => {
   })
 })
 
-describe('navCounts', () => {
-  it('is empty before any data has loaded', () => {
-    expect(navCounts(null, null, null)).toEqual({})
+describe('navAlerts', () => {
+  it('is empty before any data has loaded and when nothing is wrong', () => {
+    expect(navAlerts(null, null)).toEqual({})
+    expect(navAlerts({ providers: [{ healthState: 'closed' }] }, { mcpServers: [{ health: { state: 'healthy' } }], agents: [{}] })).toEqual({})
   })
 
-  it('derives the four directory counts', () => {
-    const counts = navCounts(
-      { providers: [{ models: ['a', 'b'] }, { models: ['c'] }], routers: [{}, {}] },
-      { users: [{}, {}, {}] },
-      { mcpServers: [{}], agents: [{}, {}] },
+  it('counts failing providers and unhealthy targets', () => {
+    const alerts = navAlerts(
+      { providers: [{ healthState: 'open' }, { healthState: 'closed', lastErr: 'x' }, { healthState: 'closed' }] },
+      { mcpServers: [{ health: { state: 'unhealthy' } }], agents: [{ health: { state: 'unknown' } }] },
     )
-    expect(counts).toEqual({ users: 3, models: 3, routers: 2, targets: 3 })
+    expect(alerts).toEqual({ models: 2, targets: 1 })
   })
 })

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { faChevronDown, faChevronRight } from '@fortawesome/free-solid-svg-icons'
-import { Button, Callout, Card, CardAction, CardContent, CardHeader, CardTitle, SearchInput, YamlViewer } from '@perfect-design/ui'
+import { Button, Callout, SearchInput, YamlViewer } from '@perfect-design/ui'
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 
 import { copyText } from '@/lib/clipboard'
@@ -16,6 +16,7 @@ import { useConsumersStore } from '@/stores/consumers'
 import { useDashboardStore } from '@/stores/dashboard'
 import { useNavStore } from '@/stores/nav'
 import { useToastsStore } from '@/stores/toasts'
+import PageShell from '@/widgets/PageShell.vue'
 import StateView from '@/widgets/StateView.vue'
 import type { ViewState } from '@/widgets/StateView.vue'
 
@@ -103,17 +104,13 @@ function selectForm(id: HelperId): void {
 </script>
 
 <template>
-  <div class="flex flex-col gap-4">
-    <Card size="sm">
-      <CardHeader class="items-center">
-        <CardTitle>Config</CardTitle>
-        <CardAction class="flex items-center gap-2 self-center">
-          <span v-if="config.data?.version" class="text-muted-foreground font-mono text-xs">{{ config.data.version }}</span>
-          <Button variant="outline" size="sm" :disabled="!yamlText" @click="copyConfig">Copy config</Button>
-          <Button size="sm" @click="openHelper">Change helper</Button>
-        </CardAction>
-      </CardHeader>
-      <CardContent class="flex flex-col gap-3">
+  <PageShell title="Config">
+    <template #actions>
+      <span v-if="config.data?.version" class="text-muted-foreground font-mono text-xs">{{ config.data.version }}</span>
+      <Button variant="outline" size="sm" :disabled="!yamlText" @click="copyConfig">Copy config</Button>
+      <Button size="sm" @click="openHelper">Change helper</Button>
+    </template>
+    <div class="flex flex-col gap-3">
         <div v-if="warnings.length > 0" class="flex flex-col gap-2" data-testid="config-warnings">
           <Callout v-for="(w, i) in warnings" :key="i" type="warning" size="sm" title="Config warning">
             <span class="font-mono text-xs break-words">{{ w }}</span>
@@ -147,9 +144,8 @@ function selectForm(id: HelperId): void {
             </section>
           </div>
         </StateView>
-      </CardContent>
-    </Card>
+    </div>
 
     <ChangeHelperPanel v-if="helperForm" :form="helperForm" :group-names="groupNames" :user-names="userNames" @select="selectForm" @close="nav.closePanel()" />
-  </div>
+  </PageShell>
 </template>

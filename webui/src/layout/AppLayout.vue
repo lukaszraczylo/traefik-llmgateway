@@ -1,12 +1,13 @@
 <script setup lang="ts">
-import { AppShell, SidebarNav, Toaster } from '@perfect-design/ui'
+import { faMagnifyingGlass } from '@fortawesome/free-solid-svg-icons'
+import { AppShell, Button, Icon, Kbd, SidebarNav, ThemeToggle, Toaster } from '@perfect-design/ui'
 import type { SidebarNavGroup } from '@perfect-design/ui'
 import { useEventListener } from '@vueuse/core'
 import { computed, ref } from 'vue'
 
 import AppHeader from '@/layout/AppHeader.vue'
 import CommandPalette from '@/layout/CommandPalette.vue'
-import { NAV_GROUPS, navCounts } from '@/lib/nav-groups'
+import { NAV_GROUPS, navAlerts } from '@/lib/nav-groups'
 import type { PageId } from '@/lib/pages'
 import { useDashboardStore } from '@/stores/dashboard'
 import { useNavStore } from '@/stores/nav'
@@ -18,7 +19,7 @@ const collapsed = ref(false)
 const open = ref(false)
 const paletteOpen = ref(false)
 
-const counts = computed(() => navCounts(dashboard.overview, dashboard.usage, dashboard.targets))
+const alerts = computed(() => navAlerts(dashboard.overview, dashboard.targets))
 
 const groups = computed<SidebarNavGroup[]>(() =>
   NAV_GROUPS.map((g, i) => ({
@@ -29,7 +30,7 @@ const groups = computed<SidebarNavGroup[]>(() =>
       label: item.label,
       icon: item.icon,
       active: nav.page === item.id,
-      badge: item.countKey ? counts.value[item.countKey] : undefined,
+      badge: item.alertKey ? alerts.value[item.alertKey] : undefined,
     })),
   })),
 )
@@ -41,6 +42,11 @@ useEventListener(window, 'keydown', (e: KeyboardEvent) => {
   }
 })
 
+function openPalette(): void {
+  open.value = false
+  paletteOpen.value = true
+}
+
 function onNavigate(item: { id?: string }, event: MouseEvent): void {
   event.preventDefault()
   if (item.id) nav.goTo(item.id as PageId)
@@ -51,10 +57,36 @@ function onNavigate(item: { id?: string }, event: MouseEvent): void {
 <template>
   <AppShell v-model:collapsed="collapsed" v-model:open="open" drawer-breakpoint="lg" sidebar-width="lg" sidebar-label="Primary">
     <template #header="{ toggle, triggerProps }">
-      <AppHeader :trigger-props="triggerProps" @toggle-sidebar="toggle" @open-palette="paletteOpen = true" />
+      <AppHeader :trigger-props="triggerProps" @toggle-sidebar="toggle" @open-palette="openPalette" />
     </template>
     <template #sidebar>
-      <SidebarNav v-model:collapsed="collapsed" class="w-full" :groups="groups" :current="nav.page" label="Primary" @navigate="onNavigate" />
+      <!-- the last group (Config) is pinned to the bottom, above the footer -->
+      <SidebarNav
+        v-model:collapsed="collapsed"
+        class="flex min-h-full w-full flex-col [&_[data-slot=sidebar-nav-group]:last-of-type]:mt-auto [&_[data-slot=sidebar-nav-footer]]:mt-0"
+        :groups="groups"
+        :current="nav.page"
+        label="Primary"
+        @navigate="onNavigate"
+      >
+        <template #header>
+          <div class="flex flex-col gap-2 px-2 pb-2">
+            <span class="text-sm font-semibold tracking-tight">LLM Gateway</span>
+            <Button variant="outline" size="sm" class="w-full justify-start" aria-label="Search" aria-keyshortcuts="Meta+K" @click="openPalette">
+              <Icon :icon="faMagnifyingGlass" size="sm" />
+              <span>Search</span>
+              <!-- shortcut hint is CSS content so it stays out of the visible text axe compares with the aria-label -->
+              <Kbd aria-hidden="true" class="ml-auto after:content-['⌘K']" />
+            </Button>
+          </div>
+        </template>
+        <template #footer>
+          <div class="flex items-center justify-between gap-2 px-2 pt-2">
+            <ThemeToggle />
+            <span v-if="dashboard.overview?.version" class="text-muted-foreground text-xs">v{{ dashboard.overview.version }}</span>
+          </div>
+        </template>
+      </SidebarNav>
     </template>
     <div class="min-w-0 p-4">
       <slot />

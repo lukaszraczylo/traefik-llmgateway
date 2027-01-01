@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Card, CardAction, CardContent, CardHeader, CardTitle, Pagination, SearchInput, StatusBadge } from '@perfect-design/ui'
+import { Pagination, SearchInput, StatusBadge } from '@perfect-design/ui'
 import { computed, ref, watch } from 'vue'
 
 import { loadState } from '@/lib/load-state'
@@ -14,6 +14,7 @@ import { wbColumns } from '@/lib/wb-columns'
 import TargetPanel from '@/panels/TargetPanel.vue'
 import { useDashboardStore } from '@/stores/dashboard'
 import { useNavStore } from '@/stores/nav'
+import PageShell from '@/widgets/PageShell.vue'
 import StateView from '@/widgets/StateView.vue'
 import type { ViewState } from '@/widgets/StateView.vue'
 import WbTable from '@/widgets/WbTable.vue'
@@ -24,7 +25,19 @@ const HEALTH_TONE = { healthy: 'success', unhealthy: 'danger', unknown: 'neutral
 const dashboard = useDashboardStore()
 const nav = useNavStore()
 
+const TABS = [
+  { value: 'all', label: 'All' },
+  { value: 'mcp', label: 'MCP' },
+  { value: 'agent', label: 'Agents' },
+]
+const tab = computed(() => (nav.params.tab === 'mcp' || nav.params.tab === 'agent' ? nav.params.tab : 'all'))
+function pick(next: string): void {
+  const { tab: _tab, ...rest } = nav.params
+  nav.goTo('targets', next === 'all' ? rest : { ...rest, tab: next })
+}
+
 const all = computed(() => targetRows(dashboard.targets))
+const inTab = computed(() => (tab.value === 'all' ? all.value : all.value.filter((r) => r.kind.toLowerCase() === tab.value)))
 const query = computed<string>({
   get: () => nav.params.q ?? '',
   set: (v) => {
@@ -33,14 +46,15 @@ const query = computed<string>({
   },
 })
 const needle = computed(() => query.value.trim().toLowerCase())
-const rows = computed(() => (needle.value === '' ? all.value : all.value.filter((r) => r.name.toLowerCase().includes(needle.value) || r.host.toLowerCase().includes(needle.value))))
+const rows = computed(() => (needle.value === '' ? inTab.value : inTab.value.filter((r) => r.name.toLowerCase().includes(needle.value) || r.host.toLowerCase().includes(needle.value))))
 
-const columns = wbColumns<TargetRow>([
+const allColumns = wbColumns<TargetRow>([
   { key: 'kind', header: 'Kind', kind: 'text' },
   { key: 'name', header: 'Name', kind: 'text' },
   { key: 'health', header: 'Health', kind: 'status', sortable: true },
   { key: 'host', header: 'Host', kind: 'text' },
 ])
+const columns = computed(() => (tab.value === 'all' ? allColumns : allColumns.filter((c) => c.key !== 'kind')))
 
 const sort = ref<SortSpec | null>(null)
 const page = ref(1)
@@ -50,7 +64,7 @@ function onSort(next: SortSpec | null): void {
   sort.value = next
   page.value = 1
 }
-watch(needle, () => {
+watch([needle, tab], () => {
   page.value = 1
 })
 
@@ -88,13 +102,9 @@ const openSel = computed(() => (dashboard.targets !== null ? resolveSel(selectio
 </script>
 
 <template>
-  <div class="flex flex-col gap-4">
-    <Card size="sm">
-      <CardHeader class="items-center">
-        <CardTitle>MCP servers and agents</CardTitle>
-        <CardAction v-if="summary" class="text-muted-foreground self-center text-xs">{{ summary }}</CardAction>
-      </CardHeader>
-      <CardContent class="flex flex-col gap-2">
+  <PageShell title="MCP & agents" :tabs="TABS" :tab="tab" @pick="pick">
+    <template v-if="summary" #actions><span class="text-muted-foreground text-xs">{{ summary }}</span></template>
+    <div class="flex flex-col gap-2">
         <SearchInput v-model="query" size="sm" class="max-w-sm" placeholder="Filter by name or host" aria-label="Filter targets" />
         <StateView :state="state" :empty-title="emptyTitle" :empty-description="emptyDescription" :error-message="dashboard.error" :updated-at="dashboard.lastUpdated ?? undefined" @retry="dashboard.refresh()">
           <WbTable
@@ -120,9 +130,8 @@ const openSel = computed(() => (dashboard.targets !== null ? resolveSel(selectio
             <Pagination v-model:page="page" :total="rows.length" :page-size="PAGE_SIZE" variant="compact" size="sm" />
           </div>
         </StateView>
-      </CardContent>
-    </Card>
+    </div>
 
     <TargetPanel v-if="openSel?.kind === 'target'" :id="openSel.id" @close="nav.closePanel()" />
-  </div>
+  </PageShell>
 </template>

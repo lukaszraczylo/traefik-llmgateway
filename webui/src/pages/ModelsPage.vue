@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Badge, Callout, Card, CardAction, CardContent, CardHeader, CardTitle, FilterBar, Pagination, SearchInput, StatusDot } from '@perfect-design/ui'
+import { Badge, Callout, FilterBar, Pagination, SearchInput, StatusDot } from '@perfect-design/ui'
 import type { FilterField, FilterItem } from '@perfect-design/ui'
 import { computed, onMounted, reactive, watch } from 'vue'
 
@@ -22,6 +22,8 @@ import { useFiltersStore } from '@/stores/filters'
 import { useModelsStore } from '@/stores/models'
 import { useNavStore } from '@/stores/nav'
 import ModelName from '@/widgets/ModelName.vue'
+import PageShell from '@/widgets/PageShell.vue'
+import PageToolbar from '@/widgets/PageToolbar.vue'
 import StateView from '@/widgets/StateView.vue'
 import type { ViewState } from '@/widgets/StateView.vue'
 import WbTable from '@/widgets/WbTable.vue'
@@ -236,17 +238,13 @@ const openSel = computed(() => (models.lastUpdated !== null && dashboard.overvie
 </script>
 
 <template>
-  <div class="flex flex-col gap-4">
-    <Card size="sm">
-      <CardHeader class="items-center">
-        <CardTitle>Models &amp; providers</CardTitle>
-        <CardAction class="text-muted-foreground self-center text-xs">{{ summary }}</CardAction>
-      </CardHeader>
-      <CardContent class="flex flex-col gap-2">
-        <div class="flex flex-wrap items-center gap-2">
+  <PageShell title="Models & providers">
+    <template #actions><span class="text-muted-foreground text-xs">{{ summary }}</span></template>
+    <div class="flex flex-col gap-2">
+      <PageToolbar>
           <SearchInput v-model="query" size="sm" class="w-full max-w-xs" placeholder="Filter by model or alias" aria-label="Filter models" />
           <FilterBar :model-value="filterItems" :fields="fields" variant="compact" size="sm" clearable @update:model-value="applyFilters" />
-        </div>
+      </PageToolbar>
         <Callout v-if="unpriced > 0" type="note" size="sm" :title="`${unpriced.toLocaleString('en-US')} ${unpriced === 1 ? 'model is' : 'models are'} unpriced`">Their traffic is billed as $0, so spend is understated.</Callout>
         <StateView :state="state" :empty-title="emptyTitle" :error-message="models.error" :updated-at="models.lastUpdated ?? undefined" @retry="models.fetch()">
           <div class="flex flex-col gap-2">
@@ -316,10 +314,9 @@ const openSel = computed(() => (models.lastUpdated !== null && dashboard.overvie
             </section>
           </div>
         </StateView>
-      </CardContent>
-    </Card>
+    </div>
 
     <ModelPanel v-if="openSel?.kind === 'model'" :id="openSel.id" @close="nav.closePanel()" />
     <ProviderPanel v-else-if="openSel?.kind === 'provider'" :id="openSel.id" @close="nav.closePanel()" />
-  </div>
+  </PageShell>
 </template>

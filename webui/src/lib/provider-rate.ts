@@ -16,6 +16,18 @@ export function isProviderFailing(attemptsDay: number, failuresDay: number): boo
   return attemptsDay >= PROVIDER_FAILING_MIN_ATTEMPTS && providerRateStatus(providerSuccessRate(attemptsDay, failuresDay)) === 'severe'
 }
 
+export interface ProviderTrouble {
+  healthState: string
+  lastErr?: string
+  attemptsDay?: number
+  failuresDay?: number
+}
+
+/** A provider an operator should look at: open breaker, recorded error or failing requests. */
+export function isProviderInTrouble(p: ProviderTrouble): boolean {
+  return p.healthState === 'open' || !!p.lastErr || isProviderFailing(p.attemptsDay ?? 0, p.failuresDay ?? 0)
+}
+
 /** 'no-traffic' means no attempts; it is never shown as 100%. */
 export type ProviderRateStatus = 'no-traffic' | 'healthy' | 'degraded' | 'severe'
 

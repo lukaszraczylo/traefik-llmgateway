@@ -20,6 +20,8 @@ import HealthStrip from '@/widgets/HealthStrip.vue'
 import ModelName from '@/widgets/ModelName.vue'
 import NeedsAttention from '@/widgets/NeedsAttention.vue'
 import RecentEvents from '@/widgets/RecentEvents.vue'
+import PageShell from '@/widgets/PageShell.vue'
+import PageToolbar from '@/widgets/PageToolbar.vue'
 import StateView from '@/widgets/StateView.vue'
 import type { ViewState } from '@/widgets/StateView.vue'
 import WbTable from '@/widgets/WbTable.vue'
@@ -148,6 +150,8 @@ onUnmounted(() => {
 </script>
 
 <template>
+  <PageShell title="Overview">
+  <PageToolbar compare />
   <StateView
     :state="pageState"
     :updated-at="dashboard.lastUpdated"
@@ -307,4 +311,5 @@ onUnmounted(() => {
       </div>
     </div>
   </StateView>
+  </PageShell>
 </template>

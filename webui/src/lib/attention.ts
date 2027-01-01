@@ -1,7 +1,7 @@
 import type { PageId } from '@/lib/pages'
 import { formatSel, PANEL_PAGE } from '@/lib/panel-selection'
 import type { PanelKind } from '@/lib/panel-selection'
-import { isProviderFailing } from '@/lib/provider-rate'
+import { isProviderFailing, isProviderInTrouble } from '@/lib/provider-rate'
 
 export type AttentionSeverity = 'danger' | 'warning' | 'info'
 
@@ -46,7 +46,7 @@ function providerItems(overview: AttentionOverview): AttentionItem[] {
   for (const p of overview.providers) {
     const open = p.healthState === 'open'
     const failing = isProviderFailing(p.attemptsDay ?? 0, p.failuresDay ?? 0)
-    if (!open && !p.lastErr && !failing) continue
+    if (!isProviderInTrouble(p)) continue
     const counts = failing ? `${p.failuresDay} of ${p.attemptsDay} attempts failed today` : ''
     const head = open ? `${p.name} breaker open` : `${p.name} failing${p.lastErr ? '' : ' requests'}`
     const tail = p.lastErr ? `: ${p.lastErr}` : ''

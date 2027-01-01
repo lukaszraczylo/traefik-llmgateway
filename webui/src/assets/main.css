@@ -45,8 +45,10 @@
 @source "../../node_modules/@perfect-design/ui/dist/components/layout/AppShell";
 @source "../../node_modules/@perfect-design/ui/dist/components/layout/ConfigProvider";
 @source "../../node_modules/@perfect-design/ui/dist/components/layout/Container";
+@source "../../node_modules/@perfect-design/ui/dist/components/layout/PageHeader";
 @source "../../node_modules/@perfect-design/ui/dist/components/navigation/NavLink";
 @source "../../node_modules/@perfect-design/ui/dist/components/navigation/Pagination";
+@source "../../node_modules/@perfect-design/ui/dist/components/navigation/Tabs";
 @source "../../node_modules/@perfect-design/ui/dist/components/navigation/SidebarNav";
 @source "../../node_modules/@perfect-design/ui/dist/components/navigation/ThemeToggle";
 @source "../../node_modules/@perfect-design/ui/dist/components/overlays/Command";
@@ -57,6 +59,7 @@
 @source "../../node_modules/@perfect-design/ui/dist/components/primitives/Button";
 @source "../../node_modules/@perfect-design/ui/dist/components/primitives/Icon";
 @source "../../node_modules/@perfect-design/ui/dist/components/primitives/Kbd";
+@source "../../node_modules/@perfect-design/ui/dist/components/primitives/ScrollArea";
 @source "../../node_modules/@perfect-design/ui/dist/components/primitives/Spinner";
 @source "../../node_modules/@perfect-design/ui/dist/components/primitives/StatusBadge";
 @source "../../node_modules/@perfect-design/ui/dist/components/primitives/StatusDot";

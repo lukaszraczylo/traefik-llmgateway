@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Button, Card, CardAction, CardContent, CardHeader, CardTitle, Pagination } from '@perfect-design/ui'
+import { Button, Pagination } from '@perfect-design/ui'
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 
 import { formatCompactCount, formatContextWindow } from '@/lib/format'
@@ -13,6 +13,7 @@ import { wbColumns } from '@/lib/wb-columns'
 import RouterPanel from '@/panels/RouterPanel.vue'
 import { useModelsStore } from '@/stores/models'
 import { useNavStore } from '@/stores/nav'
+import PageShell from '@/widgets/PageShell.vue'
 import StateView from '@/widgets/StateView.vue'
 import type { ViewState } from '@/widgets/StateView.vue'
 import WbTable from '@/widgets/WbTable.vue'
@@ -106,18 +107,14 @@ const openSel = computed(() => (models.routersUpdatedAt !== null ? resolveSel(se
 </script>
 
 <template>
-  <div class="flex flex-col gap-4">
-    <Card size="sm">
-      <CardHeader class="items-center">
-        <CardTitle>Smart routers</CardTitle>
-        <CardAction class="text-muted-foreground flex flex-wrap items-center justify-end gap-2 self-center text-xs">
-          <span v-if="scopeNote">{{ scopeNote }}</span>
-          <span v-if="models.routersUpdatedAt" data-testid="routers-updated" data-wb-ignore-numeric>Updated {{ models.routersUpdatedAt.toLocaleTimeString() }}</span>
-          <span v-if="models.routersError" class="text-destructive" role="status">refresh failed</span>
-          <Button variant="outline" size="sm" @click="models.refreshRouters()">Refresh</Button>
-        </CardAction>
-      </CardHeader>
-      <CardContent class="flex flex-col gap-2">
+  <PageShell title="Smart routers">
+    <template #actions>
+      <span v-if="models.routersUpdatedAt" class="text-muted-foreground text-xs" data-testid="routers-updated" data-wb-ignore-numeric>Updated {{ models.routersUpdatedAt.toLocaleTimeString() }}</span>
+      <span v-if="models.routersError" class="text-destructive text-xs" role="status">refresh failed</span>
+      <Button variant="outline" size="sm" @click="models.refreshRouters()">Refresh</Button>
+    </template>
+    <div class="flex flex-col gap-2">
+      <p v-if="scopeNote" class="text-muted-foreground m-0 text-xs">{{ scopeNote }}</p>
         <StateView :state="state" empty-title="No smart routers configured" :error-message="models.routersError || models.error" :updated-at="models.routersUpdatedAt ?? undefined" @retry="models.fetch()">
           <WbTable
             class="wb-clip"
@@ -141,9 +138,8 @@ const openSel = computed(() => (models.routersUpdatedAt !== null ? resolveSel(se
             <Pagination v-model:page="page" :total="rows.length" :page-size="PAGE_SIZE" variant="compact" size="sm" />
           </div>
         </StateView>
-      </CardContent>
-    </Card>
+    </div>
 
     <RouterPanel v-if="openSel?.kind === 'router'" :id="openSel.id" @close="nav.closePanel()" />
-  </div>
+  </PageShell>
 </template>

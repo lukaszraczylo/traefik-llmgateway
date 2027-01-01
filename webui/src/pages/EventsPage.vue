@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Button, Card, CardAction, CardContent, CardHeader, CardTitle, FilterBar, StatusDot } from '@perfect-design/ui'
+import { Button, FilterBar, StatusDot } from '@perfect-design/ui'
 import type { FilterField, FilterItem } from '@perfect-design/ui'
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 
@@ -8,6 +8,7 @@ import { EVENT_KIND_LABEL, EVENT_KINDS, eventFilterFromParams, filterEvents, ite
 import { loadState } from '@/lib/load-state'
 import { EVENTS_POLL_MS, useEventsStore } from '@/stores/events'
 import { useNavStore } from '@/stores/nav'
+import PageShell from '@/widgets/PageShell.vue'
 import RecentEvents from '@/widgets/RecentEvents.vue'
 import StateView from '@/widgets/StateView.vue'
 import type { ViewState } from '@/widgets/StateView.vue'
@@ -69,19 +70,15 @@ const countNote = computed(() => (filtered.value.length === events.events.length
 </script>
 
 <template>
-  <div class="flex flex-col gap-4">
-    <Card size="sm">
-      <CardHeader class="items-center">
-        <CardTitle>Events</CardTitle>
-        <CardAction class="flex items-center gap-2 self-center">
-          <span class="text-muted-foreground flex items-center gap-1.5 text-xs" data-testid="events-live-status" role="status">
-            <StatusDot :tone="live ? 'success' : 'neutral'" size="md" />
-            {{ live ? `Live, every ${POLL_SECONDS}s` : 'Paused' }}
-          </span>
-          <Button variant="outline" size="sm" :aria-pressed="!live" @click="toggleLive">{{ live ? 'Pause' : 'Resume' }}</Button>
-        </CardAction>
-      </CardHeader>
-      <CardContent class="flex flex-col gap-2">
+  <PageShell title="Events">
+    <template #actions>
+      <span class="text-muted-foreground flex items-center gap-1.5 text-xs" data-testid="events-live-status" role="status">
+        <StatusDot :tone="live ? 'success' : 'neutral'" size="md" />
+        {{ live ? `Live, every ${POLL_SECONDS}s` : 'Paused' }}
+      </span>
+      <Button variant="outline" size="sm" :aria-pressed="!live" @click="toggleLive">{{ live ? 'Pause' : 'Resume' }}</Button>
+    </template>
+    <div class="flex flex-col gap-2">
         <p v-if="events.degraded" role="note" class="border-border bg-card text-muted-foreground m-0 rounded-md border px-3 py-2 text-sm">
           Redis could not be read. Showing this replica's own events, which may miss events from other replicas.
         </p>
@@ -97,7 +94,6 @@ const countNote = computed(() => (filtered.value.length === events.events.length
             <Button variant="outline" size="sm" @click="shown += PAGE_STEP">Show {{ Math.min(PAGE_STEP, remaining) }} more</Button>
           </div>
         </StateView>
-      </CardContent>
-    </Card>
-  </div>
+    </div>
+  </PageShell>
 </template>
