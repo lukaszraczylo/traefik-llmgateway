@@ -158,6 +158,7 @@ const ssProbeSource = `func sharedStateProbe() string {
 		tp.recordOutcome("p", "m", &PKG.providerHTTPError{status: 500})
 	}
 	lp.refresh()
+	tq.recordOutcome("p", "m", &PKG.providerHTTPError{status: 500})
 	lq.refresh()
 	if tq.candidateHealthy("p", "m") {
 		return "request breaker: the fleet trip of a model did not reach the second instance"

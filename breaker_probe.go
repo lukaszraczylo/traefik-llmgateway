@@ -70,6 +70,9 @@ func (t *requestHealthTracker) claimProbe(id string) time.Time {
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	now := t.nowFn()
+	if isModelBreakerID(id) {
+		st.expireLocked(now)
+	}
 	if !st.halfOpenLocked(now, fleet) || now.Before(st.probeUntil) {
 		return time.Time{}
 	}
@@ -104,6 +107,5 @@ func (st *requestHealthState) halfOpenLocked(now time.Time, fleet bool) bool {
 func (b *sharedBreaker) halfOpen(id string) bool {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	b.trackLocked(id)
 	return b.opensSeen[id] > 0 && b.openUntil[id] <= b.nowFn().UnixMilli()
 }

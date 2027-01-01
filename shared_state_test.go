@@ -1749,16 +1749,14 @@ func TestSharedStateIdleClearDoesNotWipeNewRun(t *testing.T) {
 	}
 }
 
-// A replica that never failed a model reads the fleet trip once it resolved to it, and only that model's.
+// A replica reads the fleet trip of a model after its own first failure of it, and only that model's.
 func TestSharedRequestBreakerPerModel(t *testing.T) {
 	a, b, _, _, _ := sharedGatewayPair(t, nil)
-	if !b.failoverHealth.candidateHealthy("alpha", "a1") {
-		t.Fatal("B unhealthy before any failure")
-	}
 	for i := 0; i < requestBreakerFailureThreshold; i++ {
 		a.failoverHealth.recordOutcome("alpha", "a1", &providerHTTPError{status: http.StatusBadGateway})
 	}
 	a.sharedState.refresh()
+	b.failoverHealth.recordOutcome("alpha", "a1", &providerHTTPError{status: http.StatusBadGateway})
 	b.sharedState.refresh()
 	if b.failoverHealth.candidateHealthy("alpha", "a1") {
 		t.Fatal("B healthy after the fleet trip of alpha/a1")
@@ -1793,4 +1791,27 @@ func TestSharedBreakerNewIDsBounded(t *testing.T) {
 	}
 	wg.Wait()
 	assert.Len(t, b.keys(time.Unix(0, 0)), 3*sharedBreakerKeysPerID)
+}
+
+// Only a failure takes a slot, and an idle id gives it back.
+func TestSharedBreakerSlots(t *testing.T) {
+	_, clk, l, _ := fussyEnv()
+	b := newSharedBreaker(l, sharedKindRequest, []string{"p"}, 3, testBrkOpenBase, testBrkOpenMax, testBrkWindow)
+	b.allowNewIDs(1)
+	base := len(b.keys(time.Time{}))
+	b.sharedOpen("p/a")
+	b.halfOpen("p/a")
+	b.recordSuccess("p/a")
+	assert.Len(t, b.keys(time.Time{}), base, "reads and successes must take no slot")
+
+	b.recordFailure("p/a")
+	l.refresh()
+	b.recordFailure("p/b")
+	assert.Len(t, b.keys(time.Time{}), base+sharedBreakerKeysPerID, "a recent failure keeps its slot")
+
+	clk.advance(testBrkWindow + time.Second)
+	l.refresh()
+	assert.Len(t, b.keys(time.Time{}), base)
+	b.recordFailure("p/b")
+	assert.Len(t, b.keys(time.Time{}), base+sharedBreakerKeysPerID)
 }

@@ -71,8 +71,10 @@ type sharedStateLoop struct {
 	failures   int
 	mu         sync.Mutex
 	flushMu    sync.Mutex
-	running    bool
-	closed     bool
+	// refreshMu keeps each primitive's keys and apply calls paired.
+	refreshMu sync.Mutex
+	running   bool
+	closed    bool
 }
 
 // newSharedStateLoop returns a loop over store; lossy is the droppable write spawn (the limiter's).
@@ -255,6 +257,8 @@ func (l *sharedStateLoop) clearAll() {
 
 // refresh flushes pending deltas, then reads every primitive's keys in chunked getMulti calls and hands each its values.
 func (l *sharedStateLoop) refresh() {
+	l.refreshMu.Lock()
+	defer l.refreshMu.Unlock()
 	l.flush()
 	prims := l.snapshot()
 	now := l.nowFn()
@@ -376,22 +380,27 @@ type sharedBreaker struct {
 	failAcc   map[string]int64
 	failAccAt map[string]time.Time
 	// known and room are set only by allowNewIDs: room is how many more ids the breaker can take.
-	known      map[string]bool
-	kind       string
-	ids        []string
+	known    map[string]bool
+	lastFail map[string]time.Time
+	kind     string
+	ids      []string
+	// snap is the ids of the last keys call, which apply's values follow.
+	snap       []string
 	keyList    []string
 	openBase   time.Duration
 	openMax    time.Duration
 	failWindow time.Duration
 	threshold  int
 	room       int
-	mu         sync.Mutex
+	// static counts the ids of construction, which are never evicted.
+	static int
+	mu     sync.Mutex
 }
 
 // newSharedBreaker returns a breaker over ids; loop may be nil for a no-op breaker.
 func newSharedBreaker(loop *sharedStateLoop, kind string, ids []string, threshold int, openBase, openMax, failWindow time.Duration) *sharedBreaker {
 	b := &sharedBreaker{
-		loop: loop, nowFn: time.Now, kind: kind, ids: ids,
+		loop: loop, nowFn: time.Now, kind: kind, ids: ids, snap: ids,
 		threshold: threshold, openBase: openBase, openMax: openMax, failWindow: failWindow,
 		fails: make(map[string]int), openUntil: make(map[string]int64), opensSeen: make(map[string]int64), failsSeen: make(map[string]int64), failAcc: make(map[string]int64), failAccAt: make(map[string]time.Time),
 	}
@@ -407,17 +416,20 @@ func newSharedBreaker(loop *sharedStateLoop, kind string, ids []string, threshol
 	return b
 }
 
-// allowNewIDs lets the breaker take up to n ids after construction, on first use. Call it before the breaker is used.
+// allowNewIDs lets the breaker hold up to n more ids, taken on failure and freed when idle. Call it before the breaker is used.
 func (b *sharedBreaker) allowNewIDs(n int) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	b.room = n
 	b.known = make(map[string]bool, len(b.ids))
+	b.lastFail = make(map[string]time.Time)
+	b.static = len(b.ids)
 	for _, id := range b.ids {
 		b.known[id] = true
 	}
 	// The caller's slice is shared with other primitives.
 	b.ids = append([]string(nil), b.ids...)
+	b.snap = b.ids
 }
 
 // trackLocked adds a new id to the refreshed set and reports whether the breaker serves id. The caller holds b.mu.
@@ -435,21 +447,56 @@ func (b *sharedBreaker) trackLocked(id string) bool {
 	return true
 }
 
-// keys lists, per id, the open-until, fail-count and open-count keys. The list only grows; callers must not modify it.
+// evictIdleLocked frees the slots of added ids that hold neither fleet state nor a recent failure.
+func (b *sharedBreaker) evictIdleLocked(now time.Time) {
+	var keep []string
+	for i := b.static; i < len(b.ids); i++ {
+		id := b.ids[i]
+		recent := b.fails[id] > 0 && now.Sub(b.lastFail[id]) <= b.failWindow
+		if recent || b.failAcc[id] > 0 || b.failsSeen[id] > 0 || b.opensSeen[id] > 0 || b.openUntil[id] > now.UnixMilli() {
+			keep = append(keep, id)
+			continue
+		}
+		delete(b.known, id)
+		delete(b.fails, id)
+		delete(b.lastFail, id)
+		delete(b.openUntil, id)
+		delete(b.failsSeen, id)
+		delete(b.opensSeen, id)
+		b.room++
+	}
+	if b.static+len(keep) == len(b.ids) {
+		return
+	}
+	// New slices: earlier keys results and snapshots still point at the old ones.
+	ids := append([]string(nil), b.ids[:b.static]...)
+	b.ids = append(ids, keep...)
+	list := append([]string(nil), b.keyList[:sharedBreakerKeysPerID*b.static]...)
+	for _, id := range keep {
+		list = append(list, sharedBreakerKey(b.kind, id, "open"), sharedBreakerKey(b.kind, id, "fails"), sharedBreakerKey(b.kind, id, "opens"))
+	}
+	b.keyList = list
+}
+
+// keys lists, per id, the open-until, fail-count and open-count keys. Callers must not modify the list.
 func (b *sharedBreaker) keys(_ time.Time) []string {
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	if b.known != nil {
+		b.evictIdleLocked(b.nowFn())
+	}
+	b.snap = b.ids
 	return b.keyList
 }
 
 func (b *sharedBreaker) apply(vals []int64) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	for i, id := range b.ids {
-		// An id added after keys() has no value yet; ids are only appended, so the others keep their places.
-		if vals != nil && sharedBreakerKeysPerID*(i+1) > len(vals) {
-			break
-		}
+	ids := b.snap
+	if vals == nil {
+		ids = b.ids
+	}
+	for i, id := range ids {
 		if vals == nil {
 			delete(b.openUntil, id)
 			delete(b.failsSeen, id)
@@ -467,7 +514,6 @@ func (b *sharedBreaker) sharedOpen(id string) bool {
 	b.loop.touch()
 	b.mu.Lock()
 	defer b.mu.Unlock()
-	b.trackLocked(id)
 	return b.openUntil[id] > b.nowFn().UnixMilli()
 }
 
@@ -501,6 +547,9 @@ func (b *sharedBreaker) recordFailure(id string) {
 		return
 	}
 	b.fails[id]++
+	if b.lastFail != nil {
+		b.lastFail[id] = b.nowFn()
+	}
 	if b.loop != nil {
 		if b.failAcc[id] == 0 {
 			b.failAccAt[id] = b.nowFn()
@@ -609,7 +658,6 @@ func (b *sharedBreaker) openDuration(opens int64) time.Duration {
 // recordSuccess resets the failure count since the last success and clears the fleet failure count, open mark and open count when any may exist.
 func (b *sharedBreaker) recordSuccess(id string) {
 	b.mu.Lock()
-	b.trackLocked(id)
 	dirty := b.fails[id] > 0 || b.failsSeen[id] > 0 || b.opensSeen[id] > 0
 	// A success closes the fleet breaker too, as it closes the local one.
 	wasOpen := b.openUntil[id] > b.nowFn().UnixMilli()

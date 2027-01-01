@@ -2044,6 +2044,23 @@ func TestRequestHealthTracker_ModelBreakersBounded(t *testing.T) {
 	assert.False(t, available(tr, "extra"), "an idle breaker must make room")
 }
 
+func TestRequestHealthTracker_AbandonedModelBreakerCloses(t *testing.T) {
+	t.Parallel()
+	tr := newRequestHealthTracker()
+	now := time.Unix(1_800_000_000, 0)
+	tr.nowFn = func() time.Time { return now }
+	failTimes(tr, "a", http.StatusInternalServerError, requestBreakerFailureThreshold)
+
+	now = now.Add(requestBreakerOpenDuration + requestBreakerStaleAfter - time.Second)
+	assert.True(t, tr.candidateOpen("p", "a"))
+	now = now.Add(time.Second)
+	assert.False(t, tr.candidateOpen("p", "a"))
+	assert.Empty(t, tr.openModelBreakers())
+	require.True(t, tr.evictIdleModelLocked(), "a stale breaker must be evictable")
+	failTimes(tr, "a", http.StatusInternalServerError, 1)
+	assert.True(t, available(tr, "a"), "the count starts again")
+}
+
 // A failing model leaves the provider's other models in place; a refused key takes all of them out.
 func TestHandleChat_BreakerScope(t *testing.T) {
 	t.Parallel()

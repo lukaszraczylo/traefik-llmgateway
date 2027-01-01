@@ -14,7 +14,7 @@ func (g *Gateway) wireSharedState(cfg *Config) {
 	if g.failoverHealth != nil {
 		brk := newSharedBreaker(g.sharedState, sharedKindRequest, ids,
 			requestBreakerFailureThreshold, requestBreakerOpenDuration, requestBreakerMaxOpenDuration, 2*requestBreakerMaxOpenDuration)
-		// Model ids are added as requests resolve to them.
+		// Model ids are added when they fail.
 		brk.allowNewIDs(requestBreakerMaxModels)
 		g.failoverHealth.share(brk)
 	}

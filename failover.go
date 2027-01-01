@@ -326,6 +326,9 @@ const (
 	requestBreakerOpenDuration     = 30 * time.Second
 	requestBreakerMaxOpenDuration  = 5 * time.Minute
 
+	// requestBreakerStaleAfter is how long past its cooldown an open model breaker with no new failure counts as closed.
+	requestBreakerStaleAfter = requestBreakerMaxOpenDuration
+
 	// requestBreakerMaxModels bounds the model breakers, here and in the shared store.
 	requestBreakerMaxModels = 1024
 )
@@ -359,6 +362,17 @@ type requestHealthState struct {
 	consecutiveFailures int
 	mu                  sync.Mutex
 	open                bool
+}
+
+// expireLocked closes an open breaker that no request came back to. The caller holds st.mu.
+func (st *requestHealthState) expireLocked(now time.Time) {
+	if !st.open || now.Sub(st.openUntil) < requestBreakerStaleAfter {
+		return
+	}
+	st.open = false
+	st.consecutiveFailures = 0
+	st.backoff = 0
+	st.openUntil = time.Time{}
 }
 
 // requestHealthTracker is the per-replica request-path breaker, separate from
@@ -423,6 +437,7 @@ func (t *requestHealthTracker) evictIdleModelLocked() bool {
 			continue
 		}
 		st.mu.Lock()
+		st.expireLocked(now)
 		idle := !st.open && st.consecutiveFailures == 0 && !now.Before(st.probeUntil)
 		st.mu.Unlock()
 		if idle {
@@ -493,6 +508,9 @@ func (t *requestHealthTracker) record(id string, success bool) {
 		return
 	}
 
+	if isModelBreakerID(id) {
+		st.expireLocked(now)
+	}
 	// Still cooling down: change nothing.
 	if st.open && now.Before(st.openUntil) {
 		return
@@ -553,7 +571,7 @@ func (t *requestHealthTracker) candidateHealthy(provider, upstreamModel string) 
 
 // breakerState reads one breaker, local or shared; healthy is also true after
 // the cooldown while the breaker is still open. known is false until the request
-// path created it and no fleet trip exists.
+// path created it and no fleet trip exists. A stale model breaker reads closed.
 func (t *requestHealthTracker) breakerState(id string) (open, known bool) {
 	if t == nil || id == "" {
 		return false, false
@@ -561,6 +579,9 @@ func (t *requestHealthTracker) breakerState(id string) (open, known bool) {
 	st := t.peek(id)
 	if st != nil {
 		st.mu.Lock()
+		if isModelBreakerID(id) {
+			st.expireLocked(t.nowFn())
+		}
 		open, known = st.open, true
 		st.mu.Unlock()
 	}
@@ -592,6 +613,7 @@ func (t *requestHealthTracker) openModelBreakers() []string {
 			continue
 		}
 		st.mu.Lock()
+		st.expireLocked(t.nowFn())
 		if st.open {
 			seen[id] = true
 		}

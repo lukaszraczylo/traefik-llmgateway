@@ -1123,7 +1123,7 @@ Traefik calls `New()` once per route and runs several pods. Without `redis.share
 
 | State | Key prefix | What is shared |
 |---|---|---|
-| Failover request breaker | `llmgw:brk:req:{provider}:` and `llmgw:brk:req:{provider}/{model}:` | Consecutive failure count, open-until time, number of trips. A replica reads the keys of a model after it first routes to it, 1024 models at most. |
+| Failover request breaker | `llmgw:brk:req:{provider}:` and `llmgw:brk:req:{provider}/{model}:` | Consecutive failure count, open-until time, number of trips. A replica reads the keys of a model only after a request for it fails on that replica. It drops them when they are idle, and holds 1024 models at most. |
 | Discovery breaker | `llmgw:brk:disc:{provider}:` | The same three values. The discovered model sets are not shared. |
 | Decision-model breaker | `llmgw:brk:dec:{provider}:` | The same three values, one breaker per decision provider. |
 | Busy-provider tracking | `llmgw:inf:{provider}:` | In-flight count (started and finished counters per 5 minute epoch) and the limit learned from a 429 (10 minute expiry). |
@@ -2714,7 +2714,8 @@ never a second candidate to try.
   LOGICAL requests fail (same-provider retries count as one outcome).
   Every status except HTTP 400 is a failure. A success closes the model
   breaker and the provider breaker, and resets both counts. A provider
-  that is down opens one model breaker at a time. The gateway tracks at
+  that is down opens one model breaker at a time. A model breaker with no
+  new failure for 5 minutes after its cooldown counts as closed. The gateway tracks at
   most 1024 models. Above that limit, a new model has no breaker unless an
   idle one makes room.
 - **One probe after a cooldown**: the skip lasts 30 seconds, and it doubles
@@ -4483,7 +4484,8 @@ plugin's config.
   - `llmgateway_provider_breaker_open{provider,source}`: `1` while a circuit
     breaker is open, else `0`. With `source="request"` it is the
     [failover](#failover) provider breaker, which only a 401, 402 or 403
-    opens. It stays `1` after the
+    opens. It no longer fires on 5xx answers or timeouts. Use
+    `llmgateway_model_breaker_open` for those. It stays `1` after the
     cooldown until a request succeeds. The series appears after failover has
     used the provider. With `source="discovery"` it is the model listing
     breaker, for providers with `discovery`. Both include the shared breaker
