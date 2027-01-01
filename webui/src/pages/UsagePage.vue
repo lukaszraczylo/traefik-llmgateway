@@ -248,7 +248,9 @@ const burnLines = computed<ChartLine[]>(() => {
 const runOut = computed(() => (spend.burndownBudgetMicros === null ? null : runOutDate(burnTotal.value, spend.burndownBudgetMicros, now.value)))
 const burnState = computed<ViewState>(() => {
   const s = loadState({ loading: spend.burndownLoading, hasData: spend.burndownBuckets.length > 0, error: spend.burndownError })
-  return s === 'skeleton' ? 'loading' : s
+  if (s === 'skeleton') return 'loading'
+  // All-zero spend draws an axis that reads "$0" from bottom to top.
+  return s === 'ready' && burnTotal.value === 0 ? 'empty' : s
 })
 
 // --- Cost avoided -----------------------------------------------------------

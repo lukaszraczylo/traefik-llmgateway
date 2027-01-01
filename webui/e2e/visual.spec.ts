@@ -420,6 +420,25 @@ test('filter-by in a user panel opens usage scoped to that user', async ({ page 
   await expect(page).toHaveURL(/#usage\?.*scope=user%3A/)
 })
 
+test('burn-down without spend says so instead of drawing a zero axis', async ({ page }) => {
+  await page.setViewportSize(VIEWPORTS.desktop)
+  await page.route('**/admin/api/overview**', async (route) => {
+    const res = await route.fetch()
+    const body = await res.json()
+    body.groups = body.groups.map((g: { limits: object }) => ({ ...g, limits: { ...g.limits, costPerMonthUSD: 25 } }))
+    await route.fulfill({ response: res, json: body })
+  })
+  await page.route('**/admin/api/usage/series**', async (route) => {
+    const res = await route.fetch()
+    const body = await res.json()
+    body.series = body.series.map((s: { points: number[] }) => ({ ...s, points: s.points.map(() => 0) }))
+    await route.fulfill({ response: res, json: body })
+  })
+  const group = decodeURIComponent((await sampleIds(page, 'live')).group.replace(/^group:/, ''))
+  await visit(page, `#usage?scope=group:${encodeURIComponent(group)}`, 'live', 'light')
+  await expect(page.getByRole('region', { name: 'Burn-down' })).toContainText('No spend this month')
+})
+
 test('user rows show a daily trend', async ({ page }) => {
   await page.setViewportSize(VIEWPORTS.desktop)
   await visit(page, '#users', 'live', 'light')

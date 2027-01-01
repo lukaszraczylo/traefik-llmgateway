@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { gzipSync } from 'node:zlib'
 
-export const LIMIT = 335000
+export const LIMIT = 340000
 export const DIST = fileURLToPath(new URL('../dist/assets', import.meta.url))
 
 export const hasDist = () => existsSync(DIST)

@@ -167,7 +167,7 @@ function openRouter(name: string): void {
             </DescriptionItem>
           </DescriptionList>
           <StateView :state="sparkState" empty-title="No traffic in this range" :error-message="seriesError" :rows="1" @retry="loadSeries()">
-            <Sparkline :data="points" variant="area" :width="SPARK_WIDTH" :height="SPARK_HEIGHT" class="h-10 w-full" label="Requests per bucket over the selected range" />
+            <Sparkline :data="points" variant="area" :width="SPARK_WIDTH" :height="SPARK_HEIGHT" class="h-auto w-full" label="Requests per bucket over the selected range" />
           </StateView>
         </PanelSection>
 

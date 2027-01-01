@@ -236,7 +236,7 @@ const windowUsed = computed(() => hourOrDayWindow(filters.window, filters.span))
             @retry="reliability.fetchProviderPerf(selected)"
           >
             <div data-wb-ignore-numeric data-testid="ttfb-chart">
-              <LineChart :labels="perfLabels" :series="ttfbLines" :height="220" :value-formatter="formatLatencyMs" :label="`Time to first byte p50 and p95 for ${selected}`" />
+              <LineChart :labels="perfLabels" :series="ttfbLines" :height="220" :y-min="0" :value-formatter="formatLatencyMs" :label="`Time to first byte p50 and p95 for ${selected}`" />
             </div>
           </StateView>
         </section>
