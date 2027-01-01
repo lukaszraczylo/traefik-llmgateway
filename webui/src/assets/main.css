@@ -128,6 +128,16 @@
 }
 
 :root {
+    /* Near-neutral surfaces: `card` is the flat tile fill, one step off `background`. */
+    --background: oklch(0.995 0 0);
+    --card: oklch(0.968 0.002 250);
+    --popover: oklch(0.995 0 0);
+    --muted: oklch(0.955 0.003 250);
+    --muted-foreground: oklch(0.47 0.008 250);
+    --border: oklch(0.915 0.003 250);
+    --sidebar: oklch(0.966 0.002 250);
+    --sidebar-accent: oklch(0.925 0.004 250);
+    --sidebar-border: oklch(0.915 0.003 250);
 
     /* Chart series — Okabe & Ito (2008) colorblind-safe qualitative set. */
     --chart-requests: #009e73;
@@ -195,6 +205,16 @@
 }
 
 .dark {
+    --background: oklch(0.19 0.003 250);
+    --card: oklch(0.232 0.004 250);
+    --popover: oklch(0.245 0.004 250);
+    --muted: oklch(0.275 0.004 250);
+    --muted-foreground: oklch(0.72 0.006 250);
+    --border: oklch(0.31 0.004 250);
+    --sidebar: oklch(0.16 0.003 250);
+    --sidebar-accent: oklch(0.25 0.004 250);
+    --sidebar-border: oklch(0.27 0.004 250);
+
     /* Same hues, most already legible on a dark ground at this
        saturation — Okabe-Ito was designed for slide/print use on light
        and dark backgrounds alike. */
@@ -239,18 +259,18 @@
 /* Horizontal scroll cue: a soft shadow on whichever edge still has hidden content. */
 @utility scroll-shadow-x {
   background:
-    linear-gradient(to right, var(--card) 30%, transparent) 0 0 / 2.5rem 100% no-repeat local,
-    linear-gradient(to left, var(--card) 30%, transparent) 100% 0 / 2.5rem 100% no-repeat local,
+    linear-gradient(to right, var(--background) 30%, transparent) 0 0 / 2.5rem 100% no-repeat local,
+    linear-gradient(to left, var(--background) 30%, transparent) 100% 0 / 2.5rem 100% no-repeat local,
     radial-gradient(farthest-side at 0 50%, oklch(0 0 0 / 0.22), transparent) 0 0 / 0.6rem 100% no-repeat scroll,
     radial-gradient(farthest-side at 100% 50%, oklch(0 0 0 / 0.22), transparent) 100% 0 / 0.6rem 100% no-repeat scroll;
 }
 
-/* Workbench table: 8px grid, 12px cell inset, 32px body rows, 30px header row. */
+/* Workbench table: 8px grid, 12px cell inset, 36px body rows, 32px header row. */
 .wb-table table { table-layout: auto; }
 .wb-table :is(th, td) { padding-inline: 12px; }
-.wb-table thead :is(th) { height: 30px; padding-block: 0; }
-.wb-table tbody :is(td, th) { height: 32px; padding-block: 0; }
-.wb-table [data-numeric] { display: block; text-align: right; font-family: var(--font-mono); font-variant-numeric: tabular-nums; line-height: 20px; }
+.wb-table thead :is(th) { height: 32px; padding-block: 0; color: var(--muted-foreground); font-size: 0.75rem; font-weight: 500; }
+.wb-table tbody :is(td, th) { height: 36px; padding-block: 0; }
+.wb-table [data-numeric] { display: block; text-align: right; font-variant-numeric: tabular-nums; line-height: 20px; }
 .wb-table :is(th, td).wb-num { text-align: right; }
 .wb-table th.wb-num > * { justify-content: flex-end; }
 .wb-table .wb-share-bar { min-width: 96px; }

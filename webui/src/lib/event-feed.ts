@@ -20,36 +20,22 @@ export function eventSubject(e: AdminEventView): string {
 }
 
 export interface EventGroup {
-  /** The newest event of the run. */
+  /** The newest event of the group. */
   event: AdminEventView
   count: number
   key: string
 }
 
-/** Merges runs of consecutive events with the same kind, subject and message into one row. */
+/** Merges all events with the same kind, subject and message into one row, placed at the newest. */
 export function collapseEvents(events: readonly AdminEventView[]): EventGroup[] {
-  const out: EventGroup[] = []
-  const oldest: AdminEventView[] = []
+  const groups = new Map<string, EventGroup>()
   for (const e of events) {
-    const last = out[out.length - 1]
-    if (last && last.event.kind === e.kind && eventSubject(last.event) === eventSubject(e) && last.event.message === e.message) {
-      last.count++
-      oldest[out.length - 1] = e
-      continue
-    }
-    oldest[out.length] = e
-    out.push({ event: e, count: 1, key: '' })
+    const key = JSON.stringify([e.kind, eventSubject(e), e.message])
+    const group = groups.get(key)
+    if (group) group.count++
+    else groups.set(key, { event: e, count: 1, key })
   }
-  // The oldest event of a run names it, so the row keeps its key when the event repeats.
-  const seen = new Map<string, number>()
-  for (let i = out.length - 1; i >= 0; i--) {
-    const e = oldest[i]
-    const base = `${e.time}|${e.replica}|${e.kind}|${eventSubject(e)}|${e.message}`
-    const n = seen.get(base) ?? 0
-    seen.set(base, n + 1)
-    out[i].key = `${base}|${n}`
-  }
-  return out
+  return [...groups.values()]
 }
 
 /** eventDetails lists what an opened event row shows; a field the event lacks reads as a dash. */

@@ -11,7 +11,8 @@ const text = computed(() => (has.value ? `${formatCompactCount(props.limit as nu
 </script>
 
 <template>
-  <Badge class="wb-limit-badge font-mono" variant="outline" size="sm" :tone="hot ? 'danger' : 'neutral'" :data-limit="has ? 'set' : 'none'">
+  <Badge v-if="has" class="wb-limit-badge" variant="outline" size="sm" :tone="hot ? 'danger' : 'neutral'" data-limit="set">
     {{ text }}
   </Badge>
+  <span v-else class="text-muted-foreground" data-limit="none">none</span>
 </template>

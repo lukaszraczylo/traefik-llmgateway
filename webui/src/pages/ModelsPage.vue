@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Badge, Card, CardAction, CardContent, CardHeader, CardTitle, FilterBar, Pagination, SearchInput, StatusDot } from '@perfect-design/ui'
+import { Badge, Callout, Card, CardAction, CardContent, CardHeader, CardTitle, FilterBar, Pagination, SearchInput, StatusDot } from '@perfect-design/ui'
 import type { FilterField, FilterItem } from '@perfect-design/ui'
 import { computed, onMounted, reactive, watch } from 'vue'
 
@@ -168,7 +168,7 @@ function toRow(r: (typeof models.rows)[number]): Row {
   }
 }
 
-const columns = wbColumns<Row>([
+const allColumns = wbColumns<Row>([
   { key: 'name', header: 'Model', kind: 'text' },
   { key: 'kind', header: 'Kind', kind: 'text' },
   { key: 'context', header: 'Context', kind: 'number' },
@@ -177,6 +177,9 @@ const columns = wbColumns<Row>([
   { key: 'health', header: 'Health', kind: 'number', sortable: false },
   { key: 'routers', header: 'Routers', kind: 'text', sortable: false },
 ])
+// A column that is empty for every model is noise.
+const columns = computed(() => (models.rows.some((r) => r.kind !== '') ? allColumns : allColumns.filter((c) => c.key !== 'kind')))
+const unpriced = computed(() => models.rows.filter((r) => priceStatus(r) === 'unpriced').length)
 
 // --- Expansion and per-group paging ------------------------------------------------
 
@@ -244,6 +247,7 @@ const openSel = computed(() => (models.lastUpdated !== null && dashboard.overvie
           <SearchInput v-model="query" size="sm" class="w-full max-w-xs" placeholder="Filter by model or alias" aria-label="Filter models" />
           <FilterBar :model-value="filterItems" :fields="fields" variant="compact" size="sm" clearable @update:model-value="applyFilters" />
         </div>
+        <Callout v-if="unpriced > 0" type="note" size="sm" :title="`${unpriced.toLocaleString('en-US')} ${unpriced === 1 ? 'model is' : 'models are'} unpriced`">Their traffic is billed as $0, so spend is understated.</Callout>
         <StateView :state="state" :empty-title="emptyTitle" :error-message="models.error" :updated-at="models.lastUpdated ?? undefined" @retry="models.fetch()">
           <div class="flex flex-col gap-2">
             <section v-for="(g, i) in groups" :key="g.provider" class="rounded-md border" :aria-label="`${g.provider} models`">
@@ -285,7 +289,8 @@ const openSel = computed(() => (models.lastUpdated !== null && dashboard.overvie
                   </template>
                   <template #cell-context="{ value }">{{ value === null ? '—' : formatContextWindow(value as number) }}</template>
                   <template #cell-price="{ row }">
-                    <Badge :tone="(row as Row).price === 'unpriced' ? 'warning' : 'neutral'" variant="outline" size="sm" :title="(row as Row).priceTitle">{{ (row as Row).price === 'none' ? '—' : (row as Row).price }}</Badge>
+                    <span v-if="(row as Row).price === 'unpriced' || (row as Row).price === 'none'" class="text-muted-foreground" :title="(row as Row).priceTitle">{{ (row as Row).price === 'none' ? '—' : 'unpriced' }}</span>
+                    <Badge v-else tone="neutral" variant="outline" size="sm" :title="(row as Row).priceTitle">{{ (row as Row).price }}</Badge>
                   </template>
                   <template #cell-requests="{ value }">{{ value === null ? '—' : formatCompactCount(value as number) }}</template>
                   <template #cell-health="{ row }">

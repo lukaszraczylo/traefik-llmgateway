@@ -109,7 +109,10 @@ const openSel = computed(() => (dashboard.targets !== null ? resolveSel(selectio
             @row-activate="(row: TargetRow) => nav.openPanel('target', row.id)"
           >
             <template #cell-name="{ value }"><span class="font-mono">{{ value }}</span></template>
-            <template #cell-health="{ value }"><StatusBadge :status="value as string" :tones="HEALTH_TONE" size="sm" /></template>
+            <template #cell-health="{ value }">
+              <span v-if="value === 'unknown'" class="text-muted-foreground">Unknown</span>
+              <StatusBadge v-else :status="value as string" :tones="HEALTH_TONE" size="sm" />
+            </template>
             <template #cell-host="{ value }"><span class="font-mono">{{ value }}</span></template>
           </WbTable>
           <div v-if="rows.length > PAGE_SIZE" class="flex items-center justify-between gap-2">

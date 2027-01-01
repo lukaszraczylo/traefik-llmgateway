@@ -33,14 +33,14 @@ describe('eventSubject', () => {
 })
 
 describe('collapseEvents', () => {
-  it('merges consecutive identical events into one row with a count', () => {
+  it('merges identical events into one row with a count, at the newest', () => {
     const rows = collapseEvents([event({ time: 'a' }), event({ time: 'b' }), event({ time: 'c' })])
     expect(rows).toHaveLength(1)
     expect(rows[0].count).toBe(3)
     expect(rows[0].event.time).toBe('a')
   })
-  it('does not merge across a different event', () => {
-    expect(collapseEvents([event(), event({ message: 'other' }), event()]).map((r) => r.count)).toEqual([1, 1, 1])
+  it('merges identical events that a different event separates', () => {
+    expect(collapseEvents([event(), event({ message: 'other' }), event()]).map((r) => r.count)).toEqual([2, 1])
   })
   it('treats a different kind or subject as different', () => {
     expect(collapseEvents([event(), event({ kind: 'timeout' }), event({ kind: 'timeout', provider: 'x' })])).toHaveLength(3)
