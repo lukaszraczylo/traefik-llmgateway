@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Button, Card, CardAction, CardContent, CardHeader, CardTitle, LineChart, NativeSelect, Pagination, SegmentedControl, StatusBadge } from '@perfect-design/ui'
+import { Button, LineChart, StatusDot } from '@perfect-design/ui'
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 
 import { useEntityLinks } from '@/composables/useEntityLinks'
@@ -7,14 +7,9 @@ import { useNow } from '@/composables/useNow'
 import { thinLabels } from '@/lib/chart-labels'
 import { formatBucketLabel, formatCompactCount, formatLatencyMs, formatPercentValue, formatUntil } from '@/lib/format'
 import { loadState } from '@/lib/load-state'
-import { pageWindow } from '@/lib/paging'
-import { sortThenSlice } from '@/lib/table-sort'
-import type { SortSpec } from '@/lib/table-sort'
-import { statusRank } from '@/lib/breaker-severity'
 import { breakerRows, ratePercentSeries } from '@/lib/provider-rate'
 import type { BreakerRow } from '@/lib/provider-rate'
 import { scopeId } from '@/lib/scope'
-import { wbColumns } from '@/lib/wb-columns'
 import { useDashboardStore } from '@/stores/dashboard'
 import { useFiltersStore } from '@/stores/filters'
 import { useNavStore } from '@/stores/nav'
@@ -24,19 +19,8 @@ import PageShell from '@/widgets/PageShell.vue'
 import PageToolbar from '@/widgets/PageToolbar.vue'
 import StateView from '@/widgets/StateView.vue'
 import type { ViewState } from '@/widgets/StateView.vue'
-import WbTable from '@/widgets/WbTable.vue'
 
-const SEGMENTED_MAX = 4
-const BREAKER_PAGE_SIZE = 10
-const BREAKER_PAGE_SIZE_PHONE = 5
-const PHONE_QUERY = '(max-width: 639px)'
 const MAX_AXIS_LABELS = 6
-
-interface BreakerView extends BreakerRow {
-  until: string
-  status: string
-  statusRank: number
-}
 
 const dashboard = useDashboardStore()
 const filters = useFiltersStore()
@@ -69,7 +53,6 @@ const selected = computed<string>(() => {
   const asked = nav.params.provider
   return asked && providers.value.some((p) => p.name === asked) ? asked : defaultProvider.value
 })
-const providerOptions = computed(() => providers.value.map((p) => ({ value: p.name, label: p.name })))
 
 function pick(name: string): void {
   nav.goTo('reliability', { ...nav.params, provider: name })
@@ -124,45 +107,36 @@ const ttfbState = computed<ViewState>(() => {
   return ttfbLines.value.every((l) => l.data.every((v) => Number.isNaN(v))) ? 'empty' : 'ready'
 })
 
-// --- Breaker table ----------------------------------------------------------
-
-const breakerColumns = wbColumns<BreakerView>([
-  { key: 'provider', header: 'Provider', kind: 'text' },
-  { key: 'status', header: 'State', kind: 'status', sortable: true },
-  { key: 'until', header: 'Opens until', kind: 'time', sortable: false },
-  { key: 'lastErr', header: 'Last error', kind: 'text', sortable: false },
-])
+// --- Provider list -------------------------------------------------------------
 
 const STATE_TONE = { closed: 'success', open: 'danger', 'half-open': 'warning', degraded: 'warning' } as const
 
-const breakers = computed<BreakerView[]>(() => {
+interface ProviderRow extends BreakerRow {
+  status: keyof typeof STATE_TONE
+  until: string
+  attempts: number
+}
+
+// Worst first (breakerRows' order).
+const rows = computed<ProviderRow[]>(() => {
   void now.value
   return breakerRows(overview.value).map((r) => ({
     ...r,
-    until: r.state === 'open' ? formatUntil(r.openUntil) || 'due' : '',
     status: r.degraded ? 'degraded' : r.state,
-    statusRank: statusRank(r.degraded ? 'degraded' : r.state),
+    until: r.state === 'open' ? formatUntil(r.openUntil) || 'due' : '',
+    attempts: total(reliability.attempts.find((s) => scopeId(s.scope) === r.provider)),
   }))
 })
-const phone = ref(false)
-let phoneMq: MediaQueryList | undefined
-const onPhone = (e: MediaQueryListEvent): void => {
-  phone.value = e.matches
-}
-const breakerPageSize = computed(() => (phone.value ? BREAKER_PAGE_SIZE_PHONE : BREAKER_PAGE_SIZE))
-const breakerPage = ref(1)
-const breakerWindow = computed(() => pageWindow(breakers.value.length, breakerPageSize.value, breakerPage.value - 1))
-const breakerSort = ref<SortSpec | null>(null)
-const breakerSortSpec = computed<SortSpec | null>(() => (breakerSort.value?.key === 'status' ? { ...breakerSort.value, key: 'statusRank' } : breakerSort.value))
-const breakerPaged = computed(() => sortThenSlice(breakers.value, breakerSortSpec.value, breakerPageSize.value, breakerWindow.value.index))
-function onBreakerSort(next: SortSpec | null): void {
-  breakerSort.value = next
-  breakerPage.value = 1
-}
-const breakerState = computed<ViewState>(() => (overview.value === null ? 'loading' : breakers.value.length === 0 ? 'empty' : 'ready'))
-const openCount = computed(() => breakers.value.filter((r) => r.state !== 'closed').length)
-const degradedCount = computed(() => breakers.value.filter((r) => r.degraded).length)
-const breakerSummary = computed(() => `${openCount.value} open · ${degradedCount.value} degraded`)
+const troubled = computed(() => rows.value.filter((r) => r.status !== 'closed'))
+const showAll = ref(false)
+// With nothing wrong the list is only a picker, so it shows every provider.
+const listed = computed(() =>
+  showAll.value || troubled.value.length === 0 ? rows.value : rows.value.filter((r) => r.status !== 'closed' || r.provider === selected.value),
+)
+const hidden = computed(() => rows.value.length - listed.value.length)
+const listState = computed<ViewState>(() => (overview.value === null ? 'loading' : rows.value.length === 0 ? 'empty' : 'ready'))
+const summary = computed(() => `${rows.value.filter((r) => r.state !== 'closed').length} open · ${rows.value.filter((r) => r.degraded).length} degraded`)
+const selectedRow = computed(() => rows.value.find((r) => r.provider === selected.value))
 
 // --- Lifecycle --------------------------------------------------------------
 
@@ -176,16 +150,10 @@ watch(
   { immediate: true },
 )
 onMounted(() => {
-  phoneMq = window.matchMedia(PHONE_QUERY)
-  phone.value = phoneMq.matches
-  phoneMq.addEventListener('change', onPhone)
   startClock()
   void reliability.fetch()
 })
-onUnmounted(() => {
-  phoneMq?.removeEventListener('change', onPhone)
-  stopClock()
-})
+onUnmounted(stopClock)
 
 const windowUsed = computed(() => hourOrDayWindow(filters.window, filters.span))
 </script>
@@ -198,51 +166,53 @@ const windowUsed = computed(() => hourOrDayWindow(filters.window, filters.span))
       </Button>
     </template>
     <PageToolbar />
-    <div
-      v-if="clampedNote"
-      role="note"
-      class="border-border bg-card text-muted-foreground rounded-md border px-3 py-2 text-sm"
-      data-testid="clamped-range"
-    >
-      {{ clampedNote }}
-    </div>
+    <p v-if="clampedNote" role="note" class="text-muted-foreground m-0 text-sm" data-testid="clamped-range">{{ clampedNote }}</p>
 
-    <div class="flex flex-wrap items-center justify-between gap-3">
-      <div class="flex min-w-0 flex-wrap items-center gap-3">
-        <span class="text-muted-foreground text-xs">Provider</span>
-        <SegmentedControl
-          v-if="providerOptions.length > 0 && providerOptions.length <= SEGMENTED_MAX"
-          :model-value="selected"
-          :options="providerOptions"
-          size="sm"
-          aria-label="Provider"
-          @update:model-value="pick"
-        />
-        <NativeSelect
-          v-else-if="providerOptions.length > SEGMENTED_MAX"
-          class="max-w-56"
-          :model-value="selected"
-          :options="providerOptions"
-          size="sm"
-          aria-label="Provider"
-          @update:model-value="pick"
-        />
-      </div>
-    </div>
+    <div class="grid grid-cols-1 items-start gap-6 lg:grid-cols-[minmax(0,18rem)_minmax(0,1fr)]">
+      <section class="flex min-w-0 flex-col gap-2" aria-label="Circuit breakers">
+        <div class="flex items-baseline justify-between gap-2">
+          <h2 class="m-0 text-sm font-semibold">Providers</h2>
+          <span class="text-muted-foreground text-xs">{{ summary }}</span>
+        </div>
+        <StateView :state="listState" empty-title="No providers configured" :error-message="dashboard.error" @retry="dashboard.refresh()">
+          <ul class="m-0 flex max-h-[32rem] list-none flex-col overflow-y-auto p-0" aria-label="Providers">
+            <li v-for="r in listed" :key="r.provider" class="border-border border-b last:border-b-0">
+              <button
+                type="button"
+                class="hover:bg-accent focus-visible:ring-ring flex w-full flex-col gap-0.5 rounded-md px-2 py-2 text-left text-sm focus-visible:ring-2 focus-visible:outline-none focus-visible:ring-inset"
+                :class="r.provider === selected ? 'bg-muted' : ''"
+                :aria-current="r.provider === selected ? 'true' : undefined"
+                :data-status="r.status"
+                @click="pick(r.provider)"
+              >
+                <span class="flex w-full items-center gap-2">
+                  <StatusDot class="shrink-0" :tone="STATE_TONE[r.status]" size="md" />
+                  <span class="min-w-0 flex-1 truncate font-medium">{{ r.provider }}</span>
+                  <span class="text-muted-foreground shrink-0 text-xs">{{ r.status === 'closed' ? `${formatCompactCount(r.attempts)} attempts` : r.status }}</span>
+                </span>
+                <span v-if="r.until" class="text-muted-foreground pl-4 text-xs">next probe {{ r.until }}</span>
+                <span v-if="r.lastErr" class="text-muted-foreground w-full truncate pl-4 text-xs" :title="r.lastErr">{{ r.lastErr }}</span>
+              </button>
+            </li>
+          </ul>
+          <Button v-if="hidden > 0 || (showAll && troubled.length > 0)" variant="ghost" size="sm" class="self-start" :aria-expanded="showAll" @click="showAll = !showAll">
+            {{ showAll ? 'Show failing only' : `Show all ${rows.length} providers` }}
+          </Button>
+        </StateView>
+      </section>
 
-    <div class="grid grid-cols-1 gap-4 lg:grid-cols-2">
-      <Card size="sm">
-        <CardHeader class="items-center">
-          <CardTitle>Failure, timeout and failover rate</CardTitle>
-          <CardAction class="text-muted-foreground self-center text-xs">{{ formatCompactCount(attemptsTotal) }} attempts</CardAction>
-        </CardHeader>
-        <CardContent>
-          <StateView
-            :state="activityState"
-            empty-title="No attempts in this range"
-            :error-message="reliability.error"
-            @retry="reliability.fetch()"
-          >
+      <div class="flex min-w-0 flex-col gap-6">
+        <section class="flex flex-col gap-2" aria-label="Provider detail">
+          <div class="flex flex-wrap items-center gap-2">
+            <h2 class="m-0 text-[17px] font-semibold">{{ selected || 'No provider' }}</h2>
+            <span v-if="selectedRow && selectedRow.status !== 'closed'" class="text-muted-foreground text-sm">{{ selectedRow.status }}</span>
+            <Button v-if="selected" variant="ghost" size="sm" class="ml-auto" @click="openEntity('provider', selected)">Provider details</Button>
+          </div>
+          <div class="flex items-baseline justify-between gap-2">
+            <h3 class="m-0 text-sm font-semibold">Failure, timeout and failover rate</h3>
+            <span class="text-muted-foreground text-xs">{{ formatCompactCount(attemptsTotal) }} attempts</span>
+          </div>
+          <StateView :state="activityState" empty-title="No attempts in this range" :error-message="reliability.error" @retry="reliability.fetch()">
             <div data-wb-ignore-numeric>
               <LineChart
                 :labels="bucketLabels"
@@ -253,88 +223,39 @@ const windowUsed = computed(() => hourOrDayWindow(filters.window, filters.span))
               />
             </div>
           </StateView>
-        </CardContent>
-      </Card>
+        </section>
 
-      <Card size="sm">
-        <CardHeader><CardTitle>Time to first byte</CardTitle></CardHeader>
-        <CardContent>
+        <section class="flex flex-col gap-2" aria-label="Time to first byte">
+          <h3 class="m-0 text-sm font-semibold">Time to first byte</h3>
+          <p v-if="!latencyEnabled" class="text-muted-foreground m-0 text-sm">Latency statistics are off. Enable admin.stats.latency to chart time to first byte.</p>
           <StateView
+            v-else
             :state="ttfbState"
-            :empty-title="latencyEnabled ? 'No latency samples in this range' : 'Latency statistics are off'"
-            :empty-description="latencyEnabled ? undefined : 'Enable admin.stats.latency to chart time to first byte.'"
+            empty-title="No latency samples in this range"
             :error-message="reliability.providerPerfError"
             @retry="reliability.fetchProviderPerf(selected)"
           >
             <div data-wb-ignore-numeric data-testid="ttfb-chart">
-              <LineChart
-                :labels="perfLabels"
-                :series="ttfbLines"
-                :height="220"
-                :value-formatter="formatLatencyMs"
-                :label="`Time to first byte p50 and p95 for ${selected}`"
-              />
+              <LineChart :labels="perfLabels" :series="ttfbLines" :height="220" :value-formatter="formatLatencyMs" :label="`Time to first byte p50 and p95 for ${selected}`" />
             </div>
           </StateView>
-        </CardContent>
-      </Card>
+        </section>
+      </div>
     </div>
 
-    <div class="grid grid-cols-1 items-start gap-4 lg:grid-cols-2">
-      <Card size="sm">
-        <CardHeader class="items-center">
-          <CardTitle>Circuit breakers</CardTitle>
-          <CardAction class="text-muted-foreground self-center text-xs">{{ breakerSummary }}</CardAction>
-        </CardHeader>
-        <CardContent class="flex flex-col gap-2">
-          <StateView :state="breakerState" empty-title="No providers configured" :error-message="dashboard.error" @retry="dashboard.refresh()">
-            <WbTable
-              class="wb-clip"
-              :columns="breakerColumns"
-              :rows="breakerPaged"
-              :sort="breakerSort"
-              row-key="provider"
-              label="Provider circuit breakers"
-              @update:sort="onBreakerSort"
-              @row-activate="(row: BreakerView) => openEntity('provider', row.provider)"
-            >
-              <template #cell-status="{ value }">
-                <StatusBadge :status="value as string" :tones="STATE_TONE" size="sm" />
-              </template>
-              <template #cell-until="{ value }">{{ value || '—' }}</template>
-              <template #cell-lastErr="{ value }">
-                <span class="wb-err" :title="(value as string) || undefined">{{ value || '—' }}</span>
-              </template>
-            </WbTable>
-            <div v-if="breakers.length > breakerPageSize" class="flex items-center justify-between gap-2">
-              <span class="text-muted-foreground text-xs">{{ breakers.length.toLocaleString('en-US') }} providers</span>
-              <Pagination v-model:page="breakerPage" :total="breakers.length" :page-size="breakerPageSize" variant="compact" size="sm" />
-            </div>
-          </StateView>
-        </CardContent>
-      </Card>
-
-      <Card size="sm">
-        <CardHeader><CardTitle>Rejections · all providers</CardTitle></CardHeader>
-        <CardContent>
-          <StateView
-            :state="rejectionState"
-            empty-title="No rejections in this range"
-            :error-message="reliability.error"
-            @retry="reliability.fetch()"
-          >
-            <div data-wb-ignore-numeric>
-              <LineChart
-                :labels="bucketLabels"
-                :series="rejectionLines"
-                :height="220"
-                :value-formatter="formatCompactCount"
-                label="Rejections by 429 rate limit and 402 unpriced refusal, fleet-wide"
-              />
-            </div>
-          </StateView>
-        </CardContent>
-      </Card>
-    </div>
+    <section class="flex flex-col gap-2" aria-label="Rejections">
+      <h2 class="m-0 text-sm font-semibold">Rejections · all providers</h2>
+      <StateView :state="rejectionState" empty-title="No rejections in this range" :error-message="reliability.error" @retry="reliability.fetch()">
+        <div data-wb-ignore-numeric>
+          <LineChart
+            :labels="bucketLabels"
+            :series="rejectionLines"
+            :height="220"
+            :value-formatter="formatCompactCount"
+            label="Rejections by 429 rate limit and 402 unpriced refusal, fleet-wide"
+          />
+        </div>
+      </StateView>
+    </section>
   </PageShell>
 </template>

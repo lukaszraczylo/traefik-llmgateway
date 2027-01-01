@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { countThrottled, deltaOf, rangeMs, sumPoints, trafficSeries } from './overview-metrics'
+import { countThrottled, deltaOf, rangeMs, sumPoints, stackOrder, trafficSeries } from './overview-metrics'
 
 describe('sumPoints', () => {
   it('sums and ignores non-finite values', () => {
@@ -73,5 +73,16 @@ describe('trafficSeries', () => {
   })
   it('is empty without any traffic', () => {
     expect(trafficSeries([], [0, 0], null)).toEqual([])
+  })
+})
+
+describe('stackOrder', () => {
+  it('puts the largest stacked series last and unstacked lines after it', () => {
+    const lines = stackOrder([
+      { name: 'big', data: [9, 9] },
+      { name: 'prev', data: [1], stack: false },
+      { name: 'none', data: [0, 0] },
+    ])
+    expect(lines.map((l) => l.name)).toEqual(['none', 'big', 'prev'])
   })
 })

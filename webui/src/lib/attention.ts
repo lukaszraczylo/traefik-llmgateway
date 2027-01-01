@@ -96,7 +96,7 @@ export function deriveAttention(
     }
     if (overview.pricing.unpriced > 0) {
       const n = overview.pricing.unpriced
-      items.push({ severity: 'info', text: `${n} unpriced model${n === 1 ? '' : 's'}, spend is understated`, link: { page: 'usage' } })
+      items.push({ severity: 'info', text: `${n} unpriced model${n === 1 ? '' : 's'}, spend is understated`, link: { page: 'models', params: { tab: 'prices' } } })
     }
   }
   if (events) items.push(...throttledUserItems(usage, events))

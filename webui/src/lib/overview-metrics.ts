@@ -62,6 +62,15 @@ export function countThrottled(
 }
 
 /** Stacked traffic lines: the top models, the remainder as Other, and optionally the previous period as a plain line. */
+/**
+ * Draw order of a stacked chart: a later area's line covers an earlier one where its values are near zero, so
+ * the largest series goes last. Unstacked lines stay on top.
+ */
+export function stackOrder(lines: ChartLine[]): ChartLine[] {
+  const total = (l: ChartLine): number => l.data.reduce((a, b) => a + b, 0)
+  return [...lines].sort((a, b) => Number(a.stack === false) - Number(b.stack === false) || total(a) - total(b))
+}
+
 export function trafficSeries(top: Series[], totalPoints: number[], previous: number[] | null): ChartLine[] {
   const lines: ChartLine[] = top.map((s) => ({ name: scopeId(s.scope), data: s.points }))
   const rest = other(totalPoints, top)

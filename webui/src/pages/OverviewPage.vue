@@ -6,7 +6,7 @@ import { useEntityLinks } from '@/composables/useEntityLinks'
 import { deriveAttention } from '@/lib/attention'
 import { formatBucketLabel, formatCompactCount, formatCostDisplay } from '@/lib/format'
 import { loadState } from '@/lib/load-state'
-import { deltaOf, sumPoints, trafficSeries } from '@/lib/overview-metrics'
+import { deltaOf, stackOrder, sumPoints, trafficSeries } from '@/lib/overview-metrics'
 import { TOP_USERS_RANK_LIMIT, rankTopUsers } from '@/lib/top-users'
 import { wbColumns } from '@/lib/wb-columns'
 import { useDashboardStore } from '@/stores/dashboard'
@@ -97,7 +97,7 @@ const errors = computed(() => {
 
 // --- Traffic chart ----------------------------------------------------------
 
-const lines = computed(() => trafficSeries(data.topModelSeries, data.totals.req, filters.cmpSpec.requested ? (data.previous?.req ?? null) : null))
+const lines = computed(() => stackOrder(trafficSeries(data.topModelSeries, data.totals.req, filters.cmpSpec.requested ? (data.previous?.req ?? null) : null)))
 const labels = computed(() => data.buckets.map((b) => formatBucketLabel(b, filters.window)))
 const trafficState = computed(() => sectionState(data.trafficLoaded, data.error.traffic, lines.value.length === 0))
 

@@ -55,7 +55,7 @@ function onItems(next: FilterItem[]): void {
       <Icon :icon="faArrowRightArrowLeft" size="sm" />
       vs previous
     </Button>
-    <FilterBar v-if="scope" :model-value="items" :fields="fields" variant="compact" size="sm" clearable @update:model-value="onItems" />
+    <FilterBar v-if="scope" class="w-auto" :model-value="items" :fields="fields" variant="compact" size="sm" clearable @update:model-value="onItems" />
     <slot />
   </div>
 </template>

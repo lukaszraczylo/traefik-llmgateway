@@ -23,6 +23,7 @@ import { useModelsStore } from '@/stores/models'
 import { useNavStore } from '@/stores/nav'
 import ModelName from '@/widgets/ModelName.vue'
 import PageShell from '@/widgets/PageShell.vue'
+import PricingHealth from '@/widgets/PricingHealth.vue'
 import PageToolbar from '@/widgets/PageToolbar.vue'
 import StateView from '@/widgets/StateView.vue'
 import type { ViewState } from '@/widgets/StateView.vue'
@@ -58,6 +59,15 @@ watch(
   () => filters.range,
   () => void models.fetch(),
 )
+
+const TABS = [
+  { value: 'catalogue', label: 'Catalogue' },
+  { value: 'prices', label: 'Prices' },
+]
+const tab = computed(() => (nav.params.tab === 'prices' ? 'prices' : 'catalogue'))
+function pickTab(next: string): void {
+  setParams({ tab: next === 'prices' ? next : '' })
+}
 
 // --- Filters (hash params q, provider, kind, price) ------------------------------
 
@@ -180,7 +190,8 @@ const allColumns = wbColumns<Row>([
   { key: 'routers', header: 'Routers', kind: 'text', sortable: false },
 ])
 // A column that is empty for every model is noise.
-const columns = computed(() => (models.rows.some((r) => r.kind !== '') ? allColumns : allColumns.filter((c) => c.key !== 'kind')))
+const untypedColumns = allColumns.filter((c) => c.key !== 'kind')
+const columnsFor = (rows: Array<{ kind: string }>) => (rows.some((r) => r.kind !== '') ? allColumns : untypedColumns)
 const unpriced = computed(() => models.rows.filter((r) => priceStatus(r) === 'unpriced').length)
 
 // --- Expansion and per-group paging ------------------------------------------------
@@ -238,14 +249,20 @@ const openSel = computed(() => (models.lastUpdated !== null && dashboard.overvie
 </script>
 
 <template>
-  <PageShell title="Models & providers">
+  <PageShell title="Models & providers" :tabs="TABS" :tab="tab" @pick="pickTab">
     <template #actions><span class="text-muted-foreground text-xs">{{ summary }}</span></template>
-    <div class="flex flex-col gap-2">
+    <template v-if="tab === 'prices'">
+      <PageToolbar />
+      <PricingHealth />
+    </template>
+    <div v-else class="flex flex-col gap-2">
       <PageToolbar>
           <SearchInput v-model="query" size="sm" class="w-full max-w-xs" placeholder="Filter by model or alias" aria-label="Filter models" />
-          <FilterBar :model-value="filterItems" :fields="fields" variant="compact" size="sm" clearable @update:model-value="applyFilters" />
+          <FilterBar class="w-auto" :model-value="filterItems" :fields="fields" variant="compact" size="sm" clearable @update:model-value="applyFilters" />
       </PageToolbar>
-        <Callout v-if="unpriced > 0" type="note" size="sm" :title="`${unpriced.toLocaleString('en-US')} ${unpriced === 1 ? 'model is' : 'models are'} unpriced`">Their traffic is billed as $0, so spend is understated.</Callout>
+        <Callout v-if="unpriced > 0" type="note" size="sm" :title="`${unpriced.toLocaleString('en-US')} ${unpriced === 1 ? 'model is' : 'models are'} unpriced`">Their traffic is billed as $0, so spend is understated.
+          <button type="button" class="text-primary underline underline-offset-2" @click="pickTab('prices')">See prices</button>
+        </Callout>
         <StateView :state="state" :empty-title="emptyTitle" :error-message="models.error" :updated-at="models.lastUpdated ?? undefined" @retry="models.fetch()">
           <div class="flex flex-col gap-2">
             <section v-for="(g, i) in groups" :key="g.provider" class="rounded-md border" :aria-label="`${g.provider} models`">
@@ -265,12 +282,12 @@ const openSel = computed(() => (models.lastUpdated !== null && dashboard.overvie
                 </button>
                 <StatusDot :tone="BREAKER_TONE[breakerStatus(g.provider)]" size="md" class="shrink-0" />
                 <span v-if="breakerStatus(g.provider) !== 'closed'" class="text-muted-foreground shrink-0 text-xs">{{ breakerStatus(g.provider) }}</span>
-                <span class="text-muted-foreground ml-auto shrink-0 font-mono text-xs tabular-nums">{{ g.rows.length.toLocaleString('en-US') }} models</span>
-                <span :title="providerAttemptsTitle" class="text-muted-foreground hidden shrink-0 font-mono text-xs tabular-nums sm:inline">{{ providerRequests(g.provider) === null ? '—' : formatCompactCount(providerRequests(g.provider) as number) }} attempts</span>
+                <span class="text-muted-foreground ml-auto shrink-0 text-xs tabular-nums">{{ g.rows.length.toLocaleString('en-US') }} models</span>
+                <span :title="providerAttemptsTitle" class="text-muted-foreground hidden shrink-0 text-xs tabular-nums sm:inline">{{ providerRequests(g.provider) === null ? '—' : formatCompactCount(providerRequests(g.provider) as number) }} attempts</span>
               </div>
               <div v-if="isOpen(g.provider, i, g.rows.length)" class="flex flex-col gap-2 p-1">
                 <WbTable
-                  :columns="columns"
+                  :columns="columnsFor(g.rows)"
                   :rows="rowsOf(g)"
                   row-key="id"
                   :active-key="activeModel"

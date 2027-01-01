@@ -64,9 +64,9 @@ describe('deriveAttention', () => {
     expect(items[0]?.link).toEqual({ page: 'users' })
   })
 
-  it('flags unpriced models as info linking to usage', () => {
+  it('flags unpriced models as info linking to the price list', () => {
     const items = deriveAttention(overview({ pricing: { unpriced: 3 } }), usage, events(), [])
-    expect(items).toEqual([{ severity: 'info', text: expect.stringContaining('3'), link: { page: 'usage' } }])
+    expect(items).toEqual([{ severity: 'info', text: expect.stringContaining('3'), link: { page: 'models', params: { tab: 'prices' } } }])
   })
 
   it('flags a configured redis that is not the event source as danger', () => {
