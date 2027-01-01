@@ -11,11 +11,7 @@ const { openLink } = useEntityLinks()
 </script>
 
 <template>
-  <p v-if="items.length === 0" class="text-muted-foreground m-0 flex h-8 items-center gap-2 text-sm">
-    <StatusDot tone="success" size="md" />
-    Nothing needs attention
-  </p>
-  <ul v-else class="m-0 flex list-none flex-col p-0" aria-label="Needs attention">
+  <ul class="m-0 flex list-none flex-col p-0" aria-label="Needs attention">
     <li v-for="(item, i) in items" :key="`${item.severity}-${i}`">
       <button
         type="button"
@@ -24,7 +20,8 @@ const { openLink } = useEntityLinks()
         @click="openLink(item.link)"
       >
         <StatusDot class="mt-1.5 shrink-0" :tone="TONE[item.severity]" size="md" />
-        <span class="line-clamp-2 min-w-0 break-words" :title="item.text">{{ item.text }}</span>
+        <span class="line-clamp-2 min-w-0 flex-1 break-words" :title="item.text">{{ item.text }}</span>
+        <span aria-hidden="true" class="text-muted-foreground shrink-0">→</span>
       </button>
     </li>
   </ul>

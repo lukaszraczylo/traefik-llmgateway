@@ -8,6 +8,7 @@ vi.mock('@/lib/api', async () => {
 
 import { adminFetch } from '@/lib/api'
 import { useAuthStore } from '@/stores/auth'
+import { useDashboardStore } from '@/stores/dashboard'
 import { useFiltersStore } from '@/stores/filters'
 import { useOverviewStore } from '@/stores/overview'
 
@@ -41,7 +42,6 @@ describe('useOverviewStore.refresh', () => {
     expect(s.topModelSeries.map((m) => m.scope)).toEqual(['model:p/m1', 'model:p/m2'])
     expect(s.topModels.map((m) => m.id)).toEqual(['p/m1', 'p/m2'])
     expect(s.topUserRows).toHaveLength(1)
-    expect(s.previous).toBeNull()
     expect(s.error).toEqual({ traffic: '', users: '' })
     expect(s.lastUpdated).not.toBeNull()
   })
@@ -74,12 +74,31 @@ describe('useOverviewStore.refresh', () => {
     expect(s.error.traffic).toContain('series 500')
   })
 
-  it('fetches the previous period only when compare is requested', async () => {
-    useFiltersStore().cmp = 'prev'
+  it('fetches the previous period whenever retention holds it, with compare off', async () => {
     const s = useOverviewStore()
     await s.refresh()
-    expect(s.previous?.req).toEqual([101, 102])
-    expect(mocked.mock.calls.some(([u]) => String(u).includes('offset='))).toBe(true)
+    expect(s.previous).toEqual({ req: [101, 102], tokin: [101, 102], tokout: [101, 102], cost: [101, 102] })
+  })
+
+  it('has no previous period for a range whose retention cannot hold it', async () => {
+    useFiltersStore().range = '30d'
+    const s = useOverviewStore()
+    await s.refresh()
+    expect(s.previous).toBeNull()
+  })
+
+  it('sums upstream failures and rejections over the range and the period before', async () => {
+    useDashboardStore().overview = { providers: [{ name: 'a' }, { name: 'b' }] } as never
+    const s = useOverviewStore()
+    await s.refresh()
+    expect(s.errors).toEqual({ upstream: 6, rejected: 3, previous: 609 })
+  })
+
+  it('has no error count for a month range', async () => {
+    useFiltersStore().range = '3mo'
+    const s = useOverviewStore()
+    await s.refresh()
+    expect(s.errors).toBeNull()
   })
 
   it('keeps the last good data and records the error when a group fails', async () => {

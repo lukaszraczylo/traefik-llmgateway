@@ -2,60 +2,47 @@
 import { StatusDot } from '@perfect-design/ui'
 import { computed } from 'vue'
 
+import type { AttentionItem } from '@/lib/attention'
 import { openBreakerCount } from '@/lib/kpi'
-import { isProviderFailing } from '@/lib/provider-rate'
-import { useNavStore } from '@/stores/nav'
+import { isProviderInTrouble } from '@/lib/provider-rate'
+import NeedsAttention from '@/widgets/NeedsAttention.vue'
 import type { AdminProviderView, AdminRedisView } from '@/types/api'
 
-type ChipTone = 'success' | 'warning' | 'danger' | 'neutral'
-interface Chip {
-  key: string
-  tone: ChipTone
-  text: string
-  title?: string
-  link?: boolean
-}
+/** The verdict at the top of the overview: what needs the operator, then the state of the fleet in one line. */
+const props = defineProps<{ items: AttentionItem[]; providers: AdminProviderView[]; redis: AdminRedisView; eventsSource: 'redis' | 'replica' | null }>()
 
-const props = defineProps<{ providers: AdminProviderView[]; redis: AdminRedisView; eventsSource: 'redis' | 'replica' | null }>()
-const nav = useNavStore()
+// Info items are notes, not work.
+const urgent = computed(() => props.items.filter((i) => i.severity !== 'info'))
+const verdict = computed(() => {
+  const n = urgent.value.length
+  if (n === 0) return 'Nothing needs you'
+  return n === 1 ? '1 thing needs you' : `${n} things need you`
+})
+const tone = computed(() => (urgent.value.some((i) => i.severity === 'danger') ? 'danger' : urgent.value.length > 0 ? 'warning' : 'success'))
 
-const failing = computed(() => props.providers.filter((p) => p.healthState !== 'closed' || !!p.lastErr || isProviderFailing(p.attemptsDay, p.failuresDay)))
-const healthy = computed(() => props.providers.length - failing.value.length)
-const breakers = computed(() => openBreakerCount(props.providers))
-
-const chips = computed<Chip[]>(() => {
+const redisText = computed(() => {
+  if (!props.redis.configured) return 'Redis not configured'
+  if (props.eventsSource === null) return 'Redis checking'
+  return props.eventsSource === 'redis' ? 'Redis connected' : 'Redis unreachable'
+})
+const fleet = computed(() => {
   const total = props.providers.length
-  const out: Chip[] = []
-  const providerTone: ChipTone = total === 0 ? 'neutral' : healthy.value === total ? 'success' : healthy.value === 0 ? 'danger' : 'warning'
-  out.push({ key: 'providers', tone: providerTone, text: total === 0 ? 'No providers' : `${healthy.value} of ${total} providers healthy` })
-  if (failing.value.length > 0) out.push({ key: 'failing', tone: 'danger', text: `${failing.value.length} failing`, link: true })
-  if (!props.redis.configured) out.push({ key: 'redis', tone: 'neutral', text: 'Redis not configured' })
-  else if (props.eventsSource === null) out.push({ key: 'redis', tone: 'neutral', text: 'Redis checking' })
-  else if (props.eventsSource === 'redis') out.push({ key: 'redis', tone: 'success', text: 'Redis connected' })
-  else out.push({ key: 'redis', tone: 'danger', text: 'Redis unreachable', title: props.redis.lastErr })
-  out.push({
-    key: 'breakers',
-    tone: breakers.value > 0 ? 'danger' : 'success',
-    text: breakers.value > 0 ? `${breakers.value} open discovery breaker${breakers.value === 1 ? '' : 's'}` : 'No open discovery breakers',
-  })
-  return out
+  const healthy = total - props.providers.filter(isProviderInTrouble).length
+  const breakers = openBreakerCount(props.providers)
+  return [
+    total === 0 ? 'No providers' : `${healthy} of ${total} providers healthy`,
+    redisText.value,
+    breakers === 0 ? 'No open discovery breakers' : `${breakers} open discovery breaker${breakers === 1 ? '' : 's'}`,
+  ].join(' · ')
 })
 </script>
 
 <template>
-  <ul class="m-0 flex list-none flex-wrap gap-2 p-0" aria-label="Fleet health">
-    <li v-for="chip in chips" :key="chip.key" class="min-w-0 max-w-full">
-      <component
-        :is="chip.link ? 'button' : 'span'"
-        class="border-border bg-card text-foreground inline-flex h-8 max-w-full sm:max-w-md items-center gap-2 rounded-md border px-3 text-sm"
-        :class="chip.link ? 'hover:bg-accent cursor-pointer' : ''"
-        :title="chip.title"
-        :type="chip.link ? 'button' : undefined"
-        @click="chip.link && nav.goTo('reliability', {}, { replace: false })"
-      >
-        <StatusDot :tone="chip.tone" size="md" />
-        <span class="truncate">{{ chip.text }}</span>
-      </component>
-    </li>
-  </ul>
+  <section class="flex flex-col gap-2" aria-label="Fleet health">
+    <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
+      <h2 class="m-0 flex items-center gap-2 text-[17px] font-semibold"><StatusDot :tone="tone" size="md" />{{ verdict }}</h2>
+      <p class="text-muted-foreground m-0 text-sm">{{ fleet }}</p>
+    </div>
+    <NeedsAttention v-if="items.length > 0" :items="items" />
+  </section>
 </template>

@@ -1,14 +1,12 @@
 <script setup lang="ts">
-import { Button, Card, CardAction, CardContent, CardHeader, CardTitle, KpiTile, LineChart, StatGroup } from '@perfect-design/ui'
+import { Button, KpiTile, LineChart, StatGroup } from '@perfect-design/ui'
 import { computed, onMounted, onUnmounted, watch } from 'vue'
 
 import { useEntityLinks } from '@/composables/useEntityLinks'
 import { deriveAttention } from '@/lib/attention'
 import { formatBucketLabel, formatCompactCount, formatCostDisplay } from '@/lib/format'
-import { errorRateTier, fleetErrorRate } from '@/lib/kpi'
 import { loadState } from '@/lib/load-state'
-import { countThrottled, deltaOf, rangeMs, sumPoints, trafficSeries } from '@/lib/overview-metrics'
-import { formatErrorRatePercent } from '@/lib/provider-rate'
+import { deltaOf, sumPoints, trafficSeries } from '@/lib/overview-metrics'
 import { TOP_USERS_RANK_LIMIT, rankTopUsers } from '@/lib/top-users'
 import { wbColumns } from '@/lib/wb-columns'
 import { useDashboardStore } from '@/stores/dashboard'
@@ -18,15 +16,12 @@ import { useNavStore } from '@/stores/nav'
 import { useOverviewStore } from '@/stores/overview'
 import HealthStrip from '@/widgets/HealthStrip.vue'
 import ModelName from '@/widgets/ModelName.vue'
-import NeedsAttention from '@/widgets/NeedsAttention.vue'
-import RecentEvents from '@/widgets/RecentEvents.vue'
 import PageShell from '@/widgets/PageShell.vue'
 import PageToolbar from '@/widgets/PageToolbar.vue'
 import StateView from '@/widgets/StateView.vue'
 import type { ViewState } from '@/widgets/StateView.vue'
 import WbTable from '@/widgets/WbTable.vue'
 
-const EVENT_ROWS = 6
 const MIN_SPARK_POINTS = 2
 
 interface RankRow {
@@ -69,26 +64,36 @@ const attention = computed(() =>
 // --- KPI tiles --------------------------------------------------------------
 
 const trafficPending = computed(() => !data.trafficLoaded && !data.error.traffic)
-const rangeLabel = computed(() => `last ${filters.range}`)
 
-function kpi(points: number[], previous: number[] | undefined) {
+/** A tile's figure, its change and the previous period's figure as its second line. */
+function tile(points: number[], previous: number[] | undefined, format: (n: number) => string) {
   const total = data.trafficLoaded ? sumPoints(points) : null
-  const delta = total !== null && previous ? deltaOf(total, sumPoints(previous)) : null
-  return { total, delta, spark: points.length >= MIN_SPARK_POINTS && points.some((v) => v > 0) ? points : undefined }
+  const before = previous ? sumPoints(previous) : null
+  return {
+    value: total === null ? null : format(total),
+    delta: total !== null && before !== null ? deltaOf(total, before) : null,
+    spark: points.length >= MIN_SPARK_POINTS && points.some((v) => v > 0) ? points : undefined,
+    hint: before === null ? `last ${filters.range}, no earlier period kept` : `previous ${filters.range}: ${format(before)}`,
+  }
 }
+const added = (a: number[], b: number[]): number[] => a.map((v, i) => v + (b[i] ?? 0))
 
-const requests = computed(() => kpi(data.totals.req, data.previous?.req))
-const tokensIn = computed(() => kpi(data.totals.tokin, data.previous?.tokin))
-const spend = computed(() => kpi(data.totals.cost, data.previous?.cost))
-const tokensOut = computed(() => (data.trafficLoaded ? sumPoints(data.totals.tokout) : null))
-const monthSpend = computed(() => dashboard.usage?.total.costPerMonthMicroUsd ?? null)
-
-const errorRate = computed(() => fleetErrorRate(overview.value?.providers ?? []))
-const errorTone = computed(() => ({ ok: undefined, warn: 'warning', critical: 'danger' }) as const)
-const throttled = computed(() => countThrottled(events.events, Date.now(), rangeMs(filters.window, filters.span)))
-const throttledTotal = computed(() => (events.lastUpdated ? throttled.value.rateLimited + throttled.value.paced : null))
-
-const count = (n: number | null) => (n === null ? null : formatCompactCount(n))
+const requests = computed(() => tile(data.totals.req, data.previous?.req, formatCompactCount))
+const spend = computed(() => tile(data.totals.cost, data.previous?.cost, formatCostDisplay))
+const tokens = computed(() =>
+  tile(added(data.totals.tokin, data.totals.tokout), data.previous ? added(data.previous.tokin, data.previous.tokout) : undefined, formatCompactCount),
+)
+const errors = computed(() => {
+  const e = data.errors
+  if (!e) return { value: null, delta: null, hint: filters.window === 'month' ? 'kept for 30 days only' : 'not available' }
+  const total = e.upstream + e.rejected
+  const before = e.previous === null ? '' : ` · previous ${formatCompactCount(e.previous)}`
+  return {
+    value: formatCompactCount(total),
+    delta: e.previous === null ? null : deltaOf(total, e.previous),
+    hint: `${formatCompactCount(e.upstream)} upstream · ${formatCompactCount(e.rejected)} rejected${before}`,
+  }
+})
 
 // --- Traffic chart ----------------------------------------------------------
 
@@ -124,15 +129,6 @@ const topModels = computed<RankRow[]>(() => {
 const usersState = computed(() => sectionState(data.usersLoaded, data.error.users, topUsers.value.length === 0))
 const modelsState = computed(() => sectionState(data.trafficLoaded, data.error.traffic, topModels.value.length === 0))
 
-// --- Recent events ----------------------------------------------------------
-
-const recent = computed(() => events.events.slice(0, EVENT_ROWS))
-const eventsState = computed<ViewState>(() => {
-  const s = loadState({ loading: events.refreshing, hasData: events.lastUpdated !== null, error: events.error })
-  if (s === 'ready') return recent.value.length === 0 ? 'empty' : 'ready'
-  return s === 'skeleton' ? 'loading' : s === 'error' ? 'error' : 'empty'
-})
-
 // --- Lifecycle --------------------------------------------------------------
 
 watch(
@@ -159,155 +155,130 @@ onUnmounted(() => {
     :error-message="dashboard.error"
     @retry="dashboard.refresh()"
   >
-    <div v-if="overview" class="flex flex-col gap-4">
-      <HealthStrip :providers="overview.providers" :redis="overview.redis" :events-source="eventsSource" />
+    <div v-if="overview" class="flex flex-col gap-6">
+      <HealthStrip :items="attention" :providers="overview.providers" :redis="overview.redis" :events-source="eventsSource" />
 
-      <StatGroup :columns="5" gap="sm" aria-label="Key metrics">
+      <StatGroup :columns="4" gap="sm" aria-label="Key metrics">
         <KpiTile
           label="Requests"
           size="compact"
-          :value="count(requests.total)"
+          class="border-transparent shadow-none"
+          :value="requests.value"
           :loading="trafficPending"
           :delta="requests.delta?.text"
           :trend="requests.delta?.trend"
           good-when="none"
           :sparkline="requests.spark"
-          :hint="rangeLabel"
-        />
-        <KpiTile
-          label="Input tokens"
-          size="compact"
-          :value="count(tokensIn.total)"
-          :loading="trafficPending"
-          :delta="tokensIn.delta?.text"
-          :trend="tokensIn.delta?.trend"
-          good-when="none"
-          :sparkline="tokensIn.spark"
-          :hint="tokensOut === null ? rangeLabel : `${formatCompactCount(tokensOut)} output`"
+          :hint="requests.hint"
         />
         <KpiTile
           label="Spend"
           size="compact"
-          :value="spend.total === null ? null : formatCostDisplay(spend.total)"
+          class="border-transparent shadow-none"
+          :value="spend.value"
           :loading="trafficPending"
           :delta="spend.delta?.text"
           :trend="spend.delta?.trend"
           good-when="down"
           :sparkline="spend.spark"
-          :hint="monthSpend === null ? rangeLabel : `${formatCostDisplay(monthSpend)} this month`"
+          :hint="spend.hint"
         />
         <KpiTile
-          label="Error rate"
+          label="Tokens"
           size="compact"
-          :value="formatErrorRatePercent(errorRate.rate, 'no traffic')"
-          :tone="errorTone[errorRateTier(errorRate.rate)]"
-          good-when="down"
-          :hint="`${errorRate.failures}/${errorRate.attempts} attempts, last minute`"
+          class="border-transparent shadow-none"
+          :value="tokens.value"
+          :loading="trafficPending"
+          :delta="tokens.delta?.text"
+          :trend="tokens.delta?.trend"
+          good-when="none"
+          :sparkline="tokens.spark"
+          :hint="tokens.hint"
         />
         <KpiTile
-          label="Throttled"
+          label="Errors & throttled"
           size="compact"
-          :value="count(throttledTotal)"
-          :loading="events.lastUpdated === null && !events.error"
+          class="border-transparent shadow-none"
+          :value="errors.value"
+          :loading="false"
+          :delta="errors.delta?.text"
+          :trend="errors.delta?.trend"
           good-when="down"
-          :hint="`${throttled.rateLimited} rate limited · ${throttled.paced} paced, recent events`"
+          :hint="errors.hint"
         />
       </StatGroup>
 
-      <div class="grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1fr)_minmax(0,22rem)]">
-        <Card size="sm">
-          <CardHeader><CardTitle>Traffic by model</CardTitle></CardHeader>
-          <CardContent>
-            <StateView
-              :state="trafficState"
-              empty-title="No traffic in this range"
-              :error-message="data.error.traffic"
-              @retry="data.refresh()"
-            >
-              <div data-wb-ignore-numeric>
-                <LineChart
-                  :labels="labels"
-                  :series="lines"
-                  variant="area"
-                  stacked
-                  :height="240"
-                  :value-formatter="formatCompactCount"
-                  label="Requests per bucket by model"
-                />
-              </div>
-            </StateView>
-          </CardContent>
-        </Card>
-        <Card size="sm">
-          <CardHeader><CardTitle>Needs attention</CardTitle></CardHeader>
-          <CardContent><NeedsAttention :items="attention" /></CardContent>
-        </Card>
-      </div>
+      <section class="flex flex-col gap-2" aria-label="Traffic by model">
+        <h2 class="m-0 text-sm font-semibold">Traffic by model</h2>
+        <StateView
+          :state="trafficState"
+          empty-title="No traffic in this range"
+          :error-message="data.error.traffic"
+          @retry="data.refresh()"
+        >
+          <div data-wb-ignore-numeric>
+            <LineChart
+              :labels="labels"
+              :series="lines"
+              variant="area"
+              stacked
+              :height="240"
+              :value-formatter="formatCompactCount"
+              label="Requests per bucket by model"
+            />
+          </div>
+        </StateView>
+      </section>
 
-      <div class="grid grid-cols-1 items-start gap-4 lg:grid-cols-3">
-        <Card size="sm">
-          <CardHeader class="items-center">
-            <CardTitle>Top users</CardTitle>
-            <CardAction class="self-center"><Button variant="ghost" size="sm" @click="nav.goTo('users', {}, { replace: false })">View all</Button></CardAction>
-          </CardHeader>
-          <CardContent>
-            <StateView
-              :state="usersState"
-              empty-title="No user traffic in this range"
-              :error-message="data.error.users"
-              :retryable="data.usersLoaded || data.error.users !== ''"
-              @retry="data.refresh()"
+      <div class="grid grid-cols-1 items-start gap-6 lg:grid-cols-2">
+        <section class="flex min-w-0 flex-col gap-2" aria-label="Top users">
+          <div class="flex items-center justify-between gap-2">
+            <h2 class="m-0 text-sm font-semibold">Top users</h2>
+            <Button variant="ghost" size="sm" @click="nav.goTo('users', {}, { replace: false })">View all</Button>
+          </div>
+          <StateView
+            :state="usersState"
+            empty-title="No user traffic in this range"
+            :error-message="data.error.users"
+            :retryable="data.usersLoaded || data.error.users !== ''"
+            @retry="data.refresh()"
+          >
+            <WbTable
+              class="wb-hide-share-sm wb-clip"
+              :columns="userColumns"
+              :rows="topUsers"
+              row-key="id"
+              label="Top users by requests"
+              @row-activate="(row: RankRow) => openEntity('user', row.id)"
             >
-              <WbTable
-                class="wb-hide-share-sm wb-clip"
-                :columns="userColumns"
-                :rows="topUsers"
-                row-key="id"
-                label="Top users by requests"
-                @row-activate="(row: RankRow) => openEntity('user', row.id)"
-              >
-                <template #cell-value="{ value }">{{ formatCompactCount(value as number) }}</template>
-              </WbTable>
-            </StateView>
-          </CardContent>
-        </Card>
-        <Card size="sm">
-          <CardHeader class="items-center">
-            <CardTitle>Top models</CardTitle>
-            <CardAction class="self-center"><Button variant="ghost" size="sm" @click="nav.goTo('models', {}, { replace: false })">View all</Button></CardAction>
-          </CardHeader>
-          <CardContent>
-            <StateView
-              :state="modelsState"
-              empty-title="No model traffic in this range"
-              :error-message="data.error.traffic"
-              @retry="data.refresh()"
+              <template #cell-value="{ value }">{{ formatCompactCount(value as number) }}</template>
+            </WbTable>
+          </StateView>
+        </section>
+        <section class="flex min-w-0 flex-col gap-2" aria-label="Top models">
+          <div class="flex items-center justify-between gap-2">
+            <h2 class="m-0 text-sm font-semibold">Top models</h2>
+            <Button variant="ghost" size="sm" @click="nav.goTo('models', {}, { replace: false })">View all</Button>
+          </div>
+          <StateView
+            :state="modelsState"
+            empty-title="No model traffic in this range"
+            :error-message="data.error.traffic"
+            @retry="data.refresh()"
+          >
+            <WbTable
+              class="wb-hide-share-sm wb-clip"
+              :columns="modelColumns"
+              :rows="topModels"
+              row-key="id"
+              label="Top models by requests"
+              @row-activate="(row: RankRow) => openEntity('model', row.id)"
             >
-              <WbTable
-                class="wb-hide-share-sm wb-clip"
-                :columns="modelColumns"
-                :rows="topModels"
-                row-key="id"
-                label="Top models by requests"
-                @row-activate="(row: RankRow) => openEntity('model', row.id)"
-              >
-                <template #cell-name="{ value }"><ModelName :id="value as string" /></template>
-                <template #cell-value="{ value }">{{ formatCompactCount(value as number) }}</template>
-              </WbTable>
-            </StateView>
-          </CardContent>
-        </Card>
-        <Card size="sm">
-          <CardHeader class="items-center">
-            <CardTitle>Recent events</CardTitle>
-            <CardAction class="self-center"><Button variant="ghost" size="sm" @click="nav.goTo('events', {}, { replace: false })">View all</Button></CardAction>
-          </CardHeader>
-          <CardContent>
-            <StateView :state="eventsState" empty-title="No events recorded" :error-message="events.error" @retry="events.refresh()">
-              <RecentEvents :events="recent" />
-            </StateView>
-          </CardContent>
-        </Card>
+              <template #cell-name="{ value }"><ModelName :id="value as string" /></template>
+              <template #cell-value="{ value }">{{ formatCompactCount(value as number) }}</template>
+            </WbTable>
+          </StateView>
+        </section>
       </div>
     </div>
   </StateView>
