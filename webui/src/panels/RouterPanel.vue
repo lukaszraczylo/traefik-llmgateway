@@ -49,7 +49,7 @@ watch(() => props.id, () => (snippetOpen.value = false))
 </script>
 
 <template>
-  <DetailPanel kind="router" :id="id" :title="id" @close="emit('close')">
+  <DetailPanel kind="router" :id="id" :title="id" :subtitle="view ? `Smart router · ${view.classifier} classifier` : undefined" @close="emit('close')">
     <div class="flex flex-col divide-y px-1 pb-4" data-testid="router-panel">
       <div v-if="!view || !model" class="text-muted-foreground py-3 text-sm">This router is no longer configured.</div>
       <template v-else>
@@ -59,7 +59,7 @@ watch(() => props.id, () => (snippetOpen.value = false))
               <div class="flex h-6 items-center gap-2 text-sm">
                 <span class="font-mono font-medium">{{ t.name }}</span>
                 <Badge v-if="t.isDefault" tone="neutral" variant="outline" size="sm">default</Badge>
-                <span class="text-muted-foreground ml-auto font-mono text-xs tabular-nums">min score {{ formatExactInt(t.minScore) }}<template v-if="t.offset"> · {{ t.offset }}</template></span>
+                <span class="text-muted-foreground ml-auto text-xs tabular-nums">min score {{ formatExactInt(t.minScore) }}<template v-if="t.offset"> · {{ t.offset }}</template></span>
               </div>
               <ul class="m-0 flex list-none flex-col p-0">
                 <li v-for="m in t.models" :key="m" class="flex min-h-8 items-center">
@@ -100,7 +100,7 @@ watch(() => props.id, () => (snippetOpen.value = false))
           <p v-if="model.reasons.length === 0" class="text-muted-foreground m-0 text-sm">No reasons recorded.</p>
           <DescriptionList v-else variant="inline" size="sm" density="compact">
             <DescriptionItem v-for="r in model.reasons" :key="r.name" :term="r.name">
-              <span class="font-mono tabular-nums">{{ formatExactInt(r.count) }}<span class="text-muted-foreground"> · {{ reasonTotal > 0 ? Math.round((r.count * 100) / reasonTotal) : 0 }}%</span></span>
+              <span class="tabular-nums">{{ formatExactInt(r.count) }}<span class="text-muted-foreground"> · {{ reasonTotal > 0 ? Math.round((r.count * 100) / reasonTotal) : 0 }}%</span></span>
             </DescriptionItem>
           </DescriptionList>
         </PanelSection>
@@ -124,7 +124,7 @@ watch(() => props.id, () => (snippetOpen.value = false))
         <PanelSection v-if="escalations.length > 0" title="Escalations">
           <DescriptionList variant="inline" size="sm" density="compact">
             <DescriptionItem v-for="e in escalations" :key="`${e.from}>${e.to}`" :term="`${e.from} → ${e.to}`">
-              <span class="font-mono tabular-nums">{{ formatExactInt(e.count) }}</span>
+              <span class="tabular-nums">{{ formatExactInt(e.count) }}</span>
             </DescriptionItem>
           </DescriptionList>
         </PanelSection>
@@ -135,9 +135,9 @@ watch(() => props.id, () => (snippetOpen.value = false))
           <div v-for="s in shadows" :key="s.key" class="flex flex-col gap-1" :data-testid="`shadow-${s.key}`">
             <h4 class="m-0 text-xs font-medium">{{ s.title }}</h4>
             <p class="text-muted-foreground m-0 text-xs">
-              <template v-if="s.agreement !== null">Agreement <span class="font-mono tabular-nums">{{ s.agreement }}%</span>. </template>The shadow routes
-              <span class="font-mono tabular-nums">{{ formatExactInt(s.shift.lower) }}</span> requests lower and
-              <span class="font-mono tabular-nums">{{ formatExactInt(s.shift.higher) }}</span> higher.
+              <template v-if="s.agreement !== null">Agreement <span class="tabular-nums">{{ s.agreement }}%</span>. </template>The shadow routes
+              <span class="tabular-nums">{{ formatExactInt(s.shift.lower) }}</span> requests lower and
+              <span class="tabular-nums">{{ formatExactInt(s.shift.higher) }}</span> higher.
             </p>
             <div data-wb-ignore-numeric>
               <Heatmap
@@ -176,7 +176,7 @@ watch(() => props.id, () => (snippetOpen.value = false))
           <p v-else class="text-muted-foreground m-0 text-sm">No decisions recorded yet.</p>
           <DescriptionList variant="inline" size="sm" density="compact">
             <DescriptionItem v-for="o in decision.outcomes" :key="o.name" :term="o.name">
-              <span class="font-mono tabular-nums">{{ formatExactInt(o.count) }}</span>
+              <span class="tabular-nums">{{ formatExactInt(o.count) }}</span>
             </DescriptionItem>
           </DescriptionList>
         </PanelSection>
@@ -184,7 +184,7 @@ watch(() => props.id, () => (snippetOpen.value = false))
         <PanelSection title="Settings">
           <DescriptionList variant="inline" size="sm" density="compact">
             <DescriptionItem v-for="s in model.settings" :key="s.key" :term="s.label">
-              <span class="font-mono tabular-nums">{{ s.value }}</span>
+              <span class="tabular-nums">{{ s.value }}</span>
             </DescriptionItem>
           </DescriptionList>
         </PanelSection>

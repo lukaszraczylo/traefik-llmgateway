@@ -1,6 +1,7 @@
 import type { AttentionLink } from '@/lib/attention'
 import { PANEL_PAGE, parseSel } from '@/lib/panel-selection'
 import type { PanelKind } from '@/lib/panel-selection'
+import { useFiltersStore } from '@/stores/filters'
 import { useNavStore } from '@/stores/nav'
 
 /** Navigation helpers for rows that link to a directory page or one of its detail panels. */
@@ -22,5 +23,11 @@ export function useEntityLinks() {
     nav.openPanel(sel.kind, sel.id)
   }
 
-  return { openEntity, openLink }
+  /** Opens Usage scoped to one entity, the only page that reads the scope filter. */
+  function filterUsage(kind: 'user' | 'group' | 'provider', id: string): void {
+    useFiltersStore().setFilters({ scope: `${kind}:${id}` })
+    nav.goTo('usage', {}, { replace: false })
+  }
+
+  return { openEntity, openLink, filterUsage }
 }

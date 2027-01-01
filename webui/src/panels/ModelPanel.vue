@@ -17,6 +17,7 @@ import { useFiltersStore } from '@/stores/filters'
 import { useModelsStore } from '@/stores/models'
 import { useNavStore } from '@/stores/nav'
 import type { AdminSeriesResponse } from '@/types/api'
+import FilterByButton from '@/widgets/FilterByButton.vue'
 import DetailPanel from '@/widgets/DetailPanel.vue'
 import PanelSection from '@/widgets/PanelSection.vue'
 import StateView from '@/widgets/StateView.vue'
@@ -104,7 +105,7 @@ function openRouter(name: string): void {
 </script>
 
 <template>
-  <DetailPanel kind="model" :id="id" :title="id" @close="emit('close')">
+  <DetailPanel kind="model" :id="id" :title="id" :subtitle="row ? `Model on ${row.providerName}` : undefined" @close="emit('close')">
     <div class="flex flex-col divide-y px-1 pb-4" data-testid="model-panel">
       <div v-if="!row" class="text-muted-foreground py-3 text-sm">This model is no longer in the catalog.</div>
       <template v-else>
@@ -112,12 +113,13 @@ function openRouter(name: string): void {
           <DescriptionList variant="inline" size="sm" density="compact">
             <DescriptionItem term="Provider">
               <button type="button" class="hover:underline font-mono" @click="nav.openPanel('provider', row.providerName)">{{ row.providerName }}</button>
+              <FilterByButton kind="provider" :id="row.providerName" />
             </DescriptionItem>
             <DescriptionItem term="Model"><span class="font-mono break-all">{{ row.model }}</span></DescriptionItem>
             <DescriptionItem term="Kind">{{ row.kind || '—' }}</DescriptionItem>
             <DescriptionItem v-if="row.endpoint" term="Type">endpoint path, not a routable model</DescriptionItem>
             <DescriptionItem term="Context window">
-              <span class="font-mono tabular-nums">{{ row.contextTokens !== undefined ? formatContextWindow(row.contextTokens) : '—' }}</span>
+              <span class="tabular-nums">{{ row.contextTokens !== undefined ? formatContextWindow(row.contextTokens) : '—' }}</span>
             </DescriptionItem>
             <DescriptionItem term="Vision">{{ vision }}</DescriptionItem>
             <DescriptionItem term="Aliases">
@@ -138,10 +140,10 @@ function openRouter(name: string): void {
               </span>
             </DescriptionItem>
             <DescriptionItem term="Input per MTok">
-              <span class="font-mono tabular-nums">{{ priced ? usd(row.inputPerMTokUsd as number) : '—' }}</span>
+              <span class="tabular-nums">{{ priced ? usd(row.inputPerMTokUsd as number) : '—' }}</span>
             </DescriptionItem>
             <DescriptionItem term="Output per MTok">
-              <span class="font-mono tabular-nums">{{ priced ? usd(row.outputPerMTokUsd as number) : '—' }}</span>
+              <span class="tabular-nums">{{ priced ? usd(row.outputPerMTokUsd as number) : '—' }}</span>
             </DescriptionItem>
           </DescriptionList>
           <p v-if="priced" class="text-muted-foreground m-0 text-xs">{{ formatModelCostHover(row.inputPerMTokUsd as number, row.outputPerMTokUsd as number) }}</p>
@@ -149,19 +151,19 @@ function openRouter(name: string): void {
 
         <PanelSection title="Usage in range">
           <DescriptionList variant="inline" size="sm" density="compact">
-            <DescriptionItem term="Requests"><span class="font-mono tabular-nums">{{ row.ranked === false ? '—' : formatCompactCount(row.requests) }}</span></DescriptionItem>
+            <DescriptionItem term="Requests"><span class="tabular-nums">{{ row.ranked === false ? '—' : formatCompactCount(row.requests) }}</span></DescriptionItem>
             <DescriptionItem term="Tokens in / out">
-              <span v-if="models.detailAvailable" class="font-mono tabular-nums">{{ formatCompactCount(row.tokensIn) }} / {{ formatCompactCount(row.tokensOut) }}</span>
-              <span v-else class="font-mono tabular-nums" title="Not available for this range">—</span>
+              <span v-if="models.detailAvailable" class="tabular-nums">{{ formatCompactCount(row.tokensIn) }} / {{ formatCompactCount(row.tokensOut) }}</span>
+              <span v-else class="tabular-nums" title="Not available for this range">—</span>
             </DescriptionItem>
             <DescriptionItem term="Prompt cache hit rate">
-              <span class="font-mono tabular-nums">{{ formatHitRate(promptCacheHitRate(row)) }}</span>
+              <span class="tabular-nums">{{ formatHitRate(promptCacheHitRate(row)) }}</span>
             </DescriptionItem>
             <DescriptionItem term="Latency p50 / p95">
-              <span class="font-mono tabular-nums">{{ row.p50Ms !== undefined ? formatLatencyMs(row.p50Ms) : '—' }} / {{ row.p95Ms !== undefined ? formatLatencyMs(row.p95Ms) : '—' }}</span>
+              <span class="tabular-nums">{{ row.p50Ms !== undefined ? formatLatencyMs(row.p50Ms) : '—' }} / {{ row.p95Ms !== undefined ? formatLatencyMs(row.p95Ms) : '—' }}</span>
             </DescriptionItem>
             <DescriptionItem term="Success rate">
-              <span class="font-mono tabular-nums">{{ successRate === null ? '—' : `${Math.round(successRate * 1000) / 10}% (${providerRateStatus(successRate)})` }}</span>
+              <span class="tabular-nums">{{ successRate === null ? '—' : `${Math.round(successRate * 1000) / 10}% (${providerRateStatus(successRate)})` }}</span>
             </DescriptionItem>
           </DescriptionList>
           <StateView :state="sparkState" empty-title="No traffic in this range" :error-message="seriesError" :rows="1" @retry="loadSeries()">

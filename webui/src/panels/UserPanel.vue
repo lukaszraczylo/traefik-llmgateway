@@ -16,6 +16,8 @@ import { useDashboardStore } from '@/stores/dashboard'
 import { useEventsStore } from '@/stores/events'
 import { useFiltersStore } from '@/stores/filters'
 import { useNavStore } from '@/stores/nav'
+import RangeSelect from '@/widgets/RangeSelect.vue'
+import FilterByButton from '@/widgets/FilterByButton.vue'
 import DetailPanel from '@/widgets/DetailPanel.vue'
 import MeterBar from '@/widgets/MeterBar.vue'
 import ModelName from '@/widgets/ModelName.vue'
@@ -39,6 +41,8 @@ const { now, start: startClock, stop: stopClock } = useNow()
 const entry = computed(() => dashboard.usage?.users.find((u) => u.id === props.id))
 const consumer = computed(() => consumers.data?.users.find((u) => u.name === props.id))
 const groups = computed(() => entry.value?.groups ?? (entry.value?.groupName ? [entry.value.groupName] : []))
+
+const subtitle = computed(() => (entry.value ? `User · ${groups.value.join(', ') || 'no group'} · last seen ${formatLastSeen(entry.value.lastSeen, now.value)}` : 'User'))
 
 // --- Meters + effective limits ---------------------------------------------
 
@@ -127,23 +131,17 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <DetailPanel kind="user" :id="id" :title="id" @close="emit('close')">
+  <DetailPanel kind="user" :id="id" :title="id" :subtitle="subtitle" @close="emit('close')">
     <div class="flex flex-col divide-y px-1 pb-4" data-testid="user-panel">
       <div v-if="!entry" class="text-muted-foreground py-3 text-sm">No usage scope for this user yet. It appears after their first request.</div>
       <template v-else>
         <div class="flex flex-wrap items-center gap-2 pb-3 text-sm">
           <Badge v-if="consumer?.admin" tone="danger" size="sm">admin</Badge>
           <Badge v-if="consumer?.source" tone="neutral" variant="outline" size="sm" data-testid="user-source">{{ userSourceLabel(consumer.source) }}</Badge>
-          <button
-            v-for="g in groups"
-            :key="g"
-            type="button"
-            class="hover:bg-accent rounded-md border px-2 py-0.5 text-xs"
-            @click="nav.openPanel('group', g)"
-          >
-            {{ g }}
-          </button>
-          <span class="text-muted-foreground ml-auto text-xs">last seen {{ formatLastSeen(entry.lastSeen, now) }}</span>
+          <span v-for="g in groups" :key="g" class="inline-flex items-center rounded-md border">
+            <button type="button" class="hover:bg-accent rounded-md px-2 py-0.5 text-xs" @click="nav.openPanel('group', g)">{{ g }}</button>
+            <FilterByButton kind="group" :id="g" />
+          </span>
         </div>
 
         <PanelSection title="Meters">
@@ -157,13 +155,13 @@ onUnmounted(() => {
           <DescriptionList v-if="limitRows.length || exempt" variant="inline" size="sm" density="compact">
             <DescriptionItem v-for="r in limitRows" :key="r.key" :term="r.label">
               <span class="flex flex-col items-end text-right">
-                <span :class="r.prose ? '' : 'font-mono tabular-nums'">{{ r.value }}</span>
+                <span :class="r.prose ? '' : 'tabular-nums'">{{ r.value }}</span>
                 <span v-if="r.source" class="text-muted-foreground text-xs">{{ r.source }}</span>
               </span>
             </DescriptionItem>
             <DescriptionItem v-if="exempt" term="Exempt requests/month">
               <span class="flex flex-col items-end text-right">
-                <span class="font-mono tabular-nums">{{ formatCompactCount(exempt) }}</span>
+                <span class="tabular-nums">{{ formatCompactCount(exempt) }}</span>
                 <span class="text-muted-foreground text-xs">limitExemptKinds</span>
               </span>
             </DescriptionItem>
@@ -172,11 +170,12 @@ onUnmounted(() => {
         </PanelSection>
 
         <PanelSection title="Models used">
+          <div class="flex"><RangeSelect /></div>
           <StateView :state="modelsState" :empty-title="modelsEmptyTitle" :empty-description="modelsEmptyDescription" :error-message="detail?.error" :rows="3" @retry="loadModels()">
             <ul class="m-0 flex list-none flex-col p-0" aria-label="Models used">
               <li v-for="m in modelRows" :key="m.id" class="flex h-8 items-center justify-between gap-3 px-2 text-sm">
                 <ModelName :id="m.id" class="min-w-0" />
-                <span class="shrink-0 text-right font-mono text-xs tabular-nums">{{ formatCompactCount(m.req) }} req · {{ formatCostDisplay(m.cost) }}</span>
+                <span class="shrink-0 text-right text-xs tabular-nums">{{ formatCompactCount(m.req) }} req · {{ formatCostDisplay(m.cost) }}</span>
               </li>
             </ul>
           </StateView>

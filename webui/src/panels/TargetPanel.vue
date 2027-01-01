@@ -13,6 +13,7 @@ import { findTarget, hostOf } from '@/lib/target-rows'
 import { useDashboardStore } from '@/stores/dashboard'
 import { useFiltersStore } from '@/stores/filters'
 import type { AdminTotalsResponse } from '@/types/api'
+import RangeSelect from '@/widgets/RangeSelect.vue'
 import DetailPanel from '@/widgets/DetailPanel.vue'
 import PanelSection from '@/widgets/PanelSection.vue'
 import StateView from '@/widgets/StateView.vue'
@@ -90,7 +91,7 @@ const callerRows = computed(() =>
 </script>
 
 <template>
-  <DetailPanel kind="target" :id="id" :title="title" @close="emit('close')">
+  <DetailPanel kind="target" :id="id" :title="title" :subtitle="target ? `${kindLabel} · ${hostOf(target.url)}` : undefined" @close="emit('close')">
     <div class="flex flex-col divide-y px-1 pb-4" data-testid="target-panel">
       <div v-if="!target" class="text-muted-foreground py-3 text-sm">This MCP server or agent is not configured.</div>
       <template v-else>
@@ -99,11 +100,11 @@ const callerRows = computed(() =>
             <DescriptionItem term="Kind">{{ kindLabel }}</DescriptionItem>
             <DescriptionItem term="Status"><StatusBadge :status="healthState" :tones="HEALTH_TONE" size="sm" /></DescriptionItem>
             <DescriptionItem v-if="health?.latencyMs !== undefined" term="Latency">
-              <span class="font-mono tabular-nums">{{ formatLatencyMs(health.latencyMs) }}</span>
+              <span class="tabular-nums">{{ formatLatencyMs(health.latencyMs) }}</span>
             </DescriptionItem>
             <DescriptionItem v-if="checkedAgo" term="Last check">{{ checkedAgo }}{{ health?.source ? ` via ${health.source}` : '' }}</DescriptionItem>
             <DescriptionItem v-if="health && health.consecutiveFailures > 0" term="Consecutive failures">
-              <span class="font-mono tabular-nums">{{ health.consecutiveFailures }}</span>
+              <span class="tabular-nums">{{ health.consecutiveFailures }}</span>
             </DescriptionItem>
           </DescriptionList>
           <p v-if="health?.lastError" class="text-destructive m-0 text-sm break-words whitespace-pre-wrap" data-testid="target-last-err">{{ health.lastError }}</p>
@@ -123,24 +124,25 @@ const callerRows = computed(() =>
 
         <PanelSection title="Requests">
           <DescriptionList variant="inline" size="sm" density="compact">
-            <DescriptionItem term="Per minute"><span class="font-mono tabular-nums">{{ formatCompactCount(target.counters.requestsPerMinute) }}</span></DescriptionItem>
-            <DescriptionItem term="Today"><span class="font-mono tabular-nums">{{ formatCompactCount(target.counters.requestsPerDay) }}</span></DescriptionItem>
-            <DescriptionItem term="This month"><span class="font-mono tabular-nums">{{ formatCompactCount(target.counters.requestsPerMonth) }}</span></DescriptionItem>
+            <DescriptionItem term="Per minute"><span class="tabular-nums">{{ formatCompactCount(target.counters.requestsPerMinute) }}</span></DescriptionItem>
+            <DescriptionItem term="Today"><span class="tabular-nums">{{ formatCompactCount(target.counters.requestsPerDay) }}</span></DescriptionItem>
+            <DescriptionItem term="This month"><span class="tabular-nums">{{ formatCompactCount(target.counters.requestsPerMonth) }}</span></DescriptionItem>
           </DescriptionList>
         </PanelSection>
 
         <PanelSection title="Top callers">
+          <div class="flex"><RangeSelect /></div>
           <p v-if="clampNote" class="text-muted-foreground m-0 text-xs" data-testid="clamped-range">{{ clampNote }}</p>
           <StateView :state="callersState" empty-title="No callers in this range" :error-message="callersError" :rows="3" @retry="loadCallers()">
             <ul class="m-0 flex list-none flex-col p-0" aria-label="Top callers">
               <li v-for="c in callerRows" :key="c.id">
                 <button v-if="c.isUser" type="button" class="hover:bg-accent flex h-8 w-full items-center justify-between gap-3 rounded px-2 text-left text-sm" :title="c.caller" @click="openEntity('user', c.caller)">
                   <span class="min-w-0 truncate">{{ c.caller }}</span>
-                  <span class="shrink-0 font-mono text-xs tabular-nums">{{ formatCompactCount(c.requests) }} req</span>
+                  <span class="shrink-0 text-xs tabular-nums">{{ formatCompactCount(c.requests) }} req</span>
                 </button>
                 <div v-else class="flex h-8 w-full items-center justify-between gap-3 px-2 text-sm" :title="`${c.caller} (not a configured user)`">
                   <span class="text-muted-foreground min-w-0 truncate">{{ c.caller }}</span>
-                  <span class="shrink-0 font-mono text-xs tabular-nums">{{ formatCompactCount(c.requests) }} req</span>
+                  <span class="shrink-0 text-xs tabular-nums">{{ formatCompactCount(c.requests) }} req</span>
                 </div>
               </li>
             </ul>

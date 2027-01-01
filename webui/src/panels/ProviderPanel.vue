@@ -54,7 +54,7 @@ function showAll(): void {
 </script>
 
 <template>
-  <DetailPanel kind="provider" :id="id" :title="id" @close="emit('close')">
+  <DetailPanel kind="provider" :id="id" :title="id" :subtitle="provider ? `Provider · ${status} · ${providerModels.length.toLocaleString('en-US')} models` : undefined" @close="emit('close')">
     <div class="flex flex-col divide-y px-1 pb-4" data-testid="provider-panel">
       <div v-if="!provider" class="text-muted-foreground py-3 text-sm">This provider is not configured.</div>
       <template v-else>
@@ -63,14 +63,14 @@ function showAll(): void {
             <DescriptionItem term="Breaker">
               <StatusBadge :status="status" :tones="STATE_TONE" size="sm" />
             </DescriptionItem>
-            <DescriptionItem v-if="until" term="Next probe"><span class="font-mono tabular-nums">{{ until }}</span></DescriptionItem>
+            <DescriptionItem v-if="until" term="Next probe"><span class="tabular-nums">{{ until }}</span></DescriptionItem>
             <DescriptionItem term="Success today">
-              <span class="font-mono tabular-nums">
+              <span class="tabular-nums">
                 {{ successRate === null ? 'no traffic' : `${Math.round(successRate * 1000) / 10}% (${providerRateStatus(successRate)})` }}
               </span>
             </DescriptionItem>
             <DescriptionItem term="Attempts / failures">
-              <span class="font-mono tabular-nums">{{ formatCompactCount(provider.attemptsDay) }} / {{ formatCompactCount(provider.failuresDay) }}</span>
+              <span class="tabular-nums">{{ formatCompactCount(provider.attemptsDay) }} / {{ formatCompactCount(provider.failuresDay) }}</span>
             </DescriptionItem>
             <DescriptionItem term="Last discovery">{{ provider.discoveryEnabled ? lastDiscovery : 'discovery off' }}</DescriptionItem>
           </DescriptionList>
@@ -86,8 +86,8 @@ function showAll(): void {
 
         <PanelSection title="Latency (time to first byte)">
           <DescriptionList v-if="perf?.ttfbP50Ms !== undefined || perf?.ttfbP95Ms !== undefined" variant="inline" size="sm" density="compact">
-            <DescriptionItem term="p50"><span class="font-mono tabular-nums">{{ perf?.ttfbP50Ms !== undefined ? formatLatencyMs(perf.ttfbP50Ms) : '—' }}</span></DescriptionItem>
-            <DescriptionItem term="p95"><span class="font-mono tabular-nums">{{ perf?.ttfbP95Ms !== undefined ? formatLatencyMs(perf.ttfbP95Ms) : '—' }}</span></DescriptionItem>
+            <DescriptionItem term="p50"><span class="tabular-nums">{{ perf?.ttfbP50Ms !== undefined ? formatLatencyMs(perf.ttfbP50Ms) : '—' }}</span></DescriptionItem>
+            <DescriptionItem term="p95"><span class="tabular-nums">{{ perf?.ttfbP95Ms !== undefined ? formatLatencyMs(perf.ttfbP95Ms) : '—' }}</span></DescriptionItem>
           </DescriptionList>
           <p v-else-if="!models.latencyEnabled" class="text-muted-foreground m-0 text-sm">Latency stats are off. Enable admin.stats.latency to record them.</p>
           <p v-else class="text-muted-foreground m-0 text-sm">No latency samples for this provider in the range.</p>
@@ -102,7 +102,7 @@ function showAll(): void {
               <li v-for="m in shownModels" :key="m.id">
                 <button type="button" class="hover:bg-accent flex h-8 w-full items-center justify-between gap-3 rounded px-2 text-left text-sm" :title="m.id" @click="nav.openPanel('model', m.id)">
                   <span class="min-w-0 truncate">{{ m.model }}</span>
-                  <span class="shrink-0 font-mono text-xs tabular-nums">{{ formatCompactCount(m.requests) }} req</span>
+                  <span class="shrink-0 text-xs tabular-nums">{{ formatCompactCount(m.requests) }} req</span>
                 </button>
               </li>
             </ul>

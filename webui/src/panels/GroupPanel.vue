@@ -47,7 +47,7 @@ const usageRows = computed(() => {
 </script>
 
 <template>
-  <DetailPanel kind="group" :id="id" :title="id" @close="emit('close')">
+  <DetailPanel kind="group" :id="id" :title="id" :subtitle="`Group · ${members.length.toLocaleString('en-US')} members`" @close="emit('close')">
     <div class="flex flex-col divide-y px-1 pb-4" data-testid="group-panel">
       <div v-if="!entry" class="text-muted-foreground py-3 text-sm">This group has no usage data yet.</div>
       <template v-else>
@@ -57,13 +57,13 @@ const usageRows = computed(() => {
           </div>
           <p v-else class="text-muted-foreground m-0 text-sm">No aggregate limits. Members are limited individually.</p>
           <DescriptionList v-if="aggregateRows.length" variant="inline" size="sm" density="compact">
-            <DescriptionItem v-for="r in aggregateRows" :key="r.key" :term="r.label"><span :class="r.prose ? '' : 'font-mono tabular-nums'">{{ r.value }}</span></DescriptionItem>
+            <DescriptionItem v-for="r in aggregateRows" :key="r.key" :term="r.label"><span :class="r.prose ? '' : 'tabular-nums'">{{ r.value }}</span></DescriptionItem>
           </DescriptionList>
         </PanelSection>
 
         <PanelSection title="Per-member limits">
           <DescriptionList v-if="memberRows.length" variant="inline" size="sm" density="compact">
-            <DescriptionItem v-for="r in memberRows" :key="r.key" :term="r.label"><span :class="r.prose ? '' : 'font-mono tabular-nums'">{{ r.value }}</span></DescriptionItem>
+            <DescriptionItem v-for="r in memberRows" :key="r.key" :term="r.label"><span :class="r.prose ? '' : 'tabular-nums'">{{ r.value }}</span></DescriptionItem>
           </DescriptionList>
           <p v-else class="text-muted-foreground m-0 text-sm">No per-member limits.</p>
         </PanelSection>
@@ -73,7 +73,7 @@ const usageRows = computed(() => {
             <li v-for="u in shownMembers" :key="u.id">
               <button type="button" class="hover:bg-accent flex h-8 w-full items-center justify-between gap-3 rounded-md px-2 text-left text-sm" @click="nav.openPanel('user', u.id)">
                 <span class="min-w-0 truncate">{{ u.id }}</span>
-                <span class="shrink-0 text-right font-mono text-xs tabular-nums">{{ formatCount(countOrUnknown(u.requestsPerDay, u.storeDown)) }} req/day</span>
+                <span class="shrink-0 text-right text-xs tabular-nums">{{ formatCount(countOrUnknown(u.requestsPerDay, u.storeDown)) }} req/day</span>
               </button>
             </li>
           </ul>
@@ -89,7 +89,7 @@ const usageRows = computed(() => {
         <PanelSection title="Usage">
           <p v-if="entry.storeDown" class="text-muted-foreground m-0 text-xs">{{ STORE_DOWN_HINT }}</p>
           <DescriptionList variant="inline" size="sm" density="compact">
-            <DescriptionItem v-for="r in usageRows" :key="r.term" :term="r.term"><span class="font-mono tabular-nums">{{ r.value }}</span></DescriptionItem>
+            <DescriptionItem v-for="r in usageRows" :key="r.term" :term="r.term"><span class="tabular-nums">{{ r.value }}</span></DescriptionItem>
           </DescriptionList>
         </PanelSection>
       </template>
