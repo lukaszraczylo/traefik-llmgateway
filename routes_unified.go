@@ -532,9 +532,9 @@ func (g *Gateway) runMeteredCall(sw *statusTrackingWriter, r *http.Request, scop
 			ctx = withOutputProbe(ctx, probe)
 		}
 		// Claimed here, not when the candidates are ordered: only this attempt is certain to reach the provider.
-		var lease time.Time
+		var lease probeLeases
 		if g.failover.enabled {
-			lease = g.failoverHealth.claimProbe(providerName)
+			lease = g.failoverHealth.claimProbes(providerName, upstreamModel)
 		}
 		rec.setAttempt(providerName, upstreamModel)
 		ctx, sent := trackSent(ctx)
@@ -575,18 +575,14 @@ func (g *Gateway) runMeteredCall(sw *statusTrackingWriter, r *http.Request, scop
 			plan.capCut = callErr == nil && plan.clientCapCut(result)
 		}
 
-		// Request health is recorded once per candidate per request, using
-		// failoverEligible's classification (all but HTTP 400 is a failure), so
-		// a provider answering 401/403/404 to everything is routed around. A
-		// client cancel or a gateway translation error records neither success
-		// nor failure (requestHealthOutcome). Only with failover on: nothing
-		// else reads it.
+		// Request health is recorded once per candidate per request: a 401, 402
+		// or 403 against the provider, any other failure but HTTP 400 against its
+		// model (recordOutcome). A client cancel or a gateway translation error
+		// records nothing. Only with failover on.
 		if g.failover.enabled {
-			if success, ok := requestHealthOutcome(billErr); ok {
-				g.failoverHealth.record(providerName, success)
-			}
-			// After record, so that the breaker is up to date before the next probe can start.
-			g.failoverHealth.releaseProbe(providerName, lease)
+			g.failoverHealth.recordOutcome(providerName, upstreamModel, billErr)
+			// After the record, so that the breaker is up to date before the next probe can start.
+			g.failoverHealth.releaseProbes(providerName, upstreamModel, lease)
 		}
 
 		// Account before the error branch: a stream that fails can still carry

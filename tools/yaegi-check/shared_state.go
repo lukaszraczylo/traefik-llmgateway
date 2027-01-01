@@ -133,6 +133,52 @@ const ssProbeSource = `func sharedStateProbe() string {
 	if fa.pending() || fb.pending() {
 		return "auth: failures still queued after both flushed"
 	}
+	// Request breaker: model scope, auth scope and model ids added after construction.
+	lp := PKG.newSharedStateLoop(store, sync, nil)
+	lq := PKG.newSharedStateLoop(store, sync, nil)
+	defer lp.close()
+	defer lq.close()
+	tp := PKG.newRequestHealthTracker()
+	tq := PKG.newRequestHealthTracker()
+	for _, pair := range []int{0, 1} {
+		loop := lp
+		tr := tp
+		if pair == 1 {
+			loop = lq
+			tr = tq
+		}
+		brk := PKG.newSharedBreaker(loop, "probe3", []string{"p"}, 3, %d, %d, %d)
+		brk.allowNewIDs(8)
+		tr.share(brk)
+	}
+	if !tq.candidateHealthy("p", "m") {
+		return "request breaker: a fresh model reads unhealthy"
+	}
+	for i := 0; i < 3; i++ {
+		tp.recordOutcome("p", "m", &PKG.providerHTTPError{status: 500})
+	}
+	lp.refresh()
+	lq.refresh()
+	if tq.candidateHealthy("p", "m") {
+		return "request breaker: the fleet trip of a model did not reach the second instance"
+	}
+	if !tq.candidateHealthy("p", "n") {
+		return "request breaker: a model trip blocked another model"
+	}
+	if got := tq.openModelBreakers(); len(got) != 1 || got[0] != "p/m" {
+		return fmt.Sprintf("request breaker: open models %%v, want [p/m]", got)
+	}
+	for i := 0; i < 3; i++ {
+		tp.recordOutcome("p", "n", &PKG.providerHTTPError{status: 401})
+	}
+	if tp.candidateHealthy("p", "o") {
+		return "request breaker: three auth failures left a model of the provider open to traffic"
+	}
+	tp.recordOutcome("p", "m", nil)
+	if !tp.candidateHealthy("p", "m") {
+		return "request breaker: a success did not reopen traffic"
+	}
+
 	return "ok"
 }`
 
@@ -140,7 +186,8 @@ const ssProbeSource = `func sharedStateProbe() string {
 func exerciseSharedState(i *interp.Interpreter, pkgName string) error {
 	src := fmt.Sprintf(strings.ReplaceAll(ssProbeSource, "PKG", pkgName),
 		ssOpenBase, ssOpenMax, ssFailWindow, ssOpenBase, ssOpenMax, ssFailWindow,
-		ssOpenBase, ssOpenMax, ssFailWindow, ssOpenBase, ssMaxRequest, ssMaxRequest)
+		ssOpenBase, ssOpenMax, ssFailWindow, ssOpenBase, ssMaxRequest, ssMaxRequest,
+		ssOpenBase, ssOpenMax, ssFailWindow)
 	if _, err := i.Eval(`import "fmt"`); err != nil {
 		return fmt.Errorf("shared state probe: import fmt under yaegi: %w", err)
 	}

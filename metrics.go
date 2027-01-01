@@ -528,7 +528,7 @@ func (g *Gateway) writeBreakerOpenMetrics(m *metricWriter, snaps []providerSnaps
 		if !headed {
 			headed = true
 			m.family(name, "gauge",
-				"1 while a provider's circuit breaker is open, else 0. source=\"request\" is the failover breaker on client traffic, source=\"discovery\" the model listing breaker."+aggregationNoteBreakerOpen)
+				"1 while a provider's circuit breaker is open, else 0. source=\"request\" is the failover breaker that authentication failures open for all models, source=\"discovery\" the model listing breaker."+aggregationNoteBreakerOpen)
 		}
 		m.sampleInt(name, []metricLabel{{"provider", provider}, {"source", source}}, gaugeBool(open))
 	}
@@ -539,6 +539,22 @@ func (g *Gateway) writeBreakerOpenMetrics(m *metricWriter, snaps []providerSnaps
 		if g.registry.states[s.name].discoveryEnabled {
 			sample(s.name, "discovery", !g.registry.discoveryHealthy(s.name))
 		}
+	}
+	g.writeModelBreakerMetrics(m)
+}
+
+// writeModelBreakerMetrics emits only open model breakers, so healthy models add no series.
+func (g *Gateway) writeModelBreakerMetrics(m *metricWriter) {
+	const name = "llmgateway_model_breaker_open"
+	ids := g.failoverHealth.openModelBreakers()
+	if len(ids) == 0 {
+		return
+	}
+	m.family(name, "gauge",
+		"1 while the failover breaker of one provider's model is open. A closed breaker has no sample."+aggregationNoteBreakerOpen)
+	for _, id := range ids {
+		provider, model, _ := strings.Cut(id, "/")
+		m.sampleInt(name, []metricLabel{{"provider", provider}, {"model", model}}, 1)
 	}
 }
 

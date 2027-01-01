@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1782,7 +1783,7 @@ func TestHandleChat_Failover_ContextDeadlineExceeded_RecordsRequestHealthFailure
 
 	assert.True(t, gw.failoverHealth.healthy("alpha"), "one deadline-exceeded attempt alone must not yet open the breaker (below threshold)")
 
-	st := gw.failoverHealth.stateFor("alpha")
+	st := gw.failoverHealth.stateFor(modelBreakerID("alpha", "shared"))
 	st.mu.Lock()
 	failures := st.consecutiveFailures
 	st.mu.Unlock()
@@ -1942,4 +1943,148 @@ func TestBreakerProbeLeaseKey(t *testing.T) {
 func TestBreakerProbeLeaseKey_Invalid(t *testing.T) {
 	_, err := validateFailoverConfig(FailoverConfig{BreakerProbeLease: "soon"})
 	assert.ErrorContains(t, err, "failover.breakerProbeLease")
+}
+
+// available reads the two breakers of one candidate of provider "p".
+func available(tr *requestHealthTracker, model string) bool {
+	return tr.candidateHealthy("p", model)
+}
+
+func failTimes(tr *requestHealthTracker, model string, status, n int) {
+	for i := 0; i < n; i++ {
+		tr.recordOutcome("p", model, &providerHTTPError{status: status})
+	}
+}
+
+func TestRequestHealthTracker_ModelFailureKeepsOtherModels(t *testing.T) {
+	t.Parallel()
+	tr := newRequestHealthTracker()
+	failTimes(tr, "a", http.StatusInternalServerError, requestBreakerFailureThreshold)
+	assert.False(t, available(tr, "a"))
+	assert.True(t, available(tr, "b"))
+	assert.True(t, tr.healthy("p"))
+}
+
+func TestRequestHealthTracker_AuthStatusesOpenTheProvider(t *testing.T) {
+	t.Parallel()
+	for _, status := range []int{http.StatusUnauthorized, http.StatusPaymentRequired, http.StatusForbidden} {
+		tr := newRequestHealthTracker()
+		for _, model := range []string{"a", "b", "c"} {
+			failTimes(tr, model, status, 1)
+		}
+		assert.False(t, available(tr, "d"), "status %d must block every model", status)
+	}
+}
+
+func TestRequestHealthTracker_SuccessClosesModelAndProvider(t *testing.T) {
+	t.Parallel()
+	tr := newRequestHealthTracker()
+	failTimes(tr, "a", http.StatusInternalServerError, requestBreakerFailureThreshold)
+	failTimes(tr, "b", http.StatusInternalServerError, requestBreakerFailureThreshold)
+	failTimes(tr, "a", http.StatusUnauthorized, requestBreakerFailureThreshold)
+	tr.recordOutcome("p", "a", nil)
+	assert.True(t, available(tr, "a"))
+	assert.False(t, available(tr, "b"), "a success on one model must not close another model's breaker")
+	assert.True(t, tr.healthy("p"))
+	failTimes(tr, "a", http.StatusUnauthorized, requestBreakerFailureThreshold-1)
+	assert.True(t, tr.healthy("p"), "the success must reset the provider count")
+}
+
+// The probe of a half-open provider closes it on success, reopens it on an auth failure, and says nothing
+// about the credentials on any other failure.
+func TestRequestHealthTracker_HalfOpenProviderProbe(t *testing.T) {
+	t.Parallel()
+	tests := []struct {
+		err           error
+		name          string
+		wantAdmitted  bool
+		wantOpen      bool
+		wantNextProbe bool
+	}{
+		{name: "success closes", err: nil, wantAdmitted: true},
+		{name: "auth failure reopens", err: &providerHTTPError{status: http.StatusUnauthorized}, wantOpen: true},
+		{name: "other failure stays half-open", err: &providerHTTPError{status: http.StatusInternalServerError}, wantAdmitted: true, wantOpen: true, wantNextProbe: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			t.Parallel()
+			tr := newRequestHealthTracker()
+			now := time.Unix(1_800_000_000, 0)
+			tr.nowFn = func() time.Time { return now }
+			failTimes(tr, "a", http.StatusUnauthorized, requestBreakerFailureThreshold)
+			now = now.Add(requestBreakerOpenDuration)
+
+			lease := tr.claimProbes("p", "a")
+			require.False(t, lease.provider.IsZero())
+			require.True(t, tr.claimProbes("p", "b").provider.IsZero(), "one probe at a time")
+			tr.recordOutcome("p", "a", tt.err)
+			tr.releaseProbes("p", "a", lease)
+
+			assert.Equal(t, tt.wantAdmitted, available(tr, "a"))
+			open, _ := tr.breakerState("p")
+			assert.Equal(t, tt.wantOpen, open)
+			assert.Equal(t, tt.wantNextProbe, !tr.claimProbes("p", "a").provider.IsZero())
+		})
+	}
+}
+
+func TestRequestHealthTracker_ModelBreakersBounded(t *testing.T) {
+	t.Parallel()
+	tr := newRequestHealthTracker()
+	for i := 0; i < requestBreakerMaxModels; i++ {
+		failTimes(tr, "m"+strconv.Itoa(i), http.StatusInternalServerError, requestBreakerFailureThreshold)
+	}
+	failTimes(tr, "extra", http.StatusInternalServerError, requestBreakerFailureThreshold)
+	assert.Equal(t, requestBreakerMaxModels, tr.models)
+	assert.True(t, available(tr, "extra"), "with no room, a new model stays untracked")
+
+	tr.recordOutcome("p", "m0", nil)
+	failTimes(tr, "extra", http.StatusInternalServerError, requestBreakerFailureThreshold)
+	assert.Equal(t, requestBreakerMaxModels, tr.models)
+	assert.False(t, available(tr, "extra"), "an idle breaker must make room")
+}
+
+// A failing model leaves the provider's other models in place; a refused key takes all of them out.
+func TestHandleChat_BreakerScope(t *testing.T) {
+	t.Parallel()
+	for _, tt := range []struct {
+		status    int
+		wantOther int64
+	}{
+		{status: http.StatusInternalServerError, wantOther: 1},
+		{status: http.StatusUnauthorized, wantOther: 0},
+	} {
+		var other atomic.Int64
+		alpha := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			body, _ := io.ReadAll(r.Body)
+			w.Header().Set("Content-Type", "application/json")
+			if strings.Contains(string(body), `"other"`) {
+				other.Add(1)
+				_, _ = w.Write([]byte(successRespBody))
+				return
+			}
+			w.WriteHeader(tt.status)
+			_, _ = w.Write([]byte(`{"error":{"message":"down"}}`))
+		}))
+		t.Cleanup(alpha.Close)
+		beta := jsonServer(http.StatusOK, successRespBody)
+		t.Cleanup(beta.Close)
+		cfg := twoProviderFailoverConfig(alpha, beta)
+		cfg.Providers["alpha"].Models = []string{"shared", "other"}
+		cfg.Providers["beta"].Models = []string{"shared", "other"}
+		h, err := New(context.Background(), http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}), cfg, "llmgw")
+		require.NoError(t, err)
+
+		send := func(model string) {
+			body := map[string]any{"model": model, "messages": []any{map[string]any{"role": "user", "content": "hi"}}}
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, newUnifiedRequest(t, http.MethodPost, "/v1/chat/completions", "sk-alice", body))
+			require.Equal(t, http.StatusOK, rec.Code)
+		}
+		for i := 0; i < requestBreakerFailureThreshold; i++ {
+			send("shared")
+		}
+		send("other")
+		assert.Equal(t, tt.wantOther, other.Load(), "status %d", tt.status)
+	}
 }

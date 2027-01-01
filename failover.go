@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"net/http"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -12,7 +13,7 @@ import (
 
 // This file is cross-provider failover: a bare model id that several providers
 // serve (registry.go's bareWinner) is tried on the next provider when one
-// fails, from runMeteredCall (chat and messages). Off by default. A cost guard
+// fails, from runMeteredCall (chat, messages, embeddings and rerank). Off by default. A cost guard
 // that cannot be turned off stops failover to a pricier provider. The media
 // routes (images, speech, transcriptions) have no failover.
 
@@ -21,7 +22,7 @@ import (
 // provider key.
 type FailoverConfig struct {
 	Enabled *bool `json:"enabled,omitempty"`
-	// BreakerProbeLease is how long one attempt holds the probe of a half-open provider; empty
+	// BreakerProbeLease is how long one attempt holds the probe of a half-open breaker; empty
 	// means 30s, "0s" lets every request probe.
 	BreakerProbeLease string `json:"breakerProbeLease,omitempty"`
 	// MaxAttempts caps the providers tried per request, primary included
@@ -158,7 +159,7 @@ func (m *modelRegistry) failoverCandidates(bareID, extraID, primaryProvider stri
 
 // orderedFailoverCandidates builds the try list. It is [primary] when failover
 // is off or there are no extras. Otherwise:
-//   - Request health (failoverHealth) is a hard skip, unless it would remove
+//   - Request health of the provider and of its model (failoverHealth) is a hard skip, unless it would remove
 //     all candidates: then all are tried (fail open).
 //   - Discovery health only orders: unhealthy ones move to the end, stably, and
 //     are never dropped.
@@ -176,14 +177,14 @@ func (g *Gateway) orderedFailoverCandidates(primary resolveCandidate, extra []re
 	all = append(all, extra...)
 	// When health moves the resolve winner, filter against it here, so that a
 	// pricier provider does not become the cost baseline.
-	moved := !g.failoverHealth.healthy(primary.providerName) || !g.registry.discoveryHealthy(primary.providerName)
+	moved := !g.failoverHealth.candidateHealthy(primary.providerName, primary.upstreamModel) || !g.registry.discoveryHealthy(primary.providerName)
 	if moved && g.cfg != nil { // no config means no prices to compare
 		all = g.filterCandidatesByCost(all, primary.upstreamModel)
 	}
 
 	healthy := make([]resolveCandidate, 0, len(all))
 	for _, c := range all {
-		if g.failoverHealth.healthy(c.providerName) {
+		if g.failoverHealth.candidateHealthy(c.providerName, c.upstreamModel) {
 			healthy = append(healthy, c)
 		}
 	}
@@ -324,10 +325,32 @@ const (
 	requestBreakerFailureThreshold = 3
 	requestBreakerOpenDuration     = 30 * time.Second
 	requestBreakerMaxOpenDuration  = 5 * time.Minute
+
+	// requestBreakerMaxModels bounds the model breakers, here and in the shared store.
+	requestBreakerMaxModels = 1024
 )
 
-// requestHealthState is one provider's request-path breaker, guarded by mu. The
-// zero value is closed. Field order is for fieldalignment.
+// modelBreakerID is the breaker id of one upstream model. A provider's own id is its name, with no "/".
+// Pass only resolved candidates, never client text: each new id takes one of requestBreakerMaxModels places.
+func modelBreakerID(provider, upstreamModel string) string {
+	return provider + "/" + upstreamModel
+}
+
+func isModelBreakerID(id string) bool {
+	return strings.Contains(id, "/")
+}
+
+// isProviderAuthFailure reports a failure of the provider's credentials or account, which every model of it shares.
+func isProviderAuthFailure(err error) bool {
+	perr, ok := err.(*providerHTTPError)
+	if !ok {
+		return false
+	}
+	return perr.status == http.StatusUnauthorized || perr.status == http.StatusPaymentRequired || perr.status == http.StatusForbidden
+}
+
+// requestHealthState is one request-path breaker, guarded by mu. The zero value
+// is closed. Field order is for fieldalignment.
 type requestHealthState struct {
 	openUntil time.Time
 	// probeUntil is when the current probe lease ends; zero means no request holds it.
@@ -339,7 +362,9 @@ type requestHealthState struct {
 }
 
 // requestHealthTracker is the per-replica request-path breaker, separate from
-// the discovery breaker (discoveryHealthy). Methods accept a nil receiver.
+// the discovery breaker (discoveryHealthy). It holds one breaker per provider
+// (auth failures) and one per upstream model (every other failure). Methods
+// accept a nil receiver.
 type requestHealthTracker struct {
 	states map[string]*requestHealthState
 	nowFn  func() time.Time
@@ -347,7 +372,9 @@ type requestHealthTracker struct {
 	shared *sharedBreaker
 	// probeLease bounds the probes of a half-open breaker to one at a time; 0 admits every request.
 	probeLease time.Duration
-	mu         sync.Mutex
+	// models counts the model breakers in states.
+	models int
+	mu     sync.Mutex
 }
 
 // share attaches the fleet breaker. Call it before the tracker serves requests.
@@ -355,42 +382,104 @@ func (t *requestHealthTracker) share(b *sharedBreaker) {
 	t.shared = b
 }
 
-// newRequestHealthTracker returns an empty tracker — every provider name
+// newRequestHealthTracker returns an empty tracker — every provider and model
 // reads healthy until its first recorded failure.
 func newRequestHealthTracker() *requestHealthTracker {
 	return &requestHealthTracker{states: make(map[string]*requestHealthState), nowFn: time.Now, probeLease: requestBreakerProbeLease}
 }
 
-// stateFor returns provider's state and creates it on first use.
-func (t *requestHealthTracker) stateFor(provider string) *requestHealthState {
+// peek returns id's state, or nil.
+func (t *requestHealthTracker) peek(id string) *requestHealthState {
 	t.mu.Lock()
 	defer t.mu.Unlock()
-	st, ok := t.states[provider]
-	if !ok {
-		st = &requestHealthState{}
-		t.states[provider] = st
+	return t.states[id]
+}
+
+// stateFor returns id's state and creates it on first use. With no room for a
+// model breaker it returns a state that is not stored, so the model stays healthy.
+func (t *requestHealthTracker) stateFor(id string) *requestHealthState {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	st, ok := t.states[id]
+	if ok {
+		return st
 	}
+	st = &requestHealthState{}
+	if isModelBreakerID(id) {
+		if t.models >= requestBreakerMaxModels && !t.evictIdleModelLocked() {
+			return st
+		}
+		t.models++
+	}
+	t.states[id] = st
 	return st
 }
 
-// record takes one outcome per candidate per client request, after retries,
-// never per attempt: the threshold counts requests. success comes from
-// requestHealthOutcome, so a dead API key (401) counts as failure.
-//
-// requestBreakerFailureThreshold consecutive failures open the breaker. After
-// the cooldown, the next outcome is the probe: success closes it, failure
-// doubles the backoff (capped). A failure during the cooldown changes nothing.
-// gateProbes limits probes after a cooldown.
-func (t *requestHealthTracker) record(provider string, success bool) {
-	if t == nil || provider == "" {
+// evictIdleModelLocked drops one model breaker that holds no failure. The caller holds t.mu.
+func (t *requestHealthTracker) evictIdleModelLocked() bool {
+	now := t.nowFn()
+	for id, st := range t.states {
+		if !isModelBreakerID(id) {
+			continue
+		}
+		st.mu.Lock()
+		idle := !st.open && st.consecutiveFailures == 0 && !now.Before(st.probeUntil)
+		st.mu.Unlock()
+		if idle {
+			delete(t.states, id)
+			t.models--
+			return true
+		}
+	}
+	return false
+}
+
+// recordOutcome takes one outcome per candidate per client request, after
+// retries, never per attempt: the threshold counts requests. A 401, 402 or 403
+// counts against the provider, any other failure against the model. A success
+// closes both.
+func (t *requestHealthTracker) recordOutcome(provider, upstreamModel string, callErr error) {
+	if t == nil {
 		return
 	}
-	st := t.stateFor(provider)
+	success, ok := requestHealthOutcome(callErr)
+	if !ok {
+		return
+	}
+	model := modelBreakerID(provider, upstreamModel)
+	switch {
+	case success:
+		t.record(provider, true)
+		t.record(model, true)
+	case isProviderAuthFailure(callErr):
+		t.record(provider, false)
+	default:
+		t.record(model, false)
+	}
+}
+
+// record applies one outcome to the breaker id. requestBreakerFailureThreshold
+// consecutive failures open it. After the cooldown, the next outcome is the
+// probe: success closes it, failure doubles the backoff (capped). A failure
+// during the cooldown changes nothing. gateProbes limits probes after a
+// cooldown.
+func (t *requestHealthTracker) record(id string, success bool) {
+	if t == nil || id == "" {
+		return
+	}
+	sb := t.shared
+	// A success needs no new model breaker: the fleet one can still hold failures.
+	if success && isModelBreakerID(id) && t.peek(id) == nil {
+		if sb != nil {
+			sb.recordSuccess(id)
+		}
+		return
+	}
+	st := t.stateFor(id)
 	st.mu.Lock()
 	defer st.mu.Unlock()
 	now := t.nowFn()
 
-	sb := t.shared
 	if success {
 		// A failure can come from an older request, so only its holder ends a lease then.
 		st.probeUntil = time.Time{}
@@ -399,7 +488,7 @@ func (t *requestHealthTracker) record(provider string, success bool) {
 		st.backoff = 0
 		st.openUntil = time.Time{}
 		if sb != nil {
-			sb.recordSuccess(provider)
+			sb.recordSuccess(id)
 		}
 		return
 	}
@@ -409,7 +498,7 @@ func (t *requestHealthTracker) record(provider string, success bool) {
 		return
 	}
 	if sb != nil {
-		sb.recordFailure(provider)
+		sb.recordFailure(id)
 	}
 
 	if st.open {
@@ -434,42 +523,94 @@ func (t *requestHealthTracker) record(provider string, success bool) {
 	}
 }
 
-// healthy reports whether request-path routing to provider is allowed. Unknown
-// providers are healthy.
-func (t *requestHealthTracker) healthy(provider string) bool {
-	if t == nil || provider == "" {
+// healthy reports whether the breaker id admits traffic. Unknown ids are healthy.
+func (t *requestHealthTracker) healthy(id string) bool {
+	if t == nil || id == "" {
 		return true
 	}
-	st := t.stateFor(provider)
-	st.mu.Lock()
-	local := !st.open || !t.nowFn().Before(st.openUntil)
-	st.mu.Unlock()
-	if !local {
-		return false
+	var st *requestHealthState
+	if isModelBreakerID(id) {
+		st = t.peek(id)
+	} else {
+		st = t.stateFor(id)
+	}
+	if st != nil {
+		st.mu.Lock()
+		local := !st.open || !t.nowFn().Before(st.openUntil)
+		st.mu.Unlock()
+		if !local {
+			return false
+		}
 	}
 	sb := t.shared
-	return sb == nil || !sb.sharedOpen(provider)
+	return sb == nil || !sb.sharedOpen(id)
 }
 
-// breakerState reads the breaker itself, local or shared; healthy is also true
-// after the cooldown while the breaker is still open. known is false until the
-// request path recorded or asked about provider and no fleet trip exists.
-func (t *requestHealthTracker) breakerState(provider string) (open, known bool) {
-	if t == nil || provider == "" {
+// candidateHealthy reports whether request-path routing to this model of provider is allowed.
+func (t *requestHealthTracker) candidateHealthy(provider, upstreamModel string) bool {
+	return t.healthy(provider) && t.healthy(modelBreakerID(provider, upstreamModel))
+}
+
+// breakerState reads one breaker, local or shared; healthy is also true after
+// the cooldown while the breaker is still open. known is false until the request
+// path created it and no fleet trip exists.
+func (t *requestHealthTracker) breakerState(id string) (open, known bool) {
+	if t == nil || id == "" {
 		return false, false
 	}
-	t.mu.Lock()
-	st := t.states[provider]
-	t.mu.Unlock()
+	st := t.peek(id)
 	if st != nil {
 		st.mu.Lock()
 		open, known = st.open, true
 		st.mu.Unlock()
 	}
-	if t.shared != nil && t.shared.sharedOpen(provider) {
+	if t.shared != nil && t.shared.sharedOpen(id) {
 		return true, true
 	}
 	return open, known
+}
+
+// candidateOpen reports whether the provider's or the model's breaker is open or half-open.
+func (t *requestHealthTracker) candidateOpen(provider, upstreamModel string) bool {
+	open, _ := t.breakerState(provider)
+	if open {
+		return true
+	}
+	open, _ = t.breakerState(modelBreakerID(provider, upstreamModel))
+	return open
+}
+
+// openModelBreakers returns the sorted ids of the model breakers that are open, local or shared.
+func (t *requestHealthTracker) openModelBreakers() []string {
+	if t == nil {
+		return nil
+	}
+	seen := make(map[string]bool)
+	t.mu.Lock()
+	for id, st := range t.states {
+		if !isModelBreakerID(id) {
+			continue
+		}
+		st.mu.Lock()
+		if st.open {
+			seen[id] = true
+		}
+		st.mu.Unlock()
+	}
+	t.mu.Unlock()
+	if t.shared != nil {
+		for _, id := range t.shared.openIDs() {
+			if isModelBreakerID(id) {
+				seen[id] = true
+			}
+		}
+	}
+	ids := make([]string, 0, len(seen))
+	for id := range seen {
+		ids = append(ids, id)
+	}
+	sort.Strings(ids)
+	return ids
 }
 
 // contextOverflowScanBytes bounds how much of an upstream 400 body is scanned.

@@ -197,7 +197,7 @@ func TestAffinityEligibility(t *testing.T) {
 		t.Cleanup(gw.concurrency.begin("alpha"))
 		assert.Zero(t, firstShare(t, gw, rt))
 	})
-	t.Run("open breaker is not kept", func(t *testing.T) {
+	openBreaker := func(t *testing.T, id string) {
 		on := true
 		a, b, c := newRouterBackend(200, successRespBody), newRouterBackend(200, successRespBody), newRouterBackend(200, successRespBody)
 		t.Cleanup(func() { closeBackends(a, b, c) })
@@ -207,10 +207,12 @@ func TestAffinityEligibility(t *testing.T) {
 		rt := gw.registry.routers[routerName]
 		gw.routerSessions = newRouterSessions(newStubStore(), syncSpawn, time.Now, nil)
 		for i := 0; i < requestBreakerFailureThreshold; i++ {
-			gw.failoverHealth.record("alpha", false)
+			gw.failoverHealth.record(id, false)
 		}
 		assert.Less(t, firstShare(t, gw, rt), 60)
-	})
+	}
+	t.Run("open provider breaker is not kept", func(t *testing.T) { openBreaker(t, "alpha") })
+	t.Run("open model breaker is not kept", func(t *testing.T) { openBreaker(t, modelBreakerID("alpha", "a1")) })
 	t.Run("shadow sessions never steer live routing", func(t *testing.T) {
 		gw, rt, _ := affinityPlanGateway(t, func(rc *SmartRouterConfig) {
 			rc.Classifier, rc.ShadowClassifier = "", smartClassifierV2

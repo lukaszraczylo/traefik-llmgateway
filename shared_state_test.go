@@ -1748,3 +1748,49 @@ func TestSharedStateIdleClearDoesNotWipeNewRun(t *testing.T) {
 		t.Fatal("the new run's values were wiped")
 	}
 }
+
+// A replica that never failed a model reads the fleet trip once it resolved to it, and only that model's.
+func TestSharedRequestBreakerPerModel(t *testing.T) {
+	a, b, _, _, _ := sharedGatewayPair(t, nil)
+	if !b.failoverHealth.candidateHealthy("alpha", "a1") {
+		t.Fatal("B unhealthy before any failure")
+	}
+	for i := 0; i < requestBreakerFailureThreshold; i++ {
+		a.failoverHealth.recordOutcome("alpha", "a1", &providerHTTPError{status: http.StatusBadGateway})
+	}
+	a.sharedState.refresh()
+	b.sharedState.refresh()
+	if b.failoverHealth.candidateHealthy("alpha", "a1") {
+		t.Fatal("B healthy after the fleet trip of alpha/a1")
+	}
+	if !b.failoverHealth.candidateHealthy("alpha", "a2") || !b.failoverHealth.healthy("alpha") {
+		t.Fatal("a model trip must not reach another model or the provider")
+	}
+	assert.Equal(t, []string{"alpha/a1"}, b.failoverHealth.openModelBreakers())
+	b.failoverHealth.recordOutcome("alpha", "a1", nil)
+	b.sharedState.refresh()
+	if !b.failoverHealth.candidateHealthy("alpha", "a1") {
+		t.Fatal("B still unhealthy after its own success")
+	}
+}
+
+// New ids join the refreshed keys up to the limit, also while another goroutine refreshes.
+func TestSharedBreakerNewIDsBounded(t *testing.T) {
+	_, _, l, _ := fussyEnv()
+	b := newSharedBreaker(l, sharedKindRequest, []string{"p"}, 3, testBrkOpenBase, testBrkOpenMax, testBrkWindow)
+	b.allowNewIDs(2)
+	var wg sync.WaitGroup
+	for _, id := range []string{"p/a", "p/b", "p/c"} {
+		wg.Add(1)
+		go func(id string) {
+			defer wg.Done()
+			for i := 0; i < 20; i++ {
+				b.recordFailure(id)
+				b.sharedOpen(id)
+				l.refresh()
+			}
+		}(id)
+	}
+	wg.Wait()
+	assert.Len(t, b.keys(time.Unix(0, 0)), 3*sharedBreakerKeysPerID)
+}

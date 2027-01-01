@@ -64,14 +64,13 @@ func (g *Gateway) affinityOrder(rt *smartRouter, tier string, cands []resolveCan
 	return smartAffinityOrder(sc.sess.cand, tier, cands, eligible)
 }
 
-// affinityEligible refuses a saturated provider and one whose breaker is open or half-open.
+// affinityEligible refuses a saturated provider, and a candidate whose provider or model breaker is open or half-open.
 func (g *Gateway) affinityEligible(cand resolveCandidate) bool {
 	inFlight, limit := g.providerLoad(cand.providerName)
 	if smartSaturated(inFlight, limit) {
 		return false
 	}
-	open, _ := g.failoverHealth.breakerState(cand.providerName)
-	return !open
+	return !g.failoverHealth.candidateOpen(cand.providerName, cand.upstreamModel)
 }
 
 // planAffinity is the change one finished request makes to the stored affinity.

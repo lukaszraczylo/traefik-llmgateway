@@ -395,7 +395,7 @@ func rgDroppedToolModel(handler http.Handler, up *rgUpstream) error {
 	return nil
 }
 
-// rgCostBaseline opens the cheap winner's breaker and checks that traffic does not move to the dearer provider.
+// rgCostBaseline opens the cheap winner's provider breaker with a refused key and checks that traffic does not move to the dearer provider.
 func rgCostBaseline(i *interp.Interpreter, pkgName string) error {
 	var cheap, dear, equal atomic.Int64
 	serve := func(hits *atomic.Int64, status int) *httptest.Server {
@@ -408,7 +408,7 @@ func rgCostBaseline(i *interp.Interpreter, pkgName string) error {
 			_, _ = io.WriteString(w, `{"id":"c","object":"chat.completion","choices":[{"index":0,"message":{"role":"assistant","content":"ok"},"finish_reason":"stop"}],"usage":{"prompt_tokens":1,"completion_tokens":1}}`)
 		}))
 	}
-	a, b, c := serve(&cheap, http.StatusInternalServerError), serve(&dear, http.StatusOK), serve(&equal, http.StatusOK)
+	a, b, c := serve(&cheap, http.StatusUnauthorized), serve(&dear, http.StatusOK), serve(&equal, http.StatusOK)
 	defer a.Close()
 	defer b.Close()
 	defer c.Close()

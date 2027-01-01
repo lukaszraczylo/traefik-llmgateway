@@ -367,14 +367,16 @@ func sharedStateIDs(cfg *Config) []string {
 // sharedBreaker is the fleet arm of a per-id circuit breaker. Callers keep their own local breaker and layer sharedOpen on top.
 // With a nil loop it never touches the store and never reports open.
 type sharedBreaker struct {
-	loop       *sharedStateLoop
-	nowFn      func() time.Time
-	fails      map[string]int
-	openUntil  map[string]int64
-	opensSeen  map[string]int64
-	failsSeen  map[string]int64
-	failAcc    map[string]int64
-	failAccAt  map[string]time.Time
+	loop      *sharedStateLoop
+	nowFn     func() time.Time
+	fails     map[string]int
+	openUntil map[string]int64
+	opensSeen map[string]int64
+	failsSeen map[string]int64
+	failAcc   map[string]int64
+	failAccAt map[string]time.Time
+	// known and room are set only by allowNewIDs: room is how many more ids the breaker can take.
+	known      map[string]bool
 	kind       string
 	ids        []string
 	keyList    []string
@@ -382,6 +384,7 @@ type sharedBreaker struct {
 	openMax    time.Duration
 	failWindow time.Duration
 	threshold  int
+	room       int
 	mu         sync.Mutex
 }
 
@@ -404,8 +407,38 @@ func newSharedBreaker(loop *sharedStateLoop, kind string, ids []string, threshol
 	return b
 }
 
-// keys lists, per id, the open-until, fail-count and open-count keys. ids never change, so the shared list is built once; callers must not modify it.
+// allowNewIDs lets the breaker take up to n ids after construction, on first use. Call it before the breaker is used.
+func (b *sharedBreaker) allowNewIDs(n int) {
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	b.room = n
+	b.known = make(map[string]bool, len(b.ids))
+	for _, id := range b.ids {
+		b.known[id] = true
+	}
+	// The caller's slice is shared with other primitives.
+	b.ids = append([]string(nil), b.ids...)
+}
+
+// trackLocked adds a new id to the refreshed set and reports whether the breaker serves id. The caller holds b.mu.
+func (b *sharedBreaker) trackLocked(id string) bool {
+	if b.known == nil || b.known[id] {
+		return true
+	}
+	if b.room <= 0 {
+		return false
+	}
+	b.room--
+	b.known[id] = true
+	b.ids = append(b.ids, id)
+	b.keyList = append(b.keyList, sharedBreakerKey(b.kind, id, "open"), sharedBreakerKey(b.kind, id, "fails"), sharedBreakerKey(b.kind, id, "opens"))
+	return true
+}
+
+// keys lists, per id, the open-until, fail-count and open-count keys. The list only grows; callers must not modify it.
 func (b *sharedBreaker) keys(_ time.Time) []string {
+	b.mu.Lock()
+	defer b.mu.Unlock()
 	return b.keyList
 }
 
@@ -413,6 +446,10 @@ func (b *sharedBreaker) apply(vals []int64) {
 	b.mu.Lock()
 	defer b.mu.Unlock()
 	for i, id := range b.ids {
+		// An id added after keys() has no value yet; ids are only appended, so the others keep their places.
+		if vals != nil && sharedBreakerKeysPerID*(i+1) > len(vals) {
+			break
+		}
 		if vals == nil {
 			delete(b.openUntil, id)
 			delete(b.failsSeen, id)
@@ -430,7 +467,23 @@ func (b *sharedBreaker) sharedOpen(id string) bool {
 	b.loop.touch()
 	b.mu.Lock()
 	defer b.mu.Unlock()
+	b.trackLocked(id)
 	return b.openUntil[id] > b.nowFn().UnixMilli()
+}
+
+// openIDs returns the ids the last-refreshed fleet state says are open.
+func (b *sharedBreaker) openIDs() []string {
+	b.loop.touch()
+	b.mu.Lock()
+	defer b.mu.Unlock()
+	now := b.nowFn().UnixMilli()
+	var ids []string
+	for id, until := range b.openUntil {
+		if until > now {
+			ids = append(ids, id)
+		}
+	}
+	return ids
 }
 
 // viewOpen is sharedOpen without the loop touch, for the loop's own goroutine.
@@ -443,6 +496,10 @@ func (b *sharedBreaker) viewOpen(id string, now time.Time) bool {
 // recordFailure counts the failure since the last success and queues it for the loop to flush.
 func (b *sharedBreaker) recordFailure(id string) {
 	b.mu.Lock()
+	if !b.trackLocked(id) {
+		b.mu.Unlock()
+		return
+	}
 	b.fails[id]++
 	if b.loop != nil {
 		if b.failAcc[id] == 0 {
@@ -552,6 +609,7 @@ func (b *sharedBreaker) openDuration(opens int64) time.Duration {
 // recordSuccess resets the failure count since the last success and clears the fleet failure count, open mark and open count when any may exist.
 func (b *sharedBreaker) recordSuccess(id string) {
 	b.mu.Lock()
+	b.trackLocked(id)
 	dirty := b.fails[id] > 0 || b.failsSeen[id] > 0 || b.opensSeen[id] > 0
 	// A success closes the fleet breaker too, as it closes the local one.
 	wasOpen := b.openUntil[id] > b.nowFn().UnixMilli()

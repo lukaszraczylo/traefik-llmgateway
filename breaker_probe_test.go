@@ -209,6 +209,21 @@ func TestMetrics_ProviderBreakerOpen_AbsentWithoutABreaker(t *testing.T) {
 	}
 }
 
+func TestMetrics_ModelBreakerOpen(t *testing.T) {
+	t.Parallel()
+	h, gw := newMetricsGatewayHandle(t, newMetricsTestConfig())
+	for i := 0; i < requestBreakerFailureThreshold; i++ {
+		gw.failoverHealth.recordOutcome("openai", "org/m1", &providerHTTPError{status: http.StatusInternalServerError})
+	}
+	samples := scrapeSamples(t, h)
+	assertSample(t, samples, "llmgateway_model_breaker_open", map[string]string{"provider": "openai", "model": "org/m1"}, "1")
+	for _, s := range samples {
+		if s.name == "llmgateway_provider_breaker_open" && s.labels["source"] == "request" && s.value != "0" {
+			t.Errorf("a model breaker must not show as provider-wide open: %v", s)
+		}
+	}
+}
+
 func TestMetrics_ProviderBreakerOpen_Closed(t *testing.T) {
 	t.Parallel()
 	h, gw := newMetricsGatewayHandle(t, discoveryMetricsConfig())

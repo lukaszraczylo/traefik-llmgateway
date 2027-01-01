@@ -1117,13 +1117,13 @@ The bound does not apply to the response cache, the shared state or the admin re
 
 ### Shared state across replicas
 
-Traefik calls `New()` once per route and runs several pods. Without `redis.sharedState`, each pod and each route instance keeps its own breaker and in-flight state. A dead provider then needs 3 failures on every pod before every pod skips it. Each pod also sees only a part of the real in-flight count.
+Traefik calls `New()` once per route and runs several pods. Without `redis.sharedState`, each pod and each route instance keeps its own breaker and in-flight state. A dead model then needs 3 failures on every pod before every pod skips it. Each pod also sees only a part of the real in-flight count.
 
 `redis.sharedState: true` shares six states through Redis. It is off by default. It needs `redis.address`. With the switch off, or with no `redis` block, behaviour does not change and the gateway never reads or writes the keys below.
 
 | State | Key prefix | What is shared |
 |---|---|---|
-| Failover request breaker | `llmgw:brk:req:{provider}:` | Consecutive failure count, open-until time, number of trips. |
+| Failover request breaker | `llmgw:brk:req:{provider}:` and `llmgw:brk:req:{provider}/{model}:` | Consecutive failure count, open-until time, number of trips. A replica reads the keys of a model after it first routes to it, 1024 models at most. |
 | Discovery breaker | `llmgw:brk:disc:{provider}:` | The same three values. The discovered model sets are not shared. |
 | Decision-model breaker | `llmgw:brk:dec:{provider}:` | The same three values, one breaker per decision provider. |
 | Busy-provider tracking | `llmgw:inf:{provider}:` | In-flight count (started and finished counters per 5 minute epoch) and the limit learned from a 429 (10 minute expiry). |
@@ -1205,7 +1205,7 @@ gates only the background probe sweep.
 | `path` | `string` | `/metrics` | Overrides the served path. Must start with `/`, or construction fails. A path at or under a reserved route prefix (the admin dashboard, `/v1`, `/mcp`, `/a2a`) is accepted with a construction warning — see [Metrics](#metrics). |
 | `allowedCIDRs` | `[]string` | `[]` (no bypass) | CIDR blocks whose source address may scrape without an admin key — e.g. `10.42.0.0/16` for a cluster's pod network. **Never use a whole RFC1918 range like `10.0.0.0/8`** — see [Metrics](#metrics)'s own warning for why that specific mistake is live-reproducible, not theoretical. |
 | `modelLabel` | `bool` | `false` | Adds a `model` label to the provider attempt/failure counters, breaking them out per `(provider, model)` pair. Off by default: a deployment with hundreds of discovered model ids is a series-count explosion waiting to happen. |
-| `stateMetrics` | `bool` | `true` | Emits `llmgateway_provider_breaker_open`, `llmgateway_limit_fail_open_total`, `llmgateway_limit_store_errors_total`, `llmgateway_router_outcomes_total`, `llmgateway_model_cost_micro_usd_total` and `llmgateway_model_tokens_total`. `false` removes these six families. The two model families count the billed cost and tokens by provider and served model, per process. `modelLabel` does not control them: they hold only served models, 1000 pairs at most. |
+| `stateMetrics` | `bool` | `true` | Emits `llmgateway_provider_breaker_open`, `llmgateway_model_breaker_open`, `llmgateway_limit_fail_open_total`, `llmgateway_limit_store_errors_total`, `llmgateway_router_outcomes_total`, `llmgateway_model_cost_micro_usd_total` and `llmgateway_model_tokens_total`. `false` removes these seven families. The two model families count the billed cost and tokens by provider and served model, per process. `modelLabel` does not control them: they hold only served models, 1000 pairs at most. |
 
 ### `ModelPricing`
 
@@ -1982,7 +1982,7 @@ A provider keeps a prompt cache for each conversation. A new draw on each reques
 
 - **Scope**: affinity covers each request that continues a conversation in the same tier. This includes tool steps and new asks.
 - **Exploration**: the bandit chooses freely on the first request of a conversation in a tier. It also chooses freely after a failure or an idle reset. An `explorePct` pick does not move a conversation with affinity.
-- **Release**: the gateway does not keep a model whose provider is saturated or has an open breaker. A failed model loses the affinity to the model that answered. A client cancel does not change it.
+- **Release**: the gateway does not keep a model whose provider is saturated, or whose provider or model breaker is open. A failed model loses the affinity to the model that answered. A client cancel does not change it.
 - **Requirements**: the router needs a live session, which is classifier `v2` or `v3` with `session.enabled: true`. A router with `models` keeps no session, so affinity has no effect there.
 - **Storage**: the session record holds a hash of the tier and the model. Redis shares it between instances. Two instances that write in the same second can each keep their own value for one request.
 - **Upgrade**: older releases ignore the hash. A request that an older instance serves can remove it.
@@ -2702,17 +2702,27 @@ never a second candidate to try.
   surfaced on the admin dashboard is an ordering hint only — a provider
   whose `/v1/models` is unhealthy is tried later, never skipped outright,
   since plenty of providers serve chat completions fine while their model
-  listing is broken. A separate, in-memory, per-pod request-path health
-  signal (not yet exposed on the admin dashboard) is the actual routing
-  gate: a provider is skipped without being called once it has failed
-  three consecutive LOGICAL requests (same-provider retries all count as
-  one outcome, not one each) — everything except HTTP 400 counts as a
-  failure for this gate, including 401/403/404, so a provider with a dead
-  API key is eventually routed around instead of retried forever.
+  listing is broken. The routing gate is a separate request-path breaker,
+  in memory on each pod and not shown on the admin dashboard. A candidate
+  is skipped while its model breaker or its provider breaker is open. If
+  that leaves no candidate, the gateway tries them all.
+- **Breaker scope**: a failure counts against one upstream model of one
+  provider, so the other models of that provider stay in use. An upstream
+  401, 402 or 403 describes the key or the account, so it counts against
+  the provider and blocks all its models. A 403 for one model only counts
+  against the provider too. A breaker opens after three consecutive
+  LOGICAL requests fail (same-provider retries count as one outcome).
+  Every status except HTTP 400 is a failure. A success closes the model
+  breaker and the provider breaker, and resets both counts. A provider
+  that is down opens one model breaker at a time. The gateway tracks at
+  most 1024 models. Above that limit, a new model has no breaker unless an
+  idle one makes room.
 - **One probe after a cooldown**: the skip lasts 30 seconds, and it doubles
-  to 5 minutes. After it, the first attempt on the provider takes a probe
-  lease on that route instance. While the lease is held, other requests try
-  the other providers first, and this provider last. Requests that arrive
+  to 5 minutes. After it, the first attempt on that provider or model takes
+  a probe lease on that route instance. While the lease is held, other
+  requests try the other candidates first, and this one last. A probe of a
+  provider breaker that fails with a status other than 401, 402 or 403
+  leaves that breaker half-open. Requests that arrive
   together can probe together. A success lets every request in. This applies
   also when the shared breaker was open (see [Shared state across
   replicas](#shared-state-across-replicas)). The gateway applies this after the cost
@@ -3350,9 +3360,10 @@ providers:
   provider's rows into one sub-section per kind. Without `kinds`, the table
   stays flat.
 - **Auth** reuses the provider's `apiKey` for every upstream.
-- **Failover health** is tracked per provider, not per upstream. One failing
-  upstream marks the whole provider unhealthy, so with failover enabled its
-  other models can be tried after another provider for the breaker window.
+- **Failover health** is tracked per model, not per upstream. A failing
+  upstream opens the breaker of each model that fails on it. A 401 or 403 from
+  one upstream opens the breaker of the whole provider, see
+  [Failover](#failover).
 
 ## Anthropic Messages API (`/v1/messages`)
 
@@ -4470,11 +4481,15 @@ plugin's config.
     [Provider health](#provider-health-discovery-circuit-breaker).
   - `llmgateway_provider_breaker_open{provider,source}`: `1` while a circuit
     breaker is open, else `0`. With `source="request"` it is the
-    [failover](#failover) breaker on client traffic. It stays `1` after the
+    [failover](#failover) provider breaker, which only a 401, 402 or 403
+    opens. It stays `1` after the
     cooldown until a request succeeds. The series appears after failover has
     used the provider. With `source="discovery"` it is the model listing
     breaker, for providers with `discovery`. Both include the shared breaker
     when `redis.sharedState` is on. Take `max()` across replicas.
+  - `llmgateway_model_breaker_open{provider,model}`: `1` while the failover
+    breaker of one model is open. A closed breaker has no series. Take
+    `max()` across replicas.
   - `llmgateway_limit_fail_open_total`: requests that this replica admitted
     on its own counters because the limit store failed. Each request counts
     one time. Present only with a limit store. Take `sum()`.
