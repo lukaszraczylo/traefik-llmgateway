@@ -2,8 +2,10 @@
 import { Button, Pagination, SearchInput } from '@perfect-design/ui'
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 
+import { useTrends } from '@/composables/useTrends'
 import { useNow } from '@/composables/useNow'
 import { formatCompactCount } from '@/lib/format'
+import { formatDelta } from '@/lib/trend'
 import { formatLastSeen } from '@/lib/last-seen'
 import { loadState } from '@/lib/load-state'
 import { isHot, primaryLimit } from '@/lib/meters'
@@ -22,6 +24,7 @@ import LimitBadge from '@/widgets/LimitBadge.vue'
 import PageShell from '@/widgets/PageShell.vue'
 import StateView from '@/widgets/StateView.vue'
 import type { ViewState } from '@/widgets/StateView.vue'
+import TrendCell from '@/widgets/TrendCell.vue'
 import WbTable from '@/widgets/WbTable.vue'
 
 const PAGE_SIZE = 12
@@ -109,6 +112,8 @@ const userColumns = wbColumns<Row>([
   { key: 'lastSeen', header: 'Last seen', kind: 'time', sortable: false },
   { key: 'requests', header: 'Req today', kind: 'number' },
   { key: 'tokens', header: 'Tokens today', kind: 'number' },
+  { key: 'trend', header: 'Last 14 days', kind: 'text', sortable: false },
+  { key: 'delta', header: 'Yesterday vs usual', kind: 'number', sortable: false },
   { key: 'share', header: 'Share', kind: 'share' },
   { key: 'limit', header: 'Limit', kind: 'limit', sortable: false },
 ])
@@ -117,6 +122,8 @@ const groupColumns = wbColumns<Row>([
   { key: 'members', header: 'Members', kind: 'number' },
   { key: 'requests', header: 'Req today', kind: 'number' },
   { key: 'tokens', header: 'Tokens today', kind: 'number' },
+  { key: 'trend', header: 'Last 14 days', kind: 'text', sortable: false },
+  { key: 'delta', header: 'Yesterday vs usual', kind: 'number', sortable: false },
   { key: 'share', header: 'Share', kind: 'share' },
   { key: 'limit', header: 'Limit', kind: 'limit', sortable: false },
 ])
@@ -130,6 +137,8 @@ watch([tab, needle, groupFilter], () => {
 const window_ = computed(() => pageWindow(rows.value.length, PAGE_SIZE, page.value - 1))
 const sort = ref<SortSpec | null>(null)
 const paged = computed(() => sortThenSlice(rows.value, sort.value, PAGE_SIZE, window_.value.index))
+const scopeOf = (id: string): string => `${tab.value === 'users' ? 'user' : 'group'}:${id}`
+const trends = useTrends(() => paged.value.map((r) => scopeOf(r.id)))
 function onSort(next: SortSpec | null): void {
   sort.value = next
   page.value = 1
@@ -199,6 +208,8 @@ onUnmounted(stopClock)
             <template #cell-members="{ value }">{{ formatCompactCount(value as number) }}</template>
             <template #cell-requests="{ value, row }"><span :title="(row as Row).storeDown ? STORE_DOWN_HINT : undefined">{{ formatCount(value as number | null) }}</span></template>
             <template #cell-tokens="{ value, row }"><span :title="(row as Row).storeDown ? STORE_DOWN_HINT : undefined">{{ formatCount(value as number | null) }}</span></template>
+            <template #cell-trend="{ row }"><TrendCell :trend="trends.get(`${scopeOf((row as Row).id)}`)" :name="(row as Row).name" /></template>
+            <template #cell-delta="{ row }">{{ formatDelta(trends.get(`${scopeOf((row as Row).id)}`)?.delta ?? null) }}</template>
             <template #cell-limit="{ row }">
               <LimitBadge :limit="(row as Row).limit" :unit="(row as Row).limitUnit" :hot="(row as Row).hot" />
             </template>

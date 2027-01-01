@@ -3,6 +3,8 @@ import { Badge, Callout, FilterBar, Pagination, SearchInput, StatusDot } from '@
 import type { FilterField, FilterItem } from '@perfect-design/ui'
 import { computed, onMounted, reactive, watch } from 'vue'
 
+import { useTrends } from '@/composables/useTrends'
+import { formatDelta } from '@/lib/trend'
 import { formatCompactCount, formatContextWindow, formatModelCostHover } from '@/lib/format'
 import { loadState } from '@/lib/load-state'
 import { groupByProvider, modelFilterFields, priceStatus, selectModels } from '@/lib/models-view'
@@ -27,6 +29,7 @@ import PricingHealth from '@/widgets/PricingHealth.vue'
 import PageToolbar from '@/widgets/PageToolbar.vue'
 import StateView from '@/widgets/StateView.vue'
 import type { ViewState } from '@/widgets/StateView.vue'
+import TrendCell from '@/widgets/TrendCell.vue'
 import WbTable from '@/widgets/WbTable.vue'
 
 const PAGE_SIZE = 12
@@ -186,6 +189,8 @@ const allColumns = wbColumns<Row>([
   { key: 'context', header: 'Context', kind: 'number' },
   { key: 'price', header: 'Price', kind: 'text' },
   { key: 'requests', header: 'Requests', kind: 'number' },
+  { key: 'trend', header: 'Last 14 days', kind: 'text', sortable: false },
+  { key: 'delta', header: 'Yesterday vs usual', kind: 'number', sortable: false },
   { key: 'health', header: 'Health', kind: 'number', sortable: false },
   { key: 'routers', header: 'Routers', kind: 'text', sortable: false },
 ])
@@ -216,6 +221,8 @@ function pageOf(provider: string, total: number): number {
 function rowsOf(g: (typeof groups.value)[number]): Row[] {
   return sortThenSlice(g.rows.map(toRow), sort.value, PAGE_SIZE, pageOf(g.provider, g.rows.length) - 1)
 }
+
+const trends = useTrends(() => (tab.value === 'catalogue' ? groups.value.flatMap((g, i) => (isOpen(g.provider, i, g.rows.length) ? rowsOf(g).map((r) => `model:${r.id}`) : [])) : []))
 
 // --- State, selection ----------------------------------------------------------------
 
@@ -308,6 +315,8 @@ const openSel = computed(() => (models.lastUpdated !== null && dashboard.overvie
                     <Badge v-else tone="neutral" variant="outline" size="sm" :title="(row as Row).priceTitle">{{ (row as Row).price }}</Badge>
                   </template>
                   <template #cell-requests="{ value }">{{ value === null ? '—' : formatCompactCount(value as number) }}</template>
+                  <template #cell-trend="{ row }"><TrendCell :trend="trends.get(`model:${(row as Row).id}`)" :name="(row as Row).id" /></template>
+                  <template #cell-delta="{ row }">{{ formatDelta(trends.get(`model:${(row as Row).id}`)?.delta ?? null) }}</template>
                   <template #cell-health="{ row }">
                     <span v-if="(row as Row).health === null" class="text-muted-foreground">—</span>
                     <span v-else class="inline-flex items-center justify-end gap-1.5">
