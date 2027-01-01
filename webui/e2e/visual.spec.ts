@@ -183,7 +183,7 @@ for (const [vp, size] of Object.entries(VIEWPORTS)) {
       await page.getByLabel('Provider name').fill('newlocal')
       await key.fill('plain-value-not-a-reference')
       await expect(key).toHaveValue('')
-      await expect(page.getByRole('alert')).toContainText('env:NAME')
+      await expect(page.locator('[data-panel-kind="helper"]').getByRole('alert')).toContainText('env:NAME')
       expect(await page.locator('[data-panel-kind="helper"]').innerHTML()).not.toContain('plain-value-not')
       await expect(page.locator('[data-panel-kind="helper"] pre')).toHaveCount(0)
       await capture('config-helper-provider-refused')
@@ -217,7 +217,7 @@ test('config helper provider refuses a configured name', async ({ page }) => {
   const { config } = await (await page.request.get('/admin/api/config', { headers })).json()
   await visit(page, '#config?sel=helper:provider', 'live', 'light')
   await page.getByLabel('Provider name').fill(Object.keys(config.providers)[0])
-  await expect(page.getByRole('alert')).toContainText('already configured')
+  await expect(page.locator('[data-panel-kind="helper"]').getByRole('alert')).toContainText('already configured')
   await expect(page.locator('[data-panel-kind="helper"] pre')).toHaveCount(0)
 })
 
@@ -398,11 +398,32 @@ test('events pause and resume the live tail', async ({ page }) => {
 
 test('events rows are capped and show more', async ({ page }) => {
   await page.setViewportSize(VIEWPORTS.desktop)
+  // Identical events share a row, so make every message distinct to exceed the row cap.
+  await page.route('**/admin/api/events**', async (route) => {
+    const res = await route.fetch()
+    const body = await res.json()
+    body.events = body.events.map((e: { message: string }, i: number) => ({ ...e, message: `${e.message} #${i}` }))
+    await route.fulfill({ response: res, json: body })
+  })
   await visit(page, '#events', 'huge', 'light')
-  const rows = page.getByRole('list', { name: 'Events' }).locator('li')
+  const rows = page.getByRole('table', { name: 'Events' }).getByTestId('event-row')
   expect(await rows.count()).toBeLessThanOrEqual(50)
   await page.getByRole('button', { name: /Show \d+ more/ }).click()
   expect(await rows.count()).toBeGreaterThan(50)
+})
+
+test('filter-by in a user panel opens usage scoped to that user', async ({ page }) => {
+  await page.setViewportSize(VIEWPORTS.desktop)
+  const sel = (await sampleIds(page, 'live')).user
+  await visit(page, `#users?sel=${encodeURIComponent(sel)}`, 'live', 'light')
+  await page.getByRole('button', { name: /^Filter usage by user / }).click()
+  await expect(page).toHaveURL(/#usage\?.*scope=user%3A/)
+})
+
+test('user rows show a daily trend', async ({ page }) => {
+  await page.setViewportSize(VIEWPORTS.desktop)
+  await visit(page, '#users', 'live', 'light')
+  await expect(page.getByRole('table', { name: 'Users' }).getByRole('img', { name: /last 14 days/ }).first()).toBeVisible()
 })
 
 // A caller that is a configured user opens its panel; "gateway-probe" is not a user and stays plain text.
@@ -417,11 +438,14 @@ test('target panel callers link only known users', async ({ page }) => {
   await expect(page).toHaveURL(/#users\?.*sel=user%3Auser-01/)
 })
 
-// A breaker row on Reliability opens that provider's panel on the Models page, and Back returns.
-test('reliability breaker rows open the provider panel', async ({ page }) => {
+// The provider picked on Reliability opens its panel on the Models page.
+test('reliability provider detail opens the provider panel', async ({ page }) => {
   await page.setViewportSize(VIEWPORTS.desktop)
   await visit(page, '#reliability', 'breaker-open', 'light')
-  await page.getByRole('table', { name: 'Provider circuit breakers' }).getByRole('row').nth(1).click()
+  const first = page.getByRole('list', { name: 'Providers' }).getByRole('button').first()
+  await first.click()
+  await expect(first).toHaveAttribute('aria-current', 'true')
+  await page.getByRole('button', { name: 'Provider details' }).click()
   await expect(page).toHaveURL(/#models\?.*sel=provider%3A/)
   await expect(page.locator('[data-panel-kind="provider"]')).toBeVisible()
 })
@@ -460,7 +484,7 @@ test('users page shows unavailable usage when the store is down', async ({ page 
 test('events show dates for older rows and unpriced rows are clickable', async ({ page }) => {
   await page.setViewportSize(VIEWPORTS.desktop)
   await visit(page, '#events', 'live', 'light')
-  const feed = page.getByRole('list', { name: 'Events' })
+  const feed = page.getByRole('table', { name: 'Events' })
   const more = page.getByRole('button', { name: /Show \d+ more/ })
   for (let i = 0; i < 4 && (await more.count()) > 0; i++) await more.click()
   await expect(feed.getByText(/^[A-Z][a-z]{2} \d+ \d\d:\d\d$/).first()).toBeVisible()

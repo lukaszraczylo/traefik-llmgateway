@@ -77,7 +77,7 @@ const rows = computed(() => {
               <span class="min-w-0 truncate">{{ eventSubject(r.event) }}</span>
             </button>
           </TableCell>
-          <TableCell class="text-right tabular-nums">{{ r.count }}</TableCell>
+          <TableCell class="text-right tabular-nums" data-numeric>{{ r.count }}</TableCell>
           <TableCell class="text-muted-foreground hidden truncate lg:table-cell">{{ r.event.message }}</TableCell>
         </TableRow>
         <TableRow v-if="opened.has(r.key)" data-testid="event-details">

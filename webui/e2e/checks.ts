@@ -21,8 +21,8 @@ export const CHECK_NAMES = [
 export type CheckName = (typeof CHECK_NAMES)[number]
 
 const ALIGN_TOLERANCE_PX = 1
-const HEADER_ROW_PX = 30
-const BODY_ROW_PX = 32
+const HEADER_ROW_PX = 32
+const BODY_ROW_PX = 36
 const METRIC_ROWS_CHECKED = 5
 const FOCUS_TRANSITION_MS = 300
 const LITERAL_RE = /\bNaN\b|undefined/

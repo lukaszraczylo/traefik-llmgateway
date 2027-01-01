@@ -150,12 +150,12 @@ test.describe('headerAlignsWithBody', () => {
     )
     expect((await headerAlignsWithBody(page)).ok).toBe(false)
   })
-  test('wb row metrics fail on a wrong density and pass at 30/32', async ({ page }) => {
+  test('wb row metrics fail on a wrong density and pass at 32/36', async ({ page }) => {
     const wb = (h: number) =>
-      `<div class="wb-table"><table style="border-collapse:collapse;box-sizing:border-box"><thead><tr><th style="height:30px;box-sizing:border-box">a</th></tr></thead><tbody><tr style="height:${h}px"><td>x</td></tr></tbody></table></div>`
+      `<div class="wb-table"><table style="border-collapse:collapse;box-sizing:border-box"><thead><tr><th style="height:32px;box-sizing:border-box">a</th></tr></thead><tbody><tr style="height:${h}px"><td>x</td></tr></tbody></table></div>`
     await load(page, wb(44))
     expect((await headerAlignsWithBody(page)).ok).toBe(false)
-    await load(page, wb(32))
+    await load(page, wb(36))
     expect((await headerAlignsWithBody(page)).ok).toBe(true)
   })
 })
