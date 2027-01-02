@@ -8,4 +8,4 @@ const devPluginVersion = "0.0.0-dev"
 // cannot read it from build info. It backs GET /admin/api/overview and
 // telemetry. The script rewrites this line by name, and the literal must equal
 // devPluginVersion's.
-const pluginVersion = "0.0.0-dev"
+const pluginVersion = "1.0.543"
