@@ -25,8 +25,8 @@ provide(TOOLBAR_HOST, props.tabs ? null : toolbarHost)
 </script>
 
 <template>
-  <component :is="tabs ? Tabs : 'div'" v-bind="tabs ? { modelValue: tab, 'onUpdate:modelValue': (v: unknown) => emit('pick', String(v)) } : {}" class="flex flex-col gap-6 [&_button[aria-pressed=true]]:border-primary [&_button[aria-pressed=true]]:bg-accent [&_button[aria-pressed=true]]:text-accent-foreground">
-    <PageHeader variant="compact" title-as="div" class="pb-0 [&_[data-slot=page-header-actions]_button]:pointer-coarse:h-11 max-sm:[&_[data-slot=page-header-actions]_button]:text-[14px]" :tabs-label="`${title} views`">
+  <component :is="tabs ? Tabs : 'div'" v-bind="tabs ? { modelValue: tab, 'onUpdate:modelValue': (v: unknown) => emit('pick', String(v)) } : {}" class="flex flex-col gap-[24px] [&_button[aria-pressed=true]]:border-primary [&_button[aria-pressed=true]]:bg-accent [&_button[aria-pressed=true]]:text-accent-foreground">
+    <PageHeader variant="compact" title-as="div" class="pb-0 [&_[data-slot=page-header-actions]_button]:pointer-coarse:h-[44px] max-sm:[&_[data-slot=page-header-actions]_button]:text-[14px]" :tabs-label="`${title} views`">
       <template #title>
         <div class="flex flex-wrap items-baseline gap-x-3">
           <h1 class="m-0 text-[22px] font-semibold">{{ title }}</h1>
@@ -56,11 +56,11 @@ provide(TOOLBAR_HOST, props.tabs ? null : toolbarHost)
       </template>
     </PageHeader>
     <template v-if="tabs">
-      <TabsContent v-for="t in tabs" :key="t.value" :value="t.value" class="mt-0 flex flex-col gap-6">
+      <TabsContent v-for="t in tabs" :key="t.value" :value="t.value" class="mt-0 flex flex-col gap-[24px]">
         <slot v-if="t.value === tab" />
       </TabsContent>
     </template>
-    <div v-else class="flex flex-col gap-6">
+    <div v-else class="flex flex-col gap-[24px]">
       <slot />
     </div>
   </component>

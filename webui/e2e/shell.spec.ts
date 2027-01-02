@@ -71,3 +71,12 @@ test('phone range select and buttons share height and text size', async ({ brows
   expect((await range.boundingBox())!.height).toBe((await compare.boundingBox())!.height)
   await context.close()
 })
+
+test('page padding and section gap are the spec pixel values', async ({ page }) => {
+  await open(page, '#overview')
+  const content = page.locator('h1').locator('xpath=ancestor::div[contains(@class,"max-w-")][1]')
+  await expect(content).toHaveCSS('padding-left', '24px')
+  await expect(content.locator('> *').first()).toHaveCSS('row-gap', '24px')
+  await page.setViewportSize({ width: 390, height: 900 })
+  await expect(content).toHaveCSS('padding-left', '12px')
+})

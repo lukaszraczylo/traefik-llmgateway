@@ -52,7 +52,7 @@ function onItems(next: FilterItem[]): void {
 
 <template>
   <Teleport :to="host ?? 'body'" :disabled="!host">
-    <div class="flex flex-wrap items-center gap-2 [&_button]:pointer-coarse:h-11 max-sm:[&_button]:text-[14px] max-sm:[&_select]:text-[14px]" role="toolbar" aria-label="Page filters">
+    <div class="flex flex-wrap items-center gap-2 [&_button]:pointer-coarse:h-[44px] max-sm:[&_button]:text-[14px] max-sm:[&_select]:text-[14px]" role="toolbar" aria-label="Page filters">
       <RangeSelect />
       <Button v-if="compare" variant="outline" size="sm" :aria-pressed="filters.cmp === 'prev'" :disabled="cmpDisabled" :title="cmpTitle" @click="filters.toggleCmp()">
         <Icon :icon="faArrowRightArrowLeft" size="sm" />

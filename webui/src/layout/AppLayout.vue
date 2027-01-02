@@ -90,7 +90,7 @@ function onNavigate(item: { id?: string }, event: MouseEvent): void {
         </template>
       </SidebarNav>
     </template>
-    <div class="mx-auto w-full max-w-[1440px] min-w-0 p-3 text-[14px] sm:p-6">
+    <div class="mx-auto w-full max-w-[1440px] min-w-0 p-[12px] text-[14px] sm:p-[24px]">
       <slot />
     </div>
   </AppShell>
