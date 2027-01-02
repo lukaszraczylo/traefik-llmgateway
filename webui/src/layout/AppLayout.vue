@@ -6,6 +6,7 @@ import { useEventListener } from '@vueuse/core'
 import { computed, ref } from 'vue'
 
 import AppHeader from '@/layout/AppHeader.vue'
+import BrandName from '@/layout/BrandName.vue'
 import CommandPalette from '@/layout/CommandPalette.vue'
 import { NAV_GROUPS, navAlerts } from '@/lib/nav-groups'
 import type { PageId } from '@/lib/pages'
@@ -60,10 +61,11 @@ function onNavigate(item: { id?: string }, event: MouseEvent): void {
       <AppHeader :trigger-props="triggerProps" @toggle-sidebar="toggle" @open-palette="openPalette" />
     </template>
     <template #sidebar>
-      <!-- the last group (Config) is pinned to the bottom, above the footer -->
+      <!-- The last group (Config) is pinned to the bottom, above the footer. Every nav badge counts failures; SidebarNav
+           has no badge tone or slot, so the tone and the screen-reader word come from its data-slot. -->
       <SidebarNav
         v-model:collapsed="collapsed"
-        class="flex min-h-full w-full flex-col [&_[data-slot=sidebar-nav-group]:last-of-type]:mt-auto [&_[data-slot=sidebar-nav-footer]]:mt-0"
+        class="flex min-h-full w-full flex-col [&_[data-slot=sidebar-nav-group]:last-of-type]:mt-auto [&_[data-slot=sidebar-nav-footer]]:mt-0 [&_[aria-current=page]_[data-slot=nav-link-icon]]:text-primary [&_[data-slot=nav-link-badge]>*]:text-destructive [&_[data-slot=nav-link-badge]>*]:after:absolute [&_[data-slot=nav-link-badge]>*]:after:size-px [&_[data-slot=nav-link-badge]>*]:after:overflow-hidden [&_[data-slot=nav-link-badge]>*]:after:whitespace-nowrap [&_[data-slot=nav-link-badge]>*]:after:[clip-path:inset(50%)] [&_[data-slot=nav-link-badge]>*]:after:content-['_failing']"
         :groups="groups"
         :current="nav.page"
         label="Primary"
@@ -71,7 +73,7 @@ function onNavigate(item: { id?: string }, event: MouseEvent): void {
       >
         <template #header>
           <div class="flex flex-col gap-2 px-2 pb-2">
-            <span class="text-sm font-semibold tracking-tight">LLM Gateway</span>
+            <BrandName />
             <Button variant="outline" size="sm" class="w-full justify-start" aria-label="Search" aria-keyshortcuts="Meta+K" @click="openPalette">
               <Icon :icon="faMagnifyingGlass" size="sm" />
               <span>Search</span>
@@ -88,7 +90,7 @@ function onNavigate(item: { id?: string }, event: MouseEvent): void {
         </template>
       </SidebarNav>
     </template>
-    <div class="min-w-0 p-4">
+    <div class="mx-auto w-full max-w-[1440px] min-w-0 p-3 text-[14px] sm:p-6">
       <slot />
     </div>
   </AppShell>

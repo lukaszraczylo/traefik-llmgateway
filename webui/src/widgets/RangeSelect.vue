@@ -14,5 +14,5 @@ function onRange(value: string): void {
 </script>
 
 <template>
-  <NativeSelect class="w-auto" :model-value="filters.range" :options="OPTIONS" size="sm" aria-label="Time range" @update:model-value="onRange" />
+  <NativeSelect class="w-auto [&_select]:max-sm:text-[14px]" :model-value="filters.range" :options="OPTIONS" size="sm" aria-label="Time range" @update:model-value="onRange" />
 </template>

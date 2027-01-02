@@ -2,10 +2,11 @@
 import { faArrowRightArrowLeft } from '@fortawesome/free-solid-svg-icons'
 import { Button, FilterBar, Icon } from '@perfect-design/ui'
 import type { FilterField, FilterItem } from '@perfect-design/ui'
-import { computed } from 'vue'
+import { computed, inject } from 'vue'
 
 import { DEFAULT_SCOPE, useFiltersStore } from '@/stores/filters'
 import { useDashboardStore } from '@/stores/dashboard'
+import { TOOLBAR_HOST } from '@/widgets/PageShell.vue'
 import RangeSelect from '@/widgets/RangeSelect.vue'
 
 const SCOPE_KINDS = ['group', 'user', 'provider'] as const
@@ -16,6 +17,7 @@ defineProps<{ compare?: boolean; scope?: boolean }>()
 
 const filters = useFiltersStore()
 const dashboard = useDashboardStore()
+const host = inject(TOOLBAR_HOST, null)
 
 const cmpDisabled = computed<boolean>(() => filters.cmp !== 'prev' && !filters.cmpSpec.available)
 const cmpTitle = computed<string>(() => {
@@ -49,13 +51,15 @@ function onItems(next: FilterItem[]): void {
 </script>
 
 <template>
-  <div class="flex flex-wrap items-center gap-2" role="toolbar" aria-label="Page filters">
-    <RangeSelect />
-    <Button v-if="compare" variant="outline" size="sm" :aria-pressed="filters.cmp === 'prev'" :disabled="cmpDisabled" :title="cmpTitle" @click="filters.toggleCmp()">
-      <Icon :icon="faArrowRightArrowLeft" size="sm" />
-      vs previous
-    </Button>
-    <FilterBar v-if="scope" class="w-auto" :model-value="items" :fields="fields" variant="compact" size="sm" clearable @update:model-value="onItems" />
-    <slot />
-  </div>
+  <Teleport :to="host ?? 'body'" :disabled="!host">
+    <div class="flex flex-wrap items-center gap-2 [&_button]:pointer-coarse:h-11 max-sm:[&_button]:text-[14px] max-sm:[&_select]:text-[14px]" role="toolbar" aria-label="Page filters">
+      <RangeSelect />
+      <Button v-if="compare" variant="outline" size="sm" :aria-pressed="filters.cmp === 'prev'" :disabled="cmpDisabled" :title="cmpTitle" @click="filters.toggleCmp()">
+        <Icon :icon="faArrowRightArrowLeft" size="sm" />
+        vs previous
+      </Button>
+      <FilterBar v-if="scope" class="w-auto" :model-value="items" :fields="fields" variant="compact" size="sm" clearable @update:model-value="onItems" />
+      <slot />
+    </div>
+  </Teleport>
 </template>
