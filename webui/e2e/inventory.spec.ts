@@ -92,3 +92,15 @@ test('model column heads stay in view inside an open group', async ({ page }) =>
   await page.mouse.wheel(0, 300)
   await expect.poll(async () => (await head.boundingBox())?.y).toBeCloseTo(0, 0)
 })
+
+for (const [hash, name] of [
+  ['#users', /^Collapse /],
+  ['#models', / models$/],
+] as const) {
+  test(`group chevrons are 24px targets ${hash}`, async ({ page }) => {
+    await open(page, hash)
+    const box = await page.getByRole('button', { name }).first().boundingBox()
+    expect(box?.width).toBeGreaterThanOrEqual(24)
+    expect(box?.height).toBeGreaterThanOrEqual(24)
+  })
+}

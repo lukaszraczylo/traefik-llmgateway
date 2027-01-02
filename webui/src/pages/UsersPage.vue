@@ -222,7 +222,7 @@ onUnmounted(stopClock)
               <button
                 v-if="(row as TreeRow).kind === 'idle'"
                 type="button"
-                class="text-muted-foreground hover:text-foreground inline-flex min-h-6 items-center gap-2 pl-12 text-xs"
+                class="text-muted-foreground hover:text-foreground inline-flex h-[24px] items-center gap-2 pl-12 text-xs"
                 :aria-expanded="(row as TreeRow).open"
                 @click.stop="toggleIdle((row as TreeRow).ref)"
                 @keydown.enter.stop
@@ -235,7 +235,7 @@ onUnmounted(stopClock)
                 <button
                   v-if="(row as TreeRow).kind !== 'user'"
                   type="button"
-                  class="text-muted-foreground inline-flex size-6 items-center justify-center"
+                  class="text-muted-foreground inline-flex h-[24px] w-[24px] items-center justify-center"
                   :aria-expanded="(row as TreeRow).open"
                   :aria-label="`${(row as TreeRow).open ? 'Collapse' : 'Expand'} ${(row as TreeRow).name}`"
                   @click.stop="toggle((row as TreeRow).id)"

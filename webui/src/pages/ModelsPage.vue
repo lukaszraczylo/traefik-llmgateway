@@ -262,8 +262,7 @@ const openSel = computed(() => (models.lastUpdated !== null && dashboard.overvie
 </script>
 
 <template>
-  <PageShell title="Models & providers" :tabs="TABS" :tab="tab" @pick="pickTab">
-    <template #actions><span class="text-muted-foreground text-xs">{{ summary }}</span></template>
+  <PageShell title="Models & providers" :summary="summary" :tabs="TABS" :tab="tab" @pick="pickTab">
     <template v-if="tab === 'prices'">
       <PageToolbar />
       <PricingHealth />
@@ -275,15 +274,15 @@ const openSel = computed(() => (models.lastUpdated !== null && dashboard.overvie
       </PageToolbar>
         <p v-if="unpriced > 0" class="text-muted-foreground m-0 text-[13px]">
           {{ unpriced.toLocaleString('en-US') }} {{ unpriced === 1 ? 'model is' : 'models are' }} unpriced, so spend is understated.
-          <button type="button" class="text-primary inline-flex min-h-6 items-center underline underline-offset-2" @click="pickTab('prices')">See prices</button>
+          <button type="button" class="text-primary inline-flex h-[24px] items-center underline underline-offset-2" @click="pickTab('prices')">See prices</button>
         </p>
         <StateView :state="state" :empty-title="emptyTitle" :error-message="models.error" :updated-at="models.lastUpdated ?? undefined" @retry="models.fetch()">
           <div class="panel divide-y overflow-clip">
             <section v-for="(g, i) in shownGroups" :key="g.provider" :aria-label="`${g.provider} models`">
-              <div class="bg-muted/40 flex h-8 items-center gap-2 px-3 text-sm">
+              <div class="bg-muted/40 flex h-[32px] items-center gap-2 px-3 text-sm max-sm:h-[44px]">
                 <button
                   type="button"
-                  class="text-muted-foreground hover:text-foreground flex size-6 shrink-0 items-center justify-center rounded disabled:opacity-40"
+                  class="text-muted-foreground hover:text-foreground flex h-[24px] w-[24px] shrink-0 items-center justify-center rounded disabled:opacity-40"
                   :aria-expanded="isOpen(g.provider, i, g.rows.length)"
                   :aria-label="`${isOpen(g.provider, i, g.rows.length) ? 'Collapse' : 'Expand'} ${g.provider} models`"
                   :disabled="g.rows.length === 0"
@@ -350,11 +349,11 @@ const openSel = computed(() => (models.lastUpdated !== null && dashboard.overvie
             <button
               v-if="idle.length > 0"
               type="button"
-              class="text-muted-foreground hover:bg-accent/60 focus-visible:ring-ring flex h-8 w-full items-center gap-2 px-3 text-sm focus-visible:ring-2 focus-visible:ring-inset focus-visible:outline-none max-sm:h-11"
+              class="text-muted-foreground hover:bg-accent/60 focus-visible:ring-ring flex h-[32px] w-full items-center gap-2 px-3 text-sm focus-visible:ring-2 focus-visible:ring-inset focus-visible:outline-none max-sm:h-[44px]"
               :aria-expanded="showEmpty"
               @click="showEmpty = !showEmpty"
             >
-              <span aria-hidden="true" class="inline-block w-6 text-center transition-transform" :class="showEmpty ? 'rotate-90' : ''">›</span>
+              <span aria-hidden="true" class="inline-block w-[24px] text-center transition-transform" :class="showEmpty ? 'rotate-90' : ''">›</span>
               {{ idle.length.toLocaleString('en-US') }} {{ idle.length === 1 ? 'provider' : 'providers' }} with no models
             </button>
           </div>

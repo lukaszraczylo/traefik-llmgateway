@@ -126,8 +126,7 @@ const openSel = computed(() => (dashboard.targets !== null ? resolveSel(selectio
 </script>
 
 <template>
-  <PageShell title="MCP & agents" :tabs="TABS" :tab="tab" @pick="pick">
-    <template v-if="summary" #actions><span class="text-muted-foreground text-xs">{{ summary }}</span></template>
+  <PageShell title="MCP & agents" :summary="summary" :tabs="TABS" :tab="tab" @pick="pick">
     <div class="flex flex-col gap-2">
         <SearchInput v-model="query" size="sm" class="max-w-sm" placeholder="Filter by name or host" aria-label="Filter targets" />
         <p v-if="neverChecked" class="text-muted-foreground m-0 text-xs">No health check has run for these targets yet.</p>
