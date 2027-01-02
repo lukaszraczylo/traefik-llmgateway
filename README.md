@@ -4281,6 +4281,7 @@ The dashboard has a left sidebar of nine pages (`webui/src/lib/pages.ts`). A req
 Page details:
 
 - **Usage & spend**: a Cost avoided card prices the free-tier tokens (input and output) against two reference models. The first is MiniMax M3.1 Flash. The card uses the gateway catalog price when the catalog has one, else a built-in list price of 0.15 USD input and 0.60 USD output per million tokens. The second is the latest priced `anthropic/claude-sonnet-*` model in the catalog. It shows `n/a` when the catalog has none (`webui/src/lib/cost-avoided.ts`).
+- **Users & groups** is a collapsible tree of groups and their users. A user in several groups shows under each one, and a user with no group shows under `unassigned`.
 - **Users & groups**: the user and group detail panels show a Tokens/min meter next to Requests/min. The meter reads `tokensPerMinute` from `GET /admin/api/usage`, the live fixed-window count per scope.
 - **Usage & spend** also shows a "Prompt cache" hit-rate column on Usage by model and a "Prompt-cache savings" tile. The model panel shows the same hit rate. See [Prompt caching](#prompt-caching).
 - **Models & providers**: the model panel shows Vision as `yes`, `no` or `unknown`, from `modelMeta.vision`.
@@ -4301,7 +4302,7 @@ Page details:
   `2×30=60` already exceeds it), and `12mo` (span 12 of 13) cannot be
   compared (the toggle disables itself with a "retention limit" reason);
   the other five ranges can.
-- **Hash schema**: `#<page>?range=7d&cmp=prev&scope=group:friends&<page params>`. Global filters and page params share one `location.hash`, so a link or a reload restores what was showing. A default value is omitted from the hash. Page params include `by` and `metric` on Usage & spend, `q`, `provider`, `kind` and `price` on Models & providers, `tab`, `q` and `group` on Users & groups, and `sel` for the open detail panel. **Legacy mapping** (`LEGACY_PAGE_MAP`, `lib/hash-state.ts`): `#home` opens `overview`, `#spend` and `#charts` open `usage`, `#consumers` opens `users`, and `#providers` opens `models`. A legacy hash drops its old query params.
+- **Hash schema**: `#<page>?range=7d&cmp=prev&scope=group:friends&<page params>`. Global filters and page params share one `location.hash`, so a link or a reload restores what was showing. A default value is omitted from the hash. Page params include `by` and `metric` on Usage & spend, `q`, `provider`, `kind` and `price` on Models & providers, `q` and `group` on Users & groups, and `sel` for the open detail panel. **Legacy mapping** (`LEGACY_PAGE_MAP`, `lib/hash-state.ts`): `#home` opens `overview`, `#spend` and `#charts` open `usage`, `#consumers` opens `users`, and `#providers` opens `models`. A legacy hash drops its old query params.
 - **Config page's change helper** (`ChangeHelperPanel.vue`) is seven forms —
   limits, an access grant, pricing, model metadata, a provider, a smart
   router, and a new user — each

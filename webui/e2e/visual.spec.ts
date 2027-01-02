@@ -442,7 +442,7 @@ test('burn-down without spend says so instead of drawing a zero axis', async ({ 
 test('user rows show a daily trend', async ({ page }) => {
   await page.setViewportSize(VIEWPORTS.desktop)
   await visit(page, '#users', 'live', 'light')
-  await expect(page.getByRole('table', { name: 'Users' }).getByRole('img', { name: /last 14 days/ }).first()).toBeVisible()
+  await expect(page.getByRole('table', { name: 'Users and groups' }).getByRole('img', { name: /last 14 days/ }).first()).toBeVisible()
 })
 
 // A caller that is a configured user opens its panel; "gateway-probe" is not a user and stays plain text.
@@ -469,13 +469,13 @@ test('reliability provider detail opens the provider panel', async ({ page }) =>
   await expect(page.locator('[data-panel-kind="provider"]')).toBeVisible()
 })
 
-// The group panel's "Show all" link filters the Users tab to exact members, not a substring match.
+// The group panel's "Show all" link filters the tree to exact members, not a substring match.
 test('group member link filters users by exact group', async ({ page }) => {
   await page.setViewportSize(VIEWPORTS.desktop)
   const group = decodeURIComponent((await sampleIds(page, 'live')).group.replace(/^group:/, ''))
   await visit(page, `#users?group=${encodeURIComponent(group)}`, 'live', 'light')
   await expect(page.getByRole('button', { name: `Clear group filter ${group}` })).toBeVisible()
-  const cells = page.getByRole('table', { name: 'Users' }).getByRole('row')
+  const cells = page.getByRole('table', { name: 'Users and groups' }).getByRole('row')
   expect(await cells.count()).toBeGreaterThan(1)
 })
 
@@ -495,7 +495,7 @@ for (const [vp, size] of Object.entries(VIEWPORTS)) {
 test('users page shows unavailable usage when the store is down', async ({ page }) => {
   await page.setViewportSize(VIEWPORTS.desktop)
   await visit(page, '#users', 'redis-down', 'light')
-  const row = page.getByRole('table', { name: 'Users' }).getByRole('row').nth(1)
+  const row = page.getByRole('table', { name: 'Users and groups' }).getByRole('row').nth(1)
   await expect(row.locator('[title="usage store unavailable"]').first()).toBeVisible()
 })
 

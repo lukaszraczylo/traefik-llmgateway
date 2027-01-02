@@ -1,7 +1,9 @@
 <script setup lang="ts">
-import { Button, Pagination, SearchInput } from '@perfect-design/ui'
+import { faChevronDown, faChevronRight, faUser, faUsers } from '@fortawesome/free-solid-svg-icons'
+import { Button, SearchInput } from '@perfect-design/ui'
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 
+import FaIcon from '@/components/FaIcon.vue'
 import { useTrends } from '@/composables/useTrends'
 import { useNow } from '@/composables/useNow'
 import { formatCompactCount } from '@/lib/format'
@@ -10,10 +12,9 @@ import { formatLastSeen } from '@/lib/last-seen'
 import { loadState } from '@/lib/load-state'
 import { isHot, primaryLimit } from '@/lib/meters'
 import { countOrUnknown, formatCount, STORE_DOWN_HINT } from '@/lib/usage-store'
-import { pageWindow } from '@/lib/paging'
-import { sortThenSlice } from '@/lib/table-sort'
 import type { SortSpec } from '@/lib/table-sort'
 import { resolveSel } from '@/lib/panel-selection'
+import { filterTree, sortTree, userTree } from '@/lib/user-tree'
 import { wbColumns } from '@/lib/wb-columns'
 import GroupPanel from '@/panels/GroupPanel.vue'
 import UserPanel from '@/panels/UserPanel.vue'
@@ -21,25 +22,17 @@ import { useDashboardStore } from '@/stores/dashboard'
 import { useNavStore } from '@/stores/nav'
 import type { AdminUsageEntryView } from '@/types/api'
 import LimitBadge from '@/widgets/LimitBadge.vue'
+import ShareCell from '@/widgets/ShareCell.vue'
 import PageShell from '@/widgets/PageShell.vue'
 import StateView from '@/widgets/StateView.vue'
 import type { ViewState } from '@/widgets/StateView.vue'
 import TrendCell from '@/widgets/TrendCell.vue'
 import WbTable from '@/widgets/WbTable.vue'
 
-const PAGE_SIZE = 12
-type Tab = 'users' | 'groups'
-const TABS = [
-  { value: 'users', label: 'Users' },
-  { value: 'groups', label: 'Groups' },
-]
-
 interface Row {
   id: string
   name: string
-  group: string
   groups: string[]
-  members: number
   lastSeen: string
   requests: number | null
   tokens: number | null
@@ -55,15 +48,6 @@ const nav = useNavStore()
 const { now, start: startClock, stop: stopClock } = useNow()
 
 const usage = computed(() => dashboard.usage)
-const tab = computed<Tab>(() => (nav.params.tab === 'groups' ? 'groups' : 'users'))
-
-function pick(next: unknown): void {
-  if (next !== 'users' && next !== 'groups') return
-  const { tab: _tab, ...rest } = nav.params
-  nav.goTo('users', next === 'groups' ? { ...rest, tab: 'groups' } : rest)
-}
-
-const memberCounts = computed(() => new Map((dashboard.overview?.groups ?? []).map((g) => [g.name, g.memberCount])))
 // Fleet total can lag the per-scope counters, so never let a share exceed the visible sum.
 const totalRequests = computed(() => Math.max(usage.value?.total.requestsPerDay ?? 0, (usage.value?.users ?? []).reduce((a, u) => a + u.requestsPerDay, 0)))
 
@@ -72,9 +56,7 @@ function toRow(e: AdminUsageEntryView): Row {
   return {
     id: e.id,
     name: e.id,
-    group: (e.groups ?? (e.groupName ? [e.groupName] : [])).join(', ') || '—',
     groups: e.groups ?? (e.groupName ? [e.groupName] : []),
-    members: memberCounts.value.get(e.id) ?? 0,
     lastSeen: formatLastSeen(e.lastSeen, now.value),
     requests: countOrUnknown(e.requestsPerDay, e.storeDown),
     tokens: countOrUnknown(e.tokensInPerDay + e.tokensOutPerDay, e.storeDown),
@@ -84,6 +66,19 @@ function toRow(e: AdminUsageEntryView): Row {
     limitUnit: unit,
     hot: isHot(e, e.limits),
   }
+}
+
+interface TreeRow extends Omit<Row, 'id' | 'requests' | 'tokens' | 'share' | 'limit'> {
+  /** Unique per tree position: one user can sit under several groups. */
+  id: string
+  ref: string
+  kind: 'group' | 'user' | 'unassigned'
+  requests: number | null
+  tokens: number | null
+  share: number | null
+  limit: number | null
+  count: number
+  open: boolean
 }
 
 const byRequests = (a: Row, b: Row): number => (b.requests ?? -1) - (a.requests ?? -1) || a.name.localeCompare(b.name)
@@ -98,17 +93,43 @@ const query = computed<string>({
 })
 const needle = computed(() => query.value.trim().toLowerCase())
 const groupFilter = computed(() => nav.params.group ?? '')
-const allRows = computed(() => (tab.value === 'users' ? userRows.value : groupRows.value))
-const inGroup = computed(() =>
-  groupFilter.value === '' || tab.value !== 'users' ? allRows.value : allRows.value.filter((r) => r.groups.includes(groupFilter.value)),
-)
-const rows = computed(() =>
-  needle.value === '' ? inGroup.value : inGroup.value.filter((r) => r.name.toLowerCase().includes(needle.value) || (tab.value === 'users' && r.group.toLowerCase().includes(needle.value))),
+
+const sort = ref<SortSpec | null>(null)
+const tree = computed(() => {
+  const all = userTree(groupRows.value, userRows.value)
+  const scoped = groupFilter.value === '' ? all : all.filter((n) => n.name === groupFilter.value)
+  return sortTree(filterTree(scoped, needle.value), sort.value)
+})
+
+const collapsed = ref(new Set<string>())
+function toggle(key: string): void {
+  const next = new Set(collapsed.value)
+  if (!next.delete(key)) next.add(key)
+  collapsed.value = next
+}
+
+const NO_USAGE = { lastSeen: '', requests: null, tokens: null, storeDown: false, share: null, limit: null, limitUnit: '', hot: false }
+
+const rows = computed<TreeRow[]>(() =>
+  tree.value.flatMap((n) => {
+    // A filter shows its hits, so it overrides a collapsed group.
+    const open = needle.value !== '' || groupFilter.value !== '' || !collapsed.value.has(n.key)
+    const head: TreeRow = {
+      ...(n.group ?? { ...NO_USAGE, name: n.name, groups: [] }),
+      id: n.key,
+      ref: n.name,
+      kind: n.group ? 'group' : 'unassigned',
+      lastSeen: '',
+      count: n.users.length,
+      open,
+    }
+    const users = open ? n.users.map<TreeRow>((u) => ({ ...u, id: `${n.key}/${u.id}`, ref: u.id, kind: 'user', count: 0, open: false })) : []
+    return [head, ...users]
+  }),
 )
 
-const userColumns = wbColumns<Row>([
-  { key: 'name', header: 'Name', kind: 'text' },
-  { key: 'group', header: 'Group', kind: 'text' },
+const columns = wbColumns<TreeRow>([
+  { key: 'name', header: 'Group / user', kind: 'text' },
   { key: 'lastSeen', header: 'Last seen', kind: 'time', sortable: false },
   { key: 'requests', header: 'Req today', kind: 'number' },
   { key: 'tokens', header: 'Tokens today', kind: 'number' },
@@ -117,32 +138,9 @@ const userColumns = wbColumns<Row>([
   { key: 'share', header: 'Share', kind: 'share' },
   { key: 'limit', header: 'Limit', kind: 'limit', sortable: false },
 ])
-const groupColumns = wbColumns<Row>([
-  { key: 'name', header: 'Name', kind: 'text' },
-  { key: 'members', header: 'Members', kind: 'number' },
-  { key: 'requests', header: 'Req today', kind: 'number' },
-  { key: 'tokens', header: 'Tokens today', kind: 'number' },
-  { key: 'trend', header: 'Last 14 days', kind: 'text', sortable: false },
-  { key: 'delta', header: 'Yesterday vs usual', kind: 'number', sortable: false },
-  { key: 'share', header: 'Share', kind: 'share' },
-  { key: 'limit', header: 'Limit', kind: 'limit', sortable: false },
-])
-const columns = computed(() => (tab.value === 'users' ? userColumns : groupColumns))
 
-const page = ref(1)
-watch([tab, needle, groupFilter], () => {
-  page.value = 1
-  sort.value = null
-})
-const window_ = computed(() => pageWindow(rows.value.length, PAGE_SIZE, page.value - 1))
-const sort = ref<SortSpec | null>(null)
-const paged = computed(() => sortThenSlice(rows.value, sort.value, PAGE_SIZE, window_.value.index))
-const scopeOf = (id: string): string => `${tab.value === 'users' ? 'user' : 'group'}:${id}`
-const trends = useTrends(() => paged.value.map((r) => scopeOf(r.id)))
-function onSort(next: SortSpec | null): void {
-  sort.value = next
-  page.value = 1
-}
+const scopeOf = (r: TreeRow): string => (r.kind === 'unassigned' ? '' : `${r.kind}:${r.ref}`)
+const trends = useTrends(() => [...new Set(rows.value.map(scopeOf))].filter(Boolean))
 
 const state = computed<ViewState>(() => {
   const s = loadState({ loading: dashboard.lastUpdated === null, hasData: usage.value !== null, error: dashboard.error })
@@ -150,12 +148,10 @@ const state = computed<ViewState>(() => {
   if (s === 'error') return 'error'
   return rows.value.length === 0 ? 'empty' : 'ready'
 })
-const emptyTitle = computed(() =>
-  needle.value !== '' ? `No ${tab.value} match "${query.value.trim()}"` : tab.value === 'users' ? 'No users configured' : 'No groups configured',
-)
+const emptyTitle = computed(() => (needle.value !== '' ? `No users or groups match "${query.value.trim()}"` : 'No users or groups configured'))
 
 const selection = computed(() => nav.selection)
-const activeKey = computed(() => (selection.value?.kind === (tab.value === 'users' ? 'user' : 'group') ? selection.value.id : null))
+const activeKey = computed(() => rows.value.find((r) => r.kind === selection.value?.kind && r.ref === selection.value?.id)?.id ?? null)
 
 function exists(kind: string, id: string): boolean {
   if (kind === 'user') return (usage.value?.users ?? []).some((u) => u.id === id)
@@ -178,8 +174,9 @@ function clearGroup(): void {
   nav.goTo('users', rest)
 }
 
-function open(row: Row): void {
-  nav.openPanel(tab.value === 'users' ? 'user' : 'group', row.id)
+function open(row: TreeRow): void {
+  if (row.kind === 'unassigned') toggle(row.id)
+  else nav.openPanel(row.kind, row.ref)
 }
 
 onMounted(startClock)
@@ -187,37 +184,53 @@ onUnmounted(stopClock)
 </script>
 
 <template>
-  <PageShell title="Users & groups" :tabs="TABS" :tab="tab" @pick="pick">
+  <PageShell title="Users & groups">
     <div class="flex flex-col gap-2">
         <div class="flex flex-wrap items-center gap-2">
-          <SearchInput v-model="query" size="sm" class="max-w-sm" :placeholder="tab === 'users' ? 'Filter by name or group' : 'Filter by name'" :aria-label="`Filter ${tab}`" />
-          <Button v-if="tab === 'users' && groupFilter" variant="outline" size="sm" @click="clearGroup">Clear group filter {{ groupFilter }} <span aria-hidden="true">×</span></Button>
+          <SearchInput v-model="query" size="sm" class="max-w-sm" placeholder="Filter by user or group" aria-label="Filter users and groups" />
+          <Button v-if="groupFilter" variant="outline" size="sm" @click="clearGroup">Clear group filter {{ groupFilter }} <span aria-hidden="true">×</span></Button>
         </div>
         <StateView :state="state" :empty-title="emptyTitle" :error-message="dashboard.error" :updated-at="dashboard.lastUpdated ?? undefined" @retry="dashboard.refresh()">
           <WbTable
             class="wb-clip"
             :columns="columns"
-            :rows="paged"
+            :rows="rows"
             :sort="sort"
             row-key="id"
             :active-key="activeKey"
-            :label="tab === 'users' ? 'Users' : 'Groups'"
-            @update:sort="onSort"
+            label="Users and groups"
+            @update:sort="sort = $event"
             @row-activate="open"
           >
-            <template #cell-members="{ value }">{{ formatCompactCount(value as number) }}</template>
-            <template #cell-requests="{ value, row }"><span :title="(row as Row).storeDown ? STORE_DOWN_HINT : undefined">{{ formatCount(value as number | null) }}</span></template>
-            <template #cell-tokens="{ value, row }"><span :title="(row as Row).storeDown ? STORE_DOWN_HINT : undefined">{{ formatCount(value as number | null) }}</span></template>
-            <template #cell-trend="{ row }"><TrendCell :trend="trends.get(`${scopeOf((row as Row).id)}`)" :name="(row as Row).name" /></template>
-            <template #cell-delta="{ row }">{{ formatDelta(trends.get(`${scopeOf((row as Row).id)}`)?.delta ?? null) }}</template>
+            <template #cell-name="{ row }">
+              <span class="inline-flex items-center gap-2" :class="{ 'pl-12': (row as TreeRow).kind === 'user' }">
+                <button
+                  v-if="(row as TreeRow).kind !== 'user'"
+                  type="button"
+                  class="text-muted-foreground inline-flex size-5 items-center justify-center"
+                  :aria-expanded="(row as TreeRow).open"
+                  :aria-label="`${(row as TreeRow).open ? 'Collapse' : 'Expand'} ${(row as TreeRow).name}`"
+                  @click.stop="toggle((row as TreeRow).id)"
+                  @keydown.enter.stop
+                  @keydown.space.stop
+                >
+                  <FaIcon :icon="(row as TreeRow).open ? faChevronDown : faChevronRight" class="size-3" />
+                </button>
+                <FaIcon :icon="(row as TreeRow).kind === 'user' ? faUser : faUsers" class="text-muted-foreground size-3.5" />
+                <span :class="{ 'font-medium': (row as TreeRow).kind !== 'user' }">{{ (row as TreeRow).name }}</span>
+                <span v-if="(row as TreeRow).kind !== 'user'" class="text-muted-foreground text-xs">{{ formatCompactCount((row as TreeRow).count) }}</span>
+              </span>
+            </template>
+            <template #cell-lastSeen="{ row }">{{ (row as TreeRow).lastSeen }}</template>
+            <template #cell-requests="{ value, row }"><span :title="(row as TreeRow).storeDown ? STORE_DOWN_HINT : undefined">{{ formatCount(value as number | null) }}</span></template>
+            <template #cell-tokens="{ value, row }"><span :title="(row as TreeRow).storeDown ? STORE_DOWN_HINT : undefined">{{ formatCount(value as number | null) }}</span></template>
+            <template #cell-trend="{ row }"><TrendCell v-if="scopeOf(row as TreeRow)" :trend="trends.get(scopeOf(row as TreeRow))" :name="(row as TreeRow).name" /></template>
+            <template #cell-delta="{ row }">{{ formatDelta(trends.get(scopeOf(row as TreeRow))?.delta ?? null) }}</template>
+            <template #cell-share="{ value }"><ShareCell v-if="value !== null" :value="value as number" /></template>
             <template #cell-limit="{ row }">
-              <LimitBadge :limit="(row as Row).limit" :unit="(row as Row).limitUnit" :hot="(row as Row).hot" />
+              <LimitBadge v-if="(row as TreeRow).kind !== 'unassigned'" :limit="(row as TreeRow).limit" :unit="(row as TreeRow).limitUnit" :hot="(row as TreeRow).hot" />
             </template>
           </WbTable>
-          <div v-if="rows.length > PAGE_SIZE" class="flex items-center justify-between gap-2">
-            <span class="text-muted-foreground text-xs">{{ rows.length.toLocaleString('en-US') }} {{ tab }}</span>
-            <Pagination v-model:page="page" :total="rows.length" :page-size="PAGE_SIZE" variant="compact" size="sm" />
-          </div>
         </StateView>
     </div>
 
