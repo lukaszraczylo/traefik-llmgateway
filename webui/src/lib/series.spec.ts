@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { activeScopes, activeSeries, other, ratioSeries, seriesToStacked, stackTopN, sumByProvider } from './series'
+import { activeScopes, activeSeries, other, partialNote, ratioSeries, seriesToStacked, splitPartial, stackTopN, sumByProvider } from './series'
 
 describe('stackTopN', () => {
   it('returns the n series with the largest total, descending', () => {
@@ -181,5 +181,28 @@ describe('seriesToStacked', () => {
 
   it('pads short series so other stays bucket-aligned', () => {
     expect(seriesToStacked([s('a', 9, 9), s('b', 1)], 1).other).toEqual([1, 0])
+  })
+})
+
+describe('splitPartial', () => {
+  it('drops the current bucket and reports its value', () => {
+    expect(splitPartial(['a', 'b', 'c'], [5, 6, 1], 0)).toEqual({ buckets: ['a', 'b'], points: [5, 6], partial: 1, soFar: false })
+  })
+  it('plots everything and flags so far with fewer than two complete buckets', () => {
+    expect(splitPartial(['a', 'b'], [5, 1], 0)).toEqual({ buckets: ['a', 'b'], points: [5, 1], partial: null, soFar: true })
+  })
+  it('leaves an earlier period whole', () => {
+    expect(splitPartial(['a', 'b', 'c'], [5, 6, 1], 1)).toEqual({ buckets: ['a', 'b', 'c'], points: [5, 6, 1], partial: null, soFar: false })
+  })
+  it('handles a series without bucket labels and an empty one', () => {
+    expect(splitPartial([], [1, 2, 3], 0).points).toEqual([1, 2])
+    expect(splitPartial([], [], 0)).toEqual({ buckets: [], points: [], partial: null, soFar: false })
+  })
+})
+
+describe('partialNote', () => {
+  it('names the current bucket of the window', () => {
+    expect(partialNote('day', '$4')).toBe('Today so far: $4. Not plotted.')
+    expect(partialNote('hour', '12')).toBe('This hour so far: 12. Not plotted.')
   })
 })

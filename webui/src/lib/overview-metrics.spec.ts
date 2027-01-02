@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { countThrottled, deltaOf, rangeMs, sumPoints, stackOrder, trafficSeries } from './overview-metrics'
+import { countThrottled, deltaOf, rangeMs, rankTones, sumPoints, stackOrder, trafficSeries } from './overview-metrics'
 
 describe('sumPoints', () => {
   it('sums and ignores non-finite values', () => {
@@ -69,7 +69,10 @@ describe('trafficSeries', () => {
   })
   it('adds the previous period as an unstacked series when compare is on', () => {
     const s = trafficSeries(top, [10, 10], [7, 8])
-    expect(s.at(-1)).toMatchObject({ name: 'Previous period', data: [7, 8], stack: false })
+    expect(s.at(-1)).toMatchObject({ name: 'Previous period', data: [7, 8], tone: 'info', stack: false })
+  })
+  it('gives the top models tones by total and keeps Other muted', () => {
+    expect(trafficSeries(top, [20, 20], null).map((x) => x.tone)).toEqual(['chart-2', 'chart-1', 'muted'])
   })
   it('is empty without any traffic', () => {
     expect(trafficSeries([], [0, 0], null)).toEqual([])
@@ -84,5 +87,16 @@ describe('stackOrder', () => {
       { name: 'none', data: [0, 0] },
     ])
     expect(lines.map((l) => l.name)).toEqual(['none', 'big', 'prev'])
+  })
+})
+
+describe('rankTones', () => {
+  it('gives six series six distinct tones, largest first, without reordering', () => {
+    const toned = rankTones([1, 6, 2, 5, 3, 4].map((v) => ({ data: [v] })))
+    expect(toned.map((l) => l.tone)).toEqual(['muted', 'chart-1', 'chart-5', 'chart-2', 'chart-4', 'chart-3'])
+  })
+  it('keeps an explicit tone and does not rank it', () => {
+    const toned = rankTones([{ data: [9], tone: 'danger' as const }, { data: [1] }])
+    expect(toned.map((l) => l.tone)).toEqual(['danger', 'chart-1'])
   })
 })

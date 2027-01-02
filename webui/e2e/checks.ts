@@ -23,6 +23,8 @@ export type CheckName = (typeof CHECK_NAMES)[number]
 const ALIGN_TOLERANCE_PX = 1
 const HEADER_ROW_PX = 32
 const BODY_ROW_PX = 36
+const PHONE_ROW_PX = 44
+const PHONE_MAX_PX = 639
 const METRIC_ROWS_CHECKED = 5
 const FOCUS_TRANSITION_MS = 300
 const LITERAL_RE = /\bNaN\b|undefined/
@@ -71,10 +73,11 @@ interface AlignReport {
   cards: number
 }
 
-/** Header/body left edges, Workbench row metrics for .wb-table, and overflow for tables rendered as cards. */
+/** Header/body left edges, Workbench row metrics for .wb-table (44px rows on phone), and overflow for tables rendered as cards. */
 export async function headerAlignsWithBody(page: Page): Promise<CheckResult> {
   const r: AlignReport = await page.evaluate(
-    ([tol, headerPx, bodyPx, rowsChecked]) => {
+    ([tol, headerPx, deskPx, rowsChecked, phonePx, phoneMax]) => {
+      const bodyPx = window.innerWidth <= phoneMax ? phonePx : deskPx
       const rep = { problems: [] as string[], aligned: 0, cards: 0 }
       document.querySelectorAll('table').forEach((table, ti) => {
         const ths = Array.from(table.querySelectorAll('thead th'))
@@ -116,7 +119,7 @@ export async function headerAlignsWithBody(page: Page): Promise<CheckResult> {
       })
       return rep
     },
-    [ALIGN_TOLERANCE_PX, HEADER_ROW_PX, BODY_ROW_PX, METRIC_ROWS_CHECKED] as const,
+    [ALIGN_TOLERANCE_PX, HEADER_ROW_PX, BODY_ROW_PX, METRIC_ROWS_CHECKED, PHONE_ROW_PX, PHONE_MAX_PX] as const,
   )
   const skipped = r.aligned === 0 && r.cards > 0 && r.problems.length === 0
   const detail = r.problems.slice(0, 3).join(' | ') || (skipped ? `skipped: cards (${r.cards} tables)` : '')

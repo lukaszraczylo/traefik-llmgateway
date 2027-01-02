@@ -1,3 +1,5 @@
+import type { LineChartSeries } from '@perfect-design/ui'
+
 import { scopeId } from '@/lib/scope'
 import { other } from '@/lib/series'
 import type { Series } from '@/lib/series'
@@ -10,10 +12,12 @@ export interface Delta {
   trend: Trend
 }
 
+export type ChartTone = NonNullable<LineChartSeries['tone']>
+
 export interface ChartLine {
   name: string
   data: number[]
-  tone?: 'muted' | 'primary' | 'danger'
+  tone?: ChartTone
   stack?: false
 }
 
@@ -61,7 +65,6 @@ export function countThrottled(
   return { rateLimited, paced }
 }
 
-/** Stacked traffic lines: the top models, the remainder as Other, and optionally the previous period as a plain line. */
 /**
  * Draw order of a stacked chart: a later area's line covers an earlier one where its values are near zero, so
  * the largest series goes last. Unstacked lines stay on top.
@@ -71,11 +74,23 @@ export function stackOrder(lines: ChartLine[]): ChartLine[] {
   return [...lines].sort((a, b) => Number(a.stack === false) - Number(b.stack === false) || total(a) - total(b))
 }
 
+const RANK_TONES: readonly ChartTone[] = ['chart-1', 'chart-2', 'chart-3', 'chart-4', 'chart-5']
+
+/**
+ * Gives each line without a tone one by its total: the largest is `chart-1`. Lines past the fifth are `muted`, so a
+ * colour never repeats. Order is unchanged.
+ */
+export function rankTones<T extends { data: readonly number[]; tone?: ChartTone }>(lines: readonly T[]): (T & { tone: ChartTone })[] {
+  const ranked = lines.filter((l) => !l.tone).sort((a, b) => sumPoints(b.data) - sumPoints(a.data))
+  return lines.map((l) => ({ ...l, tone: l.tone ?? RANK_TONES[ranked.indexOf(l)] ?? 'muted' }))
+}
+
+/** Stacked traffic lines: the top models, the remainder as Other, and optionally the previous period as a plain line. */
 export function trafficSeries(top: Series[], totalPoints: number[], previous: number[] | null): ChartLine[] {
   const lines: ChartLine[] = top.map((s) => ({ name: scopeId(s.scope), data: s.points }))
   const rest = other(totalPoints, top)
   if (rest.some((v) => v > 0)) lines.push({ name: 'Other', data: rest, tone: 'muted' })
   if (lines.length === 0) return []
-  if (previous) lines.push({ name: 'Previous period', data: previous, tone: 'primary', stack: false })
-  return lines
+  if (previous) lines.push({ name: 'Previous period', data: previous, tone: 'info', stack: false })
+  return rankTones(lines)
 }

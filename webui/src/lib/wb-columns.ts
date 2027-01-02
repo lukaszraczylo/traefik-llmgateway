@@ -8,6 +8,8 @@ export interface WbColumnDef {
   kind: WbKind
   sortable?: boolean
   width?: string
+  /** Hides the column below `sm`. */
+  hideSm?: boolean
 }
 
 /** A DataTable column that remembers its Workbench kind, so WbTable can pick the cell renderer. */
@@ -33,7 +35,7 @@ export function wbColumns<T = unknown>(defs: WbColumnDef[]): WbColumn<T>[] {
       header: d.header,
       kind: d.kind,
       sortable: d.sortable ?? !UNSORTABLE_BY_DEFAULT.has(d.kind),
-      class: KIND_CLASS[d.kind],
+      class: d.hideSm ? `${KIND_CLASS[d.kind]} max-sm:hidden` : KIND_CLASS[d.kind],
     }
     if (d.width) col.width = d.width
     if (d.kind === 'number') {

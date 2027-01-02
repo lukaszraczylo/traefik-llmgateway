@@ -135,16 +135,31 @@
 }
 
 :root {
-    /* Near-neutral surfaces: `card` is the flat tile fill, one step off `background`. */
-    --background: oklch(0.995 0 0);
-    --card: oklch(0.968 0.002 250);
-    --popover: oklch(0.995 0 0);
-    --muted: oklch(0.955 0.003 250);
-    --muted-foreground: oklch(0.47 0.008 250);
-    --border: oklch(0.915 0.003 250);
-    --sidebar: oklch(0.966 0.002 250);
-    --sidebar-accent: oklch(0.925 0.004 250);
-    --sidebar-border: oklch(0.915 0.003 250);
+    /* Neutrals carry a little of the brand hue; `card` sits above `background`. A token set here must be set in `.dark` too. */
+    --background: oklch(0.972 0.006 205);
+    --foreground: oklch(0.2 0.012 205);
+    --card: oklch(0.998 0.002 205);
+    --card-foreground: oklch(0.2 0.012 205);
+    --popover: oklch(0.998 0.002 205);
+    --popover-foreground: oklch(0.2 0.012 205);
+    --secondary: oklch(0.95 0.008 205);
+    --secondary-foreground: oklch(0.27 0.012 205);
+    --muted: oklch(0.95 0.008 205);
+    --muted-foreground: oklch(0.47 0.012 205);
+    --border: oklch(0.905 0.008 205);
+    --input: oklch(0.65 0.01 205);
+    --sidebar: oklch(0.945 0.009 205);
+    --sidebar-foreground: oklch(0.4 0.012 205);
+    --sidebar-accent: oklch(0.905 0.012 205);
+    --sidebar-accent-foreground: oklch(0.21 0.012 205);
+    --sidebar-border: oklch(0.905 0.008 205);
+
+    /* Series tones by rank, Okabe-Ito after the brand teal; darkened where the original misses 3:1 on `card`. */
+    --chart-1: var(--primary);
+    --chart-2: #8a6d00;
+    --chart-3: #cc79a7;
+    --chart-4: #0072b2;
+    --chart-5: #d55e00;
 
     /* Chart series — Okabe & Ito (2008) colorblind-safe qualitative set. */
     --chart-requests: #009e73;
@@ -212,15 +227,29 @@
 }
 
 .dark {
-    --background: oklch(0.19 0.003 250);
-    --card: oklch(0.232 0.004 250);
-    --popover: oklch(0.245 0.004 250);
-    --muted: oklch(0.275 0.004 250);
-    --muted-foreground: oklch(0.72 0.006 250);
-    --border: oklch(0.31 0.004 250);
-    --sidebar: oklch(0.16 0.003 250);
-    --sidebar-accent: oklch(0.25 0.004 250);
-    --sidebar-border: oklch(0.27 0.004 250);
+    --background: oklch(0.175 0.008 205);
+    --foreground: oklch(0.94 0.006 205);
+    --card: oklch(0.215 0.01 205);
+    --card-foreground: oklch(0.94 0.006 205);
+    --popover: oklch(0.235 0.01 205);
+    --popover-foreground: oklch(0.94 0.006 205);
+    --secondary: oklch(0.27 0.012 205);
+    --secondary-foreground: oklch(0.94 0.006 205);
+    --muted: oklch(0.27 0.012 205);
+    --muted-foreground: oklch(0.72 0.012 205);
+    --border: oklch(0.3 0.012 205);
+    --input: oklch(0.52 0.012 205);
+    --sidebar: oklch(0.14 0.008 205);
+    --sidebar-foreground: oklch(0.76 0.01 205);
+    --sidebar-accent: oklch(0.235 0.012 205);
+    --sidebar-accent-foreground: oklch(0.94 0.006 205);
+    --sidebar-border: oklch(0.27 0.012 205);
+
+    --chart-1: var(--primary);
+    --chart-2: #e69f00;
+    --chart-3: #cc79a7;
+    --chart-4: #56b4e9;
+    --chart-5: #e8763a;
 
     /* Same hues, most already legible on a dark ground at this
        saturation — Okabe-Ito was designed for slide/print use on light
@@ -263,11 +292,17 @@
     }
 }
 
+/* A bordered surface for one block of content; panels do not nest. */
+@utility panel {
+  @apply rounded-lg border bg-card;
+  --scroll-fade: var(--card);
+}
+
 /* Horizontal scroll cue: a soft shadow on whichever edge still has hidden content. */
 @utility scroll-shadow-x {
   background:
-    linear-gradient(to right, var(--background) 30%, transparent) 0 0 / 2.5rem 100% no-repeat local,
-    linear-gradient(to left, var(--background) 30%, transparent) 100% 0 / 2.5rem 100% no-repeat local,
+    linear-gradient(to right, var(--scroll-fade, var(--background)) 30%, transparent) 0 0 / 2.5rem 100% no-repeat local,
+    linear-gradient(to left, var(--scroll-fade, var(--background)) 30%, transparent) 100% 0 / 2.5rem 100% no-repeat local,
     radial-gradient(farthest-side at 0 50%, oklch(0 0 0 / 0.22), transparent) 0 0 / 0.6rem 100% no-repeat scroll,
     radial-gradient(farthest-side at 100% 50%, oklch(0 0 0 / 0.22), transparent) 100% 0 / 0.6rem 100% no-repeat scroll;
 }
@@ -278,13 +313,16 @@
 .wb-table thead :is(th) { height: 32px; padding-block: 0; color: var(--muted-foreground); font-size: 0.75rem; font-weight: 500; }
 .wb-table tbody :is(td, th) { height: 36px; padding-block: 0; }
 .wb-table [data-numeric] { display: block; text-align: right; font-variant-numeric: tabular-nums; line-height: 20px; }
-.wb-table :is(th, td).wb-num { text-align: right; }
-.wb-table th.wb-num > * { justify-content: flex-end; }
+.wb-table :is(th, td):is(.wb-num, .wb-share) { text-align: right; }
+.wb-table th:is(.wb-num, .wb-share) > * { justify-content: flex-end; }
 .wb-table .wb-share-bar { min-width: 96px; }
 
-/* Phone cards layout: drop the share bar from compact top lists. */
-@media (max-width: 639px) { .wb-hide-share-sm .wb-share { display: none; } }
-@media (min-width: 640px) { .wb-clip td.wb-text { max-width: 9rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; } }
+/* Phone: one 44px line per row; compact top lists drop the share column. */
+@media (max-width: 639px) {
+  .wb-table tbody :is(td, th) { height: 44px; white-space: nowrap; }
+  .wb-hide-share-sm .wb-share { display: none; }
+}
+.wb-clip td.wb-text { max-width: 9rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* Breaker lastErr: one clamped line, full text in the title. */
 .wb-err { display: block; max-width: 14rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
@@ -293,7 +331,7 @@
 .wb-model-provider { flex: none; color: var(--muted-foreground); font-size: 0.75rem; }
 .wb-model-provider::after { content: '/'; }
 .wb-model-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-@media (min-width: 640px) { .wb-table td.wb-text:has(.wb-model) { width: 100%; max-width: 0; overflow: hidden; } }
+.wb-table td.wb-text:has(.wb-model) { width: 100%; max-width: 0; overflow: hidden; }
 
 /* FaIcon.vue's box; layered below utilities so classes such as `hidden` still win. */
 @layer base {

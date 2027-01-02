@@ -30,7 +30,6 @@ function num(v: unknown): string {
     density="compact"
     size="sm"
     sticky-header
-    layout="cards"
     :columns="columns"
     :rows="rows"
     :row-key="rowKey"
