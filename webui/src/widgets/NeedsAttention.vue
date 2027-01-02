@@ -1,28 +1,45 @@
 <script setup lang="ts">
-import { StatusDot } from '@perfect-design/ui'
+import { faChevronRight } from '@fortawesome/free-solid-svg-icons'
+import { Button, StatusDot } from '@perfect-design/ui'
+import { computed, ref } from 'vue'
 
+import FaIcon from '@/components/FaIcon.vue'
 import { useEntityLinks } from '@/composables/useEntityLinks'
 import type { AttentionItem, AttentionSeverity } from '@/lib/attention'
 
 const TONE: Record<AttentionSeverity, 'danger' | 'warning' | 'info'> = { danger: 'danger', warning: 'warning', info: 'info' }
+const SHOWN = 3
 
-defineProps<{ items: AttentionItem[] }>()
+const props = defineProps<{ items: AttentionItem[] }>()
 const { openLink } = useEntityLinks()
+
+const all = ref(false)
+const shown = computed(() => (all.value ? props.items : props.items.slice(0, SHOWN)))
 </script>
 
 <template>
-  <ul class="m-0 flex list-none flex-col p-0" aria-label="Needs attention">
-    <li v-for="(item, i) in items" :key="`${item.severity}-${i}`">
-      <button
-        type="button"
-        class="hover:bg-accent flex min-h-8 w-full items-start gap-2 rounded-md px-2 py-1 text-left text-sm"
-        :data-severity="item.severity"
-        @click="openLink(item.link)"
-      >
-        <StatusDot class="mt-1.5 shrink-0" :tone="TONE[item.severity]" size="md" />
-        <span class="line-clamp-2 min-w-0 flex-1 break-words" :title="item.text">{{ item.text }}</span>
-        <span aria-hidden="true" class="text-muted-foreground shrink-0">→</span>
-      </button>
-    </li>
-  </ul>
+  <div class="border-t">
+    <ul class="m-0 flex list-none flex-col divide-y p-0" aria-label="Needs attention">
+      <li v-for="item in shown" :key="`${item.subject}: ${item.summary}`">
+        <button
+          type="button"
+          class="hover:bg-accent/60 focus-visible:ring-ring active:bg-muted grid h-[44px] w-full grid-cols-[8px_minmax(0,6rem)_minmax(0,1fr)_16px] items-center gap-3 px-4 text-left text-sm focus-visible:ring-2 focus-visible:ring-inset sm:h-[36px] sm:grid-cols-[8px_10rem_minmax(0,1fr)_16px]"
+          :data-severity="item.severity"
+          @click="openLink(item.link)"
+        >
+          <StatusDot :tone="TONE[item.severity]" size="md" />
+          <span class="sr-only">{{ item.severity }}</span>
+          <span class="truncate font-medium" :title="item.subject">{{ item.subject }}</span>
+          <span class="flex min-w-0 items-baseline gap-3">
+            <span class="min-w-0 max-sm:line-clamp-2 sm:truncate" :title="item.summary">{{ item.summary }}</span>
+            <span v-if="item.detail" class="text-muted-foreground min-w-0 flex-1 basis-0 truncate font-mono text-xs max-sm:hidden" :title="item.detail">{{ item.detail }}</span>
+          </span>
+          <FaIcon :icon="faChevronRight" class="text-muted-foreground text-xs" />
+        </button>
+      </li>
+    </ul>
+    <div v-if="items.length > SHOWN" class="border-t px-2 py-1">
+      <Button variant="ghost" size="sm" :aria-expanded="all" @click="all = !all">{{ all ? 'Show fewer' : `Show all ${items.length}` }}</Button>
+    </div>
+  </div>
 </template>

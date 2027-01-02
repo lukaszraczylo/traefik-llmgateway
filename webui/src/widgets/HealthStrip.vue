@@ -38,10 +38,10 @@ const fleet = computed(() => {
 </script>
 
 <template>
-  <section class="flex flex-col gap-2" aria-label="Fleet health">
-    <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
-      <h2 class="m-0 flex items-center gap-2 text-[17px] font-semibold"><StatusDot :tone="tone" size="md" />{{ verdict }}</h2>
-      <p class="text-muted-foreground m-0 text-sm">{{ fleet }}</p>
+  <section class="panel overflow-hidden" aria-label="Fleet health">
+    <div class="flex flex-wrap items-center justify-between gap-x-4 gap-y-1 px-4 py-3">
+      <h2 class="m-0 flex items-center gap-2 text-xl font-semibold"><StatusDot :tone="tone" size="md" />{{ verdict }}</h2>
+      <p class="text-muted-foreground m-0 text-xs">{{ fleet }}</p>
     </div>
     <NeedsAttention v-if="items.length > 0" :items="items" />
   </section>

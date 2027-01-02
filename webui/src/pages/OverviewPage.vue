@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Button, KpiTile, LineChart, StatGroup } from '@perfect-design/ui'
+import { Button, KpiTile, LineChart, Sparkline, StatGroup } from '@perfect-design/ui'
 import { computed, onMounted, onUnmounted, watch } from 'vue'
 
 import { useEntityLinks } from '@/composables/useEntityLinks'
@@ -7,6 +7,7 @@ import { deriveAttention } from '@/lib/attention'
 import { formatBucketLabel, formatCompactCount, formatCostDisplay } from '@/lib/format'
 import { loadState } from '@/lib/load-state'
 import { deltaOf, stackOrder, sumPoints, trafficSeries } from '@/lib/overview-metrics'
+import { partialNote, splitPartial } from '@/lib/series'
 import { TOP_USERS_RANK_LIMIT, rankTopUsers } from '@/lib/top-users'
 import { wbColumns } from '@/lib/wb-columns'
 import { useDashboardStore } from '@/stores/dashboard'
@@ -23,6 +24,8 @@ import type { ViewState } from '@/widgets/StateView.vue'
 import WbTable from '@/widgets/WbTable.vue'
 
 const MIN_SPARK_POINTS = 2
+const CHART_HEIGHT = 280
+const LOOK_FURTHER = 'Choose a longer range to look further back.'
 
 interface RankRow {
   id: string
@@ -69,10 +72,11 @@ const trafficPending = computed(() => !data.trafficLoaded && !data.error.traffic
 function tile(points: number[], previous: number[] | undefined, format: (n: number) => string) {
   const total = data.trafficLoaded ? sumPoints(points) : null
   const before = previous ? sumPoints(previous) : null
+  const plotted = splitPartial(data.buckets, points, 0).points
   return {
     value: total === null ? null : format(total),
     delta: total !== null && before !== null ? deltaOf(total, before) : null,
-    spark: points.length >= MIN_SPARK_POINTS && points.some((v) => v > 0) ? points : undefined,
+    spark: plotted.length >= MIN_SPARK_POINTS && plotted.some((v) => v > 0) ? plotted : undefined,
     hint: before === null ? `last ${filters.range}, no earlier period kept` : `previous ${filters.range}: ${format(before)}`,
   }
 }
@@ -87,7 +91,7 @@ const errors = computed(() => {
   const e = data.errors
   if (!e) return { value: null, delta: null, hint: filters.window === 'month' ? 'kept for 30 days only' : 'not available' }
   const total = e.upstream + e.rejected
-  const before = e.previous === null ? '' : ` · previous ${formatCompactCount(e.previous)}`
+  const before = e.previous === null ? '' : ` · was ${formatCompactCount(e.previous)}`
   return {
     value: formatCompactCount(total),
     delta: e.previous === null ? null : deltaOf(total, e.previous),
@@ -95,23 +99,41 @@ const errors = computed(() => {
   }
 })
 
+const tiles = computed(() => [
+  { label: 'Requests', goodWhen: 'none' as const, loading: trafficPending.value, ...requests.value },
+  { label: 'Spend', goodWhen: 'down' as const, loading: trafficPending.value, ...spend.value },
+  { label: 'Tokens', goodWhen: 'none' as const, loading: trafficPending.value, ...tokens.value },
+  // No per-bucket error series is loaded, so this tile has no sparkline.
+  { label: 'Errors & throttled', goodWhen: 'down' as const, loading: false, spark: undefined, ...errors.value },
+])
+
 // --- Traffic chart ----------------------------------------------------------
 
-const lines = computed(() => stackOrder(trafficSeries(data.topModelSeries, data.totals.req, filters.cmpSpec.requested ? (data.previous?.req ?? null) : null)))
-const labels = computed(() => data.buckets.map((b) => formatBucketLabel(b, filters.window)))
-const trafficState = computed(() => sectionState(data.trafficLoaded, data.error.traffic, lines.value.length === 0))
+const traffic = computed(() => {
+  const full = stackOrder(trafficSeries(data.topModelSeries, data.totals.req, filters.cmpSpec.requested ? (data.previous?.req ?? null) : null))
+  const total = splitPartial(data.buckets, data.totals.req, 0)
+  const labels = total.buckets.map((b) => formatBucketLabel(b, filters.window))
+  if (total.soFar) labels[labels.length - 1] = 'so far'
+  return {
+    labels,
+    // Every line is cut like the total, the previous period too, so that they stay aligned.
+    lines: full.map((l) => ({ ...l, data: splitPartial(data.buckets, l.data, 0).points })),
+    note: total.partial === null ? '' : partialNote(filters.window, formatCompactCount(total.partial)),
+  }
+})
+const trafficState = computed(() => sectionState(data.trafficLoaded, data.error.traffic, traffic.value.lines.length === 0))
 
 // --- Top lists --------------------------------------------------------------
 
 const userColumns = wbColumns<RankRow>([
   { key: 'name', header: 'User', kind: 'text', sortable: false },
   { key: 'value', header: 'Requests', kind: 'number', sortable: false },
-  { key: 'share', header: 'Share', kind: 'share', sortable: false },
+  { key: 'share', header: 'Share', kind: 'share', sortable: false, hideSm: true },
 ])
 const modelColumns = wbColumns<RankRow>([
   { key: 'name', header: 'Model', kind: 'text', sortable: false },
   { key: 'value', header: 'Requests', kind: 'number', sortable: false },
-  { key: 'share', header: 'Share', kind: 'share', sortable: false },
+  { key: 'share', header: 'Share', kind: 'share', sortable: false, hideSm: true },
 ])
 
 function share(value: number, total: number): number | null {
@@ -158,80 +180,65 @@ onUnmounted(() => {
     <div v-if="overview" class="flex flex-col gap-6">
       <HealthStrip :items="attention" :providers="overview.providers" :redis="overview.redis" :events-source="eventsSource" />
 
-      <StatGroup :columns="4" gap="sm" aria-label="Key metrics">
+      <StatGroup :columns="4" gap="sm" class="grid-cols-2" aria-label="Key metrics">
         <KpiTile
-          label="Requests"
-          size="compact"
-          class="border-transparent shadow-none"
-          :value="requests.value"
-          :loading="trafficPending"
-          :delta="requests.delta?.text"
-          :trend="requests.delta?.trend"
-          good-when="none"
-          :sparkline="requests.spark"
-          :hint="requests.hint"
-        />
-        <KpiTile
-          label="Spend"
-          size="compact"
-          class="border-transparent shadow-none"
-          :value="spend.value"
-          :loading="trafficPending"
-          :delta="spend.delta?.text"
-          :trend="spend.delta?.trend"
-          good-when="down"
-          :sparkline="spend.spark"
-          :hint="spend.hint"
-        />
-        <KpiTile
-          label="Tokens"
-          size="compact"
-          class="border-transparent shadow-none"
-          :value="tokens.value"
-          :loading="trafficPending"
-          :delta="tokens.delta?.text"
-          :trend="tokens.delta?.trend"
-          good-when="none"
-          :sparkline="tokens.spark"
-          :hint="tokens.hint"
-        />
-        <KpiTile
-          label="Errors & throttled"
-          size="compact"
-          class="border-transparent shadow-none"
-          :value="errors.value"
-          :loading="false"
-          :delta="errors.delta?.text"
-          :trend="errors.delta?.trend"
-          good-when="down"
-          :hint="errors.hint"
-        />
+          v-for="t in tiles"
+          :key="t.label"
+          :label="t.label"
+          class="panel overflow-hidden shadow-none max-sm:p-3 max-sm:[&_[data-slot=kpi-tile-value]]:text-2xl [&_[data-slot=kpi-tile-label]]:text-xs"
+          :value="t.value"
+          :loading="t.loading"
+          :delta="t.delta?.text"
+          :trend="t.delta?.trend"
+          :good-when="t.goodWhen"
+          :hint="t.hint"
+        >
+          <template #sparkline>
+            <div class="-mx-4 mt-auto -mb-4 h-[32px] max-sm:-mx-3 max-sm:-mb-3">
+              <Sparkline
+                v-if="t.spark"
+                :data="t.spark"
+                tone="primary"
+                variant="area"
+                :width="240"
+                :height="32"
+                :label="`${t.label} trend`"
+                preserveAspectRatio="none"
+                class="block h-[32px] w-full [&_[data-slot=sparkline-line]]:[vector-effect:non-scaling-stroke]"
+              />
+            </div>
+          </template>
+        </KpiTile>
       </StatGroup>
 
-      <section class="flex flex-col gap-2" aria-label="Traffic by model">
+      <section class="panel flex flex-col gap-2 p-4" aria-label="Traffic by model">
         <h2 class="m-0 text-sm font-semibold">Traffic by model</h2>
         <StateView
           :state="trafficState"
+          skeleton="card"
+          :min-height="CHART_HEIGHT"
           empty-title="No traffic in this range"
+          :empty-description="LOOK_FURTHER"
           :error-message="data.error.traffic"
           @retry="data.refresh()"
         >
           <div data-wb-ignore-numeric>
             <LineChart
-              :labels="labels"
-              :series="lines"
+              :labels="traffic.labels"
+              :series="traffic.lines"
               variant="area"
               stacked
-              :height="240"
+              :height="CHART_HEIGHT"
               :value-formatter="formatCompactCount"
               label="Requests per bucket by model"
             />
           </div>
+          <p v-if="traffic.note" class="text-muted-foreground m-0 text-xs">{{ traffic.note }}</p>
         </StateView>
       </section>
 
       <div class="grid grid-cols-1 items-start gap-6 lg:grid-cols-2">
-        <section class="flex min-w-0 flex-col gap-2" aria-label="Top users">
+        <section class="panel flex min-w-0 flex-col gap-2 p-4" aria-label="Top users">
           <div class="flex items-center justify-between gap-2">
             <h2 class="m-0 text-sm font-semibold">Top users</h2>
             <Button variant="ghost" size="sm" @click="nav.goTo('users', {}, { replace: false })">View all</Button>
@@ -239,12 +246,13 @@ onUnmounted(() => {
           <StateView
             :state="usersState"
             empty-title="No user traffic in this range"
+            :empty-description="LOOK_FURTHER"
             :error-message="data.error.users"
             :retryable="data.usersLoaded || data.error.users !== ''"
             @retry="data.refresh()"
           >
             <WbTable
-              class="wb-hide-share-sm wb-clip"
+              class="wb-clip"
               :columns="userColumns"
               :rows="topUsers"
               row-key="id"
@@ -255,7 +263,7 @@ onUnmounted(() => {
             </WbTable>
           </StateView>
         </section>
-        <section class="flex min-w-0 flex-col gap-2" aria-label="Top models">
+        <section class="panel flex min-w-0 flex-col gap-2 p-4" aria-label="Top models">
           <div class="flex items-center justify-between gap-2">
             <h2 class="m-0 text-sm font-semibold">Top models</h2>
             <Button variant="ghost" size="sm" @click="nav.goTo('models', {}, { replace: false })">View all</Button>
@@ -263,11 +271,12 @@ onUnmounted(() => {
           <StateView
             :state="modelsState"
             empty-title="No model traffic in this range"
+            :empty-description="LOOK_FURTHER"
             :error-message="data.error.traffic"
             @retry="data.refresh()"
           >
             <WbTable
-              class="wb-hide-share-sm wb-clip"
+              class="wb-clip"
               :columns="modelColumns"
               :rows="topModels"
               row-key="id"
