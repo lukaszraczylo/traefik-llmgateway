@@ -117,7 +117,7 @@ function redisDown(path: string, body: Obj, ctx: ScenarioContext): ScenarioResul
   if (path === '/admin/api/overview') {
     body.redis = { configured: true, lastErrAt: iso(ctx.now - 4000), lastErr: 'dial tcp: connect: connection refused' }
   } else if (path === '/admin/api/usage') {
-    for (const o of [...(body.users ?? []), ...(body.groups ?? [])]) {
+    for (const o of [...(body.users ?? []), ...(body.groups ?? []), ...(body.total ? [body.total] : [])]) {
       zeroCounters(o)
       o.storeDown = true
     }

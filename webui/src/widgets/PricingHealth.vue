@@ -34,7 +34,7 @@ const healthColumns = computed(() =>
     { key: 'inputPerMTokUsd', header: 'Price in / out per MTok', kind: 'text', sortable: false, hideSm: true },
     ...(spend.pricingDetailAvailable
       ? [
-          { key: 'requests', header: 'Requests', kind: 'number' as const, sortable: false, hideSm: true },
+          { key: 'requests', header: 'Requests', kind: 'number' as const, sortable: false },
           { key: 'costMicroUsd', header: 'Cost', kind: 'number' as const, sortable: false },
         ]
       : []),

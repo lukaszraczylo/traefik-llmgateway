@@ -1,3 +1,4 @@
+import { rememberOpener } from '@/lib/panel-opener'
 import type { AttentionLink } from '@/lib/attention'
 import { PANEL_PAGE, parseSel } from '@/lib/panel-selection'
 import type { PanelKind } from '@/lib/panel-selection'
@@ -9,6 +10,7 @@ export function useEntityLinks() {
   const nav = useNavStore()
 
   function openEntity(kind: PanelKind, id: string): void {
+    rememberOpener()
     nav.goTo(PANEL_PAGE[kind])
     nav.openPanel(kind, id)
   }

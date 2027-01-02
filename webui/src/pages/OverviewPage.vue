@@ -77,7 +77,12 @@ function tile(points: number[], previous: number[] | undefined, format: (n: numb
     value: total === null ? null : format(total),
     delta: total !== null && before !== null ? deltaOf(total, before) : null,
     spark: plotted.length >= MIN_SPARK_POINTS && plotted.some((v) => v > 0) ? plotted : undefined,
-    hint: before === null ? `last ${filters.range}, no earlier period kept` : `previous ${filters.range}: ${format(before)}`,
+    hint:
+      before !== null
+        ? `previous ${filters.range}: ${format(before)}`
+        : data.error.traffic
+          ? 'usage history unavailable'
+          : `last ${filters.range}, no earlier period kept`,
   }
 }
 const added = (a: number[], b: number[]): number[] => a.map((v, i) => v + (b[i] ?? 0))

@@ -29,7 +29,7 @@ for (const [hash, table, wanted] of [
   ['#users', 'Users and groups', ['Group / user', 'Req today', 'Limit']],
   ['#targets', 'MCP servers and agents', ['Name', 'Health']],
   ['#routers', 'Smart routers', ['Router', 'Requests']],
-  ['#models?tab=prices', 'Pricing health by model', ['Model', 'Cost']],
+  ['#models?tab=prices', 'Pricing health by model', ['Model', 'Requests', 'Cost']],
 ] as const) {
   test(`phone columns ${hash}`, async ({ page }) => {
     await open(page, hash, PHONE, hash === '#targets' ? 'targets-healthy' : 'live')
@@ -193,6 +193,8 @@ test('redis down keeps the catalogue, ends the usage skeleton and shows no zero 
   const chart = page.getByRole('region', { name: 'Cost over time' })
   await expect(chart.getByRole('alert')).toBeVisible()
   await expect(page.getByRole('group', { name: 'Spend summary' })).toContainText('usage history unavailable')
+  await expect(page.getByRole('group', { name: 'Spend summary' })).toContainText('usage store unavailable')
+  await expect(page.getByRole('group', { name: 'Spend summary' })).not.toContainText('$0.0000')
 
   await open(page, '#reliability', 1440, 'redis-down')
   await expect(page.getByRole('region', { name: 'Failure rate' })).toContainText('— attempts')

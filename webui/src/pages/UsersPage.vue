@@ -148,7 +148,7 @@ const treeOrder = (r: TreeRow): number => (sort.value?.direction === 'desc' ? -1
 
 const columns = wbColumns<TreeRow>([
   { key: 'name', header: 'Group / user', kind: 'text' },
-  { key: 'lastSeen', header: 'Last seen', kind: 'time', sortable: false, hideSm: true },
+  { key: 'lastSeen', header: 'Last seen', kind: 'time', sortable: false, hideSm: true, hideBelow: 'md' },
   { key: 'requests', header: 'Req today', kind: 'number' },
   { key: 'tokens', header: 'Tokens today', kind: 'number', hideSm: true },
   { key: 'trend', header: 'Last 14 days', kind: 'text', sortable: false, hideSm: true, hideBelow: 'xl' },

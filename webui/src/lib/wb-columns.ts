@@ -10,8 +10,8 @@ export interface WbColumnDef {
   width?: string
   /** Hides the column below `sm`. */
   hideSm?: boolean
-  /** Hides the column below a wider breakpoint. */
-  hideBelow?: 'xl'
+  /** Hides the column below this wider breakpoint. */
+  hideBelow?: 'md' | 'xl'
 }
 
 /** A DataTable column that remembers its Workbench kind, so WbTable can pick the cell renderer. */
@@ -26,7 +26,7 @@ const KIND_CLASS: Record<WbKind, string> = {
   time: 'wb-time',
 }
 
-const HIDE_BELOW = { xl: 'max-xl:hidden' } as const
+const HIDE_BELOW = { md: 'max-md:hidden', xl: 'max-xl:hidden' } as const
 
 // Share bars and status chips carry no useful order of their own.
 const UNSORTABLE_BY_DEFAULT: ReadonlySet<WbKind> = new Set(['share', 'status'])

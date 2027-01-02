@@ -86,3 +86,12 @@ for (const width of WIDTHS) {
     await page.screenshot({ path: `${OUT}/model-snippet-${width}.png` })
   })
 }
+
+test('Escape returns focus to the button that opened a panel', async ({ page }) => {
+  await open(page, '#reliability', 1440)
+  const opener = page.getByRole('button', { name: 'Provider details' })
+  await opener.click()
+  await expect(page.getByRole('dialog')).toBeVisible()
+  await page.keyboard.press('Escape')
+  await expect(opener).toBeFocused()
+})

@@ -9,6 +9,7 @@ import { cacheSavingsStatus } from '@/lib/cache-savings'
 import { thinLabels } from '@/lib/chart-labels'
 import { costComparisons, freeRows } from '@/lib/cost-avoided'
 import { downloadText } from '@/lib/download'
+import { isStoreDown } from '@/lib/usage-store'
 import type { DownloadOutcome } from '@/lib/download'
 import { headroom, monthProgress, NOT_ENOUGH_DATA, projectMonthEnd } from '@/lib/forecast'
 import { formatBucketLabel, formatCompactCount, formatCostAxis, formatCostDisplay, formatShortDate } from '@/lib/format'
@@ -56,6 +57,7 @@ const DETAIL_NOTICE = 'Per-model tokens and cost are not available for this rang
 const nav = useNavStore()
 const filters = useFiltersStore()
 const dashboard = useDashboardStore()
+const storeDown = computed(() => isStoreDown(dashboard.usage))
 const catalog = useCatalogStore()
 const spend = useSpendStore()
 const users = useUsageUsersStore()
@@ -356,19 +358,19 @@ const money = (micros: number | null): string | null => (micros === null ? null 
       <KpiTile
         :class="TILE"
         label="Month to date"
-        :value="forecastAvailable && dashboard.usage ? money(mtdMicros) : null"
+        :value="forecastAvailable && dashboard.usage && !storeDown ? money(mtdMicros) : null"
         :loading="forecastAvailable && !dashboard.usage"
         good-when="down"
-        :hint="forecastAvailable ? 'UTC calendar month' : 'no budget for a provider scope'"
+        :hint="storeDown ? 'usage store unavailable' : forecastAvailable ? 'UTC calendar month' : 'no budget for a provider scope'"
       />
       <KpiTile
         :class="[TILE, earlyEstimate ? '[&_[data-slot=kpi-tile-value]]:text-muted-foreground' : '', spend.burndownBudgetMicros === null ? 'max-sm:col-span-2' : '']"
         label="Projected month-end"
-        :value="forecastAvailable && dashboard.usage ? (projected === null ? NOT_ENOUGH_DATA : money(projected)) : null"
+        :value="forecastAvailable && dashboard.usage && !storeDown ? (projected === null ? NOT_ENOUGH_DATA : money(projected)) : null"
         :loading="forecastAvailable && !dashboard.usage"
         :tone="room.willExceed ? 'danger' : undefined"
         good-when="down"
-        :hint="projectionHint"
+        :hint="storeDown ? 'usage store unavailable' : projectionHint"
       />
       <KpiTile
         v-if="spend.burndownBudgetMicros !== null"

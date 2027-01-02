@@ -324,6 +324,7 @@
   .wb-hide-share-sm .wb-share { display: none; }
 }
 .wb-clip td.wb-text { max-width: 9rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@media (min-width: 1024px) { .wb-clip td.wb-text { max-width: 20rem; } }
 /* Breaker lastErr: one clamped line, full text in the title. */
 .wb-err { display: block; max-width: 14rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 

@@ -13,8 +13,10 @@ export const PANEL_ROW = 'hover:bg-accent/60 active:bg-muted focus-visible:ring-
 
 <script setup lang="ts">
 import { Sheet, SheetContent, SheetDescription, SheetFooter, SheetHeader, SheetTitle } from '@perfect-design/ui'
+import { onUnmounted } from 'vue'
 import type { VNode } from 'vue'
 
+import { restoreOpenerFocus } from '@/lib/panel-opener'
 import type { PanelKind } from '@/lib/panel-selection'
 import FilterByButton from '@/widgets/FilterByButton.vue'
 
@@ -32,6 +34,11 @@ function focusSheet(event: Event): void {
   const sheet = event.target as HTMLElement
   queueMicrotask(() => sheet.focus({ preventScroll: true }))
 }
+
+// A panel opened from a button unmounts on close, so the sheet cannot find its way back on its own.
+onUnmounted(() => {
+  requestAnimationFrame(restoreOpenerFocus)
+})
 
 // The snippet precedes its footer button in tab order, so it takes focus. Its full height lets it reach the top
 // while the form is still loading.
