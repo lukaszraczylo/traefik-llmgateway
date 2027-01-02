@@ -115,7 +115,7 @@ function showAll(): void {
               <li v-for="m in shownModels" :key="m.id">
                 <button type="button" :class="PANEL_ROW" class="flex h-8 w-full items-center justify-between gap-3 px-2 text-left text-sm" :title="m.id" @click="nav.openPanel('model', m.id)">
                   <span class="min-w-0 truncate">{{ m.model }}</span>
-                  <span class="shrink-0 text-xs tabular-nums">{{ formatCompactCount(m.requests) }} req</span>
+                  <span class="shrink-0 text-xs tabular-nums">{{ m.ranked === false ? '—' : formatCompactCount(m.requests) }} req</span>
                 </button>
               </li>
             </ul>

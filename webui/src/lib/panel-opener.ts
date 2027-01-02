@@ -7,11 +7,14 @@ export function rememberOpener(): void {
 
 /** Focuses the opener again, unless something else already holds the focus. */
 export function restoreOpenerFocus(): void {
-  if (document.activeElement !== document.body || !opener) return
-  if (opener.isConnected) return opener.focus()
+  // Used once, so that a panel opened some other way never jumps to an old opener.
+  const from = opener
+  opener = null
+  if (document.activeElement !== document.body || !from) return
+  if (from.isConnected) return from.focus()
   // The page renders again while the panel is open, so the opener can be a new element with the same label.
-  const label = opener.textContent?.trim()
+  const label = from.textContent?.trim()
   if (!label) return
-  const twin = [...document.querySelectorAll<HTMLElement>(opener.tagName)].find((el) => el.textContent?.trim() === label)
+  const twin = [...document.querySelectorAll<HTMLElement>(from.tagName)].find((el) => el.textContent?.trim() === label)
   twin?.focus()
 }

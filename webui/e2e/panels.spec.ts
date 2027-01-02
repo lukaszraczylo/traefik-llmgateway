@@ -19,10 +19,10 @@ async function settle(panel: Locator): Promise<void> {
   await panel.evaluate((el) => Promise.all(el.getAnimations().map((a) => a.finished)))
 }
 
-async function open(page: Page, hash: string, width: number): Promise<void> {
+async function open(page: Page, hash: string, width: number, scenario = 'live'): Promise<void> {
   await page.setViewportSize({ width, height: 900 })
   await page.addInitScript(() => sessionStorage.setItem('llmgwAdminKey', 'e2e-dummy-key'))
-  await page.goto(`/admin/?mock=live${hash}`)
+  await page.goto(`/admin/?mock=${scenario}${hash}`)
 }
 
 /** Ids come from the mock data: the first row of each table that opens a panel. */
@@ -94,4 +94,11 @@ test('Escape returns focus to the button that opened a panel', async ({ page }) 
   await expect(page.getByRole('dialog')).toBeVisible()
   await page.keyboard.press('Escape')
   await expect(opener).toBeFocused()
+})
+
+test('a provider panel under redis-down reads dashes, not zero requests', async ({ page }) => {
+  await open(page, '#models?sel=provider%3Auni', 1440, 'redis-down')
+  const models = page.getByRole('list', { name: 'Provider models' })
+  await expect(models.getByRole('listitem').first()).toContainText('— req')
+  await expect(models).not.toContainText('0 req')
 })

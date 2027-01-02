@@ -31,7 +31,7 @@ const healthColumns = computed(() =>
   wbColumns<PricingHealthRow>([
     { key: 'id', header: 'Model', kind: 'text', sortable: false },
     { key: 'priceSource', header: 'Source', kind: 'status', sortable: false, hideSm: true },
-    { key: 'inputPerMTokUsd', header: 'Price in / out per MTok', kind: 'text', sortable: false, hideSm: true },
+    { key: 'inputPerMTokUsd', header: 'Price in / out per MTok', kind: 'text', sortable: false, hideSm: spend.pricingDetailAvailable },
     ...(spend.pricingDetailAvailable
       ? [
           { key: 'requests', header: 'Requests', kind: 'number' as const, sortable: false },
