@@ -42,13 +42,13 @@ export interface ModelCatalogRow {
 /** Joins the three responses by canonical id. */
 export function buildModelCatalogRows(
   catalog: AdminCatalogResponse,
-  ranking: AdminUsageModelsResponse,
-  perf: AdminPerfResponse,
+  ranking: Pick<AdminUsageModelsResponse, 'metric' | 'models'>,
+  perf?: Pick<AdminPerfResponse, 'rows'>,
 ): ModelCatalogRow[] {
   const rankingById = new Map(ranking.models.map((m) => [m.id, m]))
   // A ranking without detail carries only `value`, which is the request count when ranked by req.
   const valueIsRequests = ranking.metric === 'req'
-  const perfById = new Map((perf.rows ?? []).map((r) => [r.id, r]))
+  const perfById = new Map((perf?.rows ?? []).map((r) => [r.id, r]))
 
   const rows: ModelCatalogRow[] = []
   for (const provider of catalog.providers) {

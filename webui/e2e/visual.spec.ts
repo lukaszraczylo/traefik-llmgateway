@@ -506,7 +506,7 @@ test('events show dates for older rows and unpriced rows are clickable', async (
   const feed = page.getByRole('table', { name: 'Events' })
   const more = page.getByRole('button', { name: /Show \d+ more/ })
   for (let i = 0; i < 4 && (await more.count()) > 0; i++) await more.click()
-  await expect(feed.getByText(/^[A-Z][a-z]{2} \d+ \d\d:\d\d$/).first()).toBeVisible()
+  await expect(feed.locator('th[scope="rowgroup"]', { hasText: /^[A-Z][a-z]{2} \d+/ }).first()).toBeVisible()
   await page.goto(page.url().replace(/#events.*/, '#events?kind=unpriced'))
   await feed.getByRole('button').first().press('Enter')
   await expect(feed.getByTestId('event-details')).toContainText('Message')

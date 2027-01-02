@@ -8,6 +8,7 @@ import { countOrUnknown, formatCount, STORE_DOWN_HINT } from '@/lib/usage-store'
 import { useDashboardStore } from '@/stores/dashboard'
 import { useNavStore } from '@/stores/nav'
 import DetailPanel, { PANEL_ROW } from '@/widgets/DetailPanel.vue'
+import type { PanelFigure } from '@/widgets/DetailPanel.vue'
 import MeterBar from '@/widgets/MeterBar.vue'
 import PanelSection from '@/widgets/PanelSection.vue'
 
@@ -31,6 +32,16 @@ const meters = computed(() => (entry.value ? meterModel(entry.value, entry.value
 const aggregateRows = computed(() => effectiveLimitRows(entry.value?.limits, undefined))
 const memberRows = computed(() => effectiveLimitRows(entry.value?.memberLimits, undefined))
 
+const figures = computed<PanelFigure[] | undefined>(() => {
+  const e = entry.value
+  if (!e) return undefined
+  return [
+    { label: 'Requests today', value: formatCount(countOrUnknown(e.requestsPerDay, e.storeDown)) },
+    { label: 'Tokens today', value: formatCount(countOrUnknown(e.tokensInPerDay + e.tokensOutPerDay, e.storeDown)) },
+    { label: 'Cost today', value: e.storeDown ? '—' : formatCostDisplay(e.costPerDayMicroUsd) },
+  ]
+})
+
 const usageRows = computed(() => {
   const e = entry.value
   if (!e) return []
@@ -47,7 +58,7 @@ const usageRows = computed(() => {
 </script>
 
 <template>
-  <DetailPanel kind="group" :id="id" :title="id" :subtitle="`Group · ${members.length.toLocaleString('en-US')} members`" @close="emit('close')">
+  <DetailPanel kind="group" :id="id" :title="id" :subtitle="`Group · ${members.length.toLocaleString('en-US')} members`" :figures="figures" @close="emit('close')">
     <div class="flex flex-col divide-y px-1 pb-4" data-testid="group-panel">
       <div v-if="!entry" class="text-muted-foreground py-3 text-sm">This group has no usage data yet.</div>
       <template v-else>

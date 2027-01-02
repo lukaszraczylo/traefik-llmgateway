@@ -7,6 +7,7 @@ import { loadState } from '@/lib/load-state'
 import { pageWindow } from '@/lib/paging'
 import { resolveSel } from '@/lib/panel-selection'
 import { resolveTargetRef } from '@/lib/target-columns'
+import { isStoreDown, STORE_DOWN_NOTICE } from '@/lib/usage-store'
 import { findTarget, targetRows } from '@/lib/target-rows'
 import type { TargetRow } from '@/lib/target-rows'
 import { sortThenSlice } from '@/lib/table-sort'
@@ -43,8 +44,7 @@ function pick(next: string): void {
   nav.goTo('targets', next === 'all' ? rest : { ...rest, tab: next })
 }
 
-// The targets response reads a store outage as zero counters; only the usage response says so.
-const storeDown = computed(() => dashboard.usage?.users.some((u) => u.storeDown) ?? false)
+const storeDown = computed(() => isStoreDown(dashboard.usage))
 const all = computed<Row[]>(() =>
   targetRows(dashboard.targets).map((r) => {
     const t = findTarget(dashboard.targets, r.id)
@@ -101,7 +101,7 @@ const state = computed<ViewState>(() => {
 const emptyTitle = computed(() => (needle.value !== '' ? `No targets match "${query.value.trim()}"` : 'No MCP servers or agents configured'))
 const emptyDescription = computed(() => (needle.value !== '' ? undefined : 'Add an mcpServers or agents entry to the middleware config to see them here.'))
 const unhealthy = computed(() => all.value.filter((r) => r.health === 'unhealthy').length)
-const summary = computed(() => (all.value.length === 0 ? '' : `${all.value.length.toLocaleString('en-US')} targets · ${unhealthy.value} unhealthy`))
+const summary = computed(() => (all.value.length === 0 ? '' : `${all.value.length.toLocaleString('en-US')} targets · ${neverChecked.value ? 'not checked' : `${unhealthy.value} unhealthy`}`))
 
 const selection = computed(() => nav.selection)
 const activeKey = computed(() => (selection.value?.kind === 'target' ? selection.value.id : null))
@@ -129,6 +129,7 @@ const openSel = computed(() => (dashboard.targets !== null ? resolveSel(selectio
   <PageShell title="MCP & agents" :summary="summary" :tabs="TABS" :tab="tab" @pick="pick">
     <div class="flex flex-col gap-2">
         <SearchInput v-model="query" size="sm" class="max-w-sm" placeholder="Filter by name or host" aria-label="Filter targets" />
+        <p v-if="storeDown" role="status" class="text-muted-foreground m-0 text-xs">{{ STORE_DOWN_NOTICE }}</p>
         <p v-if="neverChecked" class="text-muted-foreground m-0 text-xs">No health check has run for these targets yet.</p>
         <StateView :state="state" :empty-title="emptyTitle" :empty-description="emptyDescription" :error-message="dashboard.error" :updated-at="dashboard.lastUpdated ?? undefined" @retry="dashboard.refresh()">
           <div class="panel overflow-clip">
@@ -143,7 +144,10 @@ const openSel = computed(() => (dashboard.targets !== null ? resolveSel(selectio
             @update:sort="onSort"
             @row-activate="(row: Row) => nav.openPanel('target', row.id)"
           >
-            <template #cell-name="{ value }"><span class="font-mono">{{ value }}</span></template>
+            <template #cell-name="{ value, row }">
+              <span class="font-mono">{{ value }}</span>
+              <span v-if="tab === 'all'" class="text-muted-foreground block text-xs leading-tight sm:hidden">{{ (row as Row).kind }}</span>
+            </template>
             <template #cell-health="{ value }">
               <span v-if="value === 'unknown'" class="text-muted-foreground">Unknown</span>
               <StatusBadge v-else :status="value as string" :tones="HEALTH_TONE" size="sm" />

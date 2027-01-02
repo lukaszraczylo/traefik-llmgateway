@@ -106,12 +106,12 @@ const countNote = computed(() => (filtered.value.length === events.events.length
         <h2 class="sr-only">Event feed</h2>
         <StateView :state="state" :empty-title="emptyTitle" :empty-description="emptyDescription" :error-message="events.error" :updated-at="events.lastUpdated ?? undefined" @retry="events.refresh()">
           <EventTable :groups="visible" />
-          <div class="text-muted-foreground flex flex-wrap items-center justify-between gap-2 border-t px-3 py-2 text-xs">
-            <span>{{ countNote }}<template v-if="remaining > 0"> · showing {{ visible.length.toLocaleString('en-US') }} of {{ grouped.length.toLocaleString('en-US') }} rows</template></span>
-            <Button v-if="remaining > 0" variant="outline" size="sm" @click="shown += PAGE_STEP">Show {{ Math.min(PAGE_STEP, remaining) }} more</Button>
-            <span>{{ sourceNote }}</span>
-          </div>
         </StateView>
+        <div v-if="events.lastUpdated !== null" data-testid="events-footer" class="text-muted-foreground flex flex-wrap items-center justify-between gap-2 border-t px-3 py-2 text-xs">
+          <span>{{ countNote }}<template v-if="remaining > 0"> · showing {{ visible.length.toLocaleString('en-US') }} of {{ grouped.length.toLocaleString('en-US') }} rows</template></span>
+          <Button v-if="remaining > 0" variant="outline" size="sm" @click="shown += PAGE_STEP">Show {{ Math.min(PAGE_STEP, remaining) }} more</Button>
+          <span>{{ sourceNote }}</span>
+        </div>
       </section>
     </div>
   </PageShell>

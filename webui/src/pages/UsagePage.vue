@@ -16,7 +16,7 @@ import { loadState } from '@/lib/load-state'
 import { pageWindow } from '@/lib/paging'
 import { createVisibilityPoller } from '@/lib/polling'
 import type { VisibilityPoller } from '@/lib/polling'
-import { deltaOf, rankTones, stackOrder, sumPoints } from '@/lib/overview-metrics'
+import { deltaOf, PREVIOUS_TONE, rankTones, stackOrder, sumPoints } from '@/lib/overview-metrics'
 import type { ChartLine } from '@/lib/overview-metrics'
 import { parseScope, scopeBudgetLimits, scopeId, scopeMtdMicros } from '@/lib/scope'
 import { partialNote, seriesToStacked, splitPartial } from '@/lib/series'
@@ -151,14 +151,18 @@ const lines = computed<ChartLine[]>(() => {
   const out: ChartLine[] = stacked.series.map((s) => ({ name: scopeId(s.scope), data: s.points }))
   const rest = addPoints(stacked.other, src.other)
   if (rest?.some((v) => v > 0)) out.push({ name: 'Other', data: rest, tone: 'muted' })
-  if (out.length === 0) return []
-  if (spend.comparisonPoints) out.push({ name: 'Previous period', data: spend.comparisonPoints, tone: 'info', stack: false })
-  return rankTones(stackOrder(out))
+  // A series without a value only adds a legend entry.
+  const used = out.filter((l) => l.data.some((v) => v > 0))
+  if (used.length === 0) return []
+  if (spend.comparisonPoints) used.push({ name: 'Previous period', data: spend.comparisonPoints, tone: PREVIOUS_TONE, stack: false })
+  return rankTones(stackOrder(used))
 })
 const plotLines = computed(() => lines.value.map((l) => ({ ...l, data: splitPartial([], l.data, 0).points })))
 
+// A failed ranking stops the breakdown before it starts, so it leaves no error of its own.
+const chartError = computed(() => spend.breakdownError || (spend.breakdownNeedsRanking() && spend.buckets.length === 0 ? spend.rankingError : ''))
 const chartState = computed<ViewState>(() => {
-  const s = loadState({ loading: spend.loading, hasData: spend.buckets.length > 0, error: spend.breakdownError })
+  const s = loadState({ loading: spend.loading, hasData: spend.buckets.length > 0, error: chartError.value })
   if (s === 'ready') return lines.value.some((l) => l.data.some((v) => v > 0)) ? 'ready' : 'empty'
   return s === 'skeleton' ? 'loading' : s
 })
@@ -342,12 +346,12 @@ const money = (micros: number | null): string | null => (micros === null ? null 
         :class="TILE"
         :label="`${SPEND_METRIC_LABEL[metric]} in range`"
         :value="totalReady ? fmt(totalInRange) : null"
-        :loading="!totalReady && !spend.breakdownError"
+        :loading="!totalReady && !chartError"
         :delta="rangeDelta?.text"
         :trend="rangeDelta?.trend"
         :good-when="metric === 'cost' ? 'down' : 'none'"
         :sparkline="sparkline"
-        :hint="rangeLabel"
+        :hint="chartError ? 'usage history unavailable' : rangeLabel"
       />
       <KpiTile
         :class="TILE"
@@ -358,7 +362,7 @@ const money = (micros: number | null): string | null => (micros === null ? null 
         :hint="forecastAvailable ? 'UTC calendar month' : 'no budget for a provider scope'"
       />
       <KpiTile
-        :class="[TILE, earlyEstimate ? '[&_[data-slot=kpi-tile-value]]:text-muted-foreground' : '']"
+        :class="[TILE, earlyEstimate ? '[&_[data-slot=kpi-tile-value]]:text-muted-foreground' : '', spend.burndownBudgetMicros === null ? 'max-sm:col-span-2' : '']"
         label="Projected month-end"
         :value="forecastAvailable && dashboard.usage ? (projected === null ? NOT_ENOUGH_DATA : money(projected)) : null"
         :loading="forecastAvailable && !dashboard.usage"
@@ -384,8 +388,9 @@ const money = (micros: number | null): string | null => (micros === null ? null 
     <div class="panel">
       <section class="flex flex-col gap-2 p-4" :aria-label="`${SPEND_METRIC_LABEL[metric]} over time`">
         <h2 class="m-0 text-sm font-semibold">{{ SPEND_METRIC_LABEL[metric] }} over time</h2>
-        <StateView :state="chartState" skeleton="card" :min-height="240" empty-title="No usage in this range" :empty-description="LONGER_RANGE" :error-message="spend.breakdownError" @retry="spend.refresh()">
-          <div data-wb-ignore-numeric>
+        <StateView :state="chartState" skeleton="card" :min-height="240" empty-title="No usage in this range" :empty-description="LONGER_RANGE" :error-message="chartError" @retry="spend.refresh()">
+          <!-- The stack draws the largest series last; the legend reads largest first. -->
+          <div data-wb-ignore-numeric class="[&_[data-slot=line-chart-legend]]:flex-row-reverse [&_[data-slot=line-chart-legend]]:flex-wrap-reverse [&_[data-slot=line-chart-legend]]:justify-end">
             <LineChart
               :labels="labels"
               :series="plotLines"

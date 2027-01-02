@@ -69,7 +69,7 @@ describe('trafficSeries', () => {
   })
   it('adds the previous period as an unstacked series when compare is on', () => {
     const s = trafficSeries(top, [10, 10], [7, 8])
-    expect(s.at(-1)).toMatchObject({ name: 'Previous period', data: [7, 8], tone: 'info', stack: false })
+    expect(s.at(-1)).toMatchObject({ name: 'Previous period', data: [7, 8], tone: 'success', stack: false })
   })
   it('gives the top models tones by total and keeps Other muted', () => {
     expect(trafficSeries(top, [20, 20], null).map((x) => x.tone)).toEqual(['chart-2', 'chart-1', 'muted'])

@@ -5,7 +5,7 @@ import { computed, onMounted, ref, watch } from 'vue'
 import ModelMetaForm from '@/components/forms/ModelMetaForm.vue'
 import PricingForm from '@/components/forms/PricingForm.vue'
 import { adminFetch, isAuthRejection, messageOf } from '@/lib/api'
-import { formatCompactCount, formatContextWindow, formatLatencyMs, formatModelCostHover } from '@/lib/format'
+import { formatCompactCount, formatContextWindow, formatLatencyMs } from '@/lib/format'
 import { priceStatus } from '@/lib/models-view'
 import { formatSel } from '@/lib/panel-selection'
 import { formatHitRate, promptCacheHitRate } from '@/lib/prompt-cache'
@@ -67,7 +67,7 @@ const figures = computed<PanelFigure[] | undefined>(() => {
   const r = row.value
   if (!r) return undefined
   return [
-    { label: 'Requests', value: r.ranked === false ? '—' : formatCompactCount(r.requests) },
+    { label: 'Requests', value: requestsText.value },
     { label: 'Success rate', value: successRate.value === null ? '—' : percent(successRate.value) },
     { label: 'p95', value: r.p95Ms !== undefined ? formatLatencyMs(r.p95Ms) : '—' },
   ]
@@ -100,6 +100,12 @@ async function loadSeries(): Promise<void> {
   }
 }
 const total = computed(() => sumPoints(points.value))
+// The ranking is capped, so an unranked model takes its count from its own series.
+const requestsText = computed(() => {
+  const r = row.value
+  if (r && r.ranked !== false) return formatCompactCount(r.requests)
+  return seriesLoading.value || seriesError.value || points.value.length === 0 ? '—' : formatCompactCount(total.value)
+})
 const peak = computed(() => Math.max(0, ...points.value))
 const plot = computed(() => splitPartial(buckets.value, points.value, 0))
 const plotNote = computed(() => {
@@ -170,12 +176,11 @@ function openRouter(name: string): void {
               <span class="tabular-nums">{{ priced ? usd(row.outputPerMTokUsd as number) : '—' }}</span>
             </DescriptionItem>
           </DescriptionList>
-          <p v-if="priced" class="text-muted-foreground m-0 text-xs">{{ formatModelCostHover(row.inputPerMTokUsd as number, row.outputPerMTokUsd as number) }}</p>
         </PanelSection>
 
         <PanelSection title="Usage in range">
           <DescriptionList variant="inline" size="sm" density="compact">
-            <DescriptionItem term="Requests"><span class="tabular-nums">{{ row.ranked === false ? '—' : formatCompactCount(row.requests) }}</span></DescriptionItem>
+            <DescriptionItem term="Requests"><span class="tabular-nums">{{ requestsText }}</span></DescriptionItem>
             <DescriptionItem term="Tokens in / out">
               <span v-if="models.detailAvailable" class="tabular-nums">{{ formatCompactCount(row.tokensIn) }} / {{ formatCompactCount(row.tokensOut) }}</span>
               <span v-else class="tabular-nums" title="Not available for this range">—</span>

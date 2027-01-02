@@ -49,7 +49,9 @@ test('reliability keeps the events button beside the provider details', async ({
   await open(page, '#reliability')
   const detail = page.getByRole('region', { name: 'Provider detail' })
   await expect(detail.getByRole('button', { name: /^Events for / })).toBeVisible()
-  await expect(page.getByRole('list', { name: 'Providers' }).getByText(/% failed today/).first()).toBeVisible()
+  // A troubled provider is selected by default, so the busy healthy ones sit behind the toggle.
+  await page.getByRole('button', { name: /^Show all \d+ providers$/ }).click()
+  await expect(page.getByRole('list', { name: 'Providers' }).getByText(/% of [\d,]+ failed today/).first()).toBeVisible()
 })
 
 test('event rows are 36px high on desktop', async ({ page }) => {

@@ -197,6 +197,20 @@ describe('useModelsStore.fetch', () => {
     expect(models.rows).toHaveLength(1)
   })
 
+  it('keeps the catalogue with unranked models when the usage history is down', async () => {
+    mockedAdminFetch.mockImplementation(async (path: string) => {
+      if (path.startsWith('/admin/api/catalog')) return catalogResponse
+      if (path.startsWith('/admin/api/usage/')) throw new AdminApiError('usage history store unavailable', 503)
+      return path.includes('kind=provider') ? providerPerfResponse : perfResponse
+    })
+    const models = useModelsStore()
+    await models.fetch()
+    expect(models.error).toBe('')
+    expect(models.usageError).toContain('usage history store unavailable')
+    expect(models.rows[0]).toMatchObject({ id: 'openai/gpt-5', ranked: false })
+    expect(models.detailAvailable).toBe(false)
+  })
+
   it('records an error and leaves rows empty when the catalog itself fails to load', async () => {
     mockedAdminFetch.mockImplementation((async (path: string) => {
       if (path === '/admin/api/catalog') throw new Error('catalog boom')

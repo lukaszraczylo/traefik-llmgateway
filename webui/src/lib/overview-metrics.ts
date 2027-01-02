@@ -14,6 +14,9 @@ export interface Delta {
 
 export type ChartTone = NonNullable<LineChartSeries['tone']>
 
+/** The comparison line; the info blue reads as the fourth series. */
+export const PREVIOUS_TONE: ChartTone = 'success'
+
 export interface ChartLine {
   name: string
   data: number[]
@@ -91,6 +94,6 @@ export function trafficSeries(top: Series[], totalPoints: number[], previous: nu
   const rest = other(totalPoints, top)
   if (rest.some((v) => v > 0)) lines.push({ name: 'Other', data: rest, tone: 'muted' })
   if (lines.length === 0) return []
-  if (previous) lines.push({ name: 'Previous period', data: previous, tone: 'info', stack: false })
+  if (previous) lines.push({ name: 'Previous period', data: previous, tone: PREVIOUS_TONE, stack: false })
   return rankTones(lines)
 }

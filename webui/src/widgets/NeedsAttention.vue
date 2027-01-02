@@ -23,16 +23,16 @@ const shown = computed(() => (all.value ? props.items : props.items.slice(0, SHO
       <li v-for="item in shown" :key="`${item.subject}: ${item.summary}`">
         <button
           type="button"
-          class="hover:bg-accent/60 focus-visible:ring-ring active:bg-muted grid h-[44px] w-full grid-cols-[8px_minmax(0,6rem)_minmax(0,1fr)_16px] items-center gap-3 px-4 text-left text-sm focus-visible:ring-2 focus-visible:ring-inset sm:h-[36px] sm:grid-cols-[8px_10rem_minmax(0,1fr)_16px]"
+          class="hover:bg-accent/60 focus-visible:ring-ring active:bg-muted grid h-auto w-full grid-cols-[8px_minmax(0,6rem)_minmax(0,1fr)_16px] items-center gap-3 px-4 py-1 text-left max-sm:min-h-[44px]! text-sm focus-visible:ring-2 focus-visible:ring-inset sm:h-[36px] sm:py-0 sm:grid-cols-[8px_10rem_minmax(0,1fr)_16px]"
           :data-severity="item.severity"
           @click="openLink(item.link)"
         >
           <StatusDot :tone="TONE[item.severity]" size="md" />
           <span class="sr-only">{{ item.severity }}</span>
           <span class="truncate font-medium" :title="item.subject">{{ item.subject }}</span>
-          <span class="flex min-w-0 items-baseline gap-3">
+          <span class="flex min-w-0 flex-col sm:flex-row sm:items-baseline sm:gap-3">
             <span class="min-w-0 max-sm:line-clamp-2 sm:truncate" :title="item.summary">{{ item.summary }}</span>
-            <span v-if="item.detail" class="text-muted-foreground min-w-0 flex-1 basis-0 truncate font-mono text-xs max-sm:hidden" :title="item.detail">{{ item.detail }}</span>
+            <span v-if="item.detail" class="text-muted-foreground min-w-0 truncate font-mono text-xs sm:flex-1 sm:basis-0" :title="item.detail">{{ item.detail }}</span>
           </span>
           <FaIcon :icon="faChevronRight" class="text-muted-foreground text-xs" />
         </button>

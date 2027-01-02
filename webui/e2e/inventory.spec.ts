@@ -29,6 +29,7 @@ for (const [hash, table, wanted] of [
   ['#users', 'Users and groups', ['Group / user', 'Req today', 'Limit']],
   ['#targets', 'MCP servers and agents', ['Name', 'Health']],
   ['#routers', 'Smart routers', ['Router', 'Requests']],
+  ['#models?tab=prices', 'Pricing health by model', ['Model', 'Cost']],
 ] as const) {
   test(`phone columns ${hash}`, async ({ page }) => {
     await open(page, hash, PHONE, hash === '#targets' ? 'targets-healthy' : 'live')
@@ -104,3 +105,121 @@ for (const [hash, name] of [
     expect(box?.height).toBeGreaterThanOrEqual(24)
   })
 }
+
+test('a sort keeps every user under its own group', async ({ page }) => {
+  await open(page, '#users')
+  const table = page.getByRole('table', { name: 'Users and groups' })
+  // Each row as "g:name" or "u:name", in table order.
+  const order = () =>
+    table.locator('tbody tr').evaluateAll((rows) =>
+      rows.map((r) => {
+        const name = r.querySelector('span[title]')?.getAttribute('title') ?? ''
+        return `${r.querySelector('button[aria-label^="Collapse"], button[aria-label^="Expand"]') ? 'g' : 'u'}:${name}`
+      }),
+    )
+  const byGroup = (rows: string[]) => {
+    const out: Record<string, string[]> = {}
+    let group = ''
+    // The idle toggle rows carry no title.
+    for (const row of rows.filter((r) => r !== 'u:')) {
+      if (row.startsWith('g:')) out[(group = row.slice(2))] = []
+      else out[group].push(row.slice(2))
+    }
+    return out
+  }
+  const idle = table.getByRole('button', { name: /idle today/, expanded: false })
+  await expect(idle.first()).toBeVisible()
+  while ((await idle.count()) > 0) await idle.first().click()
+  const members = (rows: string[]) => Object.fromEntries(Object.entries(byGroup(rows)).map(([g, u]) => [g, [...u].sort()]))
+  const unsorted = members(await order())
+  for (const header of ['Req today', 'Tokens today', 'Group / user']) {
+    const button = table.getByRole('columnheader', { name: header }).getByRole('button')
+    for (let click = 0; click < 2; click++) {
+      await button.click()
+      const rows = await order()
+      expect(rows[0].startsWith('g:'), header).toBe(true)
+      expect(members(rows), header).toEqual(unsorted)
+    }
+    await button.click()
+  }
+  await table.getByRole('columnheader', { name: 'Group / user' }).getByRole('button').click()
+  for (const names of Object.values(byGroup(await order()))) expect(names).toEqual([...names].sort((a, b) => a.localeCompare(b, undefined, { numeric: true })))
+})
+
+for (const width of [768, 1024]) {
+  test(`model names are readable at ${width}`, async ({ page }) => {
+    await open(page, '#models', width)
+    const names = page.locator('.wb-models .wb-model-name')
+    await expect(names.first()).toBeVisible()
+    expect(await names.evaluateAll((els) => els.filter((e) => e.scrollWidth > e.clientWidth).length)).toBe(0)
+    expect(await page.evaluate(() => document.documentElement.scrollWidth)).toBeLessThanOrEqual(width)
+  })
+}
+
+for (const width of [768, 1024]) {
+  test(`share and limit are on screen at ${width}`, async ({ page }) => {
+    await open(page, '#users', width)
+    const table = page.getByRole('table', { name: 'Users and groups' })
+    await expect(table).toBeVisible()
+    expect(await table.evaluate((t) => t.scrollWidth - t.parentElement!.clientWidth)).toBeLessThanOrEqual(0)
+  })
+}
+
+test('model tables do not scroll at 320', async ({ page }) => {
+  await open(page, '#models', 320)
+  const table = page.getByRole('table').first()
+  await expect(table).toBeVisible()
+  expect(await table.evaluate((t) => t.scrollWidth - t.parentElement!.clientWidth)).toBeLessThanOrEqual(0)
+})
+
+for (const [hash, table] of [
+  ['#users', 'Users and groups'],
+  ['#targets', 'MCP servers and agents'],
+] as const) {
+  test(`redis down says the counts are unknown ${hash}`, async ({ page }) => {
+    await open(page, hash, 1440, 'redis-down')
+    await expect(page.getByRole('table', { name: table })).toBeVisible()
+    await expect(page.getByText('Usage store unavailable. Counts are unknown.')).toBeVisible()
+  })
+}
+
+test('redis down keeps the catalogue, ends the usage skeleton and shows no zero attempts', async ({ page }) => {
+  await open(page, '#models', 1440, 'redis-down')
+  await expect(page.getByRole('table').first()).toBeVisible()
+  await expect(page.getByText(/^Usage data is unavailable/)).toBeVisible()
+  await expect(page.getByText(/^[1-9]\d* models ·/)).toBeVisible()
+
+  await open(page, '#usage', 1440, 'redis-down')
+  const chart = page.getByRole('region', { name: 'Cost over time' })
+  await expect(chart.getByRole('alert')).toBeVisible()
+  await expect(page.getByRole('group', { name: 'Spend summary' })).toContainText('usage history unavailable')
+
+  await open(page, '#reliability', 1440, 'redis-down')
+  await expect(page.getByRole('region', { name: 'Failure rate' })).toContainText('— attempts')
+  await expect(page.getByRole('region', { name: 'Time to first byte' })).not.toContainText('No latency samples')
+})
+
+test('a target panel under redis-down reads dashes, not zero', async ({ page }) => {
+  await open(page, '#targets?sel=target%3Amcp%2Freaditall', 1440, 'redis-down')
+  await expect(page.getByTestId('panel-figures').locator('dd').first()).toHaveText('—')
+})
+
+test('the events count survives a filter that matches nothing', async ({ page }) => {
+  await open(page, '#events?user=nobody-at-all')
+  await expect(page.getByTestId('events-footer')).toContainText(/^0 of \d+ events/)
+})
+
+test('a panel opens with focus on itself and returns it to the row', async ({ page }) => {
+  await open(page, '#users')
+  const row = page.getByRole('table', { name: 'Users and groups' }).locator('tbody tr').nth(1)
+  await row.focus()
+  await page.keyboard.press('Enter')
+  await expect(page.locator('[data-panel-kind="user"]')).toBeFocused()
+  await page.keyboard.press('Escape')
+  await expect(row).toBeFocused()
+})
+
+test('every usage tab is on screen at 320', async ({ page }) => {
+  await open(page, '#usage', 320)
+  await expect(page.getByRole('tab', { name: 'Savings' })).toBeInViewport({ ratio: 1 })
+})

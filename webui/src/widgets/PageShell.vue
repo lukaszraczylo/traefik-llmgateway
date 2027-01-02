@@ -50,7 +50,7 @@ provide(TOOLBAR_HOST, props.tabs ? null : toolbarHost)
         <div v-if="!tabs" ref="toolbarHost" class="contents" />
       </template>
       <template v-if="tabs" #tabs>
-        <TabsList size="sm" :aria-label="`${title} views`">
+        <TabsList size="sm" class="max-sm:[&_[role=tab]]:px-2 max-[360px]:[&_[role=tab]]:px-[3px]!" :aria-label="`${title} views`">
           <TabsTrigger v-for="t in tabs" :key="t.value" :value="t.value">{{ t.label }}</TabsTrigger>
         </TabsList>
       </template>

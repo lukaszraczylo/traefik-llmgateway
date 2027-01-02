@@ -199,10 +199,10 @@
      * text on --card; measured here at #e69f00-on-card it comes out to
      * ~2.22:1, well under WCAG 1.4.3's 4.5:1 text-contrast minimum — a
      * genuine accessibility bug on exactly the badge tier meant to say
-     * "something's wrong" (MUST-1, v0.22 review round). #a35c00 on the
-     * light --card measures ~5.06:1.
+     * "something's wrong" (MUST-1, v0.22 review round). The light value
+     * must also clear 4.5:1 on --muted, the ground of a selected row.
      */
-    --status-warn: #a35c00;
+    --status-warn: #995600;
 
     /*
      * --bar-amber: F1 (usage-vs-limit bars, UsageBar.vue) — the filled
@@ -320,6 +320,7 @@
 /* Phone: one 44px line per row; compact top lists drop the share column. */
 @media (max-width: 639px) {
   .wb-table tbody :is(td, th) { height: 44px; white-space: nowrap; }
+  .wb-table :is(th, td) { padding-inline: 6px; }
   .wb-hide-share-sm .wb-share { display: none; }
 }
 .wb-clip td.wb-text { max-width: 9rem; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -337,7 +338,13 @@
   .wb-table td.wb-text:has(.wb-model) { width: 100%; max-width: 0; }
 }
 @media (max-width: 639px) {
-  .wb-table td.wb-text:has(.wb-model) { max-width: 12rem; }
+  .wb-table td.wb-text:has(.wb-model) { max-width: min(12rem, 42vw); }
+}
+
+/* The catalogue's names keep 16rem; the free-width trick would give them only what the other columns leave. */
+@media (min-width: 640px) {
+  .wb-models td.wb-text .wb-model { min-width: 16rem; }
+  .wb-table.wb-models td.wb-text:has(.wb-model) { max-width: none; }
 }
 
 /* FaIcon.vue's box; layered below utilities so classes such as `hidden` still win. */

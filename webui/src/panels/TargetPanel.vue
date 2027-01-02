@@ -10,6 +10,7 @@ import { formatCompactCount, formatElapsedAgo, formatLatencyMs } from '@/lib/for
 import { dayOrMonthClampNotice, dayOrMonthWindow, totalsUrl } from '@/lib/range'
 import { parseTargetCallerId, resolveTargetRef } from '@/lib/target-columns'
 import { findTarget, hostOf } from '@/lib/target-rows'
+import { countOrUnknown, formatCount, isStoreDown } from '@/lib/usage-store'
 import { useDashboardStore } from '@/stores/dashboard'
 import { useFiltersStore } from '@/stores/filters'
 import type { AdminTotalsResponse } from '@/types/api'
@@ -49,13 +50,16 @@ const access = computed(() => {
   return a.length === 0 ? 'no group' : a.join(', ')
 })
 
+const storeDown = computed(() => isStoreDown(dashboard.usage))
+const count = (n: number): string => formatCount(countOrUnknown(n, storeDown.value))
+
 const figures = computed<PanelFigure[] | undefined>(() => {
   const t = target.value
   if (!t) return undefined
   const ms = health.value?.latencyMs
   return [
-    { label: 'Today', value: formatCompactCount(t.counters.requestsPerDay) },
-    { label: 'This month', value: formatCompactCount(t.counters.requestsPerMonth) },
+    { label: 'Today', value: count(t.counters.requestsPerDay) },
+    { label: 'This month', value: count(t.counters.requestsPerMonth) },
     { label: 'Latency', value: ms !== undefined ? formatLatencyMs(ms) : '—' },
   ]
 })
@@ -136,9 +140,9 @@ const callerRows = computed(() =>
 
         <PanelSection title="Requests">
           <DescriptionList variant="inline" size="sm" density="compact">
-            <DescriptionItem term="Per minute"><span class="tabular-nums">{{ formatCompactCount(target.counters.requestsPerMinute) }}</span></DescriptionItem>
-            <DescriptionItem term="Today"><span class="tabular-nums">{{ formatCompactCount(target.counters.requestsPerDay) }}</span></DescriptionItem>
-            <DescriptionItem term="This month"><span class="tabular-nums">{{ formatCompactCount(target.counters.requestsPerMonth) }}</span></DescriptionItem>
+            <DescriptionItem term="Per minute"><span class="tabular-nums">{{ count(target.counters.requestsPerMinute) }}</span></DescriptionItem>
+            <DescriptionItem term="Today"><span class="tabular-nums">{{ count(target.counters.requestsPerDay) }}</span></DescriptionItem>
+            <DescriptionItem term="This month"><span class="tabular-nums">{{ count(target.counters.requestsPerMonth) }}</span></DescriptionItem>
           </DescriptionList>
         </PanelSection>
 

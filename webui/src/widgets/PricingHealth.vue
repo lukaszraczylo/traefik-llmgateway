@@ -30,11 +30,11 @@ const { openEntity } = useEntityLinks()
 const healthColumns = computed(() =>
   wbColumns<PricingHealthRow>([
     { key: 'id', header: 'Model', kind: 'text', sortable: false },
-    { key: 'priceSource', header: 'Source', kind: 'status', sortable: false },
-    { key: 'inputPerMTokUsd', header: 'Price in / out per MTok', kind: 'text', sortable: false },
+    { key: 'priceSource', header: 'Source', kind: 'status', sortable: false, hideSm: true },
+    { key: 'inputPerMTokUsd', header: 'Price in / out per MTok', kind: 'text', sortable: false, hideSm: true },
     ...(spend.pricingDetailAvailable
       ? [
-          { key: 'requests', header: 'Requests', kind: 'number' as const, sortable: false },
+          { key: 'requests', header: 'Requests', kind: 'number' as const, sortable: false, hideSm: true },
           { key: 'costMicroUsd', header: 'Cost', kind: 'number' as const, sortable: false },
         ]
       : []),
@@ -85,6 +85,7 @@ onUnmounted(() => poller.stop())
     </div>
     <StateView :state="healthState" empty-title="No served models in this range" :error-message="healthError" @retry="retryHealth">
       <p v-if="!spend.pricingDetailAvailable" class="text-muted-foreground m-0 text-xs">{{ DETAIL_NOTICE }}</p>
+      <div class="panel overflow-clip">
       <WbTable :columns="healthColumns" :rows="healthPaged" row-key="id" label="Pricing health by model" @row-activate="(row: PricingHealthRow) => openEntity('model', row.id)">
         <template #cell-id="{ value }"><ModelName :id="value as string" /></template>
         <template #cell-priceSource="{ value }">
@@ -95,6 +96,7 @@ onUnmounted(() => poller.stop())
         <template #cell-requests="{ value }">{{ formatCompactCount(value as number) }}</template>
         <template #cell-costMicroUsd="{ value, row }">{{ (row as PricingHealthRow).priceSource === 'unpriced' ? '—' : formatCostDisplay(value as number) }}</template>
       </WbTable>
+      </div>
       <div v-if="healthRows.length > HEALTH_PAGE_SIZE" class="flex items-center justify-between gap-2">
         <span class="text-muted-foreground text-xs">{{ healthRows.length.toLocaleString('en-US') }} models</span>
         <Pagination v-model:page="healthPage" :total="healthRows.length" :page-size="HEALTH_PAGE_SIZE" variant="compact" size="sm" />

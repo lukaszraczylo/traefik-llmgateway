@@ -40,6 +40,8 @@ export const useModelsStore = defineStore('models', {
     loading: false,
     lastUpdated: null as Date | null,
     error: '',
+    /** Why the usage or performance read failed; the catalogue still loads, with those figures unknown. */
+    usageError: '',
     /** Latest request wins, so a range change during a fetch is not dropped. */
     reqId: 0,
     /** Latest-request-wins guard for fetchProviderRequests. */
@@ -96,20 +98,26 @@ export const useModelsStore = defineStore('models', {
         this.routersUpdatedAt = catalog.fetchedAt
 
         const perfWindow = hourOrDayWindow(filters.window, filters.span)
-        const [ranking, perfRes, providerPerfRes] = await Promise.all([
+        const [ranked, perf, providerPerf] = await Promise.allSettled([
           fetchModelsRanking('req', filters.window, filters.span),
           adminFetch<AdminPerfResponse>(`/admin/api/performance?kind=model&window=${perfWindow.window}&span=${perfWindow.span}`),
           adminFetch<AdminPerfResponse>(`/admin/api/performance?kind=provider&window=${perfWindow.window}&span=${perfWindow.span}`),
         ])
         if (requestId !== this.reqId) return
+        const failed = [ranked, perf, providerPerf].find((r) => r.status === 'rejected')
+        if (failed && isAuthRejection(failed.reason)) return
 
-        this.rows = buildModelCatalogRows(catalog.data, ranking.res, perfRes)
+        // An empty ranking leaves every model unranked, which reads as unknown rather than zero.
+        const ranking = ranked.status === 'fulfilled' ? ranked.value : { res: { metric: 'req', models: [] }, detail: false }
+        const perfRows = perf.status === 'fulfilled' ? perf.value : undefined
+        this.rows = buildModelCatalogRows(catalog.data, ranking.res, perfRows)
         this.detailAvailable = ranking.detail
-        this.providerPerf = providerPerfRes.rows ?? []
+        this.providerPerf = providerPerf.status === 'fulfilled' ? (providerPerf.value.rows ?? []) : []
         this.perfWindow = perfWindow
-        this.latencyEnabled = perfRes.latencyEnabled
+        if (perfRows) this.latencyEnabled = perfRows.latencyEnabled
         this.lastUpdated = new Date()
         this.error = ''
+        this.usageError = failed ? messageOf(failed.reason) : ''
       } catch (err) {
         if (requestId !== this.reqId) return
         if (isAuthRejection(err)) return

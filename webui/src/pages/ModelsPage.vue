@@ -192,13 +192,13 @@ function toRow(r: (typeof models.rows)[number]): Row {
 const allColumns = wbColumns<Row>([
   { key: 'name', header: 'Model', kind: 'text' },
   { key: 'kind', header: 'Kind', kind: 'text', hideSm: true },
-  { key: 'context', header: 'Context', kind: 'number', hideSm: true },
+  { key: 'context', header: 'Context', kind: 'number', hideSm: true, hideBelow: 'xl' },
   { key: 'price', header: 'Price', kind: 'text', hideSm: true },
   { key: 'requests', header: 'Requests', kind: 'number' },
-  { key: 'trend', header: 'Last 14 days', kind: 'text', sortable: false, hideSm: true },
-  { key: 'delta', header: 'Yesterday vs usual', kind: 'number', sortable: false, hideSm: true },
+  { key: 'trend', header: 'Last 14 days', kind: 'text', sortable: false, hideSm: true, hideBelow: 'xl' },
+  { key: 'delta', header: 'Yesterday vs usual', kind: 'number', sortable: false, hideSm: true, hideBelow: 'xl' },
   { key: 'health', header: 'Health', kind: 'number', sortable: false },
-  { key: 'routers', header: 'Routers', kind: 'text', sortable: false, hideSm: true },
+  { key: 'routers', header: 'Routers', kind: 'text', sortable: false, hideSm: true, hideBelow: 'xl' },
 ])
 // A column that is empty for every model is noise.
 const untypedColumns = allColumns.filter((c) => c.key !== 'kind')
@@ -239,6 +239,7 @@ const state = computed<ViewState>(() => {
   return groups.value.length === 0 ? 'empty' : 'ready'
 })
 const emptyTitle = computed(() => (filtering.value ? 'No models match these filters' : 'No models configured'))
+const usageNote = computed(() => (models.usageError ? `Usage data is unavailable (${models.usageError}). Request counts are unknown.` : ''))
 const summary = computed(() => `${selected.value.length.toLocaleString('en-US')} models · ${groups.value.length.toLocaleString('en-US')} providers`)
 
 const sel = computed(() => nav.selection)
@@ -272,6 +273,7 @@ const openSel = computed(() => (models.lastUpdated !== null && dashboard.overvie
           <SearchInput v-model="query" size="sm" class="w-full max-w-xs" placeholder="Filter by model or alias" aria-label="Filter models" />
           <FilterBar class="w-auto" :model-value="filterItems" :fields="fields" variant="compact" size="sm" clearable @update:model-value="applyFilters" />
       </PageToolbar>
+        <p v-if="usageNote" role="status" class="text-muted-foreground m-0 text-[13px]">{{ usageNote }}</p>
         <p v-if="unpriced > 0" class="text-muted-foreground m-0 text-[13px]">
           {{ unpriced.toLocaleString('en-US') }} {{ unpriced === 1 ? 'model is' : 'models are' }} unpriced, so spend is understated.
           <button type="button" class="text-primary inline-flex h-[24px] items-center underline underline-offset-2" @click="pickTab('prices')">See prices</button>
@@ -291,7 +293,7 @@ const openSel = computed(() => (models.lastUpdated !== null && dashboard.overvie
                   <span aria-hidden="true" class="inline-block transition-transform" :class="isOpen(g.provider, i, g.rows.length) ? 'rotate-90' : ''">›</span>
                 </button>
                 <StatusDot :tone="BREAKER_TONE[breakerStatus(g.provider)]" size="md" class="shrink-0" />
-                <button type="button" class="hover:underline min-w-0 truncate font-medium" :aria-label="`Open provider ${g.provider}`" @click="nav.openPanel('provider', g.provider)">
+                <button type="button" class="hover:underline min-w-0 truncate text-left font-medium" :aria-label="`Open provider ${g.provider}`" @click="nav.openPanel('provider', g.provider)">
                   {{ g.provider }}
                 </button>
                 <span v-if="breakerStatus(g.provider) !== 'closed'" class="text-muted-foreground shrink-0 text-xs">{{ breakerStatus(g.provider) }}</span>
@@ -301,6 +303,7 @@ const openSel = computed(() => (models.lastUpdated !== null && dashboard.overvie
               <div v-if="isOpen(g.provider, i, g.rows.length)" class="flex flex-col gap-2 p-1">
                 <!-- a scrolling container would trap the sticky column heads; from xl the table fits -->
                 <WbTable
+                  class="wb-models"
                   container-class="xl:overflow-visible"
                   :columns="columnsFor(g.rows)"
                   :rows="rowsOf(g)"

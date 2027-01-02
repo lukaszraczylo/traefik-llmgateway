@@ -35,7 +35,7 @@ describe('deriveAttention', () => {
     const items = deriveAttention(overview({ providers: [provider({ lastErr: 'HTTP 401 unauthorized' })] }), usage, events(), [])
     expect(items).toHaveLength(1)
     expect(items[0]).toMatchObject({ severity: 'danger', link: { page: 'models', sel: formatSel('provider', 'uni') } })
-    expect(items[0]).toMatchObject({ subject: 'uni', summary: 'failing', detail: 'HTTP 401 unauthorized' })
+    expect(items[0]).toMatchObject({ subject: 'uni', summary: 'degraded', detail: 'HTTP 401 unauthorized' })
   })
 
   it('merges breaker and lastErr of one provider into a single item', () => {
@@ -73,6 +73,12 @@ describe('deriveAttention', () => {
     const items = deriveAttention(overview(), usage, events({ source: 'replica' }), [])
     expect(items).toHaveLength(1)
     expect(items[0]).toMatchObject({ severity: 'danger', link: { page: 'config' } })
+    expect(items[0]?.subject).toBe('Redis')
+  })
+
+  it('lists a lost redis above the troubled providers', () => {
+    const providers = ['a', 'b', 'c'].map((name) => provider({ name, healthState: 'open' }))
+    const items = deriveAttention(overview({ providers }), usage, events({ source: 'replica' }), [])
     expect(items[0]?.subject).toBe('Redis')
   })
 

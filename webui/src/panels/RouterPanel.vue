@@ -33,9 +33,10 @@ const figures = computed<PanelFigure[] | undefined>(() => {
   const v = view.value
   if (!v) return undefined
   const stats = v.stats
+  const note = stats ? (stats.scope === 'shared' ? 'this month' : 'since start') : undefined
   return [
-    { label: 'Requests', value: stats ? formatCompactCount(stats.requests) : '—' },
-    { label: 'Escalations', value: stats ? formatCompactCount(escalations.value.reduce((a, e) => a + e.count, 0)) : '—' },
+    { label: 'Requests', value: stats ? formatCompactCount(stats.requests) : '—', note },
+    { label: 'Escalations', value: stats ? formatCompactCount(escalations.value.reduce((a, e) => a + e.count, 0)) : '—', note },
     { label: 'Context', value: v.contextTokens ? formatContextWindow(v.contextTokens) : '—' },
   ]
 })

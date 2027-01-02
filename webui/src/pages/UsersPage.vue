@@ -11,7 +11,7 @@ import { formatDelta } from '@/lib/trend'
 import { formatLastSeen } from '@/lib/last-seen'
 import { loadState } from '@/lib/load-state'
 import { isHot, primaryLimit } from '@/lib/meters'
-import { countOrUnknown, formatCount, STORE_DOWN_HINT } from '@/lib/usage-store'
+import { countOrUnknown, formatCount, isStoreDown, STORE_DOWN_HINT, STORE_DOWN_NOTICE } from '@/lib/usage-store'
 import type { SortSpec } from '@/lib/table-sort'
 import { resolveSel } from '@/lib/panel-selection'
 import { filterTree, sortTree, splitIdle, userTree } from '@/lib/user-tree'
@@ -142,16 +142,20 @@ const rows = computed<TreeRow[]>(() => {
   })
 })
 
+// The table re-sorts every row flat, so a sortable column sorts by the row's place in the sorted tree.
+const position = computed(() => new Map(rows.value.map((r, i) => [r.id, i])))
+const treeOrder = (r: TreeRow): number => (sort.value?.direction === 'desc' ? -1 : 1) * (position.value.get(r.id) ?? 0)
+
 const columns = wbColumns<TreeRow>([
   { key: 'name', header: 'Group / user', kind: 'text' },
   { key: 'lastSeen', header: 'Last seen', kind: 'time', sortable: false, hideSm: true },
   { key: 'requests', header: 'Req today', kind: 'number' },
   { key: 'tokens', header: 'Tokens today', kind: 'number', hideSm: true },
-  { key: 'trend', header: 'Last 14 days', kind: 'text', sortable: false, hideSm: true },
-  { key: 'delta', header: 'Yesterday vs usual', kind: 'number', sortable: false, hideSm: true },
+  { key: 'trend', header: 'Last 14 days', kind: 'text', sortable: false, hideSm: true, hideBelow: 'xl' },
+  { key: 'delta', header: 'Yesterday vs usual', kind: 'number', sortable: false, hideSm: true, hideBelow: 'xl' },
   { key: 'share', header: 'Share', kind: 'share', hideSm: true },
   { key: 'limit', header: 'Limit', kind: 'limit', sortable: false },
-])
+]).map((c) => (c.sortable ? { ...c, accessor: treeOrder } : c))
 
 const scopeOf = (r: TreeRow): string => (r.kind === 'user' || r.kind === 'group' ? `${r.kind}:${r.ref}` : '')
 const trends = useTrends(() => [...new Set(rows.value.map(scopeOf))].filter(Boolean))
@@ -162,7 +166,11 @@ const state = computed<ViewState>(() => {
   if (s === 'error') return 'error'
   return rows.value.length === 0 ? 'empty' : 'ready'
 })
-const emptyTitle = computed(() => (needle.value !== '' ? `No users or groups match "${query.value.trim()}"` : 'No users or groups configured'))
+const emptyTitle = computed(() => {
+  if (needle.value !== '') return `No users or groups match "${query.value.trim()}"`
+  return groupFilter.value !== '' ? `No group "${groupFilter.value}"` : 'No users or groups configured'
+})
+const storeDown = computed(() => isStoreDown(usage.value))
 
 const selection = computed(() => nav.selection)
 const activeKey = computed(() => rows.value.find((r) => r.kind === selection.value?.kind && r.ref === selection.value?.id)?.id ?? null)
@@ -205,6 +213,7 @@ onUnmounted(stopClock)
           <SearchInput v-model="query" size="sm" class="max-w-sm" placeholder="Filter by user or group" aria-label="Filter users and groups" />
           <Button v-if="groupFilter" variant="outline" size="sm" @click="clearGroup">Clear group filter {{ groupFilter }} <span aria-hidden="true">×</span></Button>
         </div>
+        <p v-if="storeDown" role="status" class="text-muted-foreground m-0 text-xs">{{ STORE_DOWN_NOTICE }}</p>
         <StateView :state="state" :empty-title="emptyTitle" :error-message="dashboard.error" :updated-at="dashboard.lastUpdated ?? undefined" @retry="dashboard.refresh()">
           <div class="panel overflow-clip">
           <WbTable
@@ -231,11 +240,11 @@ onUnmounted(stopClock)
                 <FaIcon :icon="(row as TreeRow).open ? faChevronDown : faChevronRight" class="size-3" />
                 {{ (row as TreeRow).name }}
               </button>
-              <span v-else class="inline-flex items-center gap-2" :class="{ 'pl-12': (row as TreeRow).kind === 'user' }">
+              <span v-else class="flex min-w-0 items-center gap-2" :class="{ 'pl-12': (row as TreeRow).kind === 'user' }">
                 <button
                   v-if="(row as TreeRow).kind !== 'user'"
                   type="button"
-                  class="text-muted-foreground inline-flex h-[24px] w-[24px] items-center justify-center"
+                  class="text-muted-foreground inline-flex h-[24px] w-[24px] shrink-0 items-center justify-center"
                   :aria-expanded="(row as TreeRow).open"
                   :aria-label="`${(row as TreeRow).open ? 'Collapse' : 'Expand'} ${(row as TreeRow).name}`"
                   @click.stop="toggle((row as TreeRow).id)"
@@ -244,17 +253,17 @@ onUnmounted(stopClock)
                 >
                   <FaIcon :icon="(row as TreeRow).open ? faChevronDown : faChevronRight" class="size-3" />
                 </button>
-                <FaIcon :icon="(row as TreeRow).kind === 'user' ? faUser : faUsers" class="text-muted-foreground size-3.5" />
-                <span :class="{ 'font-medium': (row as TreeRow).kind !== 'user' }">{{ (row as TreeRow).name }}</span>
+                <FaIcon :icon="(row as TreeRow).kind === 'user' ? faUser : faUsers" class="text-muted-foreground size-3.5 shrink-0" />
+                <span class="min-w-0 truncate" :class="{ 'font-medium': (row as TreeRow).kind !== 'user' }" :title="(row as TreeRow).name">{{ (row as TreeRow).name }}</span>
                 <span v-if="(row as TreeRow).kind !== 'user'" class="text-muted-foreground text-xs">{{ formatCompactCount((row as TreeRow).count) }}</span>
               </span>
             </template>
             <template #cell-lastSeen="{ row }">{{ (row as TreeRow).lastSeen }}</template>
-            <template #cell-requests="{ value, row }"><span :title="(row as TreeRow).storeDown ? STORE_DOWN_HINT : undefined">{{ (row as TreeRow).kind === 'idle' ? '' : formatCount(value as number | null) }}</span></template>
-            <template #cell-tokens="{ value, row }"><span :title="(row as TreeRow).storeDown ? STORE_DOWN_HINT : undefined">{{ (row as TreeRow).kind === 'idle' ? '' : formatCount(value as number | null) }}</span></template>
+            <template #cell-requests="{ row }"><span :title="(row as TreeRow).storeDown ? STORE_DOWN_HINT : undefined">{{ (row as TreeRow).kind === 'idle' ? '' : formatCount((row as TreeRow).requests) }}</span></template>
+            <template #cell-tokens="{ row }"><span :title="(row as TreeRow).storeDown ? STORE_DOWN_HINT : undefined">{{ (row as TreeRow).kind === 'idle' ? '' : formatCount((row as TreeRow).tokens) }}</span></template>
             <template #cell-trend="{ row }"><TrendCell v-if="scopeOf(row as TreeRow)" :trend="trends.get(scopeOf(row as TreeRow))" :name="(row as TreeRow).name" /><span v-else /></template>
             <template #cell-delta="{ row }"><span>{{ scopeOf(row as TreeRow) ? formatDelta(trends.get(scopeOf(row as TreeRow))?.delta ?? null) : '' }}</span></template>
-            <template #cell-share="{ value }"><ShareCell v-if="value !== null" :value="value as number" /><span v-else /></template>
+            <template #cell-share="{ row }"><ShareCell v-if="(row as TreeRow).share !== null" :value="(row as TreeRow).share as number" /><span v-else /></template>
             <template #cell-limit="{ row }">
               <LimitBadge v-if="scopeOf(row as TreeRow)" :limit="(row as TreeRow).limit" :unit="(row as TreeRow).limitUnit" :hot="(row as TreeRow).hot" />
               <span v-else />

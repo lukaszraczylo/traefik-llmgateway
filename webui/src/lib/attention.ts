@@ -52,7 +52,7 @@ function providerItems(overview: AttentionOverview): AttentionItem[] {
     const failing = isProviderFailing(p.attemptsDay ?? 0, p.failuresDay ?? 0)
     if (!isProviderInTrouble(p)) continue
     const counts = failing ? `${p.failuresDay} of ${p.attemptsDay} attempts failed today` : ''
-    const summary = open ? ['breaker open', counts].filter(Boolean).join(', ') : counts || 'failing'
+    const summary = open ? ['breaker open', counts].filter(Boolean).join(', ') : counts || 'degraded'
     out.push({ severity: 'danger', subject: p.name, summary, detail: p.lastErr || undefined, link: panelLink('provider', p.name) })
   }
   return out
@@ -92,11 +92,12 @@ export function deriveAttention(
 ): AttentionItem[] {
   const items: AttentionItem[] = []
   if (overview) {
-    items.push(...providerItems(overview))
+    // Ahead of the providers: the sort is stable, and a lost Redis blinds the other figures.
     if (overview.redis.configured && events && events.source !== 'redis') {
       const detail = overview.redis.lastErr || undefined
       items.push({ severity: 'danger', subject: 'Redis', summary: 'unreachable, events served from this replica only', detail, link: { page: 'config' } })
     }
+    items.push(...providerItems(overview))
     if (overview.pricing.unpriced > 0) {
       const n = overview.pricing.unpriced
       items.push({ severity: 'info', subject: 'Pricing', summary: `${n} unpriced model${n === 1 ? '' : 's'}, spend is understated`, link: { page: 'models', params: { tab: 'prices' } } })

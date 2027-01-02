@@ -47,10 +47,10 @@ function total(series: CountSeries | undefined): number {
 }
 
 const defaultProvider = computed<string>(() => {
+  const troubled = breakerRows(overview.value).find((r) => r.state !== 'closed' || r.degraded)
+  if (troubled) return troubled.provider
   const busiest = [...reliability.attempts].sort((a, b) => total(b) - total(a))[0]
-  if (busiest && total(busiest) > 0) return scopeId(busiest.scope)
-  const open = breakerRows(overview.value).find((r) => r.state !== 'closed')
-  return open ? open.provider : (providers.value[0]?.name ?? '')
+  return busiest && total(busiest) > 0 ? scopeId(busiest.scope) : (providers.value[0]?.name ?? '')
 })
 const selected = computed<string>(() => {
   const asked = nav.params.provider
@@ -124,10 +124,16 @@ const seriesState = computed<ViewState>(() => {
 })
 const activityState = computed<ViewState>(() => (seriesState.value === 'ready' && attemptsTotal.value === 0 ? 'empty' : seriesState.value))
 const rejectionState = computed<ViewState>(() =>
-  seriesState.value === 'ready' && [...reliability.rejections, ...reliability.unpriced].every((v) => v === 0) ? 'empty' : seriesState.value,
+  seriesState.value === 'ready' && [...cut(reliability.rejections), ...cut(reliability.unpriced)].every((v) => v === 0) ? 'empty' : seriesState.value,
+)
+// The bucket still filling is not plotted, so a flat chart can still have rejections to report.
+const rejectionEmptyText = computed(() =>
+  [...reliability.rejections, ...reliability.unpriced].every((v) => v === 0) ? `No rejections in this range. ${LONGER_RANGE}` : `No earlier rejections. ${rejectionNote.value}`,
 )
 const ttfbState = computed<ViewState>(() => {
   if (!latencyEnabled.value) return 'empty'
+  // Without the history store an empty latency series says nothing about traffic.
+  if (seriesState.value === 'error') return 'error'
   if (reliability.providerPerfError) return 'error'
   if (reliability.providerPerfLoadedFor !== selected.value) return 'loading'
   return [...ttfbP50.value, ...ttfbP95.value].every((v) => Number.isNaN(v)) ? 'empty' : 'ready'
@@ -148,7 +154,7 @@ interface ProviderRow extends BreakerRow {
 
 function failedToday(name: string): string {
   const p = providers.value.find((x) => x.name === name)
-  return p && p.attemptsDay > 0 ? `${formatPercentValue((p.failuresDay / p.attemptsDay) * 100)} failed today` : ''
+  return p && p.attemptsDay > 0 ? `${formatPercentValue((p.failuresDay / p.attemptsDay) * 100)} of ${p.attemptsDay.toLocaleString('en-US')} failed today` : ''
 }
 
 // Worst first (breakerRows' order).
@@ -247,7 +253,7 @@ const windowUsed = computed(() => hourOrDayWindow(filters.window, filters.span))
             <section class="panel flex min-w-0 flex-col gap-2 p-4" aria-label="Failure rate">
               <div class="flex flex-wrap items-baseline justify-between gap-2">
                 <h3 class="m-0 text-sm font-semibold">Failure, timeout and failover rate</h3>
-                <span class="text-muted-foreground text-xs">{{ formatCompactCount(attemptsTotal) }} attempts</span>
+                <span class="text-muted-foreground text-xs">{{ reliability.lastUpdated === null ? '—' : formatCompactCount(attemptsTotal) }} attempts</span>
               </div>
               <StateView :state="activityState" skeleton="card" :min-height="220" empty-title="No attempts in this range" :empty-description="LONGER_RANGE" :error-message="reliability.error" @retry="reliability.fetch()">
                 <div data-wb-ignore-numeric>
@@ -272,8 +278,8 @@ const windowUsed = computed(() => hourOrDayWindow(filters.window, filters.span))
                 :state="ttfbState"
                 skeleton="card"
                 :min-height="220"
-                :error-message="reliability.providerPerfError"
-                @retry="reliability.fetchProviderPerf(selected)"
+                :error-message="reliability.providerPerfError || reliability.error"
+                @retry="reliability.fetch(); reliability.fetchProviderPerf(selected)"
               >
                 <div data-wb-ignore-numeric data-testid="ttfb-chart">
                   <LineChart :labels="perfLabels" :series="ttfbLines" :height="220" :y-min="0" :value-formatter="formatLatencyMs" :label="`Time to first byte p50 and p95 for ${selected}`" />
@@ -288,7 +294,8 @@ const windowUsed = computed(() => hourOrDayWindow(filters.window, filters.span))
 
     <section class="panel flex flex-col gap-2 p-4" aria-label="Rejections">
       <h2 class="m-0 text-sm font-semibold">Rejections · all providers</h2>
-      <StateView :state="rejectionState" skeleton="card" :min-height="160" empty-title="No rejections in this range" :empty-description="LONGER_RANGE" :error-message="reliability.error" @retry="reliability.fetch()">
+      <p v-if="rejectionState === 'empty'" class="text-muted-foreground m-0 flex min-h-[40px] items-center text-sm">{{ rejectionEmptyText }}</p>
+      <StateView v-else :state="rejectionState" skeleton="card" :min-height="160" :error-message="reliability.error" @retry="reliability.fetch()">
         <div data-wb-ignore-numeric>
           <LineChart
             :labels="bucketLabels"

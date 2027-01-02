@@ -46,6 +46,11 @@ describe('wbColumns', () => {
     expect(shown.class).toBe('wb-num')
   })
 
+  it('hideBelow hides the column below its breakpoint, on top of hideSm', () => {
+    const [col] = wbColumns([{ key: 'a', header: 'A', kind: 'text', hideSm: true, hideBelow: 'xl' }])
+    expect(col.class).toBe('wb-text max-sm:hidden max-xl:hidden')
+  })
+
   it('explicit sortable wins over the kind default', () => {
     const [col] = wbColumns([{ key: 'a', header: 'A', kind: 'number', sortable: false }])
     expect(col.sortable).toBe(false)

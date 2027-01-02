@@ -3,6 +3,8 @@ export interface PanelFigure {
   label: string
   /** `—` when the data has no value. */
   value: string
+  /** The period the figure covers. */
+  note?: string
 }
 
 /** Classes of a clickable row inside a panel. */
@@ -23,6 +25,14 @@ function onOpen(open: boolean): void {
   if (!open) emit('close')
 }
 
+// Without this the sheet focuses its first button, which then looks selected. Deferred, so that the sheet's
+// return-focus handler still sees the opener as the active element.
+function focusSheet(event: Event): void {
+  event.preventDefault()
+  const sheet = event.target as HTMLElement
+  queueMicrotask(() => sheet.focus({ preventScroll: true }))
+}
+
 // The snippet precedes its footer button in tab order, so it takes focus. Its full height lets it reach the top
 // while the form is still loading.
 function reveal(vnode: VNode): void {
@@ -34,8 +44,8 @@ function reveal(vnode: VNode): void {
 
 <template>
   <Sheet :open="true" @update:open="onOpen">
-    <SheetContent side="right" :size="size" class="max-sm:w-full" :data-panel-kind="kind" :data-panel-id="id">
-      <SheetHeader>
+    <SheetContent side="right" :size="size" class="max-sm:w-full focus:outline-none" :data-panel-kind="kind" :data-panel-id="id" @open-auto-focus="focusSheet">
+      <SheetHeader class="pe-8!">
         <div class="flex min-w-0 items-center gap-1">
           <SheetTitle class="min-w-0 truncate">{{ title }}</SheetTitle>
           <FilterByButton v-if="kind === 'user' || kind === 'group' || kind === 'provider'" :kind="kind" :id="id" />
@@ -45,7 +55,10 @@ function reveal(vnode: VNode): void {
       <dl v-if="figures" class="m-0 grid shrink-0 grid-cols-3 gap-3 px-1" data-testid="panel-figures">
         <div v-for="f in figures" :key="f.label" class="flex min-w-0 flex-col">
           <dt class="text-muted-foreground truncate text-xs">{{ f.label }}</dt>
-          <dd class="m-0 truncate text-xl font-semibold tabular-nums" :title="f.value">{{ f.value }}</dd>
+          <dd class="m-0 flex min-w-0 flex-col" :title="f.value">
+            <span class="truncate text-xl font-semibold tabular-nums">{{ f.value }}</span>
+            <span v-if="f.note" class="text-muted-foreground truncate text-xs">{{ f.note }}</span>
+          </dd>
         </div>
       </dl>
       <div class="min-w-0 flex-1 overflow-y-auto" data-panel-scroll>
