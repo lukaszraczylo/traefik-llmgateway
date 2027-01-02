@@ -630,6 +630,13 @@ export interface AdminModelAccessCount {
  * One group and its access. `allowedProviders` is never nil (empty means every provider); `modelAccess`
  * is keyed by provider name.
  */
+export interface AdminVisibleModel {
+  id: string
+  kind: 'router' | 'alias' | 'model'
+  /** Absent for a router. */
+  provider?: string
+}
+
 export interface AdminConsumerGroup {
   limits?: LimitsConfig
   memberLimits?: LimitsConfig
@@ -640,6 +647,8 @@ export interface AdminConsumerGroup {
   agents?: string[]
   passthroughPaths?: string[]
   allowedProviders: string[]
+  /** What a member of this group alone sees at /v1/models. */
+  visibleModels: AdminVisibleModel[]
   modelAccess: Record<string, AdminModelAccessCount>
   memberCount: number
 }

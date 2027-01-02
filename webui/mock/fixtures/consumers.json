@@ -541,7 +541,33 @@
     "minimax",
     "uni"
    ],
-   "memberCount": 16
+   "memberCount": 16,
+   "visibleModels": [
+    {
+     "id": "minimax/model-1",
+     "kind": "model",
+     "provider": "minimax"
+    },
+    {
+     "id": "smartrouter/auto",
+     "kind": "router"
+    },
+    {
+     "id": "uni/model-1",
+     "kind": "model",
+     "provider": "uni"
+    },
+    {
+     "id": "uni/model-2",
+     "kind": "model",
+     "provider": "uni"
+    },
+    {
+     "id": "uni/model-3",
+     "kind": "model",
+     "provider": "uni"
+    }
+   ]
   },
   {
    "modelAccess": {
@@ -644,7 +670,223 @@
     "xai",
     "xiaomi"
    ],
-   "memberCount": 6
+   "memberCount": 6,
+   "visibleModels": [
+    {
+     "id": "alibaba/model-1",
+     "kind": "model",
+     "provider": "alibaba"
+    },
+    {
+     "id": "alibaba/model-2",
+     "kind": "model",
+     "provider": "alibaba"
+    },
+    {
+     "id": "alibaba/model-3",
+     "kind": "model",
+     "provider": "alibaba"
+    },
+    {
+     "id": "amd/model-1",
+     "kind": "model",
+     "provider": "amd"
+    },
+    {
+     "id": "amd/model-2",
+     "kind": "model",
+     "provider": "amd"
+    },
+    {
+     "id": "amd/model-3",
+     "kind": "model",
+     "provider": "amd"
+    },
+    {
+     "id": "anthropic/model-1",
+     "kind": "model",
+     "provider": "anthropic"
+    },
+    {
+     "id": "anthropic/model-2",
+     "kind": "model",
+     "provider": "anthropic"
+    },
+    {
+     "id": "anthropic/model-3",
+     "kind": "model",
+     "provider": "anthropic"
+    },
+    {
+     "id": "cerebras/model-1",
+     "kind": "model",
+     "provider": "cerebras"
+    },
+    {
+     "id": "cerebras/model-2",
+     "kind": "model",
+     "provider": "cerebras"
+    },
+    {
+     "id": "codex/model-1",
+     "kind": "model",
+     "provider": "codex"
+    },
+    {
+     "id": "codex/model-2",
+     "kind": "model",
+     "provider": "codex"
+    },
+    {
+     "id": "codex/model-3",
+     "kind": "model",
+     "provider": "codex"
+    },
+    {
+     "id": "copilot/model-1",
+     "kind": "model",
+     "provider": "copilot"
+    },
+    {
+     "id": "copilot/model-2",
+     "kind": "model",
+     "provider": "copilot"
+    },
+    {
+     "id": "copilot/model-3",
+     "kind": "model",
+     "provider": "copilot"
+    },
+    {
+     "id": "deepseek/model-1",
+     "kind": "model",
+     "provider": "deepseek"
+    },
+    {
+     "id": "deepseek/model-2",
+     "kind": "model",
+     "provider": "deepseek"
+    },
+    {
+     "id": "gx10/model-1",
+     "kind": "model",
+     "provider": "gx10"
+    },
+    {
+     "id": "gx10/model-2",
+     "kind": "model",
+     "provider": "gx10"
+    },
+    {
+     "id": "gx10/model-3",
+     "kind": "model",
+     "provider": "gx10"
+    },
+    {
+     "id": "minimax/model-1",
+     "kind": "model",
+     "provider": "minimax"
+    },
+    {
+     "id": "minimax/model-2",
+     "kind": "model",
+     "provider": "minimax"
+    },
+    {
+     "id": "minimax/model-3",
+     "kind": "model",
+     "provider": "minimax"
+    },
+    {
+     "id": "nvidia-nim/model-1",
+     "kind": "model",
+     "provider": "nvidia-nim"
+    },
+    {
+     "id": "nvidia-nim/model-2",
+     "kind": "model",
+     "provider": "nvidia-nim"
+    },
+    {
+     "id": "nvidia-nim/model-3",
+     "kind": "model",
+     "provider": "nvidia-nim"
+    },
+    {
+     "id": "openai-audio/model-1",
+     "kind": "model",
+     "provider": "openai-audio"
+    },
+    {
+     "id": "openai-audio/model-2",
+     "kind": "model",
+     "provider": "openai-audio"
+    },
+    {
+     "id": "openai-audio/model-3",
+     "kind": "model",
+     "provider": "openai-audio"
+    },
+    {
+     "id": "openai/model-1",
+     "kind": "model",
+     "provider": "openai"
+    },
+    {
+     "id": "openai/model-2",
+     "kind": "model",
+     "provider": "openai"
+    },
+    {
+     "id": "openai/model-3",
+     "kind": "model",
+     "provider": "openai"
+    },
+    {
+     "id": "smartrouter/auto",
+     "kind": "router"
+    },
+    {
+     "id": "uni/model-1",
+     "kind": "model",
+     "provider": "uni"
+    },
+    {
+     "id": "uni/model-2",
+     "kind": "model",
+     "provider": "uni"
+    },
+    {
+     "id": "uni/model-3",
+     "kind": "model",
+     "provider": "uni"
+    },
+    {
+     "id": "xai/model-1",
+     "kind": "model",
+     "provider": "xai"
+    },
+    {
+     "id": "xai/model-2",
+     "kind": "model",
+     "provider": "xai"
+    },
+    {
+     "id": "xai/model-3",
+     "kind": "model",
+     "provider": "xai"
+    },
+    {
+     "id": "xiaomi/model-1",
+     "kind": "model",
+     "provider": "xiaomi"
+    },
+    {
+     "id": "xiaomi/model-2",
+     "kind": "model",
+     "provider": "xiaomi"
+    }
+   ]
   },
   {
    "modelAccess": {
@@ -736,7 +978,58 @@
     "minimax",
     "uni"
    ],
-   "memberCount": 1
+   "memberCount": 1,
+   "visibleModels": [
+    {
+     "id": "gx10/model-1",
+     "kind": "model",
+     "provider": "gx10"
+    },
+    {
+     "id": "gx10/model-2",
+     "kind": "model",
+     "provider": "gx10"
+    },
+    {
+     "id": "gx10/model-3",
+     "kind": "model",
+     "provider": "gx10"
+    },
+    {
+     "id": "minimax/model-1",
+     "kind": "model",
+     "provider": "minimax"
+    },
+    {
+     "id": "minimax/model-2",
+     "kind": "model",
+     "provider": "minimax"
+    },
+    {
+     "id": "minimax/model-3",
+     "kind": "model",
+     "provider": "minimax"
+    },
+    {
+     "id": "smartrouter/auto",
+     "kind": "router"
+    },
+    {
+     "id": "uni/model-1",
+     "kind": "model",
+     "provider": "uni"
+    },
+    {
+     "id": "uni/model-2",
+     "kind": "model",
+     "provider": "uni"
+    },
+    {
+     "id": "uni/model-3",
+     "kind": "model",
+     "provider": "uni"
+    }
+   ]
   }
  ]
 }

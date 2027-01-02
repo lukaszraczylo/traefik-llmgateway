@@ -4009,7 +4009,11 @@ or in CI.
   `null`) and `modelAccess` (per provider, `{"allowed","total"}` model
   counts — computed via the identical `allowsProvider`/
   `allowsProviderModel` check a real request's own authorization uses, so
-  this view can never disagree with what the proxy actually enforces).
+  this view can never disagree with what the proxy actually enforces). A group row
+  also has `visibleModels`: each name that a member of this group alone
+  sees at `/v1/models`. Each entry has `id`, `kind` (`router`, `alias` or
+  `model`) and `provider` (not present for a router). The "Models by group"
+  view of the Users & groups page uses this field.
   `usersFile` names the configured users-file PATH only — its contents
   are never read or exposed here (see [Users file format](
   #users-file-format)).

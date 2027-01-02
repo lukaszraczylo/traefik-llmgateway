@@ -1,10 +1,12 @@
 <script setup lang="ts">
 import { DescriptionItem, DescriptionList } from '@perfect-design/ui'
-import { computed } from 'vue'
+import { computed, onMounted } from 'vue'
 
 import { formatCostDisplay } from '@/lib/format'
+import { groupModelSections } from '@/lib/group-models'
 import { effectiveLimitRows, meterModel } from '@/lib/meters'
 import { countOrUnknown, formatCount, STORE_DOWN_HINT } from '@/lib/usage-store'
+import { useConsumersStore } from '@/stores/consumers'
 import { useDashboardStore } from '@/stores/dashboard'
 import { useNavStore } from '@/stores/nav'
 import DetailPanel, { PANEL_ROW } from '@/widgets/DetailPanel.vue'
@@ -19,6 +21,11 @@ const emit = defineEmits<{ close: [] }>()
 
 const dashboard = useDashboardStore()
 const nav = useNavStore()
+const consumers = useConsumersStore()
+onMounted(() => void consumers.ensureConsumers())
+
+const access = computed(() => consumers.data?.groups.find((g) => g.name === props.id))
+const modelSections = computed(() => (access.value ? groupModelSections([access.value]) : []))
 
 const entry = computed(() => dashboard.usage?.groups.find((g) => g.id === props.id))
 const members = computed(() =>
@@ -95,6 +102,16 @@ const usageRows = computed(() => {
               Show all {{ members.length.toLocaleString('en-US') }} on the Users tab
             </button>
           </p>
+        </PanelSection>
+
+        <PanelSection v-if="access" :title="`Models (${(access.visibleModels?.length ?? 0).toLocaleString('en-US')})`">
+          <p v-if="!modelSections.length" class="text-muted-foreground m-0 text-sm">No models.</p>
+          <div v-for="s in modelSections" :key="s.label">
+            <h4 class="text-muted-foreground m-0 mb-1 text-xs font-medium">{{ s.label }}</h4>
+            <ul class="m-0 flex list-none flex-col gap-1 p-0 text-sm" :aria-label="`${s.label} models`">
+              <li v-for="r in s.rows" :key="r.id" class="min-w-0 break-all">{{ r.id }}</li>
+            </ul>
+          </div>
         </PanelSection>
 
         <PanelSection title="Usage">

@@ -223,6 +223,12 @@ type adminRedesignConsumersResp struct {
 		Name   string `json:"name"`
 		Source string `json:"source"`
 	} `json:"users"`
+	Groups []struct {
+		VisibleModels []struct {
+			ID   string `json:"id"`
+			Kind string `json:"kind"`
+		} `json:"visibleModels"`
+	} `json:"groups"`
 }
 
 // adminRedesignGetJSON decodes a 200 response of req into out.
@@ -469,6 +475,10 @@ func exerciseAdminRedesignStats(i *interp.Interpreter, pkgName string) error {
 	}
 	if !consumersFound {
 		return fmt.Errorf("admin-redesign probe: GET /admin/api/consumers: no user entry named ar-alice")
+	}
+	if len(consumers.Groups) == 0 || len(consumers.Groups[0].VisibleModels) == 0 ||
+		consumers.Groups[0].VisibleModels[0].ID == "" || consumers.Groups[0].VisibleModels[0].Kind == "" {
+		return fmt.Errorf("admin-redesign probe: GET /admin/api/consumers: groups = %+v, want visibleModels with id and kind", consumers.Groups)
 	}
 
 	// (8) cache hit increments the total chit series — the second

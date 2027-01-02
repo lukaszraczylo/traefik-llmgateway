@@ -182,6 +182,37 @@ type adminModelAccessCount struct {
 	Total   int `json:"total"`
 }
 
+// adminVisibleModel is one name a group can request. Kind is "router", "alias"
+// or "model"; Provider is empty for a router.
+type adminVisibleModel struct {
+	ID       string `json:"id"`
+	Kind     string `json:"kind"`
+	Provider string `json:"provider,omitempty"`
+}
+
+// visibleModelsFor is the /v1/models listing of grp, classified.
+func (m *modelRegistry) visibleModelsFor(grp *group) []adminVisibleModel {
+	entries := m.listFor(grp)
+	out := make([]adminVisibleModel, len(entries))
+	for i, e := range entries {
+		out[i] = m.visibleModel(e)
+	}
+	return out
+}
+
+// visibleModel stays out of the caller's loop: Yaegi mishandles a comma-ok := there.
+func (m *modelRegistry) visibleModel(entry map[string]any) adminVisibleModel {
+	id, _ := entry["id"].(string)
+	owner, _ := entry["owned_by"].(string)
+	if _, ok := m.routers[id]; ok {
+		return adminVisibleModel{ID: id, Kind: "router"}
+	}
+	if _, ok := m.aliases[id]; ok {
+		return adminVisibleModel{ID: id, Kind: "alias", Provider: owner}
+	}
+	return adminVisibleModel{ID: id, Kind: "model", Provider: owner}
+}
+
 // adminConsumerGroup is one group's row in GET /admin/api/consumers: its
 // configured access lists, plus AllowedProviders and ModelAccess, resolved
 // against the live catalog.
@@ -198,7 +229,9 @@ type adminConsumerGroup struct {
 	// AllowedProviders is never nil, so a group with no provider encodes as [],
 	// not null.
 	AllowedProviders []string `json:"allowedProviders"`
-	MemberCount      int      `json:"memberCount"`
+	// VisibleModels is what a member of this group alone sees at /v1/models; never nil.
+	VisibleModels []adminVisibleModel `json:"visibleModels"`
+	MemberCount   int                 `json:"memberCount"`
 }
 
 // adminConsumersResponse is the body of GET /admin/api/consumers. It carries
@@ -247,6 +280,10 @@ func (g *Gateway) buildAdminConsumers() adminConsumersResponse {
 			}
 		}
 		sort.Strings(allowedProviders)
+		visible := []adminVisibleModel{}
+		if grp != nil {
+			visible = g.registry.visibleModelsFor(grp)
+		}
 		groups[i] = adminConsumerGroup{
 			Limits:           gs.limits,
 			MemberLimits:     gs.memberLimits,
@@ -257,6 +294,7 @@ func (g *Gateway) buildAdminConsumers() adminConsumersResponse {
 			Agents:           gs.agents,
 			PassthroughPaths: gs.passthroughPaths,
 			AllowedProviders: allowedProviders,
+			VisibleModels:    visible,
 			ModelAccess:      modelAccess,
 			MemberCount:      gs.memberCount,
 		}

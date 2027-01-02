@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"testing"
 	"time"
 )
@@ -319,6 +320,11 @@ func TestAdminConsumers_ModelAccessCounts(t *testing.T) {
 	}
 	if zeta.Allowed != 0 || zeta.Total != 1 {
 		t.Errorf("ModelAccess[zeta] = %+v, want {Allowed:0 Total:1}", zeta)
+	}
+
+	want := []adminVisibleModel{{ID: "a-model-1", Kind: "model", Provider: "alpha"}}
+	if !slices.Equal(agroup.VisibleModels, want) {
+		t.Errorf("VisibleModels = %+v, want %+v", agroup.VisibleModels, want)
 	}
 
 	// zgroup is unrestricted.

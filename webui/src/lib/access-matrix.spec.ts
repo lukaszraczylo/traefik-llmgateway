@@ -16,6 +16,7 @@ function group(overrides: Partial<AdminConsumerGroup> = {}): AdminConsumerGroup 
     name: 'friends',
     allowedProviders: [],
     modelAccess: {},
+    visibleModels: [],
     memberCount: 3,
     ...overrides,
   }

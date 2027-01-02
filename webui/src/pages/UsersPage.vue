@@ -23,6 +23,7 @@ import { useNavStore } from '@/stores/nav'
 import type { AdminUsageEntryView } from '@/types/api'
 import LimitBadge from '@/widgets/LimitBadge.vue'
 import ShareCell from '@/widgets/ShareCell.vue'
+import GroupModels from '@/widgets/GroupModels.vue'
 import PageShell from '@/widgets/PageShell.vue'
 import StateView from '@/widgets/StateView.vue'
 import type { ViewState } from '@/widgets/StateView.vue'
@@ -191,6 +192,16 @@ watch(
 )
 const openSel = computed(() => (usage.value ? resolveSel(selection.value, (k, id) => exists(k, id)) : null))
 
+const TABS = [
+  { value: 'members', label: 'Members' },
+  { value: 'models', label: 'Models by group' },
+]
+const tab = computed(() => (nav.params.tab === 'models' ? 'models' : 'members'))
+function pickTab(next: string): void {
+  const { tab: _tab, ...rest } = nav.params
+  nav.goTo('users', next === 'models' ? { ...rest, tab: next } : rest)
+}
+
 function clearGroup(): void {
   const { group: _group, ...rest } = nav.params
   nav.goTo('users', rest)
@@ -207,8 +218,9 @@ onUnmounted(stopClock)
 </script>
 
 <template>
-  <PageShell title="Users & groups">
-    <div class="flex flex-col gap-2">
+  <PageShell title="Users & groups" :tabs="TABS" :tab="tab" @pick="pickTab">
+    <GroupModels v-if="tab === 'models'" />
+    <div v-else class="flex flex-col gap-2">
         <div class="flex flex-wrap items-center gap-2">
           <SearchInput v-model="query" size="sm" class="max-w-sm" placeholder="Filter by user or group" aria-label="Filter users and groups" />
           <Button v-if="groupFilter" variant="outline" size="sm" @click="clearGroup">Clear group filter {{ groupFilter }} <span aria-hidden="true">×</span></Button>
