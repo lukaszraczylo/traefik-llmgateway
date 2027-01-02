@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
-import { filterTree, sortTree, UNASSIGNED, userTree } from '@/lib/user-tree'
+import { filterTree, sortTree, splitIdle, UNASSIGNED, userTree } from '@/lib/user-tree'
 
 const groups = [{ name: 'home' }, { name: 'empty' }]
 const users = [
@@ -37,5 +37,13 @@ describe('userTree', () => {
       ['extra', ['amy']],
       [UNASSIGNED, ['solo']],
     ])
+  })
+})
+
+describe('splitIdle', () => {
+  it('folds only a known zero, never an unknown count', () => {
+    const { active, idle } = splitIdle([{ requests: 3 }, { requests: 0 }, { requests: null }])
+    expect(active).toEqual([{ requests: 3 }, { requests: null }])
+    expect(idle).toEqual([{ requests: 0 }])
   })
 })

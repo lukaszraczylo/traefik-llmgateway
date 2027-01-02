@@ -2,6 +2,7 @@
 import { Pagination, SearchInput, StatusBadge } from '@perfect-design/ui'
 import { computed, ref, watch } from 'vue'
 
+import { formatCompactCount, formatLatencyMs } from '@/lib/format'
 import { loadState } from '@/lib/load-state'
 import { pageWindow } from '@/lib/paging'
 import { resolveSel } from '@/lib/panel-selection'
@@ -19,8 +20,14 @@ import StateView from '@/widgets/StateView.vue'
 import type { ViewState } from '@/widgets/StateView.vue'
 import WbTable from '@/widgets/WbTable.vue'
 
-const PAGE_SIZE = 12
+const PAGE_SIZE = 50
 const HEALTH_TONE = { healthy: 'success', unhealthy: 'danger', unknown: 'neutral' } as const
+
+interface Row extends TargetRow {
+  today: number | null
+  month: number | null
+  latency: number | null
+}
 
 const dashboard = useDashboardStore()
 const nav = useNavStore()
@@ -36,7 +43,21 @@ function pick(next: string): void {
   nav.goTo('targets', next === 'all' ? rest : { ...rest, tab: next })
 }
 
-const all = computed(() => targetRows(dashboard.targets))
+// The targets response reads a store outage as zero counters; only the usage response says so.
+const storeDown = computed(() => dashboard.usage?.users.some((u) => u.storeDown) ?? false)
+const all = computed<Row[]>(() =>
+  targetRows(dashboard.targets).map((r) => {
+    const t = findTarget(dashboard.targets, r.id)
+    const counters = storeDown.value ? undefined : t?.counters
+    return { ...r, today: counters?.requestsPerDay ?? null, month: counters?.requestsPerMonth ?? null, latency: t?.health.latencyMs ?? null }
+  }),
+)
+// "unknown" with a lastCheck means checked and never successful, which is still worth a column.
+const neverChecked = computed(() => {
+  const t = dashboard.targets
+  const list = t ? [...t.mcpServers, ...t.agents] : []
+  return list.length > 0 && list.every((x) => x.health.state === 'unknown' && !x.health.lastCheck)
+})
 const inTab = computed(() => (tab.value === 'all' ? all.value : all.value.filter((r) => r.kind.toLowerCase() === tab.value)))
 const query = computed<string>({
   get: () => nav.params.q ?? '',
@@ -48,13 +69,16 @@ const query = computed<string>({
 const needle = computed(() => query.value.trim().toLowerCase())
 const rows = computed(() => (needle.value === '' ? inTab.value : inTab.value.filter((r) => r.name.toLowerCase().includes(needle.value) || r.host.toLowerCase().includes(needle.value))))
 
-const allColumns = wbColumns<TargetRow>([
-  { key: 'kind', header: 'Kind', kind: 'text' },
+const allColumns = wbColumns<Row>([
   { key: 'name', header: 'Name', kind: 'text' },
+  { key: 'kind', header: 'Kind', kind: 'text', hideSm: true },
   { key: 'health', header: 'Health', kind: 'status', sortable: true },
-  { key: 'host', header: 'Host', kind: 'text' },
+  { key: 'today', header: 'Today', kind: 'number', hideSm: true },
+  { key: 'month', header: 'This month', kind: 'number', hideSm: true },
+  { key: 'latency', header: 'Latency', kind: 'number', hideSm: true },
+  { key: 'host', header: 'Host', kind: 'text', hideSm: true },
 ])
-const columns = computed(() => (tab.value === 'all' ? allColumns : allColumns.filter((c) => c.key !== 'kind')))
+const columns = computed(() => allColumns.filter((c) => (c.key !== 'kind' || tab.value === 'all') && (c.key !== 'health' || !neverChecked.value)))
 
 const sort = ref<SortSpec | null>(null)
 const page = ref(1)
@@ -106,7 +130,9 @@ const openSel = computed(() => (dashboard.targets !== null ? resolveSel(selectio
     <template v-if="summary" #actions><span class="text-muted-foreground text-xs">{{ summary }}</span></template>
     <div class="flex flex-col gap-2">
         <SearchInput v-model="query" size="sm" class="max-w-sm" placeholder="Filter by name or host" aria-label="Filter targets" />
+        <p v-if="neverChecked" class="text-muted-foreground m-0 text-xs">No health check has run for these targets yet.</p>
         <StateView :state="state" :empty-title="emptyTitle" :empty-description="emptyDescription" :error-message="dashboard.error" :updated-at="dashboard.lastUpdated ?? undefined" @retry="dashboard.refresh()">
+          <div class="panel overflow-clip">
           <WbTable
             class="wb-clip"
             :columns="columns"
@@ -116,15 +142,19 @@ const openSel = computed(() => (dashboard.targets !== null ? resolveSel(selectio
             :active-key="activeRow"
             label="MCP servers and agents"
             @update:sort="onSort"
-            @row-activate="(row: TargetRow) => nav.openPanel('target', row.id)"
+            @row-activate="(row: Row) => nav.openPanel('target', row.id)"
           >
             <template #cell-name="{ value }"><span class="font-mono">{{ value }}</span></template>
             <template #cell-health="{ value }">
               <span v-if="value === 'unknown'" class="text-muted-foreground">Unknown</span>
               <StatusBadge v-else :status="value as string" :tones="HEALTH_TONE" size="sm" />
             </template>
+            <template #cell-today="{ value }">{{ value === null ? '—' : formatCompactCount(value as number) }}</template>
+            <template #cell-month="{ value }">{{ value === null ? '—' : formatCompactCount(value as number) }}</template>
+            <template #cell-latency="{ value }">{{ value === null ? '—' : formatLatencyMs(value as number) }}</template>
             <template #cell-host="{ value }"><span class="font-mono">{{ value }}</span></template>
           </WbTable>
+          </div>
           <div v-if="rows.length > PAGE_SIZE" class="flex items-center justify-between gap-2">
             <span class="text-muted-foreground text-xs">{{ rows.length.toLocaleString('en-US') }} targets</span>
             <Pagination v-model:page="page" :total="rows.length" :page-size="PAGE_SIZE" variant="compact" size="sm" />

@@ -1,7 +1,7 @@
 <script setup lang="ts">
-import { Badge, Callout, FilterBar, Pagination, SearchInput, StatusDot } from '@perfect-design/ui'
+import { Badge, FilterBar, Pagination, SearchInput, StatusDot } from '@perfect-design/ui'
 import type { FilterField, FilterItem } from '@perfect-design/ui'
-import { computed, onMounted, reactive, watch } from 'vue'
+import { computed, onMounted, reactive, ref, watch } from 'vue'
 
 import { useTrends } from '@/composables/useTrends'
 import { formatDelta } from '@/lib/trend'
@@ -145,6 +145,12 @@ const groups = computed(() => {
   return grouped.sort((a, b) => total(b.provider) - total(a.provider) || a.provider.localeCompare(b.provider))
 })
 
+// A provider with nothing to list folds into one closing row, unless its breaker needs attention.
+const showEmpty = ref(false)
+const idle = computed(() => groups.value.filter((g) => g.rows.length === 0 && breakerStatus(g.provider) === 'closed'))
+const listed = computed(() => groups.value.filter((g) => !idle.value.includes(g)))
+const shownGroups = computed(() => (showEmpty.value ? [...listed.value, ...idle.value] : listed.value))
+
 // --- Sort (hash params sort, dir) ------------------------------------------------
 
 const SORT_KEYS: readonly string[] = ['name', 'kind', 'context', 'price', 'requests']
@@ -185,14 +191,14 @@ function toRow(r: (typeof models.rows)[number]): Row {
 
 const allColumns = wbColumns<Row>([
   { key: 'name', header: 'Model', kind: 'text' },
-  { key: 'kind', header: 'Kind', kind: 'text' },
-  { key: 'context', header: 'Context', kind: 'number' },
-  { key: 'price', header: 'Price', kind: 'text' },
+  { key: 'kind', header: 'Kind', kind: 'text', hideSm: true },
+  { key: 'context', header: 'Context', kind: 'number', hideSm: true },
+  { key: 'price', header: 'Price', kind: 'text', hideSm: true },
   { key: 'requests', header: 'Requests', kind: 'number' },
-  { key: 'trend', header: 'Last 14 days', kind: 'text', sortable: false },
-  { key: 'delta', header: 'Yesterday vs usual', kind: 'number', sortable: false },
+  { key: 'trend', header: 'Last 14 days', kind: 'text', sortable: false, hideSm: true },
+  { key: 'delta', header: 'Yesterday vs usual', kind: 'number', sortable: false, hideSm: true },
   { key: 'health', header: 'Health', kind: 'number', sortable: false },
-  { key: 'routers', header: 'Routers', kind: 'text', sortable: false },
+  { key: 'routers', header: 'Routers', kind: 'text', sortable: false, hideSm: true },
 ])
 // A column that is empty for every model is noise.
 const untypedColumns = allColumns.filter((c) => c.key !== 'kind')
@@ -222,7 +228,7 @@ function rowsOf(g: (typeof groups.value)[number]): Row[] {
   return sortThenSlice(g.rows.map(toRow), sort.value, PAGE_SIZE, pageOf(g.provider, g.rows.length) - 1)
 }
 
-const trends = useTrends(() => (tab.value === 'catalogue' ? groups.value.flatMap((g, i) => (isOpen(g.provider, i, g.rows.length) ? rowsOf(g).map((r) => `model:${r.id}`) : [])) : []))
+const trends = useTrends(() => (tab.value === 'catalogue' ? shownGroups.value.flatMap((g, i) => (isOpen(g.provider, i, g.rows.length) ? rowsOf(g).map((r) => `model:${r.id}`) : [])) : []))
 
 // --- State, selection ----------------------------------------------------------------
 
@@ -267,16 +273,17 @@ const openSel = computed(() => (models.lastUpdated !== null && dashboard.overvie
           <SearchInput v-model="query" size="sm" class="w-full max-w-xs" placeholder="Filter by model or alias" aria-label="Filter models" />
           <FilterBar class="w-auto" :model-value="filterItems" :fields="fields" variant="compact" size="sm" clearable @update:model-value="applyFilters" />
       </PageToolbar>
-        <Callout v-if="unpriced > 0" type="note" size="sm" :title="`${unpriced.toLocaleString('en-US')} ${unpriced === 1 ? 'model is' : 'models are'} unpriced`">Their traffic is billed as $0, so spend is understated.
-          <button type="button" class="text-primary underline underline-offset-2" @click="pickTab('prices')">See prices</button>
-        </Callout>
+        <p v-if="unpriced > 0" class="text-muted-foreground m-0 text-[13px]">
+          {{ unpriced.toLocaleString('en-US') }} {{ unpriced === 1 ? 'model is' : 'models are' }} unpriced, so spend is understated.
+          <button type="button" class="text-primary inline-flex min-h-6 items-center underline underline-offset-2" @click="pickTab('prices')">See prices</button>
+        </p>
         <StateView :state="state" :empty-title="emptyTitle" :error-message="models.error" :updated-at="models.lastUpdated ?? undefined" @retry="models.fetch()">
-          <div class="flex flex-col gap-2">
-            <section v-for="(g, i) in groups" :key="g.provider" class="rounded-md border" :aria-label="`${g.provider} models`">
+          <div class="panel divide-y overflow-clip">
+            <section v-for="(g, i) in shownGroups" :key="g.provider" :aria-label="`${g.provider} models`">
               <div class="bg-muted/40 flex h-8 items-center gap-2 px-3 text-sm">
                 <button
                   type="button"
-                  class="text-muted-foreground hover:text-foreground flex size-5 shrink-0 items-center justify-center rounded disabled:opacity-40"
+                  class="text-muted-foreground hover:text-foreground flex size-6 shrink-0 items-center justify-center rounded disabled:opacity-40"
                   :aria-expanded="isOpen(g.provider, i, g.rows.length)"
                   :aria-label="`${isOpen(g.provider, i, g.rows.length) ? 'Collapse' : 'Expand'} ${g.provider} models`"
                   :disabled="g.rows.length === 0"
@@ -284,16 +291,18 @@ const openSel = computed(() => (models.lastUpdated !== null && dashboard.overvie
                 >
                   <span aria-hidden="true" class="inline-block transition-transform" :class="isOpen(g.provider, i, g.rows.length) ? 'rotate-90' : ''">›</span>
                 </button>
+                <StatusDot :tone="BREAKER_TONE[breakerStatus(g.provider)]" size="md" class="shrink-0" />
                 <button type="button" class="hover:underline min-w-0 truncate font-medium" :aria-label="`Open provider ${g.provider}`" @click="nav.openPanel('provider', g.provider)">
                   {{ g.provider }}
                 </button>
-                <StatusDot :tone="BREAKER_TONE[breakerStatus(g.provider)]" size="md" class="shrink-0" />
                 <span v-if="breakerStatus(g.provider) !== 'closed'" class="text-muted-foreground shrink-0 text-xs">{{ breakerStatus(g.provider) }}</span>
-                <span class="text-muted-foreground ml-auto shrink-0 text-xs tabular-nums">{{ g.rows.length.toLocaleString('en-US') }} models</span>
-                <span :title="providerAttemptsTitle" class="text-muted-foreground hidden shrink-0 text-xs tabular-nums sm:inline">{{ providerRequests(g.provider) === null ? '—' : formatCompactCount(providerRequests(g.provider) as number) }} attempts</span>
+                <span class="text-muted-foreground ml-auto w-24 shrink-0 text-right text-xs tabular-nums">{{ g.rows.length.toLocaleString('en-US') }} models</span>
+                <span :title="providerAttemptsTitle" class="text-muted-foreground hidden w-28 shrink-0 text-right text-xs tabular-nums sm:inline">{{ providerRequests(g.provider) === null ? '—' : formatCompactCount(providerRequests(g.provider) as number) }} attempts</span>
               </div>
               <div v-if="isOpen(g.provider, i, g.rows.length)" class="flex flex-col gap-2 p-1">
+                <!-- a scrolling container would trap the sticky column heads; from xl the table fits -->
                 <WbTable
+                  container-class="xl:overflow-visible"
                   :columns="columnsFor(g.rows)"
                   :rows="rowsOf(g)"
                   row-key="id"
@@ -327,7 +336,7 @@ const openSel = computed(() => (models.lastUpdated !== null && dashboard.overvie
                   <template #cell-routers="{ value }">
                     <span v-if="(value as string[]).length === 0" class="text-muted-foreground">—</span>
                     <span v-else class="flex items-center gap-1" :title="(value as string[]).join(', ')">
-                      <Badge v-for="r in (value as string[]).slice(0, ROUTER_BADGES)" :key="r" tone="info" variant="outline" size="sm" class="max-w-44 truncate font-mono">{{ r }}</Badge>
+                      <Badge v-for="r in (value as string[]).slice(0, ROUTER_BADGES)" :key="r" tone="neutral" variant="outline" size="sm" class="max-w-44 truncate font-mono">{{ r }}</Badge>
                       <span v-if="(value as string[]).length > ROUTER_BADGES" class="text-muted-foreground text-xs">+{{ (value as string[]).length - ROUTER_BADGES }}</span>
                     </span>
                   </template>
@@ -338,6 +347,16 @@ const openSel = computed(() => (models.lastUpdated !== null && dashboard.overvie
                 </div>
               </div>
             </section>
+            <button
+              v-if="idle.length > 0"
+              type="button"
+              class="text-muted-foreground hover:bg-accent/60 focus-visible:ring-ring flex h-8 w-full items-center gap-2 px-3 text-sm focus-visible:ring-2 focus-visible:ring-inset focus-visible:outline-none max-sm:h-11"
+              :aria-expanded="showEmpty"
+              @click="showEmpty = !showEmpty"
+            >
+              <span aria-hidden="true" class="inline-block w-6 text-center transition-transform" :class="showEmpty ? 'rotate-90' : ''">›</span>
+              {{ idle.length.toLocaleString('en-US') }} {{ idle.length === 1 ? 'provider' : 'providers' }} with no models
+            </button>
           </div>
         </StateView>
     </div>

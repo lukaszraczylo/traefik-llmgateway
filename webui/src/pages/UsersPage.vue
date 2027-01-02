@@ -14,7 +14,7 @@ import { isHot, primaryLimit } from '@/lib/meters'
 import { countOrUnknown, formatCount, STORE_DOWN_HINT } from '@/lib/usage-store'
 import type { SortSpec } from '@/lib/table-sort'
 import { resolveSel } from '@/lib/panel-selection'
-import { filterTree, sortTree, userTree } from '@/lib/user-tree'
+import { filterTree, sortTree, splitIdle, userTree } from '@/lib/user-tree'
 import { wbColumns } from '@/lib/wb-columns'
 import GroupPanel from '@/panels/GroupPanel.vue'
 import UserPanel from '@/panels/UserPanel.vue'
@@ -72,7 +72,7 @@ interface TreeRow extends Omit<Row, 'id' | 'requests' | 'tokens' | 'share' | 'li
   /** Unique per tree position: one user can sit under several groups. */
   id: string
   ref: string
-  kind: 'group' | 'user' | 'unassigned'
+  kind: 'group' | 'user' | 'unassigned' | 'idle'
   requests: number | null
   tokens: number | null
   share: number | null
@@ -108,10 +108,19 @@ function toggle(key: string): void {
   collapsed.value = next
 }
 
+const shownIdle = ref(new Set<string>())
+function toggleIdle(key: string): void {
+  const next = new Set(shownIdle.value)
+  if (!next.delete(key)) next.add(key)
+  shownIdle.value = next
+}
+
 const NO_USAGE = { lastSeen: '', requests: null, tokens: null, storeDown: false, share: null, limit: null, limitUnit: '', hot: false }
 
-const rows = computed<TreeRow[]>(() =>
-  tree.value.flatMap((n) => {
+const rows = computed<TreeRow[]>(() => {
+  // A search, a group filter or a sort is a question about every user, so nothing is folded.
+  const fold = needle.value === '' && groupFilter.value === '' && sort.value === null
+  return tree.value.flatMap((n) => {
     // A filter shows its hits, so it overrides a collapsed group.
     const open = needle.value !== '' || groupFilter.value !== '' || !collapsed.value.has(n.key)
     const head: TreeRow = {
@@ -123,23 +132,28 @@ const rows = computed<TreeRow[]>(() =>
       count: n.users.length,
       open,
     }
-    const users = open ? n.users.map<TreeRow>((u) => ({ ...u, id: `${n.key}/${u.id}`, ref: u.id, kind: 'user', count: 0, open: false })) : []
-    return [head, ...users]
-  }),
-)
+    if (!open) return [head]
+    const toUser = (u: Row): TreeRow => ({ ...u, id: `${n.key}/${u.id}`, ref: u.id, kind: 'user', count: 0, open: false })
+    const { active, idle } = fold ? splitIdle(n.users) : { active: n.users, idle: [] }
+    if (idle.length === 0) return [head, ...active.map(toUser)]
+    const shown = shownIdle.value.has(n.key)
+    const more: TreeRow = { ...NO_USAGE, id: `${n.key}#idle`, ref: n.key, name: `${formatCompactCount(idle.length)} idle today`, groups: [], kind: 'idle', count: idle.length, open: shown }
+    return [head, ...active.map(toUser), more, ...(shown ? idle.map(toUser) : [])]
+  })
+})
 
 const columns = wbColumns<TreeRow>([
   { key: 'name', header: 'Group / user', kind: 'text' },
-  { key: 'lastSeen', header: 'Last seen', kind: 'time', sortable: false },
+  { key: 'lastSeen', header: 'Last seen', kind: 'time', sortable: false, hideSm: true },
   { key: 'requests', header: 'Req today', kind: 'number' },
-  { key: 'tokens', header: 'Tokens today', kind: 'number' },
-  { key: 'trend', header: 'Last 14 days', kind: 'text', sortable: false },
-  { key: 'delta', header: 'Yesterday vs usual', kind: 'number', sortable: false },
-  { key: 'share', header: 'Share', kind: 'share' },
+  { key: 'tokens', header: 'Tokens today', kind: 'number', hideSm: true },
+  { key: 'trend', header: 'Last 14 days', kind: 'text', sortable: false, hideSm: true },
+  { key: 'delta', header: 'Yesterday vs usual', kind: 'number', sortable: false, hideSm: true },
+  { key: 'share', header: 'Share', kind: 'share', hideSm: true },
   { key: 'limit', header: 'Limit', kind: 'limit', sortable: false },
 ])
 
-const scopeOf = (r: TreeRow): string => (r.kind === 'unassigned' ? '' : `${r.kind}:${r.ref}`)
+const scopeOf = (r: TreeRow): string => (r.kind === 'user' || r.kind === 'group' ? `${r.kind}:${r.ref}` : '')
 const trends = useTrends(() => [...new Set(rows.value.map(scopeOf))].filter(Boolean))
 
 const state = computed<ViewState>(() => {
@@ -176,6 +190,7 @@ function clearGroup(): void {
 
 function open(row: TreeRow): void {
   if (row.kind === 'unassigned') toggle(row.id)
+  else if (row.kind === 'idle') toggleIdle(row.ref)
   else nav.openPanel(row.kind, row.ref)
 }
 
@@ -191,6 +206,7 @@ onUnmounted(stopClock)
           <Button v-if="groupFilter" variant="outline" size="sm" @click="clearGroup">Clear group filter {{ groupFilter }} <span aria-hidden="true">×</span></Button>
         </div>
         <StateView :state="state" :empty-title="emptyTitle" :error-message="dashboard.error" :updated-at="dashboard.lastUpdated ?? undefined" @retry="dashboard.refresh()">
+          <div class="panel overflow-clip">
           <WbTable
             class="wb-clip"
             :columns="columns"
@@ -203,11 +219,23 @@ onUnmounted(stopClock)
             @row-activate="open"
           >
             <template #cell-name="{ row }">
-              <span class="inline-flex items-center gap-2" :class="{ 'pl-12': (row as TreeRow).kind === 'user' }">
+              <button
+                v-if="(row as TreeRow).kind === 'idle'"
+                type="button"
+                class="text-muted-foreground hover:text-foreground inline-flex min-h-6 items-center gap-2 pl-12 text-xs"
+                :aria-expanded="(row as TreeRow).open"
+                @click.stop="toggleIdle((row as TreeRow).ref)"
+                @keydown.enter.stop
+                @keydown.space.stop
+              >
+                <FaIcon :icon="(row as TreeRow).open ? faChevronDown : faChevronRight" class="size-3" />
+                {{ (row as TreeRow).name }}
+              </button>
+              <span v-else class="inline-flex items-center gap-2" :class="{ 'pl-12': (row as TreeRow).kind === 'user' }">
                 <button
                   v-if="(row as TreeRow).kind !== 'user'"
                   type="button"
-                  class="text-muted-foreground inline-flex size-5 items-center justify-center"
+                  class="text-muted-foreground inline-flex size-6 items-center justify-center"
                   :aria-expanded="(row as TreeRow).open"
                   :aria-label="`${(row as TreeRow).open ? 'Collapse' : 'Expand'} ${(row as TreeRow).name}`"
                   @click.stop="toggle((row as TreeRow).id)"
@@ -222,15 +250,17 @@ onUnmounted(stopClock)
               </span>
             </template>
             <template #cell-lastSeen="{ row }">{{ (row as TreeRow).lastSeen }}</template>
-            <template #cell-requests="{ value, row }"><span :title="(row as TreeRow).storeDown ? STORE_DOWN_HINT : undefined">{{ formatCount(value as number | null) }}</span></template>
-            <template #cell-tokens="{ value, row }"><span :title="(row as TreeRow).storeDown ? STORE_DOWN_HINT : undefined">{{ formatCount(value as number | null) }}</span></template>
-            <template #cell-trend="{ row }"><TrendCell v-if="scopeOf(row as TreeRow)" :trend="trends.get(scopeOf(row as TreeRow))" :name="(row as TreeRow).name" /></template>
-            <template #cell-delta="{ row }">{{ formatDelta(trends.get(scopeOf(row as TreeRow))?.delta ?? null) }}</template>
-            <template #cell-share="{ value }"><ShareCell v-if="value !== null" :value="value as number" /></template>
+            <template #cell-requests="{ value, row }"><span :title="(row as TreeRow).storeDown ? STORE_DOWN_HINT : undefined">{{ (row as TreeRow).kind === 'idle' ? '' : formatCount(value as number | null) }}</span></template>
+            <template #cell-tokens="{ value, row }"><span :title="(row as TreeRow).storeDown ? STORE_DOWN_HINT : undefined">{{ (row as TreeRow).kind === 'idle' ? '' : formatCount(value as number | null) }}</span></template>
+            <template #cell-trend="{ row }"><TrendCell v-if="scopeOf(row as TreeRow)" :trend="trends.get(scopeOf(row as TreeRow))" :name="(row as TreeRow).name" /><span v-else /></template>
+            <template #cell-delta="{ row }"><span>{{ scopeOf(row as TreeRow) ? formatDelta(trends.get(scopeOf(row as TreeRow))?.delta ?? null) : '' }}</span></template>
+            <template #cell-share="{ value }"><ShareCell v-if="value !== null" :value="value as number" /><span v-else /></template>
             <template #cell-limit="{ row }">
-              <LimitBadge v-if="(row as TreeRow).kind !== 'unassigned'" :limit="(row as TreeRow).limit" :unit="(row as TreeRow).limitUnit" :hot="(row as TreeRow).hot" />
+              <LimitBadge v-if="scopeOf(row as TreeRow)" :limit="(row as TreeRow).limit" :unit="(row as TreeRow).limitUnit" :hot="(row as TreeRow).hot" />
+              <span v-else />
             </template>
           </WbTable>
+          </div>
         </StateView>
     </div>
 

@@ -57,3 +57,11 @@ export function sortTree<G extends Named, U extends object>(tree: readonly TreeN
   const ordered = sorted([...byGroup.keys()]).map((g) => byGroup.get(g) as TreeNode<G, U>)
   return [...ordered, ...tree.filter((n) => n.group === null)].map((n) => ({ ...n, users: sorted(n.users) }))
 }
+
+/** Splits off the users with no request today; an unknown count is never idle. */
+export function splitIdle<U extends { requests: number | null }>(users: readonly U[]): { active: U[]; idle: U[] } {
+  const active: U[] = []
+  const idle: U[] = []
+  for (const u of users) (u.requests === 0 ? idle : active).push(u)
+  return { active, idle }
+}
