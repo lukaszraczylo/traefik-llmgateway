@@ -5,13 +5,24 @@ import type { AdminEventView } from '@/types/api'
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']
 const pad = (n: number): string => String(n).padStart(2, '0')
 
-/** Clock time for today's events; date and time for any other day. Empty for an unparseable time. */
-export function formatEventTime(iso: string, now: Date = new Date()): string {
+/** Local clock time, HH:mm. Empty for an unparseable time. */
+export function formatEventTime(iso: string): string {
   const d = new Date(iso)
-  if (Number.isNaN(d.getTime())) return ''
-  const clock = `${pad(d.getHours())}:${pad(d.getMinutes())}`
-  const today = d.getFullYear() === now.getFullYear() && d.getMonth() === now.getMonth() && d.getDate() === now.getDate()
-  return today ? clock : `${MONTHS[d.getMonth()]} ${d.getDate()} ${clock}`
+  return Number.isNaN(d.getTime()) ? '' : `${pad(d.getHours())}:${pad(d.getMinutes())}`
+}
+
+/** Day heading: `Today`, else month and day, plus the year when it is not the current one. */
+export function formatEventDay(iso: string, now: Date = new Date()): string {
+  const d = new Date(iso)
+  if (Number.isNaN(d.getTime())) return 'Unknown day'
+  if (d.toDateString() === now.toDateString()) return 'Today'
+  const day = `${MONTHS[d.getMonth()]} ${d.getDate()}`
+  return d.getFullYear() === now.getFullYear() ? day : `${day}, ${d.getFullYear()}`
+}
+
+/** The one-line detail of a row; an unpriced message only repeats the model, so its consequence is enough. */
+export function eventDetail(e: AdminEventView): string {
+  return e.kind === 'unpriced' ? 'cost recorded as 0' : e.message
 }
 
 /** The entity an event is about, falling back to its route and then its message. */
@@ -36,6 +47,18 @@ export function collapseEvents(events: readonly AdminEventView[]): EventGroup[] 
     else groups.set(key, { event: e, count: 1, key })
   }
   return [...groups.values()]
+}
+
+/** Splits newest-first rows into runs of one day. */
+export function groupByDay<T extends { event: AdminEventView }>(rows: readonly T[], now: Date = new Date()): Array<{ day: string; rows: T[] }> {
+  const days: Array<{ day: string; rows: T[] }> = []
+  for (const row of rows) {
+    const day = formatEventDay(row.event.time, now)
+    const last = days.at(-1)
+    if (last?.day === day) last.rows.push(row)
+    else days.push({ day, rows: [row] })
+  }
+  return days
 }
 
 /** eventDetails lists what an opened event row shows; a field the event lacks reads as a dash. */

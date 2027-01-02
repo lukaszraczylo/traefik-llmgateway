@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { Button, KpiTile, LineChart, NativeSelect, Pagination, StatGroup } from '@perfect-design/ui'
+import { Button, KpiTile, LineChart, NativeSelect, Pagination } from '@perfect-design/ui'
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 
 import { useEntityLinks } from '@/composables/useEntityLinks'
@@ -16,10 +16,10 @@ import { loadState } from '@/lib/load-state'
 import { pageWindow } from '@/lib/paging'
 import { createVisibilityPoller } from '@/lib/polling'
 import type { VisibilityPoller } from '@/lib/polling'
-import { deltaOf, stackOrder, sumPoints } from '@/lib/overview-metrics'
+import { deltaOf, rankTones, stackOrder, sumPoints } from '@/lib/overview-metrics'
 import type { ChartLine } from '@/lib/overview-metrics'
 import { parseScope, scopeBudgetLimits, scopeId, scopeMtdMicros } from '@/lib/scope'
-import { seriesToStacked } from '@/lib/series'
+import { partialNote, seriesToStacked, splitPartial } from '@/lib/series'
 import { breakdownCsv } from '@/lib/usage-csv'
 import { formatHitRate, promptCacheHitRate, promptCacheSavedMicros } from '@/lib/prompt-cache'
 import { wbColumns } from '@/lib/wb-columns'
@@ -46,6 +46,11 @@ const CHART_TOP = 5
 const TABLE_PAGE_SIZE = 10
 const USERS_POLL_MS = 60_000
 const FEEDBACK_MS = 2500
+const EARLY_DAYS = 3
+const LONGER_RANGE = 'Choose a longer range to look further back.'
+// A KPI tile inside a shared panel: no box of its own, and a smaller figure on phones.
+const TILE = 'rounded-none border-0 bg-transparent shadow-none max-sm:[&_[data-slot=kpi-tile-value]]:text-2xl'
+const TILE_ROW = 'panel grid grid-cols-2 max-sm:[&>*:nth-child(even)]:border-l max-sm:[&>*:nth-child(n+3)]:border-t sm:auto-cols-fr sm:grid-flow-col sm:grid-cols-none sm:[&>*+*]:border-l'
 const DETAIL_NOTICE = 'Per-model tokens and cost are not available for this range: the server limits detail to shorter ranges.'
 
 const nav = useNavStore()
@@ -126,7 +131,13 @@ const fmtValue = (v: unknown): string => (typeof v === 'number' && Number.isFini
 
 // --- Chart -----------------------------------------------------------------
 
-const labels = computed(() => spend.buckets.map((b) => formatBucketLabel(b, filters.window)))
+// The range ends now, so its last bucket is still filling: plots leave it out, totals keep it.
+const plot = computed(() => splitPartial(spend.buckets, spend.totalPoints, 0))
+const labels = computed(() => {
+  const out = splitPartial(spend.buckets, spend.buckets, 0).buckets.map((b) => formatBucketLabel(b, filters.window))
+  return plot.value.soFar ? [...out.slice(0, -1), 'so far'] : out
+})
+const plotNote = computed(() => (plot.value.partial === null ? '' : partialNote(filters.window, fmt.value(plot.value.partial))))
 
 function addPoints(a: number[] | null, b: number[] | null): number[] | null {
   if (!a) return b
@@ -141,9 +152,10 @@ const lines = computed<ChartLine[]>(() => {
   const rest = addPoints(stacked.other, src.other)
   if (rest?.some((v) => v > 0)) out.push({ name: 'Other', data: rest, tone: 'muted' })
   if (out.length === 0) return []
-  if (spend.comparisonPoints) out.push({ name: 'Previous period', data: spend.comparisonPoints, tone: 'primary', stack: false })
-  return stackOrder(out)
+  if (spend.comparisonPoints) out.push({ name: 'Previous period', data: spend.comparisonPoints, tone: 'info', stack: false })
+  return rankTones(stackOrder(out))
 })
+const plotLines = computed(() => lines.value.map((l) => ({ ...l, data: splitPartial([], l.data, 0).points })))
 
 const chartState = computed<ViewState>(() => {
   const s = loadState({ loading: spend.loading, hasData: spend.buckets.length > 0, error: spend.breakdownError })
@@ -154,7 +166,7 @@ const chartState = computed<ViewState>(() => {
 const totalInRange = computed(() => sumPoints(spend.totalPoints))
 const previousTotal = computed(() => (spend.comparisonPoints ? sumPoints(spend.comparisonPoints) : null))
 const rangeDelta = computed(() => deltaOf(totalInRange.value, previousTotal.value))
-const sparkline = computed(() => (spend.totalPoints.length >= 2 && spend.totalPoints.some((v) => v > 0) ? spend.totalPoints : undefined))
+const sparkline = computed(() => (plot.value.points.length >= 2 && plot.value.points.some((v) => v > 0) ? plot.value.points : undefined))
 const totalReady = computed(() => spend.buckets.length > 0)
 
 const scopeNote = computed(() => (filters.scope === 'all' ? '' : `Chart shows ${filters.scope} directly; clear the scope filter to break it down by ${by.value}.`))
@@ -172,15 +184,6 @@ interface BreakdownRow {
   /** Prompt-cache hit rate; null when unknown or not a model row. */
   cacheRate: number | null
 }
-
-const columns = computed(() =>
-  wbColumns<BreakdownRow>([
-    { key: 'name', header: BREAKDOWN_LABEL[by.value], kind: 'text', sortable: false },
-    { key: 'value', header: SPEND_METRIC_LABEL[metric.value], kind: 'number', sortable: false },
-    { key: 'share', header: 'Share', kind: 'share', sortable: false },
-    ...(by.value === 'model' && spend.detailAvailable ? [{ key: 'cacheRate', header: 'Prompt cache', kind: 'number' as const, sortable: false }] : []),
-  ]),
-)
 
 const sourceRows = computed<{ id: string; value: number; free?: boolean; cacheRate?: number | null }[]>(() => {
   if (by.value === 'model') return spend.modelRanking.map((m) => ({ id: m.id, value: m.value, free: m.free, cacheRate: promptCacheHitRate(m) }))
@@ -200,10 +203,32 @@ const tableRows = computed<BreakdownRow[]>(() => {
   return rows.map((r) => ({ id: r.id, name: r.id, value: r.value, share: total > 0 ? Math.min(1, r.value / total) : null, zeroText: zeroText(r), cacheRate: r.cacheRate ?? null }))
 })
 
+// Zero-value models fold away unless they are all there is.
+const showZero = ref(false)
+const zeroCount = computed(() => {
+  const n = by.value === 'model' ? tableRows.value.filter((r) => r.value === 0).length : 0
+  return n < tableRows.value.length ? n : 0
+})
+const listedRows = computed(() => (zeroCount.value === 0 || showZero.value ? tableRows.value : tableRows.value.filter((r) => r.value > 0)))
+const zeroLabel = computed(() => `${showZero.value ? 'Hide' : 'Show'} ${zeroCount.value.toLocaleString('en-US')} with no ${metric.value === 'cost' ? 'cost' : 'usage'}`)
+
+const showCacheColumn = computed(() => by.value === 'model' && spend.detailAvailable && tableRows.value.some((r) => (r.cacheRate ?? 0) > 0))
+const columns = computed(() =>
+  wbColumns<BreakdownRow>([
+    { key: 'name', header: BREAKDOWN_LABEL[by.value], kind: 'text', sortable: false },
+    { key: 'value', header: SPEND_METRIC_LABEL[metric.value], kind: 'number', sortable: false },
+    { key: 'share', header: 'Share', kind: 'share', sortable: false, hideSm: true },
+    ...(showCacheColumn.value ? [{ key: 'cacheRate', header: 'Prompt cache', kind: 'number' as const, sortable: false, hideSm: true }] : []),
+  ]),
+)
+
 const tablePage = ref(1)
-const tableWindow = computed(() => pageWindow(tableRows.value.length, TABLE_PAGE_SIZE, tablePage.value - 1))
-const pagedRows = computed(() => tableRows.value.slice(tableWindow.value.from, tableWindow.value.to))
-watch([by, metric, () => filters.range, () => filters.scope], () => (tablePage.value = 1))
+const tableWindow = computed(() => pageWindow(listedRows.value.length, TABLE_PAGE_SIZE, tablePage.value - 1))
+const pagedRows = computed(() => listedRows.value.slice(tableWindow.value.from, tableWindow.value.to))
+watch([by, metric, () => filters.range, () => filters.scope], () => {
+  tablePage.value = 1
+  showZero.value = false
+})
 
 const tableError = computed(() => {
   if (by.value === 'model') return spend.rankingError
@@ -234,6 +259,14 @@ const mtdMicros = computed(() => scopeMtdMicros(filters.scope, dashboard.usage))
 const limits = computed(() => scopeBudgetLimits(filters.scope, dashboard.overview?.groups ?? [], dashboard.usage?.users ?? []))
 const projected = computed(() => projectMonthEnd(mtdMicros.value, monthProgress(now.value)))
 const room = computed(() => headroom(projected.value, limits.value?.costPerMonthUSD))
+const monthDays = computed(() => now.value.getUTCDate())
+const earlyEstimate = computed(() => forecastAvailable.value && projected.value !== null && monthDays.value < EARLY_DAYS)
+const projectionHint = computed(() => {
+  const limit = room.value.limitMicros !== null ? `limit ${formatCostDisplay(room.value.limitMicros)}` : 'no limit configured'
+  if (!forecastAvailable.value || projected.value === null) return limit
+  const basis = `from ${monthDays.value} ${monthDays.value === 1 ? 'day' : 'days'} of this month`
+  return [basis, ...(earlyEstimate.value ? ['early estimate'] : []), limit].join(' · ')
+})
 
 const burnLabels = computed(() => thinLabels(spend.burndownBuckets.map((b) => formatBucketLabel(b, 'day'))))
 const burnSpent = computed(() => cumulative(spend.burndownPoints))
@@ -304,11 +337,10 @@ const money = (micros: number | null): string | null => (micros === null ? null 
     </PageToolbar>
 
     <template v-if="!savings">
-    <StatGroup :columns="spend.burndownBudgetMicros === null ? 3 : 4" gap="sm" aria-label="Spend summary">
+    <div :class="TILE_ROW" role="group" aria-label="Spend summary">
       <KpiTile
-        class="border-transparent shadow-none"
+        :class="TILE"
         :label="`${SPEND_METRIC_LABEL[metric]} in range`"
-        size="compact"
         :value="totalReady ? fmt(totalInRange) : null"
         :loading="!totalReady && !spend.breakdownError"
         :delta="rangeDelta?.text"
@@ -318,47 +350,45 @@ const money = (micros: number | null): string | null => (micros === null ? null 
         :hint="rangeLabel"
       />
       <KpiTile
-        class="border-transparent shadow-none"
+        :class="TILE"
         label="Month to date"
-        size="compact"
         :value="forecastAvailable && dashboard.usage ? money(mtdMicros) : null"
         :loading="forecastAvailable && !dashboard.usage"
         good-when="down"
         :hint="forecastAvailable ? 'UTC calendar month' : 'no budget for a provider scope'"
       />
       <KpiTile
-        class="border-transparent shadow-none"
+        :class="[TILE, earlyEstimate ? '[&_[data-slot=kpi-tile-value]]:text-muted-foreground' : '']"
         label="Projected month-end"
-        size="compact"
         :value="forecastAvailable && dashboard.usage ? (projected === null ? NOT_ENOUGH_DATA : money(projected)) : null"
         :loading="forecastAvailable && !dashboard.usage"
         :tone="room.willExceed ? 'danger' : undefined"
         good-when="down"
-        :hint="room.limitMicros !== null ? `limit ${formatCostDisplay(room.limitMicros)}` : 'no limit configured'"
+        :hint="projectionHint"
       />
       <KpiTile
         v-if="spend.burndownBudgetMicros !== null"
-        class="border-transparent shadow-none"
+        :class="TILE"
         label="Budget run-out"
-        size="compact"
         :value="runOut === null ? NOT_ENOUGH_DATA : formatShortDate(runOut)"
         :loading="spend.burndownLoading && spend.burndownBuckets.length === 0"
         :tone="runOut !== null && spend.burndownBudgetMicros !== null && burnTotal >= spend.burndownBudgetMicros ? 'danger' : undefined"
         good-when="none"
         :hint="`budget ${formatCostDisplay(spend.burndownBudgetMicros)}`"
       />
-    </StatGroup>
+    </div>
 
     <p v-if="scopeNote" class="text-muted-foreground m-0 text-sm">{{ scopeNote }}</p>
     <p v-if="compareNote" class="text-muted-foreground m-0 text-sm">{{ compareNote }}</p>
 
-    <section class="flex flex-col gap-2" :aria-label="`${SPEND_METRIC_LABEL[metric]} over time`">
-      <h2 class="m-0 text-sm font-semibold">{{ SPEND_METRIC_LABEL[metric] }} over time</h2>
-        <StateView :state="chartState" empty-title="No usage in this range" :error-message="spend.breakdownError" @retry="spend.refresh()">
+    <div class="panel">
+      <section class="flex flex-col gap-2 p-4" :aria-label="`${SPEND_METRIC_LABEL[metric]} over time`">
+        <h2 class="m-0 text-sm font-semibold">{{ SPEND_METRIC_LABEL[metric] }} over time</h2>
+        <StateView :state="chartState" skeleton="card" :min-height="240" empty-title="No usage in this range" :empty-description="LONGER_RANGE" :error-message="spend.breakdownError" @retry="spend.refresh()">
           <div data-wb-ignore-numeric>
             <LineChart
               :labels="labels"
-              :series="lines"
+              :series="plotLines"
               variant="area"
               stacked
               :height="240"
@@ -366,47 +396,53 @@ const money = (micros: number | null): string | null => (micros === null ? null 
               :label="`${SPEND_METRIC_LABEL[metric]} per bucket by ${by}`"
             />
           </div>
+          <p v-if="plotNote" class="text-muted-foreground m-0 text-xs" data-testid="partial-note">{{ plotNote }}</p>
         </StateView>
-    </section>
+      </section>
 
-    <section class="flex flex-col gap-2" :aria-label="`By ${BREAKDOWN_LABEL[by].toLowerCase()}`">
-      <h2 class="m-0 text-sm font-semibold">By {{ BREAKDOWN_LABEL[by].toLowerCase() }}</h2>
-          <StateView
-            :state="tableState"
-            :empty-title="`No ${by} usage in this range`"
-            :error-message="tableError"
-            :retryable="tableRetryable"
-            @retry="retryTable"
+      <section class="flex flex-col gap-2 border-t p-4" :aria-label="`By ${BREAKDOWN_LABEL[by].toLowerCase()}`">
+        <h2 class="m-0 text-sm font-semibold">By {{ BREAKDOWN_LABEL[by].toLowerCase() }}</h2>
+        <StateView
+          :state="tableState"
+          :empty-title="`No ${by} usage in this range`"
+          :empty-description="LONGER_RANGE"
+          :error-message="tableError"
+          :retryable="tableRetryable"
+          @retry="retryTable"
+        >
+          <WbTable
+            :columns="columns"
+            :rows="pagedRows"
+            row-key="id"
+            :label="`${SPEND_METRIC_LABEL[metric]} by ${by}`"
+            @row-activate="(row: BreakdownRow) => openEntity(BREAKDOWN_ENTITY[by], row.id)"
           >
-            <WbTable
-                :columns="columns"
-              :rows="pagedRows"
-              row-key="id"
-              :label="`${SPEND_METRIC_LABEL[metric]} by ${by}`"
-              @row-activate="(row: BreakdownRow) => openEntity(BREAKDOWN_ENTITY[by], row.id)"
-            >
-              <template #cell-name="{ value }">
-                <ModelName v-if="by === 'model'" :id="value as string" />
-                <template v-else>{{ value }}</template>
-              </template>
-              <template #cell-value="{ value, row }">{{ (row as BreakdownRow).zeroText ?? fmtValue(value) }}</template>
-              <template #cell-cacheRate="{ value }">
-                <span class="font-mono tabular-nums">{{ formatHitRate(value as number | null) }}</span>
-              </template>
-              <template #cell-share="{ value, row }">
-                <ShareCell v-if="!(row as BreakdownRow).zeroText" :value="value as number" />
-                <span v-else aria-hidden="true" />
-              </template>
-            </WbTable>
-            <div v-if="tableRows.length > TABLE_PAGE_SIZE" class="flex items-center justify-between gap-2">
-              <span class="text-muted-foreground text-xs">{{ tableRows.length.toLocaleString('en-US') }} rows</span>
-              <Pagination v-model:page="tablePage" :total="tableRows.length" :page-size="TABLE_PAGE_SIZE" variant="compact" size="sm" />
-            </div>
-          </StateView>
-    </section>
-    <section v-if="spend.burndownAvailable && spend.burndownBudgetMicros !== null" class="flex flex-col gap-2" aria-label="Burn-down">
+            <template #cell-name="{ value }">
+              <ModelName v-if="by === 'model'" :id="value as string" />
+              <template v-else>{{ value }}</template>
+            </template>
+            <template #cell-value="{ value, row }">{{ (row as BreakdownRow).zeroText ?? fmtValue(value) }}</template>
+            <template #cell-cacheRate="{ value }">
+              <span class="tabular-nums" :class="value ? '' : 'text-muted-foreground'">{{ formatHitRate(value as number | null) }}</span>
+            </template>
+            <template #cell-share="{ value, row }">
+              <ShareCell v-if="!(row as BreakdownRow).zeroText" :value="value as number" />
+              <span v-else aria-hidden="true" />
+            </template>
+          </WbTable>
+          <div v-if="zeroCount > 0 || listedRows.length > TABLE_PAGE_SIZE" class="flex flex-wrap items-center justify-between gap-2">
+            <Button v-if="zeroCount > 0" variant="ghost" size="sm" :aria-expanded="showZero" @click="showZero = !showZero; tablePage = 1">{{ zeroLabel }}</Button>
+            <template v-if="listedRows.length > TABLE_PAGE_SIZE">
+              <span class="text-muted-foreground text-xs">{{ listedRows.length.toLocaleString('en-US') }} rows</span>
+              <Pagination v-model:page="tablePage" :total="listedRows.length" :page-size="TABLE_PAGE_SIZE" variant="compact" size="sm" />
+            </template>
+          </div>
+        </StateView>
+      </section>
+    </div>
+    <section v-if="spend.burndownAvailable && spend.burndownBudgetMicros !== null" class="panel flex flex-col gap-2 p-4" aria-label="Burn-down">
       <h2 class="m-0 text-sm font-semibold">Burn-down</h2>
-      <StateView :state="burnState" empty-title="No spend this month" :error-message="spend.burndownError" @retry="spend.fetchBurndown()">
+      <StateView :state="burnState" skeleton="card" :min-height="160" empty-title="No spend this month" :error-message="spend.burndownError" @retry="spend.fetchBurndown()">
         <div data-wb-ignore-numeric>
           <LineChart
             :labels="burnLabels"
@@ -423,47 +459,45 @@ const money = (micros: number | null): string | null => (micros === null ? null 
 
     <section v-else class="flex max-w-2xl flex-col gap-3" aria-label="Cost avoided">
       <h2 class="m-0 text-sm font-semibold">Cost avoided</h2>
-            <StateView :state="avoidedState" :error-message="spend.rankingError" @retry="spend.refresh()">
-              <div v-if="spend.detailAvailable" class="flex flex-col gap-1" data-wb-ignore-numeric>
-                <p class="text-muted-foreground m-0 text-xs">
-                  Free-tier traffic: <span class="tabular-nums">{{ formatCompactCount(freeTokens.in) }}</span> in ·
-                  <span class="tabular-nums">{{ formatCompactCount(freeTokens.out) }}</span> out. Cost at:
-                </p>
-                <ul class="m-0 flex list-none flex-col p-0" aria-label="Cost avoided by reference model">
-                  <li
-                    v-for="c in comparisons"
-                    :key="c.id"
-                    class="border-border grid grid-cols-[minmax(0,1fr)_auto] items-baseline gap-x-3 border-t py-2 first:border-t-0"
-                  >
-                    <span class="min-w-0 truncate text-sm"><ModelName :id="c.id" /></span>
-                    <span class="text-right text-sm font-medium tabular-nums">{{ money(c.avoidedMicros) ?? 'n/a' }}</span>
-                    <span class="text-muted-foreground text-xs" :title="c.priceLabel">{{ c.priceLabel }}</span>
-                    <span class="text-muted-foreground text-right text-xs tabular-nums">{{ rateText(c.inPerMTok, c.outPerMTok) }}</span>
-                  </li>
-                </ul>
-              </div>
-              <StatGroup v-if="cacheEnabled || spend.detailAvailable" :columns="1" gap="sm" aria-label="Savings">
-                <KpiTile
-                  class="border-transparent shadow-none"
-                  v-if="cacheEnabled"
-                  label="Cache savings"
-                  size="compact"
-                  :value="spend.detailAvailable && cacheSavings.available ? formatCostDisplay(cacheSavedMicros) : 'n/a'"
-                  good-when="none"
-                  :hint="cacheSavings.note ?? rangeLabel"
-                />
-                <KpiTile
-                  class="border-transparent shadow-none"
-                  v-if="spend.detailAvailable"
-                  label="Prompt-cache savings"
-                  size="compact"
-                  :value="formatCostDisplay(promptCacheSaved)"
-                  good-when="none"
-                  hint="Paid providers: cached input vs full price"
-                />
-              </StatGroup>
-              <p v-if="!spend.detailAvailable" class="text-muted-foreground m-0 text-xs">{{ DETAIL_NOTICE }}</p>
-            </StateView>
+      <StateView :state="avoidedState" :error-message="spend.rankingError" @retry="spend.refresh()">
+        <div v-if="cacheEnabled || spend.detailAvailable" :class="TILE_ROW" role="group" aria-label="Savings">
+          <KpiTile
+            v-if="cacheEnabled"
+            :class="TILE"
+            label="Cache savings"
+            :value="spend.detailAvailable && cacheSavings.available ? formatCostDisplay(cacheSavedMicros) : 'n/a'"
+            good-when="none"
+            :hint="cacheSavings.note ?? rangeLabel"
+          />
+          <KpiTile
+            v-if="spend.detailAvailable"
+            :class="TILE"
+            label="Prompt-cache savings"
+            :value="formatCostDisplay(promptCacheSaved)"
+            good-when="none"
+            hint="Paid providers: cached input vs full price"
+          />
+        </div>
+        <div v-if="spend.detailAvailable" class="panel flex flex-col gap-1 p-4" data-wb-ignore-numeric>
+          <p class="text-muted-foreground m-0 text-xs">
+            Free-tier traffic: <span class="tabular-nums">{{ formatCompactCount(freeTokens.in) }}</span> in ·
+            <span class="tabular-nums">{{ formatCompactCount(freeTokens.out) }}</span> out. Cost at:
+          </p>
+          <ul class="m-0 flex list-none flex-col p-0" aria-label="Cost avoided by reference model">
+            <li
+              v-for="c in comparisons"
+              :key="c.id"
+              class="border-border grid grid-cols-[minmax(0,1fr)_auto] items-baseline gap-x-3 border-t py-2 first:border-t-0"
+            >
+              <span class="min-w-0 truncate text-sm"><ModelName :id="c.id" /></span>
+              <span class="text-right text-sm font-medium tabular-nums">{{ money(c.avoidedMicros) ?? 'n/a' }}</span>
+              <span class="text-muted-foreground text-xs" :title="c.priceLabel">{{ c.priceLabel }}</span>
+              <span class="text-muted-foreground text-right text-xs tabular-nums">{{ rateText(c.inPerMTok, c.outPerMTok) }}</span>
+            </li>
+          </ul>
+        </div>
+        <p v-if="!spend.detailAvailable" class="text-muted-foreground m-0 text-xs">{{ DETAIL_NOTICE }}</p>
+      </StateView>
     </section>
   </PageShell>
 </template>

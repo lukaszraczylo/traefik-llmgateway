@@ -14,6 +14,7 @@ import StateView from '@/widgets/StateView.vue'
 import type { ViewState } from '@/widgets/StateView.vue'
 
 const PAGE_STEP = 50
+const PRESSED = 'border-primary bg-accent text-accent-foreground'
 const POLL_SECONDS = EVENTS_POLL_MS / 1000
 
 const events = useEventsStore()
@@ -93,23 +94,25 @@ const countNote = computed(() => (filtered.value.length === events.events.length
         <p v-if="events.degraded" role="note" class="border-border bg-card text-muted-foreground m-0 rounded-md border px-3 py-2 text-sm">
           Redis could not be read. Showing this replica's own events, which may miss events from other replicas.
         </p>
+      <div class="flex flex-wrap items-center gap-1">
         <div v-if="kinds.length > 0" class="flex flex-wrap gap-1" role="group" aria-label="Event types">
-        <Button v-for="k in kinds" :key="k.kind" :variant="filter.kind === k.kind ? 'secondary' : 'outline'" size="sm" :aria-pressed="filter.kind === k.kind" @click="pickKind(k.kind)">
-          {{ k.label }} <span class="text-muted-foreground tabular-nums">{{ k.count }}</span>
-        </Button>
-      </div>
-      <FilterBar class="w-auto" :model-value="items" :fields="fields" variant="compact" size="sm" clearable @update:model-value="setItems" />
-        <div v-if="events.lastUpdated !== null" class="text-muted-foreground flex flex-wrap items-center justify-between gap-2 text-xs">
-          <span>{{ countNote }}</span>
-          <span>{{ sourceNote }}</span>
+          <Button v-for="k in kinds" :key="k.kind" variant="outline" size="sm" :class="filter.kind === k.kind ? PRESSED : ''" :aria-pressed="filter.kind === k.kind" @click="pickKind(k.kind)">
+            {{ k.label }} <span class="text-muted-foreground tabular-nums">{{ k.count }}</span>
+          </Button>
         </div>
+        <FilterBar class="w-auto" :model-value="items" :fields="fields" variant="compact" size="sm" clearable @update:model-value="setItems" />
+      </div>
+      <section class="panel overflow-hidden" aria-label="Event feed">
+        <h2 class="sr-only">Event feed</h2>
         <StateView :state="state" :empty-title="emptyTitle" :empty-description="emptyDescription" :error-message="events.error" :updated-at="events.lastUpdated ?? undefined" @retry="events.refresh()">
           <EventTable :groups="visible" />
-          <div v-if="remaining > 0" class="flex items-center justify-between gap-2">
-            <span class="text-muted-foreground text-xs">Showing {{ visible.length.toLocaleString('en-US') }} of {{ grouped.length.toLocaleString('en-US') }} rows</span>
-            <Button variant="outline" size="sm" @click="shown += PAGE_STEP">Show {{ Math.min(PAGE_STEP, remaining) }} more</Button>
+          <div class="text-muted-foreground flex flex-wrap items-center justify-between gap-2 border-t px-3 py-2 text-xs">
+            <span>{{ countNote }}<template v-if="remaining > 0"> · showing {{ visible.length.toLocaleString('en-US') }} of {{ grouped.length.toLocaleString('en-US') }} rows</template></span>
+            <Button v-if="remaining > 0" variant="outline" size="sm" @click="shown += PAGE_STEP">Show {{ Math.min(PAGE_STEP, remaining) }} more</Button>
+            <span>{{ sourceNote }}</span>
           </div>
         </StateView>
+      </section>
     </div>
   </PageShell>
 </template>

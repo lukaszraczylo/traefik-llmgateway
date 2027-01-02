@@ -10,17 +10,20 @@ import { loadState } from '@/lib/load-state'
 import { breakerRows, ratePercentSeries } from '@/lib/provider-rate'
 import type { BreakerRow } from '@/lib/provider-rate'
 import { scopeId } from '@/lib/scope'
+import { partialNote, splitPartial } from '@/lib/series'
 import { useDashboardStore } from '@/stores/dashboard'
 import { useFiltersStore } from '@/stores/filters'
 import { useNavStore } from '@/stores/nav'
 import { hourOrDayWindow, useReliabilityStore } from '@/stores/reliability'
 import type { CountSeries } from '@/stores/reliability'
+import type { HistoryWindow } from '@/types/api'
 import PageShell from '@/widgets/PageShell.vue'
 import PageToolbar from '@/widgets/PageToolbar.vue'
 import StateView from '@/widgets/StateView.vue'
 import type { ViewState } from '@/widgets/StateView.vue'
 
 const MAX_AXIS_LABELS = 6
+const LONGER_RANGE = 'Choose a longer range to look further back.'
 
 const dashboard = useDashboardStore()
 const filters = useFiltersStore()
@@ -60,10 +63,19 @@ function pick(name: string): void {
 
 // --- Charts -----------------------------------------------------------------
 
-const bucketLabels = computed(() => thinLabels(reliability.buckets.map((b) => formatBucketLabel(b, reliability.windowUsed)), MAX_AXIS_LABELS))
-const perfLabels = computed(() =>
-  thinLabels(reliability.providerPerfBuckets.map((b) => formatBucketLabel(b, reliability.providerPerfWindowUsed)), MAX_AXIS_LABELS),
-)
+// The range ends now, so its last bucket is still filling: plots leave it out, totals keep it.
+const cut = (v: readonly number[]): number[] => splitPartial([], v, 0).points
+function axisLabels(buckets: readonly string[], window: HistoryWindow): string[] {
+  const split = splitPartial(buckets, buckets, 0)
+  const labels = thinLabels(split.buckets.map((b) => formatBucketLabel(b, window)), MAX_AXIS_LABELS)
+  return split.soFar ? [...labels.slice(0, -1), 'so far'] : labels
+}
+/** The line under a chart, or '' when every bucket is plotted. */
+function unplotted(values: readonly unknown[], window: HistoryWindow, describe: () => string): string {
+  return splitPartial([], values, 0).partial === null ? '' : partialNote(window, describe())
+}
+const bucketLabels = computed(() => axisLabels(reliability.buckets, reliability.windowUsed))
+const perfLabels = computed(() => axisLabels(reliability.providerPerfBuckets, reliability.providerPerfWindowUsed))
 
 function pointsFor(series: CountSeries[], provider: string): number[] {
   const hit = series.find((s) => scopeId(s.scope) === provider)
@@ -74,22 +86,36 @@ const selectedAttempts = computed(() => pointsFor(reliability.attempts, selected
 const attemptsTotal = computed(() => selectedAttempts.value.reduce((a, b) => a + b, 0))
 const toGaps = (v: (number | null)[]): number[] => v.map((x) => x ?? Number.NaN)
 const activityLines = computed(() => {
-  const rate = (series: CountSeries[]) => toGaps(ratePercentSeries(pointsFor(series, selected.value), selectedAttempts.value))
+  const rate = (series: CountSeries[]) => cut(toGaps(ratePercentSeries(pointsFor(series, selected.value), selectedAttempts.value)))
   return [
     { name: 'Failures', data: rate(reliability.failures), tone: 'danger' as const },
     { name: 'Timeouts', data: rate(reliability.timeouts), tone: 'warning' as const },
     { name: 'Failovers', data: rate(reliability.failovers), tone: 'info' as const },
   ]
 })
+const activityNote = computed(() =>
+  unplotted(selectedAttempts.value, reliability.windowUsed, () => {
+    const last = (series: CountSeries[]) => formatCompactCount(pointsFor(series, selected.value).at(-1) ?? 0)
+    const attempts = formatCompactCount(selectedAttempts.value.at(-1) ?? 0)
+    return `${attempts} attempts, ${last(reliability.failures)} failed, ${last(reliability.timeouts)} timed out, ${last(reliability.failovers)} failed over`
+  }),
+)
+const ttfbP50 = computed(() => reliability.providerPerfPoints.map((p) => p.ttfbP50Ms ?? Number.NaN))
+const ttfbP95 = computed(() => reliability.providerPerfPoints.map((p) => p.ttfbP95Ms ?? Number.NaN))
 const ttfbLines = computed(() => [
-  { name: 'TTFB p50', data: reliability.providerPerfPoints.map((p) => p.ttfbP50Ms ?? Number.NaN), tone: 'primary' as const },
-  { name: 'TTFB p95', data: reliability.providerPerfPoints.map((p) => p.ttfbP95Ms ?? Number.NaN), tone: 'warning' as const },
+  { name: 'TTFB p50', data: cut(ttfbP50.value), tone: 'primary' as const },
+  { name: 'TTFB p95', data: cut(ttfbP95.value), tone: 'warning' as const },
 ])
+const ttfbNote = computed(() =>
+  unplotted(ttfbP50.value, reliability.providerPerfWindowUsed, () => `p50 ${formatLatencyMs(ttfbP50.value.at(-1) ?? Number.NaN)}, p95 ${formatLatencyMs(ttfbP95.value.at(-1) ?? Number.NaN)}`),
+)
 const rejectionLines = computed(() => [
-  { name: '429 rate limited', data: reliability.rejections, tone: 'danger' as const },
-  { name: '402 unpriced', data: reliability.unpriced, tone: 'warning' as const },
+  { name: '429 rate limited', data: cut(reliability.rejections), tone: 'danger' as const },
+  { name: '402 unpriced', data: cut(reliability.unpriced), tone: 'warning' as const },
 ])
-
+const rejectionNote = computed(() =>
+  unplotted(reliability.rejections, reliability.windowUsed, () => `${formatCompactCount(reliability.rejections.at(-1) ?? 0)} rate limited, ${formatCompactCount(reliability.unpriced.at(-1) ?? 0)} unpriced`),
+)
 
 const seriesState = computed<ViewState>(() => {
   if (providers.value.length === 0 && overview.value !== null) return 'empty'
@@ -98,23 +124,31 @@ const seriesState = computed<ViewState>(() => {
 })
 const activityState = computed<ViewState>(() => (seriesState.value === 'ready' && attemptsTotal.value === 0 ? 'empty' : seriesState.value))
 const rejectionState = computed<ViewState>(() =>
-  seriesState.value === 'ready' && rejectionLines.value.every((l) => l.data.every((v) => v === 0)) ? 'empty' : seriesState.value,
+  seriesState.value === 'ready' && [...reliability.rejections, ...reliability.unpriced].every((v) => v === 0) ? 'empty' : seriesState.value,
 )
 const ttfbState = computed<ViewState>(() => {
   if (!latencyEnabled.value) return 'empty'
   if (reliability.providerPerfError) return 'error'
   if (reliability.providerPerfLoadedFor !== selected.value) return 'loading'
-  return ttfbLines.value.every((l) => l.data.every((v) => Number.isNaN(v))) ? 'empty' : 'ready'
+  return [...ttfbP50.value, ...ttfbP95.value].every((v) => Number.isNaN(v)) ? 'empty' : 'ready'
 })
+const sideBySide = computed(() => activityState.value === 'ready' && ttfbState.value === 'ready')
 
 // --- Provider list -------------------------------------------------------------
 
 const STATE_TONE = { closed: 'success', open: 'danger', 'half-open': 'warning', degraded: 'warning' } as const
+const STATE_TEXT = { closed: '', open: 'text-destructive', 'half-open': 'text-status-warn', degraded: 'text-status-warn' } as const
 
 interface ProviderRow extends BreakerRow {
   status: keyof typeof STATE_TONE
   until: string
-  attempts: number
+  /** Share of today's attempts that failed; '' without attempts. */
+  failedToday: string
+}
+
+function failedToday(name: string): string {
+  const p = providers.value.find((x) => x.name === name)
+  return p && p.attemptsDay > 0 ? `${formatPercentValue((p.failuresDay / p.attemptsDay) * 100)} failed today` : ''
 }
 
 // Worst first (breakerRows' order).
@@ -124,7 +158,7 @@ const rows = computed<ProviderRow[]>(() => {
     ...r,
     status: r.degraded ? 'degraded' : r.state,
     until: r.state === 'open' ? formatUntil(r.openUntil) || 'due' : '',
-    attempts: total(reliability.attempts.find((s) => scopeId(s.scope) === r.provider)),
+    failedToday: failedToday(r.provider),
   }))
 })
 const troubled = computed(() => rows.value.filter((r) => r.status !== 'closed'))
@@ -160,26 +194,21 @@ const windowUsed = computed(() => hourOrDayWindow(filters.window, filters.span))
 
 <template>
   <PageShell title="Reliability">
-    <template #actions>
-      <Button variant="outline" size="sm" :disabled="!selected" @click="nav.goTo('events', { provider: selected }, { replace: false })">
-        Events for {{ selected || 'provider' }}
-      </Button>
-    </template>
     <PageToolbar />
     <p v-if="clampedNote" role="note" class="text-muted-foreground m-0 text-sm" data-testid="clamped-range">{{ clampedNote }}</p>
 
     <div class="grid grid-cols-1 items-start gap-6 lg:grid-cols-[minmax(0,18rem)_minmax(0,1fr)]">
-      <section class="flex min-w-0 flex-col gap-2" aria-label="Circuit breakers">
+      <section class="panel flex min-w-0 flex-col gap-2 p-3" aria-label="Circuit breakers">
         <div class="flex items-baseline justify-between gap-2">
           <h2 class="m-0 text-sm font-semibold">Providers</h2>
           <span class="text-muted-foreground text-xs">{{ summary }}</span>
         </div>
-        <StateView :state="listState" empty-title="No providers configured" :error-message="dashboard.error" @retry="dashboard.refresh()">
+        <StateView :state="listState" skeleton="list" empty-title="No providers configured" :error-message="dashboard.error" @retry="dashboard.refresh()">
           <ul class="m-0 flex max-h-[32rem] list-none flex-col overflow-y-auto p-0" aria-label="Providers">
             <li v-for="r in listed" :key="r.provider" class="border-border border-b last:border-b-0">
               <button
                 type="button"
-                class="hover:bg-accent focus-visible:ring-ring flex w-full flex-col gap-0.5 rounded-md px-2 py-2 text-left text-sm focus-visible:ring-2 focus-visible:outline-none focus-visible:ring-inset"
+                class="hover:bg-accent/60 active:bg-muted focus-visible:ring-ring flex w-full flex-col gap-0.5 rounded-md px-2 py-2 text-left text-sm focus-visible:ring-2 focus-visible:outline-none focus-visible:ring-inset"
                 :class="r.provider === selected ? 'bg-muted' : ''"
                 :aria-current="r.provider === selected ? 'true' : undefined"
                 :data-status="r.status"
@@ -188,8 +217,9 @@ const windowUsed = computed(() => hourOrDayWindow(filters.window, filters.span))
                 <span class="flex w-full items-center gap-2">
                   <StatusDot class="shrink-0" :tone="STATE_TONE[r.status]" size="md" />
                   <span class="min-w-0 flex-1 truncate font-medium">{{ r.provider }}</span>
-                  <span class="text-muted-foreground shrink-0 text-xs">{{ r.status === 'closed' ? `${formatCompactCount(r.attempts)} attempts` : r.status }}</span>
+                  <span v-if="r.status !== 'closed'" class="shrink-0 text-xs font-medium" :class="STATE_TEXT[r.status]">{{ r.status }}</span>
                 </span>
+                <span v-if="r.failedToday" class="text-muted-foreground pl-4 text-xs tabular-nums">{{ r.failedToday }}</span>
                 <span v-if="r.until" class="text-muted-foreground pl-4 text-xs">next probe {{ r.until }}</span>
                 <span v-if="r.lastErr" class="text-muted-foreground w-full truncate pl-4 text-xs" :title="r.lastErr">{{ r.lastErr }}</span>
               </button>
@@ -202,59 +232,73 @@ const windowUsed = computed(() => hourOrDayWindow(filters.window, filters.span))
       </section>
 
       <div class="flex min-w-0 flex-col gap-6">
-        <section class="flex flex-col gap-2" aria-label="Provider detail">
+        <section class="flex flex-col gap-3" aria-label="Provider detail">
           <div class="flex flex-wrap items-center gap-2">
-            <h2 class="m-0 text-[17px] font-semibold">{{ selected || 'No provider' }}</h2>
-            <span v-if="selectedRow && selectedRow.status !== 'closed'" class="text-muted-foreground text-sm">{{ selectedRow.status }}</span>
-            <Button v-if="selected" variant="ghost" size="sm" class="ml-auto" @click="openEntity('provider', selected)">Provider details</Button>
-          </div>
-          <div class="flex items-baseline justify-between gap-2">
-            <h3 class="m-0 text-sm font-semibold">Failure, timeout and failover rate</h3>
-            <span class="text-muted-foreground text-xs">{{ formatCompactCount(attemptsTotal) }} attempts</span>
-          </div>
-          <StateView :state="activityState" empty-title="No attempts in this range" :error-message="reliability.error" @retry="reliability.fetch()">
-            <div data-wb-ignore-numeric>
-              <LineChart
-                :labels="bucketLabels"
-                :series="activityLines"
-                :height="220"
-                :value-formatter="formatPercentValue"
-                :label="`Failure, timeout and failover rate as percent of attempts for ${selected} per ${windowUsed.window}`"
-              />
+            <h2 class="m-0 text-sm font-semibold">{{ selected || 'No provider' }}</h2>
+            <span v-if="selectedRow && selectedRow.status !== 'closed'" class="text-sm" :class="STATE_TEXT[selectedRow.status]">{{ selectedRow.status }}</span>
+            <div class="ml-auto flex flex-wrap items-center gap-1">
+              <Button variant="outline" size="sm" :disabled="!selected" @click="nav.goTo('events', { provider: selected }, { replace: false })">
+                Events for {{ selected || 'provider' }}
+              </Button>
+              <Button v-if="selected" variant="ghost" size="sm" @click="openEntity('provider', selected)">Provider details</Button>
             </div>
-          </StateView>
-        </section>
+          </div>
+          <div class="grid grid-cols-1 items-start gap-6" :class="sideBySide ? 'xl:grid-cols-2' : ''">
+            <section class="panel flex min-w-0 flex-col gap-2 p-4" aria-label="Failure rate">
+              <div class="flex flex-wrap items-baseline justify-between gap-2">
+                <h3 class="m-0 text-sm font-semibold">Failure, timeout and failover rate</h3>
+                <span class="text-muted-foreground text-xs">{{ formatCompactCount(attemptsTotal) }} attempts</span>
+              </div>
+              <StateView :state="activityState" skeleton="card" :min-height="220" empty-title="No attempts in this range" :empty-description="LONGER_RANGE" :error-message="reliability.error" @retry="reliability.fetch()">
+                <div data-wb-ignore-numeric>
+                  <LineChart
+                    :labels="bucketLabels"
+                    :series="activityLines"
+                    :height="220"
+                    :value-formatter="formatPercentValue"
+                    :label="`Failure, timeout and failover rate as percent of attempts for ${selected} per ${windowUsed.window}`"
+                  />
+                </div>
+                <p v-if="activityNote" class="text-muted-foreground m-0 text-xs" data-testid="partial-note">{{ activityNote }}</p>
+              </StateView>
+            </section>
 
-        <section class="flex flex-col gap-2" aria-label="Time to first byte">
-          <h3 class="m-0 text-sm font-semibold">Time to first byte</h3>
-          <p v-if="!latencyEnabled" class="text-muted-foreground m-0 text-sm">Latency statistics are off. Enable admin.stats.latency to chart time to first byte.</p>
-          <StateView
-            v-else
-            :state="ttfbState"
-            empty-title="No latency samples in this range"
-            :error-message="reliability.providerPerfError"
-            @retry="reliability.fetchProviderPerf(selected)"
-          >
-            <div data-wb-ignore-numeric data-testid="ttfb-chart">
-              <LineChart :labels="perfLabels" :series="ttfbLines" :height="220" :y-min="0" :value-formatter="formatLatencyMs" :label="`Time to first byte p50 and p95 for ${selected}`" />
-            </div>
-          </StateView>
+            <section class="panel flex min-w-0 flex-col gap-2 p-4" aria-label="Time to first byte">
+              <h3 class="m-0 text-sm font-semibold">Time to first byte</h3>
+              <p v-if="!latencyEnabled" class="text-muted-foreground m-0 flex min-h-10 items-center text-sm">Latency statistics are off. Enable admin.stats.latency to chart time to first byte.</p>
+              <p v-else-if="ttfbState === 'empty'" class="text-muted-foreground m-0 flex min-h-10 items-center text-sm">No latency samples in this range. Choose a longer range to look further back.</p>
+              <StateView
+                v-else
+                :state="ttfbState"
+                skeleton="card"
+                :min-height="220"
+                :error-message="reliability.providerPerfError"
+                @retry="reliability.fetchProviderPerf(selected)"
+              >
+                <div data-wb-ignore-numeric data-testid="ttfb-chart">
+                  <LineChart :labels="perfLabels" :series="ttfbLines" :height="220" :y-min="0" :value-formatter="formatLatencyMs" :label="`Time to first byte p50 and p95 for ${selected}`" />
+                </div>
+                <p v-if="ttfbNote" class="text-muted-foreground m-0 text-xs" data-testid="partial-note">{{ ttfbNote }}</p>
+              </StateView>
+            </section>
+          </div>
         </section>
       </div>
     </div>
 
-    <section class="flex flex-col gap-2" aria-label="Rejections">
+    <section class="panel flex flex-col gap-2 p-4" aria-label="Rejections">
       <h2 class="m-0 text-sm font-semibold">Rejections · all providers</h2>
-      <StateView :state="rejectionState" empty-title="No rejections in this range" :error-message="reliability.error" @retry="reliability.fetch()">
+      <StateView :state="rejectionState" skeleton="card" :min-height="160" empty-title="No rejections in this range" :empty-description="LONGER_RANGE" :error-message="reliability.error" @retry="reliability.fetch()">
         <div data-wb-ignore-numeric>
           <LineChart
             :labels="bucketLabels"
             :series="rejectionLines"
-            :height="220"
+            :height="160"
             :value-formatter="formatCompactCount"
             label="Rejections by 429 rate limit and 402 unpriced refusal, fleet-wide"
           />
         </div>
+        <p v-if="rejectionNote" class="text-muted-foreground m-0 text-xs" data-testid="partial-note">{{ rejectionNote }}</p>
       </StateView>
     </section>
   </PageShell>

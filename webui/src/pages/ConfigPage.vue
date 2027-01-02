@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { faChevronDown, faChevronRight } from '@fortawesome/free-solid-svg-icons'
-import { Button, Callout, SearchInput, YamlViewer } from '@perfect-design/ui'
+import { Button, Callout, NativeSelect, SearchInput, YamlViewer } from '@perfect-design/ui'
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
 
 import { copyText } from '@/lib/clipboard'
@@ -33,7 +33,8 @@ onMounted(() => {
 
 // The server redacts secrets before this response; the page renders it as received and never rewrites values.
 const yamlText = computed(() => (config.data ? emitYamlDocument(toYamlValue(config.data.config) as Record<string, YamlValue | undefined>) : ''))
-const sections = computed(() => splitConfigSections(yamlText.value))
+// A trailing newline is not a line of the last section.
+const sections = computed(() => splitConfigSections(yamlText.value.trimEnd()))
 const query = ref('')
 const shown = computed(() => filterSections(sections.value, query.value))
 const collapsed = ref<Set<string>>(new Set())
@@ -64,6 +65,15 @@ async function jump(key: string): Promise<void> {
   await nextTick()
   document.getElementById(`cfg-${key}`)?.scrollIntoView({ block: 'start' })
 }
+
+const sectionOptions = computed(() => sections.value.map((s) => ({ value: s.key, label: s.key })))
+const picked = ref('')
+async function pickSection(key: string): Promise<void> {
+  picked.value = key
+  await jump(key)
+  picked.value = ''
+}
+const lineText = (n: number): string => `${n.toLocaleString('en-US')} ${n === 1 ? 'line' : 'lines'}`
 
 const state = computed<ViewState>(() => {
   const s = loadState({ loading: config.loading, hasData: config.data !== null, error: config.error })
@@ -118,30 +128,48 @@ function selectForm(id: HelperId): void {
           <p v-if="warningsDropped > 0" class="text-muted-foreground m-0 text-xs">{{ warningsDropped.toLocaleString('en-US') }} more warnings were dropped by the server cap.</p>
         </div>
 
-        <StateView :state="state" empty-title="No config returned" :error-message="config.error" @retry="config.fetchConfig()">
-          <div class="flex flex-col gap-2">
-            <SearchInput v-model="query" size="sm" class="max-w-sm" placeholder="Filter sections" aria-label="Filter config sections" />
-            <div class="flex flex-wrap items-center gap-1">
-              <Button variant="outline" size="xs" @click="setAll(true)">Expand all</Button>
-              <Button variant="outline" size="xs" @click="setAll(false)">Collapse all</Button>
+        <StateView :state="state" skeleton="list" empty-title="No config returned" :error-message="config.error" @retry="config.fetchConfig()">
+          <div class="grid grid-cols-1 items-start gap-4 lg:grid-cols-[14rem_minmax(0,1fr)] lg:gap-6">
+            <div class="flex min-w-0 flex-col gap-2 lg:sticky lg:top-4 lg:max-h-[calc(100vh-2rem)]">
+              <SearchInput v-model="query" size="sm" placeholder="Filter sections" aria-label="Filter config sections" />
+              <div class="flex flex-wrap items-center gap-1">
+                <Button variant="outline" size="xs" @click="setAll(true)">Expand all</Button>
+                <Button variant="outline" size="xs" @click="setAll(false)">Collapse all</Button>
+              </div>
+              <NativeSelect class="lg:hidden" size="sm" :model-value="picked" :options="sectionOptions" placeholder="Jump to section" aria-label="Jump to section" @update:model-value="pickSection" />
+              <nav class="hidden min-h-0 flex-col overflow-y-auto lg:flex" aria-label="Config sections">
+                <button
+                  v-for="s in sections"
+                  :key="s.key"
+                  type="button"
+                  class="hover:bg-accent/60 active:bg-muted focus-visible:ring-ring flex min-h-7 w-full shrink-0 items-center justify-between gap-2 rounded px-2 text-left font-mono text-xs focus-visible:ring-2 focus-visible:outline-none focus-visible:ring-inset"
+                  @click="jump(s.key)"
+                >
+                  <span class="min-w-0 truncate">{{ s.key }}</span>
+                  <span class="text-muted-foreground shrink-0 tabular-nums" :title="lineText(s.lineCount)">{{ s.lineCount.toLocaleString('en-US') }}<span class="sr-only"> {{ s.lineCount === 1 ? 'line' : 'lines' }}</span></span>
+                </button>
+              </nav>
             </div>
-            <nav class="flex flex-wrap gap-1" aria-label="Config sections">
-              <Button v-for="s in sections" :key="s.key" variant="ghost" size="xs" class="font-mono" @click="jump(s.key)">{{ s.key }}</Button>
-            </nav>
-            <p v-if="shown.length === 0" class="text-muted-foreground m-0 py-3 text-sm">No section matches "{{ query }}".</p>
-            <section v-for="s in shown" :id="`cfg-${s.key}`" :key="s.key" class="border-border flex flex-col border-t first:border-t-0" :aria-label="s.key">
-              <button
-                type="button"
-                class="hover:bg-accent focus-visible:ring-ring flex h-8 w-full items-center gap-2 rounded px-2 text-left focus-visible:ring-2 focus-visible:outline-none"
-                :aria-expanded="!collapsed.has(s.key)"
-                @click="toggle(s.key)"
-              >
-                <FontAwesomeIcon :icon="collapsed.has(s.key) ? faChevronRight : faChevronDown" class="text-muted-foreground size-3" aria-hidden="true" />
-                <span class="font-mono text-sm font-medium">{{ s.key }}</span>
-                <span class="text-muted-foreground ml-auto font-mono text-xs tabular-nums">{{ s.lineCount.toLocaleString('en-US') }} {{ s.lineCount === 1 ? 'line' : 'lines' }}</span>
-              </button>
-              <YamlViewer v-if="!collapsed.has(s.key)" :source="s.text" :start-line="s.startLine" variant="plain" size="sm" line-numbers :foldable="false" :copy="false" :label="`${s.key} config`" />
-            </section>
+            <div class="panel min-w-0 p-2">
+              <h2 class="sr-only">Configuration</h2>
+              <p v-if="shown.length === 0" class="text-muted-foreground m-0 px-2 py-3 text-sm">No section matches "{{ query }}".</p>
+              <section v-for="s in shown" :id="`cfg-${s.key}`" :key="s.key" class="border-border flex scroll-mt-4 flex-col border-t first:border-t-0" :aria-label="s.key">
+                <div v-if="s.lineCount === 1" class="flex min-h-8 items-center pr-2 pl-7 font-mono text-sm break-all" data-testid="config-line">{{ s.text }}</div>
+                <template v-else>
+                  <button
+                    type="button"
+                    class="hover:bg-accent/60 active:bg-muted focus-visible:ring-ring flex h-8 w-full items-center gap-2 rounded px-2 text-left focus-visible:ring-2 focus-visible:outline-none focus-visible:ring-inset"
+                    :aria-expanded="!collapsed.has(s.key)"
+                    @click="toggle(s.key)"
+                  >
+                    <FontAwesomeIcon :icon="collapsed.has(s.key) ? faChevronRight : faChevronDown" class="text-muted-foreground size-3" aria-hidden="true" />
+                    <span class="font-mono text-sm font-medium">{{ s.key }}</span>
+                    <span class="text-muted-foreground ml-auto font-mono text-xs tabular-nums">{{ lineText(s.lineCount) }}</span>
+                  </button>
+                  <YamlViewer v-if="!collapsed.has(s.key)" :source="s.text" :start-line="s.startLine" variant="plain" size="sm" line-numbers :foldable="false" :copy="false" :label="`${s.key} config`" />
+                </template>
+              </section>
+            </div>
           </div>
         </StateView>
     </div>
