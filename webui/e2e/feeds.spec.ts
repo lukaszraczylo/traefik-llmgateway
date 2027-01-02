@@ -51,3 +51,10 @@ test('reliability keeps the events button beside the provider details', async ({
   await expect(detail.getByRole('button', { name: /^Events for / })).toBeVisible()
   await expect(page.getByRole('list', { name: 'Providers' }).getByText(/% failed today/).first()).toBeVisible()
 })
+
+test('event rows are 36px high on desktop', async ({ page }) => {
+  await open(page, '#events')
+  const row = page.getByRole('table', { name: 'Events' }).getByTestId('event-row').first()
+  await expect(row).toBeVisible()
+  expect((await row.boundingBox())?.height).toBeCloseTo(36, 0)
+})

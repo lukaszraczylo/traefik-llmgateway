@@ -142,7 +142,7 @@ function selectForm(id: HelperId): void {
                   v-for="s in sections"
                   :key="s.key"
                   type="button"
-                  class="hover:bg-accent/60 active:bg-muted focus-visible:ring-ring flex min-h-7 w-full shrink-0 items-center justify-between gap-2 rounded px-2 text-left font-mono text-xs focus-visible:ring-2 focus-visible:outline-none focus-visible:ring-inset"
+                  class="hover:bg-accent/60 active:bg-muted focus-visible:ring-ring flex min-h-[28px] w-full shrink-0 items-center justify-between gap-2 rounded px-2 text-left font-mono text-xs focus-visible:ring-2 focus-visible:outline-none focus-visible:ring-inset"
                   @click="jump(s.key)"
                 >
                   <span class="min-w-0 truncate">{{ s.key }}</span>
@@ -154,11 +154,11 @@ function selectForm(id: HelperId): void {
               <h2 class="sr-only">Configuration</h2>
               <p v-if="shown.length === 0" class="text-muted-foreground m-0 px-2 py-3 text-sm">No section matches "{{ query }}".</p>
               <section v-for="s in shown" :id="`cfg-${s.key}`" :key="s.key" class="border-border flex scroll-mt-4 flex-col border-t first:border-t-0" :aria-label="s.key">
-                <div v-if="s.lineCount === 1" class="flex min-h-8 items-center pr-2 pl-7 font-mono text-sm break-all" data-testid="config-line">{{ s.text }}</div>
+                <div v-if="s.lineCount === 1" class="flex min-h-[32px] items-center pr-2 pl-7 font-mono text-sm break-all" data-testid="config-line">{{ s.text }}</div>
                 <template v-else>
                   <button
                     type="button"
-                    class="hover:bg-accent/60 active:bg-muted focus-visible:ring-ring flex h-8 w-full items-center gap-2 rounded px-2 text-left focus-visible:ring-2 focus-visible:outline-none focus-visible:ring-inset"
+                    class="hover:bg-accent/60 active:bg-muted focus-visible:ring-ring flex h-[32px] w-full items-center gap-2 rounded px-2 text-left focus-visible:ring-2 focus-visible:outline-none focus-visible:ring-inset"
                     :aria-expanded="!collapsed.has(s.key)"
                     @click="toggle(s.key)"
                   >

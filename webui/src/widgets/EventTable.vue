@@ -67,18 +67,18 @@ const days = computed(() =>
     </TableHeader>
     <TableBody v-for="d in days" :key="d.day">
       <TableRow class="hover:bg-transparent">
-        <TableHead :colspan="span" scope="rowgroup" class="bg-muted/60 h-7 text-xs font-semibold">{{ d.day }}</TableHead>
+        <TableHead :colspan="span" scope="rowgroup" class="bg-muted/60 h-[28px] text-xs font-semibold">{{ d.day }}</TableHead>
       </TableRow>
       <template v-for="r in d.rows" :key="r.key">
         <TableRow class="hover:bg-accent/60 active:bg-muted cursor-pointer" data-testid="event-row" @click="toggle(r.key)">
-          <TableCell class="text-muted-foreground h-9 py-0 font-mono text-xs whitespace-nowrap tabular-nums">{{ r.time }}</TableCell>
-          <TableCell class="hidden h-9 py-0 sm:table-cell">
+          <TableCell class="text-muted-foreground h-[36px] py-0 font-mono text-xs whitespace-nowrap tabular-nums">{{ r.time }}</TableCell>
+          <TableCell class="hidden h-[36px] py-0 sm:table-cell">
             <span class="flex items-center gap-2"><StatusDot class="shrink-0" :tone="TONE[r.event.kind] ?? 'neutral'" size="md" />{{ kindLabel(r.event.kind) }}</span>
           </TableCell>
-          <TableCell class="h-9 py-0">
+          <TableCell class="h-[36px] py-0">
             <button
               type="button"
-              class="focus-visible:ring-ring flex min-h-8 w-full min-w-0 items-center gap-2 rounded text-left focus-visible:ring-2 focus-visible:outline-none focus-visible:ring-inset"
+              class="focus-visible:ring-ring flex min-h-[32px] w-full min-w-0 items-center gap-2 rounded text-left focus-visible:ring-2 focus-visible:outline-none focus-visible:ring-inset"
               :aria-expanded="opened.has(r.key)"
               :title="`${kindLabel(r.event.kind)}: ${r.event.message}`"
               @click.stop="toggle(r.key)"
@@ -91,8 +91,8 @@ const days = computed(() =>
               </span>
             </button>
           </TableCell>
-          <TableCell class="h-9 py-0 pr-3 text-right tabular-nums" data-numeric>{{ r.count }}</TableCell>
-          <TableCell class="text-muted-foreground hidden h-9 truncate py-0 lg:table-cell">{{ eventDetail(r.event) }}</TableCell>
+          <TableCell class="h-[36px] py-0 pr-3 text-right tabular-nums" data-numeric>{{ r.count }}</TableCell>
+          <TableCell class="text-muted-foreground hidden h-[36px] truncate py-0 lg:table-cell">{{ eventDetail(r.event) }}</TableCell>
         </TableRow>
         <TableRow v-if="opened.has(r.key)" data-testid="event-details">
           <TableCell :colspan="span" class="whitespace-normal">

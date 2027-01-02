@@ -265,8 +265,8 @@ const windowUsed = computed(() => hourOrDayWindow(filters.window, filters.span))
 
             <section class="panel flex min-w-0 flex-col gap-2 p-4" aria-label="Time to first byte">
               <h3 class="m-0 text-sm font-semibold">Time to first byte</h3>
-              <p v-if="!latencyEnabled" class="text-muted-foreground m-0 flex min-h-10 items-center text-sm">Latency statistics are off. Enable admin.stats.latency to chart time to first byte.</p>
-              <p v-else-if="ttfbState === 'empty'" class="text-muted-foreground m-0 flex min-h-10 items-center text-sm">No latency samples in this range. Choose a longer range to look further back.</p>
+              <p v-if="!latencyEnabled" class="text-muted-foreground m-0 flex min-h-[40px] items-center text-sm">Latency statistics are off. Enable admin.stats.latency to chart time to first byte.</p>
+              <p v-else-if="ttfbState === 'empty'" class="text-muted-foreground m-0 flex min-h-[40px] items-center text-sm">No latency samples in this range. Choose a longer range to look further back.</p>
               <StateView
                 v-else
                 :state="ttfbState"
