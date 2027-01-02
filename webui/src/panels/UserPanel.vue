@@ -18,7 +18,8 @@ import { useFiltersStore } from '@/stores/filters'
 import { useNavStore } from '@/stores/nav'
 import RangeSelect from '@/widgets/RangeSelect.vue'
 import FilterByButton from '@/widgets/FilterByButton.vue'
-import DetailPanel from '@/widgets/DetailPanel.vue'
+import DetailPanel, { PANEL_ROW } from '@/widgets/DetailPanel.vue'
+import type { PanelFigure } from '@/widgets/DetailPanel.vue'
 import MeterBar from '@/widgets/MeterBar.vue'
 import ModelName from '@/widgets/ModelName.vue'
 import PanelSection from '@/widgets/PanelSection.vue'
@@ -44,6 +45,17 @@ const groups = computed(() => entry.value?.groups ?? (entry.value?.groupName ? [
 
 const subtitle = computed(() => (entry.value ? `User · ${groups.value.join(', ') || 'no group'} · last seen ${formatLastSeen(entry.value.lastSeen, now.value)}` : 'User'))
 
+const figures = computed<PanelFigure[] | undefined>(() => {
+  const e = entry.value
+  if (!e) return undefined
+  const known = (value: string): string => (e.storeDown ? '—' : value)
+  return [
+    { label: 'Req today', value: known(formatCompactCount(e.requestsPerDay)) },
+    { label: 'Tokens today', value: known(formatCompactCount(e.tokensInPerDay + e.tokensOutPerDay)) },
+    { label: 'Cost today', value: known(formatCostDisplay(e.costPerDayMicroUsd)) },
+  ]
+})
+
 // --- Meters + effective limits ---------------------------------------------
 
 const meters = computed(() => (entry.value ? meterModel(entry.value, entry.value.limits) : []))
@@ -63,7 +75,7 @@ const modelsState = computed<ViewState>(() => {
   return modelRows.value.length === 0 ? 'empty' : 'ready'
 })
 const modelsEmptyTitle = computed(() => (userModelStats.value ? 'No model traffic in this range' : 'Per-user model statistics are off'))
-const modelsEmptyDescription = computed(() => (userModelStats.value ? undefined : 'Enable admin.stats.userModel to see which models this user calls.'))
+const modelsEmptyDescription = computed(() => (userModelStats.value ? 'Choose a longer range to look further back.' : 'Enable admin.stats.userModel to see which models this user calls.'))
 
 function loadModels(): Promise<void> {
   return userModelStats.value ? consumers.fetchUserModels(props.id, filters.window, filters.span) : Promise.resolve()
@@ -131,7 +143,7 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <DetailPanel kind="user" :id="id" :title="id" :subtitle="subtitle" @close="emit('close')">
+  <DetailPanel kind="user" :id="id" :title="id" :subtitle="subtitle" :figures="figures" @close="emit('close')">
     <div class="flex flex-col divide-y px-1 pb-4" data-testid="user-panel">
       <div v-if="!entry" class="text-muted-foreground py-3 text-sm">No usage scope for this user yet. It appears after their first request.</div>
       <template v-else>
@@ -139,7 +151,7 @@ onUnmounted(() => {
           <Badge v-if="consumer?.admin" tone="danger" size="sm">admin</Badge>
           <Badge v-if="consumer?.source" tone="neutral" variant="outline" size="sm" data-testid="user-source">{{ userSourceLabel(consumer.source) }}</Badge>
           <span v-for="g in groups" :key="g" class="inline-flex items-center rounded-md border">
-            <button type="button" class="hover:bg-accent rounded-md px-2 py-0.5 text-xs" @click="nav.openPanel('group', g)">{{ g }}</button>
+            <button type="button" :class="PANEL_ROW" class="min-h-6 px-2 text-xs" @click="nav.openPanel('group', g)">{{ g }}</button>
             <FilterByButton kind="group" :id="g" />
           </span>
         </div>
@@ -171,7 +183,7 @@ onUnmounted(() => {
 
         <PanelSection title="Models used">
           <div class="flex"><RangeSelect /></div>
-          <StateView :state="modelsState" :empty-title="modelsEmptyTitle" :empty-description="modelsEmptyDescription" :error-message="detail?.error" :rows="3" @retry="loadModels()">
+          <StateView :state="modelsState" :empty-title="modelsEmptyTitle" :empty-description="modelsEmptyDescription" :error-message="detail?.error" skeleton="list" :rows="3" @retry="loadModels()">
             <ul class="m-0 flex list-none flex-col p-0" aria-label="Models used">
               <li v-for="m in modelRows" :key="m.id" class="flex h-8 items-center justify-between gap-3 px-2 text-sm">
                 <ModelName :id="m.id" class="min-w-0" />
@@ -182,7 +194,7 @@ onUnmounted(() => {
         </PanelSection>
 
         <PanelSection title="Recent rate-limit and paced events">
-          <StateView :state="eventsState" empty-title="No recent throttling" :error-message="events.error" :rows="2" @retry="events.refresh()">
+          <StateView :state="eventsState" empty-title="No recent throttling" empty-description="The Events page lists all other recent events." :error-message="events.error" skeleton="list" :rows="2" @retry="events.refresh()">
             <ul class="m-0 flex list-none flex-col p-0" aria-label="Recent throttle events">
               <li v-for="(e, i) in throttled" :key="`${e.time}-${i}`" class="flex h-8 items-center gap-2 px-2 text-sm" :title="e.message">
                 <StatusDot class="shrink-0" :tone="EVENT_TONE[e.kind] ?? 'neutral'" size="md" />
@@ -195,7 +207,7 @@ onUnmounted(() => {
         </PanelSection>
 
         <PanelSection title="Access">
-          <StateView :state="accessState" :error-message="consumers.error" :rows="2" @retry="consumers.fetchConsumers()">
+          <StateView :state="accessState" :error-message="consumers.error" skeleton="list" :rows="2" @retry="consumers.fetchConsumers()">
             <DescriptionList variant="stacked" size="sm" density="compact">
               <DescriptionItem term="Providers">
                 <span v-if="providers.length === 0" class="text-muted-foreground">None granted by group</span>
@@ -217,15 +229,17 @@ onUnmounted(() => {
           </StateView>
         </PanelSection>
 
-        <PanelSection title="Change limits">
-          <div>
-            <Button variant="outline" size="sm" :aria-expanded="snippetOpen" @click="snippetOpen = !snippetOpen">
-              {{ snippetOpen ? 'Hide limits snippet' : 'Generate limits snippet' }}
-            </Button>
-          </div>
-          <LimitsForm v-if="snippetOpen" :group-names="groupNames" :user-names="userNames" preset-kind="user" :preset-name="id" />
-        </PanelSection>
       </template>
     </div>
+    <template v-if="entry && snippetOpen" #snippet>
+      <PanelSection title="Change limits">
+        <LimitsForm :group-names="groupNames" :user-names="userNames" preset-kind="user" :preset-name="id" />
+      </PanelSection>
+    </template>
+    <template v-if="entry" #footer>
+      <Button variant="outline" size="sm" :aria-expanded="snippetOpen" @click="snippetOpen = !snippetOpen">
+        {{ snippetOpen ? 'Hide limits snippet' : 'Generate limits snippet' }}
+      </Button>
+    </template>
   </DetailPanel>
 </template>

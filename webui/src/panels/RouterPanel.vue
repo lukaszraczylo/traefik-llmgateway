@@ -4,12 +4,13 @@ import { computed, ref, watch } from 'vue'
 
 import RouterForm from '@/components/forms/RouterForm.vue'
 import { decisionView } from '@/lib/decision-view'
-import { formatCompactCount, formatExactInt } from '@/lib/format'
+import { formatCompactCount, formatContextWindow, formatExactInt } from '@/lib/format'
 import { formatSel } from '@/lib/panel-selection'
 import { routerPanelModel, shadowAgreement, shadowShift } from '@/lib/router-panel'
 import { useModelsStore } from '@/stores/models'
 import { useNavStore } from '@/stores/nav'
-import DetailPanel from '@/widgets/DetailPanel.vue'
+import DetailPanel, { PANEL_ROW } from '@/widgets/DetailPanel.vue'
+import type { PanelFigure } from '@/widgets/DetailPanel.vue'
 import ModelName from '@/widgets/ModelName.vue'
 import PanelSection from '@/widgets/PanelSection.vue'
 
@@ -28,6 +29,16 @@ const known = computed(() => new Set(models.rows.map((r) => r.id)))
 const requests = computed(() => view.value?.stats?.requests ?? 0)
 const scope = computed(() => (view.value?.stats?.scope === 'shared' ? 'all replicas, this month (UTC)' : 'this gateway instance, since start'))
 const escalations = computed(() => view.value?.stats?.escalations ?? [])
+const figures = computed<PanelFigure[] | undefined>(() => {
+  const v = view.value
+  if (!v) return undefined
+  const stats = v.stats
+  return [
+    { label: 'Requests', value: stats ? formatCompactCount(stats.requests) : '—' },
+    { label: 'Escalations', value: stats ? formatCompactCount(escalations.value.reduce((a, e) => a + e.count, 0)) : '—' },
+    { label: 'Context', value: v.contextTokens ? formatContextWindow(v.contextTokens) : '—' },
+  ]
+})
 const reasonTotal = computed(() => model.value?.reasons.reduce((a, r) => a + r.count, 0) ?? 0)
 const shadows = computed(() => {
   const m = model.value
@@ -49,7 +60,7 @@ watch(() => props.id, () => (snippetOpen.value = false))
 </script>
 
 <template>
-  <DetailPanel kind="router" :id="id" :title="id" :subtitle="view ? `Smart router · ${view.classifier} classifier` : undefined" @close="emit('close')">
+  <DetailPanel kind="router" :id="id" :title="id" :subtitle="view ? `Smart router · ${view.classifier} classifier` : undefined" :figures="figures" size="xl" @close="emit('close')">
     <div class="flex flex-col divide-y px-1 pb-4" data-testid="router-panel">
       <div v-if="!view || !model" class="text-muted-foreground py-3 text-sm">This router is no longer configured.</div>
       <template v-else>
@@ -66,7 +77,8 @@ watch(() => props.id, () => (snippetOpen.value = false))
                   <button
                     v-if="known.has(m)"
                     type="button"
-                    class="hover:bg-accent focus-visible:ring-ring flex w-full min-w-0 items-center justify-between gap-2 rounded px-2 text-left font-mono text-sm underline decoration-dotted underline-offset-4 focus-visible:ring-2 focus-visible:outline-none"
+                    :class="PANEL_ROW"
+                    class="flex w-full min-w-0 items-center justify-between gap-2 px-2 text-left font-mono text-sm underline decoration-dotted underline-offset-4"
                     @click="openModel(m)"
                   >
                     <ModelName :id="m" class="min-w-0 truncate" />
@@ -189,15 +201,17 @@ watch(() => props.id, () => (snippetOpen.value = false))
           </DescriptionList>
         </PanelSection>
 
-        <PanelSection title="Change router">
-          <div class="flex flex-wrap gap-2">
-            <Button variant="outline" size="sm" :aria-expanded="snippetOpen" @click="snippetOpen = !snippetOpen">
-              {{ snippetOpen ? 'Hide router snippet' : 'Generate router snippet' }}
-            </Button>
-          </div>
-          <RouterForm v-if="snippetOpen" :key="id" :name="id" />
-        </PanelSection>
       </template>
     </div>
+    <template v-if="view && snippetOpen" #snippet>
+      <PanelSection title="Change router">
+        <RouterForm :key="id" :name="id" />
+      </PanelSection>
+    </template>
+    <template v-if="view" #footer>
+      <Button variant="outline" size="sm" :aria-expanded="snippetOpen" @click="snippetOpen = !snippetOpen">
+        {{ snippetOpen ? 'Hide router snippet' : 'Generate router snippet' }}
+      </Button>
+    </template>
   </DetailPanel>
 </template>

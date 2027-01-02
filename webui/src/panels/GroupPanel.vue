@@ -7,7 +7,7 @@ import { effectiveLimitRows, meterModel } from '@/lib/meters'
 import { countOrUnknown, formatCount, STORE_DOWN_HINT } from '@/lib/usage-store'
 import { useDashboardStore } from '@/stores/dashboard'
 import { useNavStore } from '@/stores/nav'
-import DetailPanel from '@/widgets/DetailPanel.vue'
+import DetailPanel, { PANEL_ROW } from '@/widgets/DetailPanel.vue'
 import MeterBar from '@/widgets/MeterBar.vue'
 import PanelSection from '@/widgets/PanelSection.vue'
 
@@ -71,7 +71,7 @@ const usageRows = computed(() => {
         <PanelSection :title="`Members (${members.length.toLocaleString('en-US')})`">
           <ul v-if="shownMembers.length" class="m-0 flex list-none flex-col p-0" aria-label="Group members">
             <li v-for="u in shownMembers" :key="u.id">
-              <button type="button" class="hover:bg-accent flex h-8 w-full items-center justify-between gap-3 rounded-md px-2 text-left text-sm" @click="nav.openPanel('user', u.id)">
+              <button type="button" :class="PANEL_ROW" class="flex h-8 w-full items-center justify-between gap-3 px-2 text-left text-sm" @click="nav.openPanel('user', u.id)">
                 <span class="min-w-0 truncate">{{ u.id }}</span>
                 <span class="shrink-0 text-right text-xs tabular-nums">{{ formatCount(countOrUnknown(u.requestsPerDay, u.storeDown)) }} req/day</span>
               </button>

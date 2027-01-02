@@ -21,7 +21,7 @@ function onOpen(open: boolean): void {
 
 <template>
   <Sheet :open="true" @update:open="onOpen">
-    <SheetContent side="right" size="lg" data-panel-kind="helper" :data-panel-id="form">
+    <SheetContent side="right" size="lg" class="max-sm:w-full" data-panel-kind="helper" :data-panel-id="form">
       <SheetHeader>
         <SheetTitle>Change helper</SheetTitle>
         <SheetDescription>Build a paste-ready snippet for middleware.yaml or users.json. Nothing here changes the running config.</SheetDescription>

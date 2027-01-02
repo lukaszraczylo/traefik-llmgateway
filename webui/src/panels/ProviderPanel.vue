@@ -10,7 +10,8 @@ import { useCopyFeedback } from '@/composables/useCopyFeedback'
 import { useDashboardStore } from '@/stores/dashboard'
 import { useModelsStore } from '@/stores/models'
 import { useNavStore } from '@/stores/nav'
-import DetailPanel from '@/widgets/DetailPanel.vue'
+import DetailPanel, { PANEL_ROW } from '@/widgets/DetailPanel.vue'
+import type { PanelFigure } from '@/widgets/DetailPanel.vue'
 import PanelSection from '@/widgets/PanelSection.vue'
 
 const MODEL_ROWS = 12
@@ -37,6 +38,18 @@ const lastDiscovery = computed(() => {
 const perf = computed(() => models.providerPerf.find((r) => r.id === props.id))
 const successRate = computed(() => providerSuccessRate(provider.value?.attemptsDay ?? 0, provider.value?.failuresDay ?? 0))
 
+const percent = (rate: number): string => `${Math.round(rate * 1000) / 10}%`
+const figures = computed<PanelFigure[] | undefined>(() => {
+  const p = provider.value
+  if (!p) return undefined
+  const ttfb = perf.value?.ttfbP50Ms
+  return [
+    { label: 'Success today', value: successRate.value === null ? '—' : percent(successRate.value) },
+    { label: 'Attempts today', value: formatCompactCount(p.attemptsDay) },
+    { label: 'p50 TTFB', value: ttfb !== undefined ? formatLatencyMs(ttfb) : '—' },
+  ]
+})
+
 const providerModels = computed(() =>
   models.rows.filter((r) => r.providerName === props.id).sort((a, b) => b.requests - a.requests || a.id.localeCompare(b.id)),
 )
@@ -54,7 +67,7 @@ function showAll(): void {
 </script>
 
 <template>
-  <DetailPanel kind="provider" :id="id" :title="id" :subtitle="provider ? `Provider · ${status} · ${providerModels.length.toLocaleString('en-US')} models` : undefined" @close="emit('close')">
+  <DetailPanel kind="provider" :id="id" :title="id" :subtitle="provider ? `Provider · ${status} · ${providerModels.length.toLocaleString('en-US')} models` : undefined" :figures="figures" @close="emit('close')">
     <div class="flex flex-col divide-y px-1 pb-4" data-testid="provider-panel">
       <div v-if="!provider" class="text-muted-foreground py-3 text-sm">This provider is not configured.</div>
       <template v-else>
@@ -66,7 +79,7 @@ function showAll(): void {
             <DescriptionItem v-if="until" term="Next probe"><span class="tabular-nums">{{ until }}</span></DescriptionItem>
             <DescriptionItem term="Success today">
               <span class="tabular-nums">
-                {{ successRate === null ? 'no traffic' : `${Math.round(successRate * 1000) / 10}% (${providerRateStatus(successRate)})` }}
+                {{ successRate === null ? 'no traffic' : `${percent(successRate)} (${providerRateStatus(successRate)})` }}
               </span>
             </DescriptionItem>
             <DescriptionItem term="Attempts / failures">
@@ -100,7 +113,7 @@ function showAll(): void {
           <template v-else>
             <ul class="m-0 flex list-none flex-col p-0" aria-label="Provider models">
               <li v-for="m in shownModels" :key="m.id">
-                <button type="button" class="hover:bg-accent flex h-8 w-full items-center justify-between gap-3 rounded px-2 text-left text-sm" :title="m.id" @click="nav.openPanel('model', m.id)">
+                <button type="button" :class="PANEL_ROW" class="flex h-8 w-full items-center justify-between gap-3 px-2 text-left text-sm" :title="m.id" @click="nav.openPanel('model', m.id)">
                   <span class="min-w-0 truncate">{{ m.model }}</span>
                   <span class="shrink-0 text-xs tabular-nums">{{ formatCompactCount(m.requests) }} req</span>
                 </button>

@@ -14,7 +14,8 @@ import { useDashboardStore } from '@/stores/dashboard'
 import { useFiltersStore } from '@/stores/filters'
 import type { AdminTotalsResponse } from '@/types/api'
 import RangeSelect from '@/widgets/RangeSelect.vue'
-import DetailPanel from '@/widgets/DetailPanel.vue'
+import DetailPanel, { PANEL_ROW } from '@/widgets/DetailPanel.vue'
+import type { PanelFigure } from '@/widgets/DetailPanel.vue'
 import PanelSection from '@/widgets/PanelSection.vue'
 import StateView from '@/widgets/StateView.vue'
 import type { ViewState } from '@/widgets/StateView.vue'
@@ -46,6 +47,17 @@ const access = computed(() => {
   const a = target.value?.access
   if (a == null) return 'every group'
   return a.length === 0 ? 'no group' : a.join(', ')
+})
+
+const figures = computed<PanelFigure[] | undefined>(() => {
+  const t = target.value
+  if (!t) return undefined
+  const ms = health.value?.latencyMs
+  return [
+    { label: 'Today', value: formatCompactCount(t.counters.requestsPerDay) },
+    { label: 'This month', value: formatCompactCount(t.counters.requestsPerMonth) },
+    { label: 'Latency', value: ms !== undefined ? formatLatencyMs(ms) : '—' },
+  ]
 })
 
 async function copyUrl(): Promise<void> {
@@ -91,7 +103,7 @@ const callerRows = computed(() =>
 </script>
 
 <template>
-  <DetailPanel kind="target" :id="id" :title="title" :subtitle="target ? `${kindLabel} · ${hostOf(target.url)}` : undefined" @close="emit('close')">
+  <DetailPanel kind="target" :id="id" :title="title" :subtitle="target ? `${kindLabel} · ${hostOf(target.url)}` : undefined" :figures="figures" @close="emit('close')">
     <div class="flex flex-col divide-y px-1 pb-4" data-testid="target-panel">
       <div v-if="!target" class="text-muted-foreground py-3 text-sm">This MCP server or agent is not configured.</div>
       <template v-else>
@@ -133,10 +145,10 @@ const callerRows = computed(() =>
         <PanelSection title="Top callers">
           <div class="flex"><RangeSelect /></div>
           <p v-if="clampNote" class="text-muted-foreground m-0 text-xs" data-testid="clamped-range">{{ clampNote }}</p>
-          <StateView :state="callersState" empty-title="No callers in this range" :error-message="callersError" :rows="3" @retry="loadCallers()">
+          <StateView :state="callersState" empty-title="No callers in this range" empty-description="Choose a longer range to look further back." :error-message="callersError" skeleton="list" :rows="3" @retry="loadCallers()">
             <ul class="m-0 flex list-none flex-col p-0" aria-label="Top callers">
               <li v-for="c in callerRows" :key="c.id">
-                <button v-if="c.isUser" type="button" class="hover:bg-accent flex h-8 w-full items-center justify-between gap-3 rounded px-2 text-left text-sm" :title="c.caller" @click="openEntity('user', c.caller)">
+                <button v-if="c.isUser" type="button" :class="PANEL_ROW" class="flex h-8 w-full items-center justify-between gap-3 px-2 text-left text-sm" :title="c.caller" @click="openEntity('user', c.caller)">
                   <span class="min-w-0 truncate">{{ c.caller }}</span>
                   <span class="shrink-0 text-xs tabular-nums">{{ formatCompactCount(c.requests) }} req</span>
                 </button>
