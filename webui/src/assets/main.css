@@ -331,7 +331,14 @@
 .wb-model-provider { flex: none; color: var(--muted-foreground); font-size: 0.75rem; }
 .wb-model-provider::after { content: '/'; }
 .wb-model-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.wb-table td.wb-text:has(.wb-model) { width: 100%; max-width: 0; overflow: hidden; }
+.wb-table td.wb-text:has(.wb-model) { overflow: hidden; }
+/* The free-width trick hides the name on phones, where nothing is left over. */
+@media (min-width: 640px) {
+  .wb-table td.wb-text:has(.wb-model) { width: 100%; max-width: 0; }
+}
+@media (max-width: 639px) {
+  .wb-table td.wb-text:has(.wb-model) { max-width: 12rem; }
+}
 
 /* FaIcon.vue's box; layered below utilities so classes such as `hidden` still win. */
 @layer base {

@@ -32,7 +32,7 @@ const box = computed(() => (props.minHeight === undefined ? undefined : { minHei
     v-if="state === 'loading'"
     :variant="skeleton"
     :rows="skeleton === 'card' ? 1 : rows"
-    :class="{ '[&>[data-slot=loading-state-skeleton]]:flex-1': skeleton === 'card' }"
+    :class="{ '[&>[data-slot=loading-state-skeleton]]:flex-auto': skeleton === 'card' }"
     :style="box"
     label="Loading"
   />

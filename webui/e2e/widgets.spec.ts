@@ -43,3 +43,10 @@ for (const theme of ['light', 'dark'] as const) {
     expect(new Set(colours).size).toBe(5)
   })
 }
+
+test('model names stay visible on a phone', async ({ page }) => {
+  await open(page, '#models', 390)
+  const name = page.locator('.wb-model-name').first()
+  await expect(name).toBeVisible()
+  expect(await name.evaluate((el) => el.clientWidth)).toBeGreaterThan(40)
+})
